@@ -3,6 +3,7 @@ const os = require('os');
 const net = require('net');
 const path = require('path');
 const { once } = require('events');
+const { MongoClient } = require('mongodb');
 const { spawnSync } = require('child_process');
 const { MongoMemoryServer, MongoMemoryReplSet } = require('mongodb-memory-server');
 
@@ -106,6 +107,25 @@ describe('jest.setup.mongo', () => {
     expect(ports).toHaveBeenCalledTimes(2);
     expect(set.getUri()).not.toContain(`:${port}`);
     await set.stop();
+  });
+
+  /** On Windows a second MongoDB can start on a port in use, so there it never counts as taken. */
+  const posixDescribe = process.platform === 'win32' ? describe.skip : describe;
+  posixDescribe('where MongoDB has the port', () => {
+    test('a replica set whose port was taken leaves the server on that port running', async () => {
+      const server = await MongoMemoryServer.create();
+      jest
+        .spyOn(MongoMemoryServer.prototype, 'getNewPort')
+        .mockResolvedValueOnce(server.instanceInfo.port);
+      const set = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+      const client = new MongoClient(server.getUri(), { serverSelectionTimeoutMS: 2000 });
+      try {
+        await expect(client.db('admin').command({ ping: 1 })).resolves.toEqual({ ok: 1 });
+      } finally {
+        await client.close();
+        await Promise.all([server.stop(), set.stop()]);
+      }
+    });
   });
 
   test('gives up after the third port', async () => {

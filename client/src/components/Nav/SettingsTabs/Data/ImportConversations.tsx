@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
-import { Button, Progress, Spinner } from '@librechat/client';
 import { CheckCircle2, FileUp, TriangleAlert } from 'lucide-react';
+import { Button, ErrorCard, Progress, Spinner } from '@librechat/client';
 import type { ConversationImportJob } from 'librechat-data-provider';
 import { importAccount, useConversationImport } from '~/data-provider/Imports';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import Row from '~/components/Nav/Settings/Row';
@@ -55,17 +56,18 @@ function Panel({ owner }: { owner: string }) {
   const [warning, setWarning] = useState('');
   const { data: config } = useGetStartupConfig();
   const { status, change, error } = useConversationImport(owner);
+  const statusFailure = useQueryFailure(status, owner);
   const job = status.data?.job;
   const description = useDescription(job);
   const pending = change.isLoading;
-  const busy = pending || status.isLoading;
+  const busy = pending || (status.isLoading && statusFailure == null);
   const uploading = !job && pending;
   const failed = job?.state === 'failed';
   const finished = failed || job?.state === 'completed' || job?.state === 'cancelled';
   const label = localize('com_ui_settings_label_import');
 
   function select(files: FileList | null) {
-    if (!files?.length || busy || job || status.isError) {
+    if (!files?.length || busy || job || statusFailure != null) {
       return;
     }
     const max = config?.conversationImportMaxFileSize;
@@ -79,10 +81,7 @@ function Panel({ owner }: { owner: string }) {
     }
   }
 
-  function detail() {
-    if (status.isError) {
-      return localize('com_ui_import_status_error');
-    }
+  function detail(): string | null {
     if (warning) {
       return warning;
     }
@@ -92,25 +91,20 @@ function Panel({ owner }: { owner: string }) {
       }
       return localize('com_ui_import_conversation_upload_error');
     }
-    if (status.isLoading) {
+    if (status.isLoading && statusFailure == null) {
       return localize('com_ui_loading');
+    }
+    if (statusFailure != null && !job) {
+      return null;
     }
     return uploading ? localize('com_ui_import_uploading') : description;
   }
 
   function controls() {
-    if (status.isError) {
-      return (
-        <Button
-          variant="outline"
-          disabled={status.isFetching}
-          onClick={() => void status.refetch()}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      );
-    }
     if (!job) {
+      if (statusFailure != null) {
+        return null;
+      }
       return (
         <Button variant="outline" disabled={busy} onClick={() => input.current?.click()}>
           {busy ? (
@@ -155,13 +149,15 @@ function Panel({ owner }: { owner: string }) {
     );
   }
 
-  const alert = Boolean(failed || warning || status.isError || error);
+  const alert = Boolean(failed || warning || error);
+  const detailText = detail();
   return (
     <div
+      className="space-y-2"
       onDragOver={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (!busy && !job) {
+        if (!busy && !job && statusFailure == null) {
           setDragging(true);
         }
       }}
@@ -179,13 +175,15 @@ function Panel({ owner }: { owner: string }) {
         heading="h3"
         info={localize('com_ui_import_help')}
         description={
-          <span role={alert ? 'alert' : 'status'} className="flex items-center gap-1">
-            {alert && <TriangleAlert className="text-status-error size-4 shrink-0" aria-hidden />}
-            {!alert && job?.state === 'completed' && (
-              <CheckCircle2 className="size-4 shrink-0" aria-hidden />
-            )}
-            {detail()}
-          </span>
+          detailText != null ? (
+            <span role={alert ? 'alert' : 'status'} className="flex items-center gap-1">
+              {alert && <TriangleAlert className="text-status-error size-4 shrink-0" aria-hidden />}
+              {!alert && job?.state === 'completed' && (
+                <CheckCircle2 className="size-4 shrink-0" aria-hidden />
+              )}
+              {detailText}
+            </span>
+          ) : undefined
         }
         slider={
           job?.state === 'importing' && job.total > 0 ? (
@@ -205,6 +203,13 @@ function Panel({ owner }: { owner: string }) {
           }}
         />
       </Row>
+      {statusFailure != null && (
+        <ErrorCard
+          message={localize('com_ui_import_status_error')}
+          manualRetryFailed={statusFailure.manualRetryFailed}
+          action={retryAction(statusFailure, localize('com_ui_retry'))}
+        />
+      )}
     </div>
   );
 }

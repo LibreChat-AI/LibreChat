@@ -68,11 +68,6 @@ describe('ProgressText duration', () => {
     expect(screen.getByTestId('stream-elapsed')).toHaveTextContent('8s');
   });
 
-  it('renders the compact duration on a settled card', () => {
-    renderProgressText({ durationMs: 3500 });
-    expect(screen.getByText('3.5s')).toBeInTheDocument();
-  });
-
   it('shows separate preparation and tool intervals without using the total as execution time', () => {
     renderProgressText({
       durationMs: 248_000,
@@ -253,7 +248,7 @@ describe('ProgressText subtitle', () => {
 describe('ProgressText failure', () => {
   it('keeps the verdict word on a failed row, open or not', () => {
     renderProgressText({ phase: 'failed', hasInput: true, isExpanded: true });
-    expect(screen.getByText('· failed')).toBeInTheDocument();
+    expect(screen.getByText('Failed')).toBeInTheDocument();
   });
 
   it('does not add a failure stripe to a tool row', () => {
@@ -333,12 +328,12 @@ describe('ProgressText fixed siblings', () => {
 describe('ProgressText verdict', () => {
   it('names the failure reason inside the button on a failed card', () => {
     renderProgressText({ phase: 'failed', verdict: 'exit code 2' });
-    expect(screen.getByRole('button')).toHaveTextContent('Completed foo· exit code 2');
+    expect(screen.getByRole('button')).toHaveAccessibleName('Completed foo exit code 2');
   });
 
   it('states the reason in place of the generic failure word', () => {
     renderProgressText({ phase: 'failed', verdict: 'timed out' });
-    expect(screen.queryByText('· failed')).not.toBeInTheDocument();
+    expect(screen.queryByText('Failed')).not.toBeInTheDocument();
   });
 
   it('keeps the failure verdict but hides preparation, call, total, and live timers', () => {

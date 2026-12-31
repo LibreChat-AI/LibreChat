@@ -97,6 +97,17 @@ it('ends after a day when it is not sent', async () => {
   expect(await methods.getArtifactMarkup({ markupId: id, user: me })).toBeNull();
 });
 
+it('keeps only live drawings mentioned before the database removes ended rows', async () => {
+  const [expired, ended, live] = await Promise.all([save(), save(), save()]);
+  await Markup.updateOne({ markupId: expired }, { $set: { expiresAt: new Date(0) } });
+  await Markup.updateOne({ markupId: ended }, { $set: { endsAt: new Date(0) } });
+  const chat = await send([expired, ended, live].map(asking).join('\n'));
+  expect(await methods.getArtifactMarkup({ markupId: expired, user: me })).toBeNull();
+  expect((await find(ended))?.chats ?? []).toEqual([]);
+  expect((await find(live))?.chats).toEqual([chat]);
+  expect((await find(live))?.expiresAt).toBeUndefined();
+});
+
 it('is only read by the person who drew it, in their tenant', async () => {
   const id = await save();
   expect(await methods.getArtifactMarkup({ markupId: id, user: other })).toBeNull();
@@ -177,6 +188,69 @@ it('stays until the last copy of its chat is gone', async () => {
   expect((await find(id))?.chats).toEqual([copy]);
   await methods.deleteConvos(me, { conversationId: copy });
   expect(await find(id)).toBeNull();
+});
+
+it('keeps a drawing through deletion and expiry until the last of more than twenty chats goes', async () => {
+  const id = await save();
+  const otherDrawing = await save();
+  const chats = Array.from({ length: 20 }, () => randomUUID());
+  await models.Conversation.insertMany(
+    chats.map((conversationId) => ({ conversationId, user: me, endpoint })),
+  );
+  await methods.bulkSaveMessages(
+    chats.map((conversationId) => ({
+      messageId: randomUUID(),
+      conversationId,
+      user: me,
+      text: [asking(id), asking(otherDrawing)].join('\n'),
+    })),
+  );
+  const copy = await send(asking(id));
+  expect((await find(id))?.chats).toContain(copy);
+  // Simulate an existing drawing whose list stopped at twenty.
+  await Markup.updateMany(
+    { markupId: { $in: [id, otherDrawing] } },
+    { chats, checkAt: new Date(0) },
+  );
+  await models.Conversation.updateMany(
+    { conversationId: { $in: chats } },
+    { expiredAt: new Date(0) },
+  );
+  await runAsSystem(async () =>
+    methods.checkArtifactMarkup(await methods.listDueArtifactMarkup(10)),
+  );
+  expect(await find(id)).not.toBeNull();
+  expect(await find(otherDrawing)).toBeNull();
+  await models.Conversation.updateMany(
+    { conversationId: { $in: chats } },
+    { $unset: { expiredAt: 1 } },
+  );
+  await Markup.updateOne({ markupId: id }, { chats });
+  await methods.deleteConvos(me, { conversationId: { $in: chats } });
+  expect(await find(id)).not.toBeNull();
+  await methods.deleteConvos(me, { conversationId: copy });
+  expect(await find(id)).toBeNull();
+});
+
+it('keeps a drawing whose only live copy is steered into an answer', async () => {
+  const id = await save();
+  const dead = await send(asking(id), { expiredAt: new Date(0) });
+  const live = randomUUID();
+  await methods.saveMessage(
+    { userId: me },
+    {
+      messageId: randomUUID(),
+      conversationId: live,
+      isCreatedByUser: false,
+      text: '',
+      content: [{ type: ContentTypes.STEER, [ContentTypes.STEER]: asking(id), steerId: 's' }],
+    },
+  );
+  await models.Conversation.create({ conversationId: live, user: me, endpoint });
+  // Simulate a chats list that stopped before the steered copy was recorded.
+  await Markup.updateOne({ markupId: id }, { chats: [dead], checkAt: new Date(0) });
+  await sweep();
+  expect((await find(id))?.chats).toEqual([live]);
 });
 
 it('is not touched by a message of somebody else', async () => {

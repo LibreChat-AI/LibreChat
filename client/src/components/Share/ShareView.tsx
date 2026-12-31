@@ -7,14 +7,7 @@ import { activeSubagentPanel } from '@librechat/chat/react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { SharedSubagentActivityDialog } from '@librechat/chat/components';
 import { useGetSharedMessages } from 'librechat-data-provider/react-query';
-import {
-  Settings,
-  RefreshCw,
-  ChevronLeft,
-  CalendarDays,
-  ExternalLink,
-  MessageSquarePlus,
-} from 'lucide-react';
+import { Settings, ChevronLeft, CalendarDays, ExternalLink, MessageSquarePlus } from 'lucide-react';
 import {
   Spinner,
   Button,
@@ -86,14 +79,17 @@ function SharedView() {
   useDeploymentThemeOverride(config != null || configFailed, config?.interface?.theme);
   const link = useGetSharedMessages(shareId ?? '', { enabled: isAuthReady && !projectId });
   const shared = useProjectChatQuery(projectId, chatId, isAuthReady);
-  const { isLoading, isFetching, refetch } = projectId ? shared : link;
+  const { isLoading, refetch } = projectId ? shared : link;
   /** Ended while it was on screen: nothing of it stays. */
-  const isGone = shared.isError && getResponseStatus(shared.error) === 404;
+  const isGone = shared.isError && isUnavailableError(shared.error);
   const projectData = isGone ? undefined : shared.data;
   const data = projectId ? projectData : link.data;
-  /** A link the server could not be asked about, which is not the same as one that is gone. */
-  const linkError = useLoadFailure(link);
-  const loadError = !projectId && !isUnavailableError(linkError?.error) ? linkError : null;
+  /** A share the server could not be asked about, which is not the same as one that is gone. */
+  const linkError = useLoadFailure(link, shareId);
+  const projectError = useLoadFailure(shared, `${projectId ?? ''}:${chatId ?? ''}`);
+  const rawLoadError = projectId ? projectError : linkError;
+  const loadError =
+    rawLoadError != null && !isUnavailableError(rawLoadError.error) ? rawLoadError : null;
   const dataTree = data && buildTree({ messages: data.messages });
   const messagesTree = dataTree?.length === 0 ? null : (dataTree ?? null);
 
@@ -188,11 +184,9 @@ function SharedView() {
 
   useDocumentTitle(docTitle);
 
-  let unavailable: TranslationKeys = 'com_ui_shared_link_not_found';
-  if (projectId) {
-    unavailable =
-      shared.isError && !isGone ? 'com_ui_project_chat_open_error' : 'com_ui_project_chat_gone';
-  }
+  const unavailable: TranslationKeys = projectId
+    ? 'com_ui_project_chat_gone'
+    : 'com_ui_shared_link_not_found';
 
   const locale =
     langcode ||
@@ -253,12 +247,15 @@ function SharedView() {
   if (loadError != null) {
     /* Ahead of the loading state, which a retry would otherwise put in its place. */
     content = (
-      <div className="flex h-screen flex-col items-center justify-center">
+      <div className="flex h-screen flex-col items-center justify-center gap-4">
         <LoadError
-          title={localize('com_ui_shared_link_load_error')}
+          title={localize(
+            projectId ? 'com_ui_project_chat_open_error' : 'com_ui_shared_link_load_error',
+          )}
           failure={loadError}
           className="h-auto min-h-0"
         />
+        {back}
       </div>
     );
   } else if (!isAuthReady || isLoading || configLoading) {
@@ -302,15 +299,7 @@ function SharedView() {
       </>
     );
   } else {
-    content = (
-      <SharedLinkUnavailable
-        message={localize(unavailable)}
-        back={back}
-        retryLabel={localize('com_ui_retry')}
-        isRetrying={isFetching}
-        onRetry={() => void refetch()}
-      />
-    );
+    content = <SharedLinkUnavailable message={localize(unavailable)} back={back} />;
   }
 
   const footer = (
@@ -383,30 +372,10 @@ function SharedView() {
   );
 }
 
-export function SharedLinkUnavailable({
-  message,
-  retryLabel,
-  isRetrying,
-  onRetry,
-  back,
-}: {
-  message: string;
-  retryLabel: string;
-  isRetrying: boolean;
-  onRetry: () => void;
-  back?: ReactNode;
-}) {
+export function SharedLinkUnavailable({ message, back }: { message: string; back?: ReactNode }) {
   return (
     <div className="flex h-screen flex-col items-center justify-center gap-4 px-4 text-center">
       <p>{message}</p>
-      <Button type="button" variant="outline" onClick={onRetry} disabled={isRetrying}>
-        {isRetrying ? (
-          <Spinner className="size-4" />
-        ) : (
-          <RefreshCw className="size-4" aria-hidden="true" />
-        )}
-        {retryLabel}
-      </Button>
       {back}
     </div>
   );

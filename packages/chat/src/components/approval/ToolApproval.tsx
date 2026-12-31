@@ -1,5 +1,5 @@
 import { useId, useContext, useEffect, useMemo } from 'react';
-import { useSetAtom } from 'jotai';
+import { useAtom } from 'jotai';
 import { cn, Button, useLocalize, TextareaAutosize } from '@librechat/client';
 import {
   X,
@@ -28,8 +28,8 @@ import { forceResize, insertTextAtCursor } from '../../core/textarea';
 import { useComposerPresentsApproval } from '../../react/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { approvalTextAtom } from '../../react/parts/unsent';
-import { getSubmitFailure } from '../../react/parts/ask';
 import { ChatContext } from '../../react/chat/context';
+import { useSubmitFailure } from './failure';
 import AutoHeight from '../parts/AutoHeight';
 
 /**
@@ -151,19 +151,23 @@ export default function ToolApproval({
     initialDecision?.decision === 'edit'
       ? (JSON.stringify(initialDecision.editedArguments, null, 2) ?? '{}')
       : seedArgs(args);
+  const [texts, setApprovalText] = useAtom(approvalTextAtom);
+  const notes = texts[actionId];
   const decisionDraft = getDecisionDraft(actionId, toolCallId) ?? {
     active: initialDecision?.decision ?? null,
     allowAlways: canAllowAlways && initialDecision?.scope === 'session',
-    editText: initialEditText,
+    editText: notes?.[`${toolCallId}:editText`] ?? initialEditText,
     responseText:
-      initialDecision?.decision === 'respond' ? (initialDecision.responseText ?? '') : '',
-    reason: initialDecision?.decision === 'reject' ? (initialDecision.reason ?? '') : '',
+      notes?.[`${toolCallId}:responseText`] ??
+      (initialDecision?.decision === 'respond' ? (initialDecision.responseText ?? '') : ''),
+    reason:
+      notes?.[`${toolCallId}:reason`] ??
+      (initialDecision?.decision === 'reject' ? (initialDecision.reason ?? '') : ''),
   };
   const { active, editText, responseText, reason } = decisionDraft;
   const allowAlways = canAllowAlways && active === 'approve' && decisionDraft.allowAlways === true;
   const updateDecisionDraft = (updates: Partial<typeof decisionDraft>) =>
     setDecisionDraft(actionId, toolCallId, { ...decisionDraft, ...updates });
-  const setApprovalText = useSetAtom(approvalTextAtom);
   const typeDecisionText = (field: 'editText' | 'responseText' | 'reason', value: string) => {
     updateDecisionDraft({ [field]: value });
     setApprovalText((texts) => ({
@@ -180,7 +184,12 @@ export default function ToolApproval({
   }, [registerToolCall, unregisterToolCall, actionId, toolCallId]);
 
   const status = getStatus(actionId);
-  const failure = getSubmitFailure(status);
+  const failure = useSubmitFailure(
+    actionId,
+    status,
+    'com_ui_approval_error',
+    'com_ui_approval_refused',
+  );
   /** A view with no way to resume keeps every control disabled and says why, so a decision is
    *  never taken in and dropped. */
   const locked =
@@ -538,7 +547,7 @@ export default function ToolApproval({
           {failure && (
             <span className="text-text-warning flex items-center text-xs">
               <TriangleAlert className="me-1.5 h-4 w-4" aria-hidden="true" />
-              {localize(failure)}
+              {failure}
             </span>
           )}
         </div>

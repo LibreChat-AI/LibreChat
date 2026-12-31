@@ -17,7 +17,7 @@ import {
 import { assertNoWebSecrets, readWorkerTokenNames } from './secrets';
 import { createReadinessHandler } from '~/app/readiness';
 import { configureServerTimeouts } from '~/app/server';
-import { createAzureReplacer } from '~/cdn/response';
+import { createImageReplacer } from '~/cdn/response';
 import { abstainFromLeadership } from '~/cluster';
 import { RUN_HANDOVER_PATHS } from './handover';
 import { requireServiceToken } from './intake';
@@ -49,6 +49,8 @@ export interface RunHostDependencies {
   /** Stops what the app opened as it loaded, at shutdown and when the start fails. */
   close: () => Promise<void>;
   redis: RedisReadinessClients;
+  /** Resolves when the database answers in time. */
+  pingDatabase: (limitMs: number) => Promise<unknown>;
   env: NodeJS.ProcessEnv;
 }
 
@@ -67,7 +69,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   assertNoWebSecrets(deps.env, readWorkerTokenNames(config));
   const app = express();
   app.disable('x-powered-by');
-  app.set('json replacer', createAzureReplacer(deps.env));
+  app.set('json replacer', createImageReplacer(deps.env));
   await deps.prepare(app, config);
   const settings = deps.readSettings(config);
   if (!settings) throw new Error('endpoints.agents.host is not configured');
@@ -76,7 +78,12 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   app.get('/livez', (_req, res) => void res.status(200).send('OK'));
   app.get(
     '/readyz',
-    createReadinessHandler(() => ready, deps.redis, { isDraining: isShutdownInProgress }),
+    createReadinessHandler(() => ready, deps.redis, {
+      checks: { database: config.config?.server?.readiness?.checks?.database },
+      silentMs: config.config?.server?.readiness?.silentMs,
+      isDraining: isShutdownInProgress,
+      pingDatabase: deps.pingDatabase,
+    }),
   );
   app.use('/metrics', metricsRouter);
   app.use(requireServiceToken(settings.tokens));

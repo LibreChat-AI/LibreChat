@@ -8,11 +8,10 @@ import {
   isExplicitMimeConfig,
   isOpenAILikeProvider,
   isResponsesApiUpload,
-  isBedrockDocumentType,
   getEndpointFileConfig,
   isKnownProviderIdentifier,
-  getCustomEndpointProvider,
   isSpeechProviderConfigured,
+  isBedrockDocumentOrTextType,
   resolveUploadLLMDeliveryPath,
   resolveDefaultUploadLLMDeliveryPath,
 } from 'librechat-data-provider';
@@ -23,6 +22,7 @@ import type { CheckAccessParams } from '~/middleware/access';
 import type { CheckUploadCapability } from './code';
 import type { ServerRequest } from '~/types';
 import { UnsupportedProviderAudioError, UnsupportedProviderFileError } from './errors';
+import { customFileRouting } from '~/endpoints/custom/providers';
 import { resolveUploadCodeInterpreterEnabled } from './code';
 import { getAudioFormat } from '~/files/encode/utils';
 
@@ -160,7 +160,7 @@ export async function resolveEffectiveToolResource({
   const fileConfig = mergeFileConfig(req.config?.fileConfig);
   const endpoint = await resolveUploadEndpoint({ req, metadata, getAgent });
   const endpointConfig = getEndpointFileConfig({ fileConfig, endpoint });
-  const endpointProvider = getCustomEndpointProvider(req.config?.endpoints?.custom, endpoint);
+  const custom = customFileRouting(req.config?.endpoints?.custom, endpoint);
   const file = req.file as UploadFile;
   const codeInterpreterEnabled = await resolveUploadCodeInterpreterEnabled({
     req,
@@ -179,13 +179,14 @@ export async function resolveEffectiveToolResource({
     endpointConfig,
     fileConfig,
     endpoint,
-    endpointProvider,
+    ...custom,
     useResponsesApi: isResponsesApiUpload(metadata.useResponsesApi),
     sttConfigured: isSpeechProviderConfigured(req.config?.speech?.stt),
     codeInterpreterEnabled,
   });
   const provider =
-    endpointProvider ?? (isKnownProviderIdentifier(endpoint) ? endpoint : EModelEndpoint.openAI);
+    custom.endpointProvider ??
+    (isKnownProviderIdentifier(endpoint) ? endpoint : EModelEndpoint.openAI);
   const usesInputAudio =
     provider?.toLowerCase() === Providers.OPENROUTER ||
     (isOpenAILikeProvider(provider) &&
@@ -201,13 +202,13 @@ export async function resolveEffectiveToolResource({
   ) {
     throw new UnsupportedProviderAudioError();
   }
-  /* The person chose the model as the only reader, and Bedrock is sent images and these documents
+  /* The person chose the model as the only reader, and Bedrock is sent images, documents and text
    * only. Without a choice a tool may still read the file, so that upload is not refused here. */
   if (
     endpointConfig?.legacyFileUploadUX === true &&
     provider?.toLowerCase() === Providers.BEDROCK &&
     !file.mimetype.startsWith('image/') &&
-    !isBedrockDocumentType(file.mimetype)
+    !isBedrockDocumentOrTextType(file.mimetype)
   ) {
     throw new UnsupportedProviderFileError();
   }
@@ -219,6 +220,7 @@ const GENERATED_FILE_CONTEXTS = new Set<string>([
   FileContext.execute_code_snapshot,
   FileContext.run_artifact,
   FileContext.image_generation,
+  FileContext.viewed_image,
   FileContext.assistants_output,
 ]);
 
@@ -253,7 +255,7 @@ export function resolveGeneratedFileDeliveryPath({
     endpointConfig: resolvedEndpointConfig,
     fileConfig,
     endpoint: resolvedEndpoint,
-    endpointProvider: getCustomEndpointProvider(config?.endpoints?.custom, resolvedEndpoint),
+    ...customFileRouting(config?.endpoints?.custom, resolvedEndpoint),
     sttConfigured: isSpeechProviderConfigured(config?.speech?.stt),
     codeInterpreterEnabled,
   });
@@ -273,6 +275,10 @@ export function getGeneratedFileDeliveryFields(params: {
 }): { llmDeliveryPath?: TDefaultLLMDeliveryPath } {
   if (!isGeneratedFileContext(params.context)) {
     return {};
+  }
+  /* The model saw it when the agent read it, and the original stays where it was. */
+  if (params.context === FileContext.viewed_image) {
+    return { llmDeliveryPath: 'none' };
   }
   return { llmDeliveryPath: resolveGeneratedFileDeliveryPath(params) };
 }

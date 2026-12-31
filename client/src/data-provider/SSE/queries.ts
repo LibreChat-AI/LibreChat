@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ACTIVE_JOBS_SUCCESSOR_GRACE_MS } from '@librechat/chat/react';
 import { useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
-import { apiBaseUrl, Constants, QueryKeys, request, dataService } from 'librechat-data-provider';
 import {
   MAX_RETRIES,
   getReconnectDelay,
   getRetryAfterDelay,
   isServerNotReadyError,
 } from '@librechat/chat';
+import {
+  apiBaseUrl,
+  Constants,
+  encodePathSegment,
+  QueryKeys,
+  request,
+  dataService,
+} from 'librechat-data-provider';
 import type {
   ChatEvent,
   ChatTransport,
@@ -33,7 +40,9 @@ export const streamStatusQueryKey = (conversationId: string) => ['streamStatus',
 export const fetchStreamStatus = async (conversationId: string): Promise<StreamStatusResponse> => {
   const askedAt = Date.now();
   const status = await request.get<StreamStatusResponse>(
-    withGenerationProtocolQuery(`${apiBaseUrl()}/api/agents/chat/status/${conversationId}`),
+    withGenerationProtocolQuery(
+      `${apiBaseUrl()}/api/agents/chat/status/${encodePathSegment(conversationId)}`,
+    ),
     { headers: generationProtocolHeaders() },
   );
   return { ...status, askedAt };
@@ -74,13 +83,19 @@ export const genTitleQueryKey = (conversationId: string) => ['genTitle', convers
 
 /** SSE that reports a conversation's pending title once its attempt settles. */
 export const titleStreamUrl = (conversationId: string) =>
-  `${apiBaseUrl()}/api/convos/${encodeURIComponent(conversationId)}/title/stream`;
+  `${apiBaseUrl()}/api/convos/${encodePathSegment(conversationId)}/title/stream`;
 
 /** Response type for active jobs query */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
+  /** Chats paused for this person to answer a request or question. */
+  waitingJobIds?: string[];
+  /** A helper or background tool is working here independently of the answer. */
+  besideJobIds?: string[];
   /** The chats that runs without a stream the page can follow write into, with their ids. */
   answering?: Record<string, string[]>;
+  /** Of those runs, the ones that this person can stop from a page. */
+  stoppableRunIds?: string[];
 }
 
 /** Module-level queue for title generation (survives re-renders).
@@ -579,12 +594,60 @@ export function useIsAnswering(conversationId?: string | null): boolean {
   return data === true;
 }
 
+/** The run that writes into the chat. Of several, always the same one: they come in no order. */
+export function useAnsweringRun(conversationId?: string | null): string | undefined {
+  const { data } = useQuery<ActiveJobsResponse, unknown, string | null>({
+    queryKey: [QueryKeys.activeJobs],
+    enabled: false,
+    select: (jobs) =>
+      (conversationId != null && jobs.answering?.[conversationId]?.slice().sort().pop()) || null,
+  });
+  return data ?? undefined;
+}
+
+/** Whether the owner can stop this run from the page. */
+export function useIsStoppable(run?: string): boolean {
+  const { data } = useQuery<ActiveJobsResponse, unknown, boolean>({
+    queryKey: [QueryKeys.activeJobs],
+    enabled: false,
+    select: (jobs) => run != null && jobs.stoppableRunIds?.includes(run) === true,
+  });
+  return data === true;
+}
+
+/** How many chats other than `excludeId` wait for this person's answer, read passively from cache. */
+export function useOtherWaitingCount(excludeId?: string): number {
+  const { data = 0 } = useQuery<ActiveJobsResponse, unknown, number>({
+    queryKey: [QueryKeys.activeJobs],
+    enabled: false,
+    select: (jobs) => {
+      const ids = jobs.waitingJobIds;
+      if (ids == null || ids.length === 0) {
+        return 0;
+      }
+      let count = 0;
+      for (const id of ids) {
+        if (id !== excludeId) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+  });
+  return data;
+}
+
 export function getActiveJobsRefetchInterval(
   data?: ActiveJobsResponse,
   expectsSuccessor = false,
 ): number | false {
   /** A run whose job has ended is still among `answering` while its answer is stored. */
-  if ((data?.activeJobIds?.length ?? 0) > 0 || Object.keys(data?.answering ?? {}).length > 0) {
+  if (
+    (data?.activeJobIds?.length ?? 0) > 0 ||
+    (data?.waitingJobIds?.length ?? 0) > 0 ||
+    (data?.besideJobIds?.length ?? 0) > 0 ||
+    Object.keys(data?.answering ?? {}).length > 0
+  ) {
     lastListedActiveJobsAt = Date.now();
     return ACTIVE_JOBS_POLL_MS;
   }

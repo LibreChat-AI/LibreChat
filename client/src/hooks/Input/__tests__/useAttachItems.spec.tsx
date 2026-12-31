@@ -710,6 +710,45 @@ describe('useAttachItems', () => {
       expect(accepts[0]).not.toContain('audio/*');
     });
 
+    it('offers Bedrock text files in the provider picker', () => {
+      const { result } = renderAttach({ endpointType: EModelEndpoint.bedrock });
+      const input = document.createElement('input');
+      const accepts: string[] = [];
+      input.click = () => accepts.push(input.accept);
+      Object.defineProperty(result.current.inputRef, 'current', { value: input, writable: true });
+
+      act(() => {
+        result.current.entries.find((entry) => entry.id === 'local:provider')?.onSelect();
+      });
+      expect(accepts[0]).toContain('.json');
+      expect(accepts[0]).toContain('.py');
+      expect(accepts[0]).toContain('.sh');
+      expect(accepts[0]).toContain('text/*');
+      expect(accepts[0]).not.toContain('.zip');
+      expect(accepts[0]).not.toContain('audio/');
+      expect(accepts[0]).not.toContain('video/');
+    });
+
+    it('keeps a Bedrock admin allowlist to the MIME types it names', () => {
+      const { result } = renderAttach({
+        endpointType: EModelEndpoint.bedrock,
+        endpointFileConfig: {
+          supportedMimeTypes: [/^application\/json$/, /^application\/pdf$/],
+        },
+      });
+      const input = document.createElement('input');
+      const accepts: string[] = [];
+      input.click = () => accepts.push(input.accept);
+      Object.defineProperty(result.current.inputRef, 'current', { value: input, writable: true });
+
+      act(() => {
+        result.current.entries.find((entry) => entry.id === 'local:provider')?.onSelect();
+      });
+      expect(accepts[0]).toContain('.json');
+      expect(accepts[0]).toContain('.pdf');
+      expect(accepts[0]).not.toContain('.py');
+    });
+
     it('scopes the picker to what the destination can send', () => {
       const { result } = renderAttach({ endpointType: EModelEndpoint.bedrock });
       const input = document.createElement('input');

@@ -1,9 +1,11 @@
 import type { IUser } from '@librechat/data-schemas';
 import type { UpstreamTokenProvider, UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
+import type { ExchangeTarget } from '~/mcp/oauth/request';
 import type { AuthIdentityContext } from './identity';
 import {
   resolveOboToken,
   awaitOboOperation,
+  OBO_SETUP_HINT,
   OboTokenResolutionError,
   createLazyOboUpstreamTokenProvider,
 } from '~/mcp/oauth/obo';
@@ -44,7 +46,7 @@ export interface GraphTokenResolver {
   (
     user: IUser,
     accessToken: string,
-    scopes: string,
+    scopes: ExchangeTarget,
     fromCache?: boolean,
   ): Promise<GraphTokenResponse>;
   /** The token, for a caller that has it already. Then nothing is read from the person. */
@@ -179,6 +181,8 @@ function explain(error: OboTokenResolutionError): OboTokenResolutionError {
     advice = 'Please retry.';
   } else if (error.reason === 'exchange_failed') {
     advice = 'Please sign in again, or check the scopes for Microsoft Graph.';
+  } else if (error.reason === 'setup_required') {
+    advice = OBO_SETUP_HINT;
   }
   return new OboTokenResolutionError(
     error.reason,
@@ -236,7 +240,7 @@ async function getGraphToken(options: GraphTokenOptions): Promise<string | undef
     const { access_token } = await awaitOboOperation(
       resolveOboToken(
         user,
-        { scopes },
+        { target: scopes },
         graphTokenResolver,
         getProvider(options, scopes),
         oboIdentityContext,

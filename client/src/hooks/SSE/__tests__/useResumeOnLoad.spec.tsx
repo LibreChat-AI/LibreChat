@@ -2327,6 +2327,36 @@ describe('useResumeOnLoad', () => {
       expect(historyReads(invalidate)).toBe(0);
     });
 
+    it('refreshes an already loaded reply when the status read found an expired approval', async () => {
+      mockUseStreamStatus.mockReturnValue(
+        inactive({
+          createdAt: 7000,
+          status: 'aborted',
+          approvalExpired: true,
+          userMessageId: 'event-turn-1',
+          responseMessageId: EVENT_REPLY_ID,
+        }),
+      );
+      const invalidate = jest.fn().mockResolvedValue(undefined);
+      renderUseResumeOnLoad({
+        messages: [
+          {
+            ...buildUserMessage(CONVERSATION_ID),
+            messageId: EVENT_REPLY_ID,
+            isCreatedByUser: false,
+            unfinished: true,
+          },
+        ],
+        seedQueryClient: (client) => {
+          client.invalidateQueries = invalidate;
+        },
+      });
+      await settle();
+      expect(invalidate).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: [QueryKeys.messages, CONVERSATION_ID] }),
+      );
+    });
+
     it('does not read a run that failed or was stopped as a missed reply', async () => {
       mockUseStreamStatus.mockReturnValue(
         inactive({
@@ -2519,6 +2549,94 @@ describe('useResumeOnLoad', () => {
     unmount();
     client?.clear();
     jest.useRealTimers();
+  });
+
+  /** The real history query with the app's retries, wired to the hook as the session wires it. */
+  describe('a run that answers a message the history lacks', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const question = buildUserMessage(CONVERSATION_ID);
+    const key = [QueryKeys.messages, CONVERSATION_ID];
+    const elapse = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+
+    const arrive = async (read: () => Promise<TMessage[]>) => {
+      let attached: TSubmission | null = null;
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: true,
+          status: 'running',
+          createdAt: 4242,
+          streamId: CONVERSATION_ID,
+          resumeState: {
+            aggregatedContent: [],
+            responseMessageId: 'next-answer',
+            userMessage: {
+              messageId: 'next-question',
+              parentMessageId: 'answer-before-it',
+              conversationId: CONVERSATION_ID,
+            },
+          },
+        },
+      });
+      const history = jest.fn(read);
+      const client = new QueryClient();
+      client.setQueryData(key, [question]);
+      const observer = new QueryObserver(client, {
+        queryKey: key,
+        queryFn: history,
+        staleTime: Infinity,
+      });
+      const { rerender, queryClient, unmount } = renderUseResumeOnLoad({
+        getMessages: () => client.getQueryData<TMessage[]>(key),
+        seedQueryClient: (seeded) => {
+          seeded.invalidateQueries = client.invalidateQueries.bind(client);
+        },
+        onSubmission: (current) => {
+          attached = current;
+        },
+      });
+      const stop = observer.subscribe(({ isFetching }) =>
+        act(() => rerender({ conversationId: CONVERSATION_ID, messagesLoaded: !isFetching })),
+      );
+      await elapse(0);
+      return {
+        history,
+        attached: () => attached,
+        end: () => {
+          stop();
+          unmount();
+          client.clear();
+          queryClient.clear();
+        },
+      };
+    };
+
+    it('is attached to as soon as the read is over, though it brought the same rows', async () => {
+      const { history, attached, end } = await arrive(
+        () => new Promise((resolve) => setTimeout(() => resolve([question]), 300)),
+      );
+      await elapse(290);
+      expect(attached()).toBeNull();
+      await elapse(20);
+      expect(attached()).toMatchObject({ resumeStreamId: CONVERSATION_ID });
+      expect(history).toHaveBeenCalledTimes(1);
+      end();
+    });
+
+    it.each([
+      ['fails', () => Promise.reject(new Error('HTTP 503'))],
+      ['never answers', () => new Promise<TMessage[]>(() => undefined)],
+    ])('is attached to within a heartbeat when the read %s', async (_state, read) => {
+      const { attached, end } = await arrive(read);
+      await elapse(4_900);
+      expect(attached()).toBeNull();
+      await elapse(200);
+      expect(attached()).toMatchObject({ resumeStreamId: CONVERSATION_ID });
+      end();
+    });
   });
 
   it('does not replace a null-conversation submission when stream status matches its resume state', async () => {
@@ -3853,6 +3971,96 @@ describe('useResumeOnLoad', () => {
         expect.objectContaining({ id: 'steer-dup', text: 'delivered once' }),
         expect.objectContaining({ id: 'steer-extra', text: 'second words' }),
       ]);
+    });
+
+    it('keeps a delivery-uncertain row on error/aborted terminalOutcome when unsaved, and prunes on complete or saved history', async () => {
+      const uncertain: QueuedMessage = {
+        id: 'q-uncertain-term',
+        text: 'unsaved turn text',
+        createdAt: 1,
+        needsExplicitSend: true,
+        deliveryUncertain: true,
+        clientRequestId: 'req-term-1',
+        sentMessageIds: ['u-term-1'],
+      };
+
+      for (const status of ['error', 'aborted'] as const) {
+        mockUseStreamStatus.mockReturnValue({
+          isSuccess: true,
+          isFetching: false,
+          data: {
+            active: false,
+            generationProtocolVersion: 2,
+            terminalOutcome: {
+              createdAt: 100,
+              status,
+              userMessageId: 'u-term-1',
+              responseMessageId: 'r-term-1',
+              clientRequestId: 'req-term-1',
+            },
+          },
+        });
+        const { jotaiStore, unmount } = renderUseResumeOnLoad({
+          messages: [buildUserMessage(CONVERSATION_ID)],
+          seedJotai: (s) => s.set(queuedMessagesByConvoId(CONVERSATION_ID), [uncertain]),
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(jotaiStore.get(queuedMessagesByConvoId(CONVERSATION_ID))).toEqual([uncertain]);
+        unmount();
+      }
+
+      // When history confirms the user message was saved, even an aborted outcome prunes it.
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: false,
+          generationProtocolVersion: 2,
+          terminalOutcome: {
+            createdAt: 100,
+            status: 'aborted',
+            userMessageId: 'u-term-1',
+            responseMessageId: 'r-term-1',
+            clientRequestId: 'req-term-1',
+          },
+        },
+      });
+      const savedRun = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID, 'u-term-1')],
+        seedJotai: (s) => s.set(queuedMessagesByConvoId(CONVERSATION_ID), [uncertain]),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(savedRun.jotaiStore.get(queuedMessagesByConvoId(CONVERSATION_ID))).toEqual([]);
+      savedRun.unmount();
+
+      // A completed terminalOutcome prunes it even before messages include the turn.
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: false,
+          generationProtocolVersion: 2,
+          terminalOutcome: {
+            createdAt: 100,
+            status: 'complete',
+            userMessageId: 'u-term-1',
+            responseMessageId: 'r-term-1',
+            clientRequestId: 'req-term-1',
+          },
+        },
+      });
+      const completedRun = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedJotai: (s) => s.set(queuedMessagesByConvoId(CONVERSATION_ID), [uncertain]),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(completedRun.jotaiStore.get(queuedMessagesByConvoId(CONVERSATION_ID))).toEqual([]);
     });
   });
 });

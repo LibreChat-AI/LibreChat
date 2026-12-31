@@ -5,7 +5,6 @@ import { FileSources } from 'librechat-data-provider';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   UploadPartCommand,
-  CopyObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   CreateMultipartUploadCommand,
@@ -18,8 +17,9 @@ import type {
   CompletedPart,
   GetObjectCommandInput,
   PutObjectCommandInput,
+  S3Client,
 } from '@aws-sdk/client-s3';
-import type { AgentAvatar, TFile } from 'librechat-data-provider';
+import type { TFile } from 'librechat-data-provider';
 import type {
   UploadFileParams,
   SaveBufferParams,
@@ -54,8 +54,10 @@ import {
   sanitizeContentDispositionFilename,
 } from '~/storage/validation';
 import { dispatchFileDeletion } from '~/files/dispatch';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getInlineImageType } from '~/files/mime';
+import { prefixFileName } from '~/utils/files';
 import { initializeS3 } from '~/cdn/s3';
 import { deleteRagFile } from '~/files';
 import { s3Config } from './s3Config';
@@ -854,7 +856,7 @@ export async function uploadFileToS3({
     const inputFilePath = file.path;
     const userId = req.user.id;
     const resolvedTenantId = tenantId ?? req.user.tenantId ?? null;
-    const fileName = `${file_id}__${file.originalname}`;
+    const fileName = prefixFileName(`${file_id}__`, file.originalname);
     const key = getS3Key({
       basePath,
       userId,
@@ -909,6 +911,57 @@ export async function uploadFileToS3({
         );
     }
     throw error;
+  }
+}
+
+export async function hasS3File(
+  req: TurnCaller,
+  file: Pick<TFile, 'filepath' | 'storageKey' | 'user' | 'tenantId'>,
+  options?: { client?: Pick<S3Client, 'send'>; signal?: AbortSignal },
+): Promise<boolean> {
+  const ownerId = file.user?.toString?.() ?? req.user?.id;
+  const fileTenantId = file.tenantId?.toString?.() ?? req.user?.tenantId ?? null;
+  if (!ownerId || !file.filepath) return false;
+  const key = resolveStoredS3Key(file);
+  const parsedKey = parseS3Key(key);
+  if (!parsedKey || parsedKey.userId !== ownerId || (parsedKey.tenantId ?? null) !== fileTenantId) {
+    return false;
+  }
+  const s3 = options?.client ?? initializeS3();
+  if (!s3) {
+    throw new Error('[hasS3File] S3 not initialized');
+  }
+  const controller = new AbortController();
+  const timeoutMs = getOutboundTimeoutMs(req.config, 'fileFetchMs');
+  const timer = setTimeout(() => controller.abort(new Error('[hasS3File] Timed out')), timeoutMs);
+  timer.unref?.();
+  const onAbort = () => controller.abort(options?.signal?.reason);
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+  try {
+    await s3.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }), {
+      abortSignal: controller.signal,
+    });
+    return true;
+  } catch (error) {
+    const err = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+    if (
+      err?.name === 'NotFound' ||
+      err?.name === 'NoSuchKey' ||
+      err?.$metadata?.httpStatusCode === 404
+    ) {
+      return false;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -1099,7 +1152,11 @@ export async function refreshS3Url(fileObj: S3FileRef, bufferSeconds = 3600): Pr
 }
 
 /** The uploader can be an editor, so its user ID need not match the agent's author. */
-function getAgentS3AvatarKey(filepath: string, agentId: string, tenantId?: string | null) {
+export function getAgentS3AvatarKey(
+  filepath: string,
+  agentId: string,
+  tenantId?: string | null,
+): { storageKey: string; key: S3KeyParts; suffix: string } | undefined {
   const storageKey = extractKeyFromS3Url(filepath);
   const key = parseS3Key(storageKey);
   const prefix = `agent-${agentId}-avatar-`;
@@ -1126,55 +1183,4 @@ export async function refreshAgentS3AvatarUrl(
   return source
     ? refreshS3Url({ ...avatar, storageKey: source.storageKey }, bufferSeconds)
     : undefined;
-}
-
-/** Persists a duplicate with its own verified avatar and cleans up storage on failure. */
-export async function persistAgentWithCopiedS3Avatar<T>(
-  {
-    avatar,
-    sourceAgentId,
-    agentId,
-    userId,
-    tenantId,
-  }: {
-    avatar?: AgentAvatar | null;
-    sourceAgentId: string;
-    agentId: string;
-    userId: string;
-    tenantId?: string | null;
-  },
-  persist: (avatar: AgentAvatar | null | undefined) => Promise<T>,
-): Promise<T> {
-  if (avatar?.source !== FileSources.s3 || !avatar.filepath) return persist(avatar);
-
-  const source = getAgentS3AvatarKey(avatar.filepath, sourceAgentId, tenantId);
-  if (!source) return persist(avatar);
-  const s3 = initializeS3();
-  if (!s3) throw new Error('S3 is unavailable for agent avatar duplication.');
-  const key = getS3Key({
-    ...source.key,
-    userId,
-    fileName: `agent-${agentId}-avatar-${source.suffix}`,
-  });
-  const discard = async () => {
-    try {
-      await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
-    } catch (error) {
-      logger.warn(
-        '[persistAgentWithCopiedS3Avatar] Could not remove copied avatar',
-        getSafeErrorMetadata(error),
-      );
-    }
-  };
-  const copySource = [bucketName, ...source.storageKey.split('/')]
-    .map(encodeURIComponent)
-    .join('/');
-  try {
-    await s3.send(new CopyObjectCommand({ Bucket: bucketName, Key: key, CopySource: copySource }));
-    const filepath = await getS3URLForKey({ key });
-    return await persist({ ...avatar, filepath });
-  } catch (error) {
-    await discard();
-    throw error;
-  }
 }

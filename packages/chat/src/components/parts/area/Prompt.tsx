@@ -69,7 +69,7 @@ export default function Prompt({
       {/* The composer's own surface, lifting on focus. */}
       <div
         className={cn(
-          'rounded-theme-surface-lg flex items-end gap-2 p-2',
+          'rounded-theme-composer touch:p-1.25 flex items-end gap-2 p-2.25',
           composerSurfaceClasses(),
           composerSurfaceShadow.within,
           composerSurfaceOutline,
@@ -91,7 +91,7 @@ export default function Prompt({
           }}
           className={cn(
             FIELD_OWN_FOCUS,
-            'text-text-primary placeholder:text-text-secondary read-only:text-text-secondary my-auto min-w-0 flex-1 resize-none bg-transparent px-2 text-base outline-hidden',
+            'text-text-primary placeholder:text-text-secondary read-only:text-text-secondary touch:px-3 my-auto min-w-0 flex-1 resize-none bg-transparent px-2 text-base outline-hidden',
           )}
         />
         {action}

@@ -186,7 +186,7 @@ const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) 
     }
     // Registration already happened in the mount effect; the click only
     // needs to focus + reveal the panel for users who have closed it.
-    open(artifact.id);
+    open(artifact.id, true);
   };
 
   // Another card holds the message-scoped display claim for this file;

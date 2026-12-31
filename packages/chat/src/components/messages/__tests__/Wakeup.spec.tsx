@@ -3,6 +3,7 @@
  */
 import i18next from 'i18next';
 import { useAtomValue } from 'jotai';
+import { SubagentNotice } from 'librechat-data-provider';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { ParentSubagentSummary } from 'librechat-data-provider';
 import type { MessagePartsHost, MessagePartsMarkdownProps } from '../../../react/host';
@@ -92,6 +93,24 @@ beforeEach(() => {
 });
 
 describe('Wakeup', () => {
+  it('explains an edited background task without showing model instructions', () => {
+    const display: WakeupDisplay = {
+      kind: 'subagent',
+      tasks: [
+        {
+          taskId: 'task-1',
+          status: 'error',
+          result: SubagentNotice.detached,
+          threadId: 'thread-1',
+          subagentType: 'self',
+        },
+      ],
+    };
+    draw(<Wakeup display={display} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Task failed' }));
+    expect(screen.getByText(i18next.t('com_ui_subagent_task_edited'))).toBeVisible();
+  });
+
   it('uses a transparent disclosure for the System header', () => {
     draw(<Wakeup display={subagentDisplay} />);
     /** The disclosure variant's own marks: an inset ring and no fill when pressed. */

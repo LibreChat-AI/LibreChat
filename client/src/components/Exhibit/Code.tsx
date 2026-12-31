@@ -1,16 +1,22 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
 import * as Ariakit from '@ariakit/react';
 import { Check, ChevronDown, Download, Pencil } from 'lucide-react';
-import { CopyButton, langFromPath, useLazyHighlight } from '@librechat/chat/components';
 import { Button, Spinner, DropdownPopup, RetryableError, useToastContext } from '@librechat/client';
+import {
+  CopyButton,
+  langFromPath,
+  DownloadButton,
+  useLazyHighlight,
+} from '@librechat/chat/components';
 import type { TArtifactBuildError, TArtifactVersion } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
 import type { Edit, Ended } from './edit/useEdit';
 import type { Cursor } from './edit/Field';
 import { useArtifactFileQuery, useSaveArtifactFileMutation } from '~/data-provider/Exhibits';
+import useLoadFailure, { canRetryError } from '~/hooks/useLoadFailure';
+import { toEditable, toStored } from './edit/text';
 import useLocalize from '~/hooks/useLocalize';
-import { toEditable } from './edit/text';
 import Field from './edit/Field';
 import Loading from './Loading';
 import Bar from './edit/Bar';
@@ -23,55 +29,92 @@ import Bar from './edit/Bar';
 export const SHOWN_SIZE = 1_048_576;
 export const COLORED_LENGTH = 131_072;
 
-const COPIED_MS = 3_000;
+const DONE_MS = 3_000;
+
+/** Whether something was done a moment ago, which its button shows for as long. */
+function useJustDone(): [boolean, () => void] {
+  const [isDone, setDone] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const mark = () => {
+    setDone(true);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setDone(false), DONE_MS);
+  };
+  return [isDone, mark];
+}
 
 function Copy({ text }: { text: string }) {
   const localize = useLocalize();
-  const [isCopied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const [isCopied, mark] = useJustDone();
   return (
     <CopyButton
+      iconOnly
       isCopied={isCopied}
       label={localize('com_ui_copy_code')}
       onClick={() => {
         copy(text, { format: 'text/plain' });
-        setCopied(true);
-        clearTimeout(timer.current);
-        timer.current = setTimeout(() => setCopied(false), COPIED_MS);
+        mark();
+      }}
+    />
+  );
+}
+
+interface FileProps {
+  path: string;
+  version: number;
+  artifactId: string;
+}
+
+/** Saves a file of a version on the person's device, and says so if that fails. */
+function useSaveFile({ path, version, artifactId }: FileProps) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const { mutate, isLoading } = useSaveArtifactFileMutation(artifactId, version);
+  const save = (text?: string, onSuccess?: () => void) =>
+    mutate(
+      { path, text },
+      {
+        onSuccess,
+        onError: () =>
+          showToast({ status: 'error', message: localize('com_ui_exhibit_file_error') }),
+      },
+    );
+  return { save, isLoading };
+}
+
+/** `text` is what the person changed and has not saved: it is what they see, so they get it. */
+function Save({ text, ...file }: FileProps & { text?: string }) {
+  const localize = useLocalize();
+  const [isDownloaded, mark] = useJustDone();
+  const { save, isLoading } = useSaveFile(file);
+  return (
+    <DownloadButton
+      iconOnly
+      isDownloaded={isDownloaded}
+      label={localize('com_ui_exhibit_file_download', { 0: file.path })}
+      onClick={() => {
+        if (!isLoading) {
+          save(text, mark);
+        }
       }}
     />
   );
 }
 
 /** In place of a text that is not shown: the reason, and the file itself. */
-function Hidden({
-  reason,
-  path,
-  version,
-  artifactId,
-}: {
-  reason: string;
-  path: string;
-  version: number;
-  artifactId: string;
-}) {
+function Hidden({ reason, ...file }: FileProps & { reason: string }) {
   const localize = useLocalize();
-  const { showToast } = useToastContext();
-  const { mutate, isLoading } = useSaveArtifactFileMutation(artifactId, version);
-  const save = () =>
-    mutate(path, {
-      onError: () => showToast({ status: 'error', message: localize('com_ui_exhibit_file_error') }),
-    });
+  const { save, isLoading } = useSaveFile(file);
   return (
     <div className="text-text-secondary flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm">
       <p>{reason}</p>
       <Button
         type="button"
         variant="outline"
-        onClick={save}
+        onClick={() => save()}
         disabled={isLoading}
-        aria-label={localize('com_ui_exhibit_file_download', { 0: path })}
+        aria-label={localize('com_ui_exhibit_file_download', { 0: file.path })}
       >
         {isLoading ? (
           <Spinner className="size-4" aria-hidden="true" />
@@ -137,6 +180,19 @@ export default function Code({
   const menuId = useId();
   const [isOpen, setOpen] = useState(false);
   const [jump, setJump] = useState<(Cursor & { path: string }) | null>(null);
+  const land = edit?.land;
+  const landInText = useCallback(
+    (field: HTMLTextAreaElement) => land?.('text', field) ?? false,
+    [land],
+  );
+  const landAtStart = useCallback(
+    (button: HTMLButtonElement | null) => {
+      if (button) {
+        land?.('start', button);
+      }
+    },
+    [land],
+  );
   const { entry, number } = version;
   /** Once saving is over, what is left to read and copy is what the person changed. */
   const files =
@@ -148,12 +204,14 @@ export default function Code({
   const draft = edit?.draft?.from === number ? edit.draft : undefined;
   /** A changed file is drawn from the draft, also when the file can no longer be asked for. */
   const own = file && draft?.files[file.path];
-  const { data, isError, refetch } = useArtifactFileQuery(
+  const fileQuery = useArtifactFileQuery(
     artifactId,
     number,
     file?.path ?? '',
     file !== undefined && !isLarge && !own,
   );
+  const { data } = fileQuery;
+  const fileFailure = useLoadFailure(fileQuery, `${artifactId}:${number}:${file?.path ?? ''}`);
   if (!file) {
     return null;
   }
@@ -210,6 +268,7 @@ export default function Code({
           readOnly={ended !== undefined}
           marked={marked}
           cursor={jump?.path === file.path ? jump : undefined}
+          onLand={landInText}
           onChange={(text) => edit.write(file.path, text, { original, crlf, bom })}
         />
       );
@@ -217,16 +276,18 @@ export default function Code({
     if (data && data.text !== null) {
       return <Text key={file.path} path={file.path} text={data.text} />;
     }
-    if (isError) {
+    if (fileFailure) {
+      const retryable = canRetryError(fileFailure.error);
       return (
         <RetryableError
           autoRetry={false}
-          onRetry={() => void refetch()}
+          onRetry={retryable ? fileFailure.retry : undefined}
+          isRetrying={fileFailure.isRetrying}
           title={localize('com_ui_exhibit_file_error')}
-          detail={localize('com_ui_exhibit_error_info')}
+          detail={retryable ? localize('com_ui_exhibit_error_info') : undefined}
           labels={{
             retry: localize('com_ui_retry'),
-            retrying: localize('com_ui_loading'),
+            retrying: localize('com_agents_error_retrying'),
             countdown: () => '',
           }}
         />
@@ -267,6 +328,7 @@ export default function Code({
         <span className="flex shrink-0 items-center gap-1">
           {edit && !edit.draft && editable && newest !== undefined && (
             <Button
+              ref={landAtStart}
               type="button"
               size="sm"
               variant="ghost"
@@ -278,6 +340,15 @@ export default function Code({
             </Button>
           )}
           {copied && <Copy key={file.path} text={copied} />}
+          {copied != null && (
+            <Save
+              key={`${number}-${file.path}`}
+              path={file.path}
+              version={number}
+              artifactId={artifactId}
+              text={own && toStored(own.text, own)}
+            />
+          )}
         </span>
       </div>
       {draft && edit && (

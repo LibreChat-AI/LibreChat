@@ -1,3 +1,4 @@
+import pick from 'lodash/pick';
 import type { MCPOptions, TokenExchangeMethodEnum } from 'librechat-data-provider';
 
 interface OAuthFormConfig {
@@ -12,13 +13,27 @@ interface OAuthFormConfig {
 
 export function getOAuthConfig(
   auth: OAuthFormConfig,
+  stored?: MCPOptions['oauth'],
 ): NonNullable<MCPOptions['oauth']> | undefined {
   if (auth.auth_type !== 'oauth') {
     return undefined;
   }
 
+  // Keep the user-managed options this form does not edit. Never copy a stored secret.
+  const clientId = auth.oauth_client_id?.trim() || stored?.client_id;
   const oauth: NonNullable<MCPOptions['oauth']> = {
-    ...(auth.oauth_client_id && { client_id: auth.oauth_client_id }),
+    ...pick(stored, [
+      'redirect_uri',
+      'registration_token_endpoint_auth_method',
+      'grant_types_supported',
+      'token_endpoint_auth_methods_supported',
+      'response_types_supported',
+      'code_challenge_methods_supported',
+      'skip_code_challenge_check',
+      'revocation_endpoint',
+      'revocation_endpoint_auth_methods_supported',
+    ]),
+    ...(clientId && { client_id: clientId }),
     ...(auth.oauth_client_secret && { client_secret: auth.oauth_client_secret }),
     ...(auth.oauth_authorization_url && { authorization_url: auth.oauth_authorization_url }),
     ...(auth.oauth_token_url && { token_url: auth.oauth_token_url }),
@@ -28,5 +43,5 @@ export function getOAuthConfig(
     }),
   };
 
-  return Object.keys(oauth).length > 0 ? oauth : undefined;
+  return stored || Object.keys(oauth).length > 0 ? oauth : undefined;
 }

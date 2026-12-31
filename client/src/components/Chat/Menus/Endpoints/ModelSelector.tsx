@@ -1,7 +1,8 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import * as Ariakit from '@ariakit/react';
 import { useParams } from 'react-router-dom';
-import { Button, Skeleton, TooltipAnchor } from '@librechat/client';
 import { Constants, QueryKeys, isAgentsEndpoint } from 'librechat-data-provider';
+import { Button, Skeleton, TooltipAnchor, fieldControl } from '@librechat/client';
 import type { ModelSelectorProps } from '~/common';
 import {
   renderModelSpecs,
@@ -14,6 +15,7 @@ import { useAnyFetching, useGetEndpointsQuery, useGetStartupConfig } from '~/dat
 import { isModelSelectorResolving, readTriggerWidth, writeTriggerWidth } from './bounds';
 import { ModelSelectorProvider, useModelSelectorContext } from './ModelSelectorContext';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
+import { useTargetContext } from '~/Providers/TargetContext';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
 import { useLocale } from '~/Providers/LocaleContext';
@@ -41,14 +43,18 @@ export interface ModelSelectorField {
   labelledBy?: string;
   /** Extra classes for the selector's popovers, the endpoint list and its submenus. */
   popoverClassName?: string;
+  /** Draws the trigger as the form's other selects, instead of as the chat header's control. */
+  select?: boolean;
 }
 
 export function ModelSelectorContent({
   field,
   resolving = false,
+  agentGone = false,
 }: {
   field?: ModelSelectorField;
   resolving?: boolean;
+  agentGone?: boolean;
 } = {}) {
   const localize = useLocalize();
   const lang = useLocale();
@@ -98,8 +104,9 @@ export function ModelSelectorContent({
         modelSpecs,
         selectedValues,
         mappedEndpoints,
+        agentGone,
       }),
-    [localize, lang, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
+    [localize, lang, agentsMap, modelSpecs, selectedValues, mappedEndpoints, agentGone],
   );
 
   const showSkeleton = !field && resolving;
@@ -127,7 +134,40 @@ export function ModelSelectorContent({
     showSkeleton || !selectedDisplayValue || selectedDisplayValue === selectLabel
       ? selectLabel
       : `${selectedDisplayValue}, ${selectLabel}`;
-  const button = (
+  const value = (
+    <>
+      {selectedIcon && React.isValidElement(selectedIcon) && (
+        <div
+          aria-hidden="true"
+          className="flex size-5 shrink-0 items-center justify-center overflow-hidden"
+        >
+          {selectedIcon}
+        </div>
+      )}
+      <span id={valueId} dir="auto" className="min-w-0 truncate text-start">
+        {selectedDisplayValue}
+      </span>
+    </>
+  );
+  const button = field?.select ? (
+    <button
+      ref={buttonRef}
+      id={field.id}
+      type="button"
+      data-testid="model-field-button"
+      aria-describedby={field.describedBy}
+      aria-labelledby={labelledBy}
+      aria-label={labelledBy ? undefined : label}
+      className={cn(
+        fieldControl,
+        'hover:bg-surface-hover popup-open:bg-surface-hover items-center justify-start gap-2',
+        field.invalid && 'border-border-destructive',
+      )}
+    >
+      {value}
+      <Ariakit.MenuButtonArrow className="ms-auto shrink-0" />
+    </button>
+  ) : (
     <Button
       size="sm"
       variant="header-action"
@@ -153,19 +193,7 @@ export function ModelSelectorContent({
           <span className="sr-only">{localize('com_ui_select_model')}</span>
         </>
       ) : (
-        <>
-          {selectedIcon && React.isValidElement(selectedIcon) && (
-            <div
-              aria-hidden="true"
-              className="flex size-5 shrink-0 items-center justify-center overflow-hidden"
-            >
-              {selectedIcon}
-            </div>
-          )}
-          <span id={valueId} dir="auto" className="min-w-0 truncate text-start">
-            {selectedDisplayValue}
-          </span>
-        </>
+        value
       )}
     </Button>
   );
@@ -187,7 +215,8 @@ export function ModelSelectorContent({
       )}
     >
       <Menu
-        className="justify-start"
+        className={field?.select ? undefined : 'justify-start'}
+        styledTrigger={field?.select}
         popoverClassName={field?.popoverClassName}
         onOpenChange={activateSelectorCatalogs}
         values={selectedValues}
@@ -200,7 +229,7 @@ export function ModelSelectorContent({
         }}
         onSearch={(value) => setSearchValue(value)}
         listRole={searchResults ? 'listbox' : 'tree'}
-        combobox={<input id={field ? `${field.id}-search` : 'model-search'} placeholder=" " />}
+        combobox={<input id={field ? `${field.id}-search` : 'model-search'} />}
         comboboxLabel={localize('com_endpoint_search_models')}
         trigger={trigger}
       >
@@ -241,6 +270,7 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     agent_id: chatAgentId,
   } = useModelSelectorChatContext();
   const { selectedValues, mappedEndpoints, modelSpecs, agentsMap } = useModelSelectorContext();
+  const { selected: target } = useTargetContext();
   const rolesFetching = useAnyFetching({ queryKey: [QueryKeys.roles] });
   /** A refetch of a loaded catalog has nothing left to settle, and neither has another endpoint's. */
   const modelsFetching = useAnyFetching({
@@ -277,10 +307,16 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     endpointsLoading: endpointsQuery.isLoading && endpointsQuery.failureCount === 0,
     rolesFetching,
     modelsFetching,
+    agentPending: target?.pending,
     routeConversationPending: isConcreteRoute && convoFetching,
   });
 
-  return <ModelSelectorContent resolving={resolving} />;
+  return (
+    <ModelSelectorContent
+      resolving={resolving}
+      agentGone={target?.missing === true || target?.denied === true}
+    />
+  );
 }
 
 export default function ModelSelector({ startupConfig }: ModelSelectorProps) {

@@ -37,8 +37,6 @@ describe('CloudFront CDN module', () => {
   });
 
   async function load() {
-    jest.mock('@librechat/data-schemas', () => ({ logger: mockLogger }));
-    jest.mock('../s3', () => ({ initializeS3: mockInitializeS3 }));
     return import('../cloudfront');
   }
 
@@ -64,6 +62,9 @@ describe('CloudFront CDN module', () => {
       const { initializeCloudFront } = await load();
       expect(initializeCloudFront(makeConfig())).toBe(true);
       expect(mockLogger.info).toHaveBeenCalledWith(expect.stringContaining('without signing keys'));
+      expect(mockLogger.info).not.toHaveBeenCalledWith(
+        expect.stringContaining('Cache invalidation'),
+      );
     });
 
     it('returns true without signing-key warnings when keys are set and imageSigning is "none"', async () => {
@@ -96,14 +97,6 @@ describe('CloudFront CDN module', () => {
       initializeCloudFront(makeConfig({ distributionId: 'E123ABC', invalidateOnDelete: true }));
       expect(mockLogger.info).toHaveBeenCalledWith(
         expect.stringContaining('Cache invalidation on delete enabled'),
-      );
-    });
-
-    it('does not log cache invalidation message when invalidateOnDelete is false', async () => {
-      const { initializeCloudFront } = await load();
-      initializeCloudFront(makeConfig({ invalidateOnDelete: false }));
-      expect(mockLogger.info).not.toHaveBeenCalledWith(
-        expect.stringContaining('Cache invalidation'),
       );
     });
 
@@ -203,16 +196,11 @@ describe('CloudFront CDN module', () => {
       expect(getCloudFrontConfig()).toBeNull();
     });
 
-    it('returns config with domain after initialization', async () => {
-      const { initializeCloudFront, getCloudFrontConfig } = await load();
-      initializeCloudFront(makeConfig());
-      expect(getCloudFrontConfig()?.domain).toBe('https://d123.cloudfront.net');
-    });
-
     it('returns config with null signing keys when env vars absent', async () => {
       const { initializeCloudFront, getCloudFrontConfig } = await load();
       initializeCloudFront(makeConfig());
       const config = getCloudFrontConfig();
+      expect(config?.domain).toBe('https://d123.cloudfront.net');
       expect(config?.privateKey).toBeNull();
       expect(config?.keyPairId).toBeNull();
     });

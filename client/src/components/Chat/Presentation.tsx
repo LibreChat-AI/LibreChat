@@ -32,6 +32,7 @@ import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
 import UndockedArtifacts from '~/components/Artifacts/UndockedArtifacts';
 import { useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
 import { PublicLinksContext } from '~/components/Exhibit/public/offer';
+import { BranchContext, useBranch, reviewAtom } from './Work/state';
 import { appSideChatHost } from '~/Providers/SideChatHostContext';
 import { artifactsUndocked } from '~/components/Artifacts/state';
 import { EditorProvider, ArtifactsProvider } from '~/Providers';
@@ -44,8 +45,10 @@ import { useGetStartupConfig } from '~/data-provider';
 import useStageText from '~/hooks/Input/useStageText';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { migrateStoredFileDeletions } from '~/utils';
+import { OfferFix } from './Work/Suggestion';
 import store from '~/store';
 
+const Review = lazyWithRecovery(() => import('./Work/Review'));
 const Artifacts = lazyWithRecovery(() => import('~/components/Artifacts/Artifacts'));
 const ExhibitPanel = lazyWithRecovery(() => import('~/components/Exhibit/Panel'));
 const ExhibitDraft = lazyWithRecovery(() => import('~/components/Exhibit/Draft'));
@@ -372,8 +375,41 @@ export default function Presentation({
 
   /* Undocked, the pane renders into its own window: the side panel gives its
    * width back to the conversation instead of holding an empty column. */
-  const panelElement =
-    exhibitElement ?? (isUndocked ? null : artifactsElement) ?? subagentElement ?? sideChatElement;
+  const branch = useBranch(conversationId ?? '', latestMessageId ?? undefined);
+  const last = branch?.work.commands.at(-1);
+  const review = useAtomValue(reviewAtom);
+  const setReview = useSetAtom(reviewAtom);
+  const visible = review != null && review.id === branch?.id && branch.work.files.length > 0;
+  // A new selection takes this slot. A streaming update to the existing selection does not.
+  useEffect(() => {
+    setReview(null);
+  }, [
+    conversationId,
+    selectedSubagent?.toolCallId,
+    exhibitId,
+    draft,
+    sideChat,
+    currentArtifactId,
+    artifactShown,
+    setReview,
+  ]);
+  useEffect(() => () => setReview(null), [setReview]);
+  useEffect(() => {
+    if (!visible && review) setReview(null);
+  }, [review, visible, setReview]);
+  const panelElement = visible ? (
+    <Suspense fallback={null}>
+      <Review
+        conversationId={review.id}
+        key={review.id}
+        work={branch.work}
+        path={review.path}
+        sheet={isSheet}
+      />
+    </Suspense>
+  ) : (
+    (exhibitElement ?? (isUndocked ? null : artifactsElement) ?? subagentElement ?? sideChatElement)
+  );
 
   return (
     <DragDropWrapper className="bg-surface-canvas relative flex w-full grow overflow-hidden">
@@ -389,20 +425,35 @@ export default function Presentation({
             {/* The session rail's own column sits past the side panel: the header's control
                 draws the rail there, so the list of what is running stays put while a panel
                 opens. */}
-            <SessionRailLayout>
-              <ExhibitSlotContext.Provider value>
-                <SidePanelGroup panel={panelElement}>
-                  {/* A size container: the composer caps its width against this column
+            <BranchContext.Provider value={branch}>
+              <SessionRailLayout>
+                <ExhibitSlotContext.Provider value>
+                  <SidePanelGroup panel={panelElement}>
+                    {/* A size container: the composer caps its width against this column
                     (`cqw`), so it keeps clear of the edges when the sidebar or a side panel
                     narrows the column, which a viewport unit cannot see. */}
-                  <main className="@container flex h-full flex-col overflow-y-auto" role="main">
-                    <MessageSurfaceContext.Provider value="bg-surface-canvas">
-                      {children}
-                    </MessageSurfaceContext.Provider>
-                  </main>
-                </SidePanelGroup>
-              </ExhibitSlotContext.Provider>
-            </SessionRailLayout>
+                    <main
+                      data-panel-open={panelElement != null || undefined}
+                      className="pt-safe-top group/chat @container flex h-full flex-col overflow-y-auto"
+                      role="main"
+                    >
+                      <MessageSurfaceContext.Provider value="bg-surface-canvas">
+                        <OfferFix
+                          id={conversationId ?? ''}
+                          command={
+                            !isSubmitting && !routePending && last?.messageId === latestMessageId
+                              ? last
+                              : undefined
+                          }
+                        >
+                          {children}
+                        </OfferFix>
+                      </MessageSurfaceContext.Provider>
+                    </main>
+                  </SidePanelGroup>
+                </ExhibitSlotContext.Provider>
+              </SessionRailLayout>
+            </BranchContext.Provider>
           </ParentSubagentsProvider>
           {isUndocked && artifactsElement != null && (
             <UndockedArtifacts hidden={routePending}>{artifactsElement}</UndockedArtifacts>

@@ -1,8 +1,8 @@
 import type { Request, Response } from 'express';
 import { getContentFilterError } from '~/middleware/contentFilter';
+import { getReplacer, sanitizeClientFile } from '~/cdn/response';
 import { SpreadsheetLimitError } from './documents/workbook';
 import { SpreadsheetBusyError } from './upload/errors';
-import { sanitizeAzureFile } from '~/cdn/response';
 import { isEnabled } from '~/utils';
 
 const HEARTBEAT_INTERVAL_MS = 1000;
@@ -20,7 +20,7 @@ function writeSseEvent<T>(res: Response, event: string, data: T): void {
   if (res.writableEnded || res.destroyed) {
     return;
   }
-  res.write(`event:${event}\nid:${Date.now()}\ndata:${JSON.stringify(data)}\n\n`);
+  res.write(`event:${event}\nid:${Date.now()}\ndata:${JSON.stringify(data, getReplacer(res))}\n\n`);
 }
 
 export function shouldUseUploadSse(req: Request): boolean {
@@ -146,9 +146,10 @@ export function sendUploadSuccess<T extends object>(
   sseStream: UploadSseStream | null | undefined,
   message: string,
   result: T,
+  env: NodeJS.ProcessEnv,
   warning?: string,
 ): void {
-  const file = sanitizeAzureFile(result);
+  const file = sanitizeClientFile(result, env);
   const payload = warning ? { message, ...file, warning } : { message, ...file };
   if (sseStream) {
     sseStream.sendData(payload);

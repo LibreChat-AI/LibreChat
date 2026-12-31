@@ -191,6 +191,42 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
   },
 );
 
+it('switches custom preset controls only for a supported parameter set', async () => {
+  const client = createQueryClient();
+  client.setQueryData([QueryKeys.endpoints], {
+    Gateway: { type: EModelEndpoint.custom, customParams: { defaultParamsEndpoint: 'anthropic' } },
+    Proxy: {
+      type: EModelEndpoint.custom,
+      customParams: { defaultParamsEndpoint: 'bedrock-anthropic' },
+    },
+  });
+  const model = 'claude-sonnet-4';
+  const view = (endpoint: string) => (
+    <QueryClientProvider client={client}>
+      <ChatContext.Provider value={context}>
+        <OpenAISettings
+          conversation={{
+            presetId: null,
+            endpoint,
+            endpointType: EModelEndpoint.custom,
+            model,
+            thinking: true,
+          }}
+          setOption={jest.fn(() => jest.fn())}
+          models={[model]}
+        />
+      </ChatContext.Provider>
+    </QueryClientProvider>
+  );
+  const { rerender } = render(view('Gateway'));
+  expect(await screen.findByRole('switch', { name: 'Thinking' })).toBeChecked();
+  expect(screen.queryByRole('switch', { name: 'Use Responses API' })).not.toBeInTheDocument();
+
+  rerender(view('Proxy'));
+  expect(await screen.findByRole('switch', { name: 'Use Responses API' })).toBeInTheDocument();
+  expect(screen.queryByRole('switch', { name: 'Thinking' })).not.toBeInTheDocument();
+});
+
 describe('OpenRouter custom endpoint effort list', () => {
   const model = 'openai/gpt-6.1-sol';
   const renderSettings = (capabilities?: Record<string, unknown>) => {

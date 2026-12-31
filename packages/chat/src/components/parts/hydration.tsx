@@ -1,6 +1,6 @@
 import { useCallback, useContext, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Spinner, useLocalize } from '@librechat/client';
+import { ErrorCard, Spinner, useLocalize } from '@librechat/client';
 import {
   ContentTypes,
   hasToolCallPreview,
@@ -21,6 +21,7 @@ import {
   ToolContentScopeContext,
 } from '../../react/parts/disclosure';
 import { useMessagePartsHost } from '../../react/host';
+import { useRetryLoad } from '../../react/retry';
 
 /** Stands in where nothing can load a stored call, so the hooks below run the same either way.
  *  It is never enabled. */
@@ -117,30 +118,32 @@ function Preview({ part, children }: PreviewProps): ReactNode {
     () => (full == null ? part : withFullToolCall(part, full)),
     [full, part],
   );
-  const retry = useCallback(() => {
-    query.refetch();
-  }, [query]);
+  const retry = useCallback(() => query.refetch({ cancelRefetch: false }), [query]);
+  const scope = `${conversationId ?? ''}:${messageId ?? ''}:${partIndex ?? ''}:${toolCall.id ?? ''}:${revision}`;
+  const failure = useRetryLoad({
+    isError: requested && full == null && (queryHook == null || query.isError),
+    error: query.error,
+    isFetching: query.isFetching,
+    active: requested && full == null,
+    scope,
+    retry: queryHook != null ? retry : undefined,
+  });
 
   return (
     <ToolContentRequestContext.Provider value={full == null ? request : null}>
       <ToolContentPendingContext.Provider value={full == null}>
         {children(effectivePart)}
       </ToolContentPendingContext.Provider>
-      {requested && full == null && (queryHook == null || query.isError) && (
-        <div role="alert" className="text-text-warning mb-2 flex items-center gap-2 ps-1 text-xs">
-          <span>{localize('com_ui_tool_content_error')}</span>
-          {queryHook != null && (
-            <button
-              type="button"
-              onClick={retry}
-              className="text-text-primary underline underline-offset-2"
-            >
-              {localize('com_ui_retry')}
-            </button>
-          )}
-        </div>
+      {failure.visible && (
+        <ErrorCard
+          inline
+          className="ms-1 mb-2"
+          message={localize('com_ui_tool_content_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={failure.action(localize('com_ui_retry'))}
+        />
       )}
-      {requested && full == null && !query.isError && canFetch && (
+      {requested && full == null && !failure.visible && canFetch && (
         <div
           role="status"
           aria-live="polite"

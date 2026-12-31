@@ -1,4 +1,5 @@
 import {
+  readLostCall,
   ImageDelivery,
   hasToolCallErrorPrefix,
   stripToolCallErrorPrefix,
@@ -124,6 +125,21 @@ export function imageVerdict(
 ): string | undefined {
   if (output?.startsWith(ImageDelivery.failed)) return localize('com_ui_image_not_saved');
   if (output?.startsWith(ImageDelivery.partial)) return localize('com_ui_image_partial_save');
+}
+
+const lostCallKeys = {
+  undelivered: 'com_ui_call_lost_undelivered',
+  unanswered: 'com_ui_call_lost_unanswered',
+  other: 'com_ui_call_lost',
+} as const;
+
+/** What a reader is told of a call that ended before its tool did, whose output is for the model. */
+export function lostCallVerdict(
+  output: string | null | undefined,
+  localize: (key: (typeof lostCallKeys)[keyof typeof lostCallKeys]) => string,
+): string | undefined {
+  const lost = output && isError(output) ? readLostCall(output) : undefined;
+  return lost && localize(lostCallKeys[lost]);
 }
 
 /** The opening line of an error, for a peek row that has one line to spend. */

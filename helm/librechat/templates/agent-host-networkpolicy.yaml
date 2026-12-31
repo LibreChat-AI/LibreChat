@@ -57,6 +57,15 @@ spec:
       ports:
         - port: {{ $port }}
           protocol: TCP
+    {{- if include "librechat.mcpPrograms.enabled" . }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.mcpPrograms.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: {{ include "librechat.mcpPrograms.port" . }}
+          protocol: TCP
+    {{- end }}
     {{- if .Values.mongodb.enabled }}
     - to:
         - podSelector:
@@ -106,12 +115,7 @@ spec:
     {{- with dig "publicPorts" (list 443) $policy }}
     # Public addresses only: model providers, remote MCP servers, file storage.
     - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
-        - ipBlock:
-            cidr: ::/0
-            except: ['::1/128', 'fc00::/7', 'fe80::/10']
+        {{- include "librechat.publicAddresses" . | nindent 8 }}
       ports:
         {{- range . }}
         - port: {{ . }}

@@ -2,7 +2,12 @@ import { UNSEEN_REPLY_WATERMARK } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { ConversationGroupOptions } from '~/utils/convos';
 import {
+  runningChats,
+  waitingChats,
+  isStatusGroup,
+  splitRunningIds,
   unlistedRunningIds,
+  WAITING_CHATS_GROUP,
   RUNNING_CHATS_GROUP,
   FINISHED_CHATS_GROUP,
   groupConversationsByStatus as partitionGroups,
@@ -110,6 +115,19 @@ describe('running chats the loaded rows do not hold', () => {
     const none = unlistedRunningIds(dated, new Set());
     expect(none).toEqual([]);
     expect(unlistedRunningIds(dated, new Set(['listed']))).toBe(none);
+  });
+
+  it('asks for the chats that stream or run a helper, not for those of API runs', () => {
+    const jobs = {
+      activeJobIds: ['web', 'both'],
+      besideJobIds: ['helper'],
+      answering: { api: ['resp_1'], both: ['resp_2'] },
+    };
+    expect(splitRunningIds(['web', 'api', 'both', 'helper'], jobs)).toEqual([
+      ['web', 'both', 'helper'],
+      ['api'],
+    ]);
+    expect(splitRunningIds([], undefined)).toEqual([[], []]);
   });
 
   it('lists a running project chat above the date groups without touching them', () => {
@@ -315,5 +333,85 @@ describe('groupConversationsByStatus finished chats', () => {
     const options = { ...newestFirst, includePinned: true };
     const dated = groupConversations([replied('unseen', 1)], options);
     expect(partitionGroups(dated, new Set(), options)).toBe(dated);
+  });
+});
+
+describe('groupConversationsByStatus waiting chats (Needs you)', () => {
+  it('places waiting chats in Needs you ahead of Running, Finished, and date groups', () => {
+    const newest = convo('newest', 0);
+    const running = convo('running', 1);
+    const waiting = convo('waiting', 5);
+    const finished = {
+      ...convo('finished', 2),
+      lastResponseAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+      isMarkedUnread: false,
+      lastSeenAt: UNSEEN_REPLY_WATERMARK,
+    } as TConversation;
+    const dated = groupConversations([newest, running, finished, waiting], newestFirst);
+
+    const groups = partitionGroups(
+      dated,
+      new Set(['running', 'waiting']),
+      newestFirst,
+      [],
+      new Set(['waiting']),
+    );
+
+    expect(isStatusGroup(WAITING_CHATS_GROUP)).toBe(true);
+    expect(groups.map(([name]) => name)).toEqual([
+      WAITING_CHATS_GROUP,
+      RUNNING_CHATS_GROUP,
+      FINISHED_CHATS_GROUP,
+      expect.any(String),
+    ]);
+    expect(groups[0][1]).toEqual([waiting]);
+    expect(groups[1][1]).toEqual([running]);
+    expect(groups[2][1]).toEqual([finished]);
+  });
+
+  it('omits Running when every active chat is waiting', () => {
+    const waiting = convo('waiting', 3);
+    const dated = groupConversations([convo('idle', 0), waiting], newestFirst);
+    const groups = partitionGroups(
+      dated,
+      new Set(['waiting']),
+      newestFirst,
+      [],
+      new Set(['waiting']),
+    );
+
+    expect(groups[0]).toEqual([WAITING_CHATS_GROUP, [waiting]]);
+    expect(groups.some(([name]) => name === RUNNING_CHATS_GROUP)).toBe(false);
+  });
+
+  it('behaves as today when waitingJobIds is absent (older server response)', () => {
+    const jobs = { activeJobIds: ['chat-1'] };
+    expect(waitingChats(jobs).size).toBe(0);
+    expect(runningChats(jobs)).toEqual(new Set(['chat-1']));
+
+    const dated = groupConversations([convo('chat-1', 1)], newestFirst);
+    expect(partitionGroups(dated, runningChats(jobs), newestFirst, [], waitingChats(jobs))).toEqual(
+      [[RUNNING_CHATS_GROUP, [expect.objectContaining({ conversationId: 'chat-1' })]]],
+    );
+  });
+
+  it('lifts an unlisted waiting project chat into Needs you and excludes archived ones', () => {
+    const dated = groupConversations([convo('idle', 0)], newestFirst);
+    const projectWaiting = {
+      ...convo('project-waiting', 2),
+      chatProjectId: 'project-1',
+    } as TConversation;
+    const archivedWaiting = { ...convo('archived-waiting', 1), isArchived: true } as TConversation;
+
+    const groups = partitionGroups(
+      dated,
+      new Set(['project-waiting', 'archived-waiting']),
+      newestFirst,
+      [projectWaiting, archivedWaiting],
+      new Set(['project-waiting', 'archived-waiting']),
+    );
+
+    expect(groups[0]).toEqual([WAITING_CHATS_GROUP, [projectWaiting]]);
+    expect(ids(groups)).toEqual(['project-waiting', 'idle']);
   });
 });

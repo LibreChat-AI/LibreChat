@@ -239,7 +239,7 @@ type GenerationJobMetrics = {
   ) => void;
 };
 
-let generationJobMetrics: GenerationJobMetrics = {
+const disabledGenerationJobMetrics: GenerationJobMetrics = {
   recordJob: () => undefined,
   setJobsInFlight: () => undefined,
   recordSubscription: () => undefined,
@@ -248,6 +248,7 @@ let generationJobMetrics: GenerationJobMetrics = {
   recordRecovery: () => undefined,
   recordAttachment: () => undefined,
 };
+let generationJobMetrics = disabledGenerationJobMetrics;
 
 type AgentStartupMetrics = {
   recordMilestone: (milestone: AgentStartupMilestone, durationSeconds: number) => void;
@@ -292,7 +293,7 @@ let redisOperationMetrics: RedisOperationMetrics = {
   recordOperation: () => undefined,
 };
 
-let discordMetrics: DiscordMetricsSink = {
+const disabledDiscordMetrics: DiscordMetricsSink = {
   ingress: () => undefined,
   delivery: () => undefined,
   lag: () => undefined,
@@ -300,6 +301,7 @@ let discordMetrics: DiscordMetricsSink = {
   rateWait: () => undefined,
   invalid: () => undefined,
 };
+let discordMetrics = disabledDiscordMetrics;
 
 let observeLocatorTraversal: (failure: LocatorTraversalFailure) => void = () => undefined;
 
@@ -317,15 +319,7 @@ const resetMetricRecorders = (): void => {
   mongooseQueryMetrics = {
     recordQuery: () => undefined,
   };
-  generationJobMetrics = {
-    recordJob: () => undefined,
-    setJobsInFlight: () => undefined,
-    recordSubscription: () => undefined,
-    recordResumePendingEvents: () => undefined,
-    recordEarlyBufferOverflow: () => undefined,
-    recordRecovery: () => undefined,
-    recordAttachment: () => undefined,
-  };
+  generationJobMetrics = disabledGenerationJobMetrics;
   agentStartupMetrics = {
     recordMilestone: () => undefined,
     recordResult: () => undefined,
@@ -339,14 +333,7 @@ const resetMetricRecorders = (): void => {
   redisOperationMetrics = {
     recordOperation: () => undefined,
   };
-  discordMetrics = {
-    ingress: () => undefined,
-    delivery: () => undefined,
-    lag: () => undefined,
-    leases: () => undefined,
-    rateWait: () => undefined,
-    invalid: () => undefined,
-  };
+  discordMetrics = disabledDiscordMetrics;
   setAgentEventActorReceiptMetricObserver();
 };
 

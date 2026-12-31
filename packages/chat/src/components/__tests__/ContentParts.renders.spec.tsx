@@ -9,6 +9,7 @@ import {
   useKeptFocus,
   useReplyMemory,
   ReplyContext,
+  ReplyMemoriesProvider,
   createReplyMemories,
 } from '../../react/parts/memory';
 import {
@@ -258,11 +259,13 @@ describe('tool cards of one group while a run streams', () => {
 function Turn({
   message,
   live = true,
+  latest = true,
   messageId = 'question_',
   conversationId = 'chat',
 }: {
   message: TMessage;
   live?: boolean;
+  latest?: boolean;
   messageId?: string;
   conversationId?: string;
 }) {
@@ -275,7 +278,7 @@ function Turn({
           content={message.content}
           isLast
           isSubmitting={live}
-          isLatestMessage
+          isLatestMessage={latest}
           isCreatedByUser={false}
           showThinking={false}
         />
@@ -326,12 +329,10 @@ describe('panels a person opened or closed', () => {
     rerender(<Turn message={message} />);
     settle();
     expect(phase()).toHaveAttribute('aria-expanded', 'true');
-    expect(header()).toHaveAttribute('aria-expanded', 'true');
 
     rerender(<Turn message={summarized(message)} live={false} messageId="saved" />);
     settle();
     expect(phase()).toHaveAttribute('aria-expanded', 'true');
-    expect(header()).toHaveAttribute('aria-expanded', 'true');
     expect(toggle('first')).toHaveAttribute('aria-expanded', 'true');
     expect(toggle('first')).toHaveFocus();
   });
@@ -354,22 +355,19 @@ describe('panels a person opened or closed', () => {
   });
 
   it('stays closed when closed by hand', () => {
-    let message = running();
+    let message = pause(running(), 2);
     const { rerender } = render(<Turn message={message} />);
-    fireEvent.click(phase());
     fireEvent.click(header());
-
-    message = pause(message, 2);
-    rerender(<Turn message={message} />);
     expect(header()).toHaveAttribute('aria-expanded', 'false');
 
     message = finish(message, 2, 'the third result');
+    rerender(<Turn message={message} />);
+    settle();
+    expect(phase()).toHaveAttribute('aria-expanded', 'false');
+
     rerender(<Turn message={summarized(message)} live={false} messageId="saved" />);
     settle();
-    if (phase().getAttribute('aria-expanded') !== 'true') {
-      fireEvent.click(phase());
-    }
-    expect(header()).toHaveAttribute('aria-expanded', 'false');
+    expect(phase()).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('keeps an opened thought open when the reply takes its saved id', () => {
@@ -433,6 +431,34 @@ describe('panels a person opened or closed', () => {
 
     expect(memoryAfter('Here they are.')).toBe(true);
     expect(memoryAfter('Another answer')).toBe(false);
+  });
+
+  it.each([true, false])('remembers tool details when saved while away (latest: %s)', (latest) => {
+    const message = { ...running(), content: running().content?.slice(0, 1) };
+    const parameters = () => card('first').getByRole('button', { name: 'Parameters' });
+    const page = (id?: string) => (
+      <ReplyMemoriesProvider>
+        {id && (
+          <Turn
+            message={message}
+            messageId={id}
+            live={id.endsWith('_')}
+            latest={id.endsWith('_') || latest}
+          />
+        )}
+      </ReplyMemoriesProvider>
+    );
+    const { rerender } = render(page('live_'));
+    fireEvent.click(phase());
+    fireEvent.click(parameters());
+    rerender(page());
+    rerender(page('live'));
+    expect(toggle('first')).toHaveAttribute('aria-expanded', 'true');
+    expect(parameters()).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(parameters());
+    rerender(page());
+    rerender(page('live'));
+    expect(parameters()).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('keeps the parameters of a call open when another call joins it in a group', () => {

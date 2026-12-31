@@ -1,6 +1,8 @@
 import yauzl from 'yauzl';
 import { SaxesParser } from 'saxes';
 import { megabyte } from 'librechat-data-provider';
+import { UploadRefusalError } from '../upload/errors';
+import { quote } from './table';
 
 /**
  * Maximum decompressed size we'll accept from a single PPTX entry. Mirrors the
@@ -11,7 +13,7 @@ const PPTX_MAX_ENTRY_SIZE = 50 * megabyte;
 
 /** Cap on the number of slides we'll read — pathological decks bail early. The preview
  *  stops there; text extraction refuses the deck rather than drop slides unseen. */
-const PPTX_MAX_SLIDES = 500;
+export const PPTX_MAX_SLIDES: number = 500;
 
 const PRESENTATION = 'ppt/presentation.xml';
 const RELATIONSHIPS = 'ppt/_rels/presentation.xml.rels';
@@ -109,9 +111,16 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
           readStream.on('data', (chunk: Buffer) => {
             totalBytes += chunk.byteLength;
             if (totalBytes > PPTX_MAX_ENTRY_SIZE) {
+              const limitMB = PPTX_MAX_ENTRY_SIZE / megabyte;
               readStream.destroy(
-                new Error(
-                  `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${PPTX_MAX_ENTRY_SIZE / megabyte}MB decompressed limit`,
+                new UploadRefusalError(
+                  `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${limitMB}MB decompressed limit. Try a shorter presentation.`,
+                  413,
+                  {
+                    code: 'DECOMPRESSION_LIMIT',
+                    userMessage: 'com_error_files_presentation_decompressed_limit',
+                    userMessageParams: { 0: limitMB },
+                  },
                 ),
               );
               return;
@@ -224,15 +233,38 @@ function readDrawing(xml: string, { open, close, text }: DrawingEvents): void {
  * Pull the visible text out of a slide XML. PPTX text lives in DrawingML `t`
  * elements, grouped by `p` (paragraph). We keep paragraph boundaries so
  * the rendered slide preserves bullet/line structure, and a soft line break
- * (`br`) inside a paragraph as a newline.
+ * (`br`) inside a paragraph as a newline. Only plain text extraction
+ * groups table cells into CSV rows. The preview uses individual paragraphs.
  */
-function extractSlideText(xml: string): { title: string; body: string[] } {
+function extractSlideText(xml: string, tables = false): { title: string; body: string[] } {
   const paragraphs: string[] = [];
   let runs: string[] | undefined;
+  let table: { rows: string[]; hasText: boolean } | undefined;
+  let row: string[] | undefined;
+  let cell: string[] | undefined;
+  let lastTableEnd: number | undefined;
   let inText = false;
+
+  // DrawingML writes a cell for every position covered by a merge. Finish
+  // each once, even if a damaged row starts the next cell without closing it.
+  const endCell = (): void => {
+    if (cell && row && table) {
+      table.hasText ||= cell.length > 0;
+      row.push(quote(cell.join('\n')));
+      cell = undefined;
+    }
+  };
+
   readDrawing(xml, {
     open: (element) => {
-      if (element === 'p') {
+      if (tables && element === 'tbl') {
+        table = { rows: [], hasText: false };
+      } else if (table && element === 'tr') {
+        row = [];
+      } else if (row && element === 'tc') {
+        endCell();
+        cell = [];
+      } else if (element === 'p') {
         runs = [];
       } else if (element === 'br') {
         runs?.push('\n');
@@ -241,13 +273,26 @@ function extractSlideText(xml: string): { title: string; body: string[] } {
     },
     close: (element) => {
       inText = false;
-      if (element !== 'p') {
-        return;
-      }
-      const text = runs?.join('').trim();
-      runs = undefined;
-      if (text) {
-        paragraphs.push(text);
+      if (element === 'p') {
+        const text = runs?.join('').trim();
+        runs = undefined;
+        if (text) {
+          (cell ?? paragraphs).push(text);
+        }
+      } else if (element === 'tc') {
+        endCell();
+      } else if (element === 'tr' && row && table) {
+        table.rows.push(row.join(','));
+        row = undefined;
+      } else if (element === 'tbl' && table) {
+        if (table.hasText) {
+          if (lastTableEnd === paragraphs.length) {
+            paragraphs.push('');
+          }
+          paragraphs.push(table.rows.join('\n'));
+          lastTableEnd = paragraphs.length;
+        }
+        table = undefined;
       }
     },
     text: (value) => {
@@ -319,13 +364,21 @@ export async function readSlides(buffer: Buffer): Promise<PptxSlide[]> {
 export async function pptxToText(buffer: Buffer): Promise<string> {
   const parts = await extractPptxParts(buffer);
   if (parts.truncated) {
-    throw new Error(`Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`);
+    throw new UploadRefusalError(
+      `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`,
+      413,
+      {
+        code: 'STRUCTURE_LIMIT',
+        userMessage: 'com_error_files_presentation_slide_limit',
+        userMessageParams: { 0: PPTX_MAX_SLIDES },
+      },
+    );
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
   const order = slideOrder(parts) ?? [...xml.keys()];
   const blocks: string[] = [];
   order.forEach((number, index) => {
-    const { title, body } = extractSlideText(xml.get(number) ?? '');
+    const { title, body } = extractSlideText(xml.get(number) ?? '', true);
     if (title) {
       blocks.push([`Slide ${index + 1}`, title, ...body].join('\n'));
     }

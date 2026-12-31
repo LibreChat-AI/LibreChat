@@ -28,42 +28,7 @@ export function getSteerPart(part: StoredContentPart | undefined): SteerPart | u
  * content array or message objects. Used during reconnect to retire a failed
  * optimistic chip whose POST ACK was lost before the steer applied offline. */
 export function collectAppliedSteerIds(values: unknown[] | undefined): string[] {
-  if (!values) {
-    return [];
-  }
-  const ids = new Set<string>();
-  for (const value of values) {
-    if (value == null || typeof value !== 'object') {
-      continue;
-    }
-    const object = value as {
-      type?: unknown;
-      steerId?: unknown;
-      clientSteerId?: unknown;
-      content?: unknown;
-    };
-    const parts = Array.isArray(object.content) ? object.content : [object];
-    for (const part of parts) {
-      if (part == null || typeof part !== 'object') {
-        continue;
-      }
-      const candidate = part as {
-        type?: unknown;
-        steerId?: unknown;
-        clientSteerId?: unknown;
-      };
-      if (candidate.type !== ContentTypes.STEER) {
-        continue;
-      }
-      if (typeof candidate.steerId === 'string') {
-        ids.add(candidate.steerId);
-      }
-      if (typeof candidate.clientSteerId === 'string') {
-        ids.add(candidate.clientSteerId);
-      }
-    }
-  }
-  return [...ids];
+  return [...appliedIds(values, false)];
 }
 
 /** Ids of applied steer parts that carry NO quotes, same traversal as
@@ -71,6 +36,10 @@ export function collectAppliedSteerIds(values: unknown[] | undefined): string[] 
  * part proves a pre-quotes server injected the words bare — the chip's
  * excerpts must be re-staged before the settle removes their only copy. */
 export function collectQuotelessAppliedSteerIds(values: unknown[] | undefined): Set<string> {
+  return appliedIds(values, true);
+}
+
+function appliedIds(values: unknown[] | undefined, quotelessOnly: boolean): Set<string> {
   if (!values) {
     return new Set();
   }
@@ -94,7 +63,7 @@ export function collectQuotelessAppliedSteerIds(values: unknown[] | undefined): 
       if (candidate.type !== ContentTypes.STEER) {
         continue;
       }
-      if (Array.isArray(candidate.quotes) && candidate.quotes.length > 0) {
+      if (quotelessOnly && Array.isArray(candidate.quotes) && candidate.quotes.length > 0) {
         continue;
       }
       if (typeof candidate.steerId === 'string') {

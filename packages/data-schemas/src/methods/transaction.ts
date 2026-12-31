@@ -1,5 +1,12 @@
 import { isBalanceRefillDue } from 'librechat-data-provider';
-import type { AnyBulkWriteOperation, HydratedDocument, QueryFilter, Model, Types } from 'mongoose';
+import type {
+  AnyBulkWriteOperation,
+  HydratedDocument,
+  QueryFilter,
+  UpdateQuery,
+  Model,
+  Types,
+} from 'mongoose';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type {
   BalanceReservationRequest,
@@ -9,6 +16,7 @@ import type {
   BalanceReservationResult,
   IBalancePendingRefill,
   IBalanceReservation,
+  BalanceDebitResult,
   IBalanceUpdate,
   IBalanceDebit,
   TransactionData,
@@ -131,6 +139,28 @@ function debitNote(debit: IBalanceDebit, known: IBalanceDebit[], prune: boolean)
   };
 }
 
+/**
+ * The part of a debit that lowers what its run holds: the credits it takes are no longer to come.
+ * A reservation that is spent is removed. Whole credits, like the hold, and rounded up, so that a run whose calls are
+ * charged one by one never leaves its owner with less to spend than one charged at its end.
+ */
+function holdNote(held: IBalanceReservation | undefined, debited: number) {
+  const lowered = held ? Math.min(held.amount, Math.ceil(debited)) : 0;
+  if (!held || !(lowered > 0)) return undefined;
+  const { id, amount } = held;
+  const guard = { reservations: { $elemMatch: { id, amount } } };
+  if (lowered === amount) {
+    const spent = { $pull: { reservations: { id } } };
+    return { guard, left: 0, update: spent, increments: { reservedCredits: -lowered } };
+  }
+  return {
+    guard,
+    left: amount - lowered,
+    increments: { reservedCredits: -lowered, 'reservations.$[held].amount': -lowered },
+    options: { arrayFilters: [{ 'held.id': id }] },
+  };
+}
+
 function initialDebitBalance(balance: TxData['balance']): IBalanceUpdate | undefined {
   if (!balance?.enabled || balance.startBalance == null) {
     return;
@@ -150,12 +180,14 @@ function initialDebitBalance(balance: TxData['balance']): IBalanceUpdate | undef
   };
 }
 
+type BalanceGuard = null | { $gte: number } | { $lt: number };
+
 /** The guard on `tokenCredits` and the matching update that apply `delta` without going below zero */
 function balanceWrite(
   credits: number | null | undefined,
   delta: number,
   setValues: Omit<IBalanceUpdate, 'tokenCredits'> = {},
-) {
+): { guard: BalanceGuard; update: UpdateQuery<IBalance> } {
   if (credits == null) {
     return { guard: null, update: { $set: { ...setValues, tokenCredits: Math.max(0, delta) } } };
   }
@@ -186,13 +218,15 @@ export function createTransactionMethods(
     setValues,
     balanceConfig,
     debit,
+    holdId,
   }: {
     user: string;
     incrementValue: number;
     setValues?: Omit<IBalanceUpdate, 'tokenCredits'>;
     balanceConfig?: TxData['balance'];
     debit?: IBalanceDebit;
-  }) => Promise<Pick<IBalance, 'tokenCredits'>>;
+    holdId?: string;
+  }) => Promise<BalanceDebitResult>;
   bulkInsertTransactions: (docs: TransactionData[]) => Promise<void>;
   findBalanceByUser: (
     user: string,
@@ -360,6 +394,10 @@ export function createTransactionMethods(
    *
    * With a `debit` the same write notes its id and matches only while it is not there, so that
    * a debit whose answer was lost can be sent again until then and is applied once.
+   *
+   * With a `holdId` the same write lowers that reservation by what is spent, so that credits are
+   * never both held and gone, and the result says what is still held. A reservation that has ended
+   * changes nothing.
    */
   async function updateBalance({
     user,
@@ -367,15 +405,17 @@ export function createTransactionMethods(
     setValues,
     balanceConfig,
     debit,
+    holdId,
   }: {
     user: string;
     incrementValue: number;
     setValues?: Omit<IBalanceUpdate, 'tokenCredits'>;
     balanceConfig?: TxData['balance'];
     debit?: IBalanceDebit;
-  }): Promise<Pick<IBalance, 'tokenCredits'>> {
+    holdId?: string;
+  }): Promise<BalanceDebitResult> {
     const remote = getRemoteCharges?.();
-    if (remote) return { tokenCredits: await remote.debit(user, -incrementValue) };
+    if (remote) return remote.debit(user, -incrementValue, holdId);
     const Balance = mongoose.models.Balance as Model<IBalance>;
     const maxRetries = 10;
     let delay = 50;
@@ -385,7 +425,7 @@ export function createTransactionMethods(
       try {
         const record = await Balance.findOne({ user })
           .sort(oldestFirst)
-          .select(debit ? '+appliedDebits' : '')
+          .select([...(debit ? ['+appliedDebits'] : []), ...(holdId ? ['+reservations'] : [])])
           .lean<IBalance & { _id: Types.ObjectId }>();
         if (!record) {
           await upsertBalanceRecord(
@@ -396,18 +436,27 @@ export function createTransactionMethods(
           continue;
         }
 
+        const reservation = record.reservations?.find(({ id }) => id === holdId);
         const known = record.appliedDebits ?? [];
-        if (debit && known.some(({ id }) => id === debit.id)) return record;
+        if (debit && known.some(({ id }) => id === debit.id)) {
+          return { ...record, ...(holdId && { held: reservation?.amount ?? 0 }) };
+        }
 
         const { guard, update } = balanceWrite(record.tokenCredits, incrementValue, setValues);
         const note = debit && debitNote(debit, known, attempt === 1);
+        const hold = holdNote(reservation, -incrementValue);
         const updated = await Balance.findOneAndUpdate(
-          { _id: record._id, tokenCredits: guard, ...note?.guard },
-          { ...update, ...note?.update },
-          { returnDocument: 'after' },
+          { _id: record._id, tokenCredits: guard, ...note?.guard, ...hold?.guard },
+          {
+            ...update,
+            ...note?.update,
+            ...hold?.update,
+            ...(hold && { $inc: { ...update.$inc, ...hold.increments } }),
+          },
+          { returnDocument: 'after', ...hold?.options },
         ).lean<IBalance & { _id: Types.ObjectId }>();
         if (updated) {
-          return updated;
+          return { ...updated, ...(holdId && { held: hold?.left ?? reservation?.amount ?? 0 }) };
         }
         lastError = new Error(`Concurrency conflict for user ${user} on attempt ${attempt}.`);
       } catch (error) {
@@ -544,13 +593,13 @@ export function createTransactionMethods(
    * reservation sent as a single bulk write, so each is removed only while it is still held at the
    * amount read and the rest proceed when one has changed. With `expiredBy`, a reservation is
    * removed only while it is still expired at that instant, so one renewed after it was read
-   * survives.
+   * survives. Resolves to how many were removed.
    */
   async function removeReservations(
     filter: QueryFilter<IBalance>,
     reservations: Array<Pick<IBalanceReservation, 'id' | 'amount'>>,
     expiredBy?: Date,
-  ): Promise<void> {
+  ): Promise<number> {
     const Balance = mongoose.models.Balance as Model<IBalance>;
     const expiry = expiredBy ? { expiresAt: { $lte: expiredBy } } : {};
     const removals: AnyBulkWriteOperation<IBalance>[] = reservations.map(({ id, amount }) => ({
@@ -559,7 +608,12 @@ export function createTransactionMethods(
         update: { $pull: { reservations: { id } }, $inc: { reservedCredits: -amount } },
       },
     }));
-    await tenantSafeBulkWrite(Balance, removals as AnyBulkWriteOperation[], { ordered: false });
+    const { matchedCount } = await tenantSafeBulkWrite(
+      Balance,
+      removals as AnyBulkWriteOperation[],
+      { ordered: false },
+    );
+    return matchedCount;
   }
 
   /**
@@ -778,7 +832,11 @@ export function createTransactionMethods(
     return (await Balance.exists({ user, 'reservations.id': nextId })) != null;
   }
 
-  /** Releases an in-flight reservation; releasing an unknown or already pruned id is a no-op. */
+  /**
+   * Releases an in-flight reservation; releasing an unknown or already pruned id is a no-op.
+   * Charges of the run may have lowered it, so when it is not held at `amount` any more, what it
+   * holds now is read and released. It is never raised, so naming less than it holds frees nothing.
+   */
   async function releaseBalanceReservation({
     user,
     reservationId,
@@ -789,7 +847,18 @@ export function createTransactionMethods(
     }
     const remote = getRemoteCharges?.();
     if (remote) return remote.release({ user, reservationId, amount });
-    await removeReservations({ user }, [{ id: reservationId, amount: Math.ceil(amount) }]);
+    let held = Math.ceil(amount);
+    for (let attempt = 1; attempt <= maxReservationAttempts; attempt++) {
+      if ((await removeReservations({ user }, [{ id: reservationId, amount: held }])) > 0) return;
+      const Balance = mongoose.models.Balance as Model<IBalance>;
+      const record = await Balance.findOne({ user, 'reservations.id': reservationId })
+        .select('+reservations')
+        .lean<IBalance>();
+      const current = record?.reservations?.find(({ id }) => id === reservationId);
+      if (!current || current.amount > held) return;
+      held = current.amount;
+    }
+    throw new Error(`Balance reservation of user ${user} was not released.`);
   }
 
   /**
@@ -991,33 +1060,29 @@ export function createTransactionMethods(
     return Balance.deleteMany(filter);
   }
 
+  /** Rejects when the rows could not be written; the caller says what was not charged. */
   async function bulkInsertTransactions(docs: TransactionData[]): Promise<void> {
     if (!docs.length) {
       return;
     }
+    const remote = getRemoteCharges?.();
+    if (remote) {
+      const [{ user }] = docs;
+      if (docs.some((doc) => doc.user !== user)) {
+        throw new Error('The transactions of one charge must name one user');
+      }
+      return await recordRemotely(remote, user, docs);
+    }
+    const Transaction = mongoose.models.Transaction;
+    if (!docs.every(({ _id }) => _id)) {
+      await Transaction.insertMany(docs);
+      return;
+    }
     try {
-      const remote = getRemoteCharges?.();
-      if (remote) {
-        const [{ user }] = docs;
-        if (docs.some((doc) => doc.user !== user)) {
-          throw new Error('The transactions of one charge must name one user');
-        }
-        return await recordRemotely(remote, user, docs);
-      }
-      const Transaction = mongoose.models.Transaction;
-      if (!docs.every(({ _id }) => _id)) {
-        await Transaction.insertMany(docs);
-        return;
-      }
-      try {
-        /** Unordered, so that a row recorded before does not keep the others out. */
-        await Transaction.insertMany(docs, { ordered: false, throwOnValidationError: true });
-      } catch (error) {
-        if (!isRecordedBefore(error)) throw error;
-      }
+      /** Unordered, so that a row recorded before does not keep the others out. */
+      await Transaction.insertMany(docs, { ordered: false, throwOnValidationError: true });
     } catch (error) {
-      logger.error('[bulkInsertTransactions] Error inserting transaction docs:', error);
-      throw error;
+      if (!isRecordedBefore(error)) throw error;
     }
   }
 

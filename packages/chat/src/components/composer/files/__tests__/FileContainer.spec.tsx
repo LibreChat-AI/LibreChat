@@ -31,6 +31,23 @@ const baseFile = (overrides: Partial<TFile> = {}): Partial<TFile> => ({
 });
 
 describe('FileContainer chip label', () => {
+  it('keeps a single page notice accessible without a redundant tooltip', async () => {
+    const file = baseFile({ pdfGaps: { missing: 1, total: 2, ranges: [[2, 2]] } });
+    const { rerender } = render(<FileContainer file={{ ...file, llmDeliveryPath: 'text' }} />);
+    const chip = screen.getByRole('button');
+    expect(chip).toHaveAccessibleDescription(/pdf_missing/);
+    await userEvent.tab();
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    await userEvent.tab();
+    Object.defineProperty(screen.getByText('report'), 'scrollWidth', { value: 320 });
+    await userEvent.tab();
+    expect((await screen.findByRole('tooltip')).textContent).toBe('report.pdf\ncom_ui_pdf_missing');
+    for (const llmDeliveryPath of ['provider', 'none'] as const) {
+      rerender(<FileContainer file={{ ...file, llmDeliveryPath }} />);
+      expect(screen.getByRole('button')).not.toHaveAccessibleDescription(/pdf_missing/);
+    }
+  });
+
   it('shows the raw filename when no `displayName` is supplied (upload context)', () => {
     /** A user-uploaded file whose name happens to look like the
      * code-execution collision suffix (`-<6 hex>` before extension) must

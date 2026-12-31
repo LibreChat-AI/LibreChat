@@ -9,9 +9,11 @@ import {
   sanitizeAzureAgent,
   sanitizeAzureAvatar,
   createAzureReplacer,
+  createImageReplacer,
   sanitizeAzureFile,
   sanitizeAzureMessages,
   sanitizeAzureUser,
+  toClientImageURL,
 } from './response';
 import { createReplayWriter } from '~/stream/replay';
 import { sendEvent } from '~/utils/events';
@@ -228,5 +230,102 @@ describe('private container responses', () => {
       agent: `${blob}/agent-a-avatar-1.png`,
       message: `${blob}/f1__my%20photo.webp`,
     });
+  });
+
+  test('rewrites S3 image and avatar URLs across variants while preserving other URLs', async () => {
+    const awsEnv = { AWS_BUCKET_NAME: 'test-bucket', AWS_REGION: 'us-east-1' };
+    const customEnv = {
+      AWS_BUCKET_NAME: 'stand-in',
+      AWS_REGION: 'us-east-1',
+      AWS_ENDPOINT_URL: 'http://127.0.0.1:9000/s3/',
+      AWS_FORCE_PATH_STYLE: 'true',
+    };
+    const sig =
+      '?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20250101T000000Z&X-Amz-Expires=120&X-Amz-Signature=expired';
+    const record = {
+      text: `https://test-bucket.s3.us-east-1.amazonaws.com/images/${owner}/f1__red.webp${sig}`,
+      files: [
+        {
+          filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/images/${owner}/f1__photo%20%281%29.webp${sig}`,
+        },
+        {
+          filepath: `https://s3.us-east-1.amazonaws.com/test-bucket/t/tenant-a/uploads/${owner}/f2__chart.png${sig}`,
+        },
+        {
+          filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/uploads/${owner}/f3__doc.pdf${sig}`,
+        },
+        {
+          filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/uploads/${owner}/f4__icon.svg${sig}`,
+        },
+      ],
+      author: {
+        avatar: `https://test-bucket.s3.amazonaws.com/t/tenant-a/avatars/${owner}/avatar-1.png${sig}`,
+      },
+      agent: {
+        avatar: {
+          filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/avatars/${owner}/agent-a-avatar-1.png${sig}`,
+        },
+      },
+      unchanged: [
+        { filepath: `https://d123.cloudfront.net/i/images/${owner}/f1__red.webp` },
+        {
+          filepath: `https://other-bucket.s3.us-east-1.amazonaws.com/images/${owner}/f1__red.webp`,
+        },
+        {
+          filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/images/${owner}/..%2Fsecret.png`,
+        },
+        { filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/images/${owner}/%E0%A4%A.png` },
+      ],
+    };
+    const before = structuredClone(record);
+
+    expect(JSON.parse(JSON.stringify(record, createImageReplacer(awsEnv)))).toEqual({
+      text: record.text,
+      files: [
+        { filepath: `/images/${owner}/f1__photo%20(1).webp` },
+        { filepath: `/images/${owner}/f2__chart.png` },
+        { filepath: record.files[2].filepath },
+        { filepath: record.files[3].filepath },
+      ],
+      author: { avatar: `/images/${owner}/avatar-1.png` },
+      agent: { avatar: { filepath: `/images/${owner}/agent-a-avatar-1.png` } },
+      unchanged: record.unchanged,
+    });
+    expect(record).toEqual(before);
+
+    expect(
+      toClientImageURL(
+        `http://127.0.0.1:9000/s3/stand-in/images/${owner}/caf%C3%A9.png${sig}`,
+        customEnv,
+      ),
+    ).toBe(`/images/${owner}/caf%C3%A9.png`);
+    expect(
+      toClientImageURL(
+        `https://stand-in.127.0.0.1:9000/s3/images/${owner}/red.png${sig}`,
+        customEnv,
+      ),
+    ).toBe(`https://stand-in.127.0.0.1:9000/s3/images/${owner}/red.png${sig}`);
+    expect(createImageReplacer({})).toBeUndefined();
+
+    const app = express();
+    app.set('json replacer', createImageReplacer(awsEnv));
+    const event = {
+      event: 'attachment',
+      data: {
+        filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/images/${owner}/f1__gen.png${sig}`,
+      },
+    };
+    app.get('/events', (req, res) => {
+      const job = { metadata: { userId: owner } } as unknown as GenerationJob;
+      const telemetry = { recordWrite: () => undefined } as unknown as SseStreamTelemetry;
+      sendEvent(res, event);
+      createReplayWriter(req as ServerRequest, res, job, telemetry, 2)(event);
+      res.end();
+    });
+    const events = await request(app).get('/events').buffer(true);
+    const sent = { ...event, data: { filepath: `/images/${owner}/f1__gen.png` } };
+    expect(events.text ?? events.body.toString()).toBe(
+      `event: message\ndata: ${JSON.stringify(sent)}\n\n`.repeat(2),
+    );
   });
 });

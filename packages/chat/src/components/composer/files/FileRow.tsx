@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { isSvgMimeType } from 'librechat-data-provider';
-import { Button, useLocalize, useToastContext } from '@librechat/client';
+import { Button, cn, useLocalize, useToastContext } from '@librechat/client';
 import type { Dispatch, ReactNode, FC, SetStateAction } from 'react';
 import type { EToolResources } from 'librechat-data-provider';
 import type { ExtendedFile } from '../../../core/files';
@@ -17,6 +17,13 @@ import Image from './Image';
 export const FileRowWrapper = ({ children }: { children: ReactNode }): React.JSX.Element => (
   <div className="flex flex-wrap gap-2">{children}</div>
 );
+
+const availabilityLabels = {
+  trashed: 'com_files_in_trash',
+  unavailable: 'com_ui_exhibit_shared_gone',
+  loading: 'com_ui_loading',
+  failed: 'com_files_load_failed',
+} as const;
 
 export type FileRowProps = {
   files: Map<string, ExtendedFile> | undefined;
@@ -41,6 +48,9 @@ export type FileRowProps = {
   /** How many files show until the rest are asked for. The most recently added stay shown, so a
    * new upload never lands out of sight. Uncapped when omitted. */
   limit?: number;
+  /** Extra classes for a chip's surface, for a host whose own surface the default one stands out
+   * from too much. */
+  chipClassName?: string;
 };
 
 export default function FileRow({
@@ -58,6 +68,7 @@ export default function FileRow({
   onEditPastedText,
   onMovePastedTextInline,
   limit,
+  chipClassName,
 }: FileRowProps): React.JSX.Element | null {
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -116,7 +127,11 @@ export default function FileRow({
             }
             deleteFile({ file, setFiles });
           };
-          const isImage = (file.type?.startsWith('image') ?? false) && !isSvgMimeType(file.type);
+          const status = file.availability && localize(availabilityLabels[file.availability]);
+          const name = file.filename || (status && localize('com_ui_file'));
+          const label = status ? `${name}, ${status}` : undefined;
+          const isImage =
+            !status && (file.type?.startsWith('image') ?? false) && !isSvgMimeType(file.type);
           const isPastedText = isPastedTextFile?.(file) === true;
           const textPreview = isPastedText
             ? (file.pastedText ?? file.textPreview ?? file.text)
@@ -149,15 +164,17 @@ export default function FileRow({
                 /* Ordinary cards match the image height; text previews grow to fit their snippet. */
                 <FileContainer
                   file={file}
+                  displayName={name}
+                  subtitle={status && <div className="text-text-secondary truncate">{status}</div>}
                   textPreview={textPreview}
                   containerClassName="max-w-full"
                   onDelete={handleDelete}
-                  buttonClassName={isPastedText ? undefined : 'h-[58px]'}
+                  buttonClassName={cn(!isPastedText && 'h-[3.625rem]', chipClassName)}
                   onClick={isEditablePaste ? () => onEditPastedText(file) : undefined}
                   ariaLabel={
                     isEditablePaste
                       ? localize('com_ui_pasted_text_edit_chip', { 0: file.filename ?? '' })
-                      : undefined
+                      : label
                   }
                   subtitleAction={
                     isEditablePaste && onMovePastedTextInline != null

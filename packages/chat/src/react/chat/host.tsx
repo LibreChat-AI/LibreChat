@@ -12,7 +12,7 @@ import type {
   TAgentQueuedTurnReceipt,
 } from 'librechat-data-provider';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
-import type { ExtendedFile, TurnCodeInputs } from '../../core';
+import type { CodeWorkspaceBlockReason, ExtendedFile, TurnCodeInputs } from '../../core';
 import type { ChatContract } from './contract';
 
 export interface AbortStreamParams {
@@ -105,6 +105,8 @@ export type TurnServices = {
   cancelUploads?: (fileIds: string[]) => void;
   /** Explains why the draft was kept and how to retry after upload. */
   notifyPasteTooLarge?: () => void;
+  /** Explains why a send was refused because its code workspace is unavailable or still loading. */
+  notifyCodeWorkspaceUnavailable?: (reason: CodeWorkspaceBlockReason) => void;
   /** Discards uploaded sources superseded by an accepted inline replacement. */
   discardFiles?: (fileIds: string[]) => void;
   /** Forgets the files queued for deletion once the composer is cleared. */

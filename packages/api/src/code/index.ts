@@ -5,6 +5,8 @@ export * from './bridge';
 export * from './lifecycle';
 export * from './revocation';
 export * from './workspace';
+export * from './picture';
+export * from './fetch';
 export * from './command';
 export * from './worktree-tools';
 export * from './lane';

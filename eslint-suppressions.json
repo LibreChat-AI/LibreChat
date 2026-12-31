@@ -93,7 +93,7 @@
   },
   "client/src/components/Chat/ProjectLandingChip.tsx": {
     "shadcn/no-restyle": {
-      "count": 14
+      "count": 13
     }
   },
   "client/src/components/Chat/SubagentThreadLink.tsx": {
@@ -397,11 +397,6 @@
       "count": 7
     }
   },
-  "client/src/components/SidePanel/Agents/MCPToolItem.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/SidePanel/Agents/ModelPanel.tsx": {
     "shadcn/no-restyle": {
       "count": 4
@@ -423,44 +418,19 @@
       "count": 1
     }
   },
-  "client/src/components/SidePanel/Agents/Tools/CategoryFilter.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/SidePanel/Agents/Tools/ItemDialog/sections/McpSection.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
   "client/src/components/SidePanel/Agents/Tools/ItemDialog/sections/ToolSection.tsx": {
     "shadcn/no-restyle": {
       "count": 3
     }
   },
-  "client/src/components/SidePanel/Agents/Tools/MarketplaceSidebar.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/SidePanel/Agents/Tools/SkillsDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/SidePanel/Agents/Tools/SkillsSection.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 6
+      "count": 5
     }
   },
   "client/src/components/SidePanel/Agents/Tools/ToolRow.tsx": {
     "shadcn/no-restyle": {
       "count": 8
-    }
-  },
-  "client/src/components/SidePanel/Agents/Tools/ToolsMarketplaceDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "client/src/components/SidePanel/Agents/UploadDropzone.tsx": {
@@ -500,10 +470,10 @@
   },
   "client/src/components/SidePanel/Parameters/DynamicSlider.tsx": {
     "shadcn/no-restyle": {
-      "count": 12
+      "count": 6
     },
     "shadcn/require-static-classes": {
-      "count": 4
+      "count": 2
     }
   },
   "client/src/components/SidePanel/Parameters/DynamicTags.tsx": {
@@ -579,9 +549,6 @@
     }
   },
   "client/src/components/Web/SourceHovercard.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
       "count": 2
     }
@@ -590,11 +557,8 @@
     "design/disabled-recipe": {
       "count": 2
     },
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 23
+      "count": 20
     }
   },
   "client/src/components/ui/AdminSettingsDialog.tsx": {

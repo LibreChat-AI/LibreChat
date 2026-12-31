@@ -1,18 +1,21 @@
 import { readFile } from 'node:fs/promises';
-import { excelMimeTypes } from 'librechat-data-provider';
+import { excelMimeTypes, megabyte } from 'librechat-data-provider';
 import type { PdfPageCountLimits } from 'librechat-data-provider';
 import type { DocumentFile, ParseDocumentParams } from './crud';
 import type { MistralOCRUploadResult } from '~/types';
 import type { OfficeHtmlOptions } from './html';
+import { DocumentReadError, DocumentServiceError, UploadRefusalError } from '../upload/errors';
 import { bufferToOfficeHtml, isOfficePreviewCdnDisabled, officeHtmlBucket } from './html';
-import { DocumentReadError, DocumentServiceError } from '../upload/errors';
-import { parseDocument as parseInProcess } from './crud';
+import { ODT_MAX_DECOMPRESSED_SIZE, parseDocument as parseInProcess } from './crud';
 import { parsePdfInProcess } from '../pdf-process';
 import { SpreadsheetLimitError } from './workbook';
 import { getDocumentService } from './service';
 import { ExtractionError } from './client';
+import { PPTX_MAX_SLIDES } from './pptx';
 
 const ODS = 'application/vnd.oasis.opendocument.spreadsheet';
+const ODT = 'application/vnd.oasis.opendocument.text';
+const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 /** Starting a process and sending the document, on top of the time that counting may take. */
 const PAGE_COUNT_OVERHEAD_MS = 5_000;
 
@@ -30,6 +33,39 @@ function toReadError(error: unknown, mimeType: string): unknown {
   if (isSpreadsheet(mimeType) && /_LIMIT$|^DEADLINE$/.test(error.code)) {
     return new SpreadsheetLimitError();
   }
+  if (mimeType === PPTX && error.code === 'STRUCTURE_LIMIT') {
+    return new UploadRefusalError(
+      `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`,
+      413,
+      {
+        code: 'STRUCTURE_LIMIT',
+        userMessage: 'com_error_files_presentation_slide_limit',
+        userMessageParams: { 0: PPTX_MAX_SLIDES },
+      },
+    );
+  }
+  if (mimeType === ODT && error.code === 'DECOMPRESSION_LIMIT') {
+    const limitMB = ODT_MAX_DECOMPRESSED_SIZE / megabyte;
+    return new UploadRefusalError(
+      `Document exceeds the ${limitMB}MB decompressed size limit. Try a shorter document.`,
+      413,
+      {
+        code: 'DECOMPRESSION_LIMIT',
+        userMessage: 'com_error_files_decompressed_size_limit',
+        userMessageParams: { 0: limitMB },
+      },
+    );
+  }
+  if (mimeType === PPTX && error.code === 'DECOMPRESSION_LIMIT') {
+    return new UploadRefusalError(
+      'Presentation exceeds the decompressed size limit. Try a shorter presentation.',
+      413,
+      {
+        code: 'DECOMPRESSION_LIMIT',
+        userMessage: 'com_error_files_presentation_decompressed',
+      },
+    );
+  }
   return new DocumentReadError(error.code);
 }
 
@@ -42,9 +78,9 @@ export async function parseDocument({
 }): Promise<MistralOCRUploadResult> {
   const client = getDocumentService();
   if (!client) {
-    return parseInProcess(params);
+    return parseInProcess({ ...params, signal });
   }
-  const read = async ({ path, mimetype }: DocumentFile): Promise<string> => {
+  const read = async ({ path, mimetype }: DocumentFile) => {
     /* As in `./crud`: a type may come in capitals or with parameters. */
     const type = mimetype.split(';', 1)[0].trim().toLowerCase();
     try {

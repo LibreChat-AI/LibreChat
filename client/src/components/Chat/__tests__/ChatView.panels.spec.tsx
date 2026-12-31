@@ -44,6 +44,7 @@ jest.mock('~/hooks/Chat/target', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
+  useAnsweringRun: () => undefined,
   useProjectQuery: () => ({ data: undefined }),
   useGetStartupConfig: () => ({ data: undefined, isSuccess: false }),
   useParentSubagentsQuery: () => ({ data: undefined, refetch: jest.fn() }),

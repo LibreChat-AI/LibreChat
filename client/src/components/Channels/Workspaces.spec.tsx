@@ -1,6 +1,6 @@
 import React from 'react';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { SlackWorkspaceStatus } from 'librechat-data-provider';
@@ -308,7 +308,7 @@ test('bot access stops taking edits when the list cannot be read again after a c
   );
   await page();
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_bot_managers_remove' }));
-  expect(await screen.findByText('com_ui_slack_bot_managers_error')).toBeInTheDocument();
+  expect(await screen.findByText('com_ui_slack_bot_managers_load_error')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'com_ui_slack_bot_managers_remove' })).toBeNull();
   expect(screen.queryByRole('combobox', { name: 'com_ui_slack_bot_managers_search' })).toBeNull();
 });
@@ -752,4 +752,123 @@ test('a DM route is labelled as a direct message, not an unreadable channel', as
   const table = await screen.findByRole('list', { name: 'com_ui_slack_routing' });
   expect(await within(table).findByText('com_ui_slack_dm_route')).toBeInTheDocument();
   expect(within(table).queryByText('com_ui_slack_channel_unnamed')).not.toBeInTheDocument();
+});
+
+test('Edit app fetches page 2 once after a stale cached page 1 refetches, and stops on error', async () => {
+  const user = userEvent.setup();
+  const principalKey = JSON.stringify([mockUser.tenantId, mockUser.id]);
+  const page1 = {
+    configured: true,
+    canManage: true,
+    apps: [{ appId: 'A999', clientId: '9.9', revision: 'r9' }],
+    next: 'p2',
+  };
+  const page2 = {
+    configured: true,
+    canManage: true,
+    apps: [{ appId: 'A123', clientId: '123.456', revision: 'r1' }],
+  };
+  let finishRefetch: (value: typeof page1) => void = () => undefined;
+  const getApps = jest.spyOn(dataService, 'getSlackApps').mockImplementation((cursor?: string) => {
+    if (!cursor) {
+      return new Promise((resolve) => {
+        finishRefetch = resolve;
+      });
+    }
+    return Promise.resolve(page2);
+  });
+
+  const { client } = await page();
+  client.setQueryData([QueryKeys.slackApps, principalKey], {
+    pages: [page1],
+    pageParams: [undefined],
+  });
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app' }));
+  expect(await screen.findByRole('heading', { name: 'com_ui_slack_edit_app' })).toBeInTheDocument();
+  await waitFor(() => expect(getApps).toHaveBeenCalledWith(undefined));
+  expect(getApps).not.toHaveBeenCalledWith('p2');
+
+  await act(async () => finishRefetch(page1));
+  expect(await screen.findByDisplayValue('123.456')).toBeInTheDocument();
+  expect(getApps.mock.calls.filter(([cursor]) => cursor === 'p2')).toHaveLength(1);
+
+  /* A failed page 2 stops automatic loading instead of looping. */
+  await user.click(screen.getByRole('button', { name: 'com_ui_back' }));
+  getApps.mockClear();
+  getApps.mockImplementation((cursor?: string) => {
+    if (!cursor) return Promise.resolve(page1);
+    return Promise.reject(new Error('page 2 failed'));
+  });
+  client.setQueryData([QueryKeys.slackApps, principalKey], {
+    pages: [page1],
+    pageParams: [undefined],
+  });
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app' }));
+  expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+  expect(getApps.mock.calls.filter(([cursor]) => cursor === 'p2')).toHaveLength(1);
+});
+
+test('Add workspace fetches page 2 of apps and workspaces after stale cached page 1 refetches', async () => {
+  const user = userEvent.setup();
+  const principalKey = JSON.stringify([mockUser.tenantId, mockUser.id]);
+  const wsPage1 = { configured: true, canManage: true, workspaces: [workspace], next: 'w2' };
+  const wsPage2 = { configured: true, canManage: true, workspaces: [] };
+  const appsPage1 = {
+    configured: true,
+    canManage: true,
+    apps: [{ appId: 'A123', clientId: '123.456', revision: 'r1' }],
+    next: 'p2',
+  };
+  const appsPage2 = {
+    configured: true,
+    canManage: true,
+    apps: [{ appId: 'A456', name: 'Second App', clientId: '456.789', revision: 'r2' }],
+  };
+
+  let finishWsRefetch: ((value: typeof wsPage1) => void) | null = null;
+  let holdNextWs = false;
+  list.mockImplementation((cursor?: string) => {
+    if (!cursor && holdNextWs) {
+      holdNextWs = false;
+      return new Promise((resolve) => {
+        finishWsRefetch = resolve;
+      });
+    }
+    return Promise.resolve(cursor ? wsPage2 : wsPage1);
+  });
+
+  let finishAppsRefetch: (value: typeof appsPage1) => void = () => undefined;
+  const getApps = jest.spyOn(dataService, 'getSlackApps').mockImplementation((cursor?: string) => {
+    if (!cursor) {
+      return new Promise((resolve) => {
+        finishAppsRefetch = resolve;
+      });
+    }
+    return Promise.resolve(appsPage2);
+  });
+
+  const { client } = await page(false);
+  await user.click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  expect(await screen.findByText('Engineering')).toBeInTheDocument();
+
+  client.setQueryData([QueryKeys.slackApps, principalKey], {
+    pages: [appsPage1],
+    pageParams: [undefined],
+  });
+  holdNextWs = true;
+  void client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]);
+  await user.click(screen.getByRole('button', { name: 'com_ui_slack_add_workspace' }));
+  await waitFor(() => expect(finishWsRefetch).not.toBeNull());
+  expect(list.mock.calls.filter(([cursor]) => cursor === 'w2')).toHaveLength(0);
+
+  await act(async () => finishWsRefetch?.(wsPage1));
+  await waitFor(() =>
+    expect(list.mock.calls.filter(([cursor]) => cursor === 'w2')).toHaveLength(1),
+  );
+  await waitFor(() => expect(getApps).toHaveBeenCalledWith(undefined));
+  expect(getApps.mock.calls.filter(([cursor]) => cursor === 'p2')).toHaveLength(0);
+
+  await act(async () => finishAppsRefetch(appsPage1));
+  expect(await screen.findByText('Second App')).toBeInTheDocument();
+  expect(getApps.mock.calls.filter(([cursor]) => cursor === 'p2')).toHaveLength(1);
 });

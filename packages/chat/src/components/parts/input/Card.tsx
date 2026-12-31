@@ -4,13 +4,12 @@ import { Button, Spinner, useLocalize } from '@librechat/client';
 import type { Agents, ToolInputIssue, ToolInputQuestion } from 'librechat-data-provider';
 import type { FormEvent, ReactNode } from 'react';
 import type { ApprovalResumeHost } from '../../../react/approval';
-import { useQuestionDraft, useToolInputRefusal } from '../../../react/parts/inputs';
-import { describePage, readForm, wasVisited } from '../../../core/parts/inputs';
+import { describePage, own, readForm, wasVisited } from '../../../core/parts/inputs';
 import { useAskSubmitStatus, useResumeSubmit } from '../../approval/context';
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
-import { getSubmitFailure } from '../../../react/parts/ask';
+import { useQuestionDraft } from '../../../react/parts/inputs';
 import { useMessagePartsHost } from '../../../react/host';
-import { useFinding } from '../../errors/finding';
+import { useSubmitFailure } from '../../approval/failure';
 import { Answers } from './Answers';
 import Fields from './Fields';
 import Note from './Note';
@@ -41,6 +40,7 @@ function Question({
   toolCallId,
   question,
   server,
+  agent,
   visited,
   resumeHost,
 }: {
@@ -48,6 +48,8 @@ function Question({
   toolCallId: string;
   question: ToolInputQuestion;
   server: string;
+  /** The subagent whose tool asks. */
+  agent?: string;
   /** The reader was on this page before, and the tool still waits. */
   visited: boolean;
   resumeHost: ApprovalResumeHost | null;
@@ -60,11 +62,7 @@ function Question({
   const [draft, update] = useQuestionDraft(actionId, toolCallId, question.key);
   const { canAnswerTools, submitToolInputs } = useResumeSubmit(resumeHost);
   const status = useAskSubmitStatus().getAskStatus(actionId);
-  const finding = useFinding(useToolInputRefusal(actionId));
-  const failure = getSubmitFailure(
-    status,
-    finding ? 'com_ui_tool_input_refused' : 'com_ui_tool_input_error',
-  );
+  const failure = useSubmitFailure(actionId, status, 'com_ui_tool_input_error');
   const sending = status === 'submitting' || status === 'submitted';
   const { reply } = draft;
   const page = question.kind === 'link' ? describePage(question.url).host : '';
@@ -176,7 +174,7 @@ function Question({
       noValidate
       onSubmit={send}
       aria-labelledby={`${id}server ${id}message`}
-      className="border-border-light bg-surface-secondary my-2 w-full max-w-2xl rounded-lg border"
+      className="border-border-light bg-surface-secondary rounded-theme-call @container my-2 w-full max-w-2xl border"
       data-testid="tool-input"
       data-tool-call-id={toolCallId}
     >
@@ -185,8 +183,13 @@ function Question({
           <Icon className="size-4" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
-          <p id={`${id}server`} className="text-text-secondary mb-0.5 text-xs font-medium">
-            {localize('com_ui_tool_input_asking', { 0: server })}
+          <p
+            id={`${id}server`}
+            className="text-text-secondary mb-0.5 text-xs font-medium wrap-anywhere"
+          >
+            {agent
+              ? localize('com_ui_tool_input_asking_agent', { 0: agent, 1: server })
+              : localize('com_ui_tool_input_asking', { 0: server })}
           </p>
           <p
             id={`${id}message`}
@@ -205,15 +208,14 @@ function Question({
           disabled={sending}
           onChange={(name, value) => {
             update({ values: { ...draft.values, [name]: value } });
-            if (issues[name]) setIssues({ ...issues, [name]: undefined });
+            if (own(issues, name)) setIssues({ ...issues, [name]: undefined });
           }}
         />
       )}
       {!reply && question.kind === 'link' && <Page url={question.url} />}
       {failure && (
         <p role="alert" className="text-text-destructive px-3 pt-3 text-xs">
-          {localize(failure)}
-          {finding && status === 'error' && ` ${finding}`}
+          {failure}
         </p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2 p-3">
@@ -230,11 +232,14 @@ function Question({
 export default function ToolInputCard({
   inputs,
   toolCallId,
+  agent,
   resumeHost = null,
 }: {
   /** The questions of the call so far. The last one is open. */
   inputs: readonly Agents.ToolInputRecord[];
   toolCallId: string;
+  /** The subagent whose tool asks. */
+  agent?: string;
   resumeHost?: ApprovalResumeHost | null;
 }): ReactNode {
   const localize = useLocalize();
@@ -252,6 +257,7 @@ export default function ToolInputCard({
       toolCallId={toolCallId}
       question={question}
       server={server}
+      agent={agent}
       visited={question.kind === 'link' && wasVisited(inputs, question.url)}
       resumeHost={resumeHost}
     />

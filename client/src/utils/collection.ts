@@ -35,7 +35,6 @@ export const getRecordByProperty = <TCollection, TData>(
     return data.pages[pageIndex][collectionName][index];
   }
 
-  // Return undefined if the record is not found
   return undefined;
 };
 

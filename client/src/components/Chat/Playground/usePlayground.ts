@@ -23,6 +23,7 @@ export function usePlayground(conversationId: string, offered: boolean, open: bo
   );
   return {
     active,
+    pending: offered && data == null && isFetching && !isError,
     offered:
       offered &&
       data != null &&

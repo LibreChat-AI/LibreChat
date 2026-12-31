@@ -4,6 +4,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import type { AgentItem } from '../items/types';
 import type { MCPServerInfo } from '~/common';
 import { makeSkill, makePlugin, makeMcpServer } from 'test/itemFactories';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import ToolsSection from '../ToolsSection';
 
 let mockCatalog: AgentItem[] = [];
@@ -20,6 +21,8 @@ let mockSecrets: { uses: { coding: boolean; fields?: { tool: string }[] } }[] = 
 let mockCapabilities: string[] = [];
 let mockActivePanel = 'builder';
 let mockFormValues: Record<string, unknown> = {};
+let mockHasSkillsAccess = true;
+let mockCatalogFailure: { error: unknown; isRetrying: boolean; retry: jest.Mock } | null = null;
 
 jest.mock('react-hook-form', () => ({
   useFormContext: () => ({
@@ -32,7 +35,8 @@ jest.mock('react-hook-form', () => ({
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
-  useHasAccess: () => true,
+  useHasAccess: () => mockHasSkillsAccess,
+  useMCPServerManager: () => ({ getServerStatusIconProps: () => null }),
 }));
 
 jest.mock('~/Providers', () => ({
@@ -42,6 +46,7 @@ jest.mock('~/Providers', () => ({
     regularTools: [],
     mcpServersMap: mockMcpServers,
     actions: [],
+    catalogFailure: mockCatalogFailure,
   }),
 }));
 
@@ -135,51 +140,8 @@ jest.mock('../ItemDialog/ItemDialog', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
-  EmptyState: jest.requireActual('@librechat/client').EmptyState,
-  InfoHoverCard: jest.requireActual('@librechat/client').InfoHoverCard,
+  ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: jest.fn() }),
-  Button: ({
-    children,
-    variant: _variant,
-    size: _size,
-    ...rest
-  }: React.ComponentProps<'button'> & { variant?: string; size?: string }) => (
-    <button type="button" {...rest}>
-      {children}
-    </button>
-  ),
-  Label: ({ children }: { children?: React.ReactNode }) => <span>{children}</span>,
-  OGDialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  OGDialogTemplate: () => null,
-  Switch: ({
-    id,
-    checked,
-    disabled,
-    'aria-labelledby': ariaLabelledBy,
-    onCheckedChange,
-  }: {
-    id?: string;
-    checked?: boolean;
-    disabled?: boolean;
-    'aria-labelledby'?: string;
-    onCheckedChange?: (value: boolean) => void;
-  }) => (
-    <button
-      type="button"
-      id={id}
-      role="switch"
-      aria-checked={checked}
-      aria-labelledby={ariaLabelledBy}
-      disabled={disabled}
-      onClick={() => onCheckedChange?.(!checked)}
-    />
-  ),
-  HoverCard: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-  HoverCardPortal: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-  HoverCardContent: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-  HoverCardTrigger: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-  CircleHelpIcon: () => <svg aria-hidden="true" />,
 }));
 
 jest.mock('../ToolsMarketplaceDialog', () => ({
@@ -213,6 +175,8 @@ beforeEach(() => {
   mockSecrets = [];
   mockCapabilities = ['skills'];
   mockActivePanel = 'builder';
+  mockHasSkillsAccess = true;
+  mockCatalogFailure = null;
   mockSetValue.mockClear();
 });
 
@@ -546,5 +510,132 @@ describe('the secrets of the agent', () => {
     mockActivePanel = 'secrets';
     rerender(<ToolsSection agentId="agent_1" />);
     expect(screen.queryByTestId('marketplace-open')).toBeNull();
+  });
+});
+
+describe('ToolsSection page view (workspace)', () => {
+  const makeToolItems = (count: number): AgentItem[] =>
+    Array.from({ length: count }, (_, index) => ({
+      kind: 'tool',
+      id: `tool-${index + 1}`,
+      name: `Tool ${index + 1}`,
+      description: '',
+      iconKey: 'tool',
+      plugin: makePlugin({ pluginKey: `tool-${index + 1}`, name: `Tool ${index + 1}` }),
+    }));
+
+  const renderPage = (agentId = 'agent_1') =>
+    render(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId={agentId} />
+      </WorkspaceContext.Provider>,
+    );
+
+  test('renders the compact empty state when empty and hides it when a catalog load failure is shown', () => {
+    const { rerender } = renderPage();
+    expect(screen.getByText('com_ui_tools_empty')).toBeInTheDocument();
+
+    mockAgentTools = ['missing_tool'];
+    mockCatalogFailure = { error: new Error('boom'), isRetrying: false, retry: jest.fn() };
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId="agent_1" />
+      </WorkspaceContext.Provider>,
+    );
+    expect(screen.getByText('com_ui_tools_load_error')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_tools_empty')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+
+    mockCatalogFailure = {
+      error: { isAxiosError: true, response: { status: 403 } },
+      isRetrying: false,
+      retry: jest.fn(),
+    };
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId="agent_1" />
+      </WorkspaceContext.Provider>,
+    );
+    expect(screen.getByText('com_ui_tools_load_error')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  });
+
+  test('renders 4 and 5+ tools directly without a View all or Show less toggle', () => {
+    mockSelected = makeToolItems(4);
+    const { rerender } = renderPage();
+
+    expect(screen.getAllByRole('button', { name: /^remove-tool-/ })).toHaveLength(4);
+    expect(screen.queryByRole('button', { name: /view_all|show_less/i })).not.toBeInTheDocument();
+
+    mockSelected = makeToolItems(6);
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId="agent_1" />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(screen.getAllByRole('button', { name: /^remove-tool-/ })).toHaveLength(6);
+    expect(screen.queryByRole('button', { name: /view_all|show_less/i })).not.toBeInTheDocument();
+  });
+
+  test('moves focus to the next row after removing a focused tool, then to previous or Add when emptied', () => {
+    const items = makeToolItems(3);
+    mockSelected = items;
+    const { rerender } = renderPage();
+
+    const first = screen.getByRole('button', { name: 'remove-tool-1' });
+    first.focus();
+    expect(first).toHaveFocus();
+
+    mockSelected = items.slice(1);
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId="agent_1" />
+      </WorkspaceContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: 'remove-tool-2' })).toHaveFocus();
+
+    const last = screen.getByRole('button', { name: 'remove-tool-3' });
+    last.focus();
+    mockSelected = [items[1]];
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId="agent_1" />
+      </WorkspaceContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: 'remove-tool-2' })).toHaveFocus();
+
+    mockSelected = [];
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId="agent_1" />
+      </WorkspaceContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: 'com_ui_add_tool' })).toHaveFocus();
+  });
+
+  test('places Secrets after Skills in page view tab order and preserves it when skills are hidden', () => {
+    mockCapabilities = ['skills', 'secrets'];
+    mockSecrets = [{ uses: { coding: true } }];
+    const { rerender } = renderPage();
+
+    const toolsHeading = screen.getByRole('heading', { name: 'com_ui_tools_section_title' });
+    const skills = screen.getByTestId('skills-section');
+    const secrets = screen.getByTestId('secrets');
+    expect(
+      toolsHeading.compareDocumentPosition(skills) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(skills.compareDocumentPosition(secrets) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    mockHasSkillsAccess = false;
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId="agent_1" />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(screen.getByRole('heading', { name: 'com_ui_tools_section_title' })).toBeInTheDocument();
+    expect(screen.getByTestId('secrets')).toHaveTextContent('1');
+    expect(screen.queryByTestId('skills-section')).not.toBeInTheDocument();
   });
 });

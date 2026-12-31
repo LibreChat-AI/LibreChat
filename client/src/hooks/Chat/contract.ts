@@ -179,6 +179,8 @@ export interface Transport {
   cancelQueued: (input: {
     conversationId: string;
     queuedTurnId: string;
+    /** The message is sent at once instead: the ones queued behind it wait for its reply. */
+    resend?: boolean;
   }) => Promise<AgentQueuedTurnReceipt>;
 }
 
@@ -195,14 +197,17 @@ export type {
 
 /** The artifact panel as one tool artifact card drives it. */
 export type MessagePartArtifactPanel = {
-  /** The artifact the panel is focused on, if any. */
+  /** The artifact the panel is focused on, if any, and if nothing covers it. */
   currentArtifactId: string | null;
   /** The panel's stored entry for the card's artifact, if registered. */
   registered: Artifact | undefined;
   /** Stores or replaces the card's artifact in the panel. Stable across renders. */
   register: (artifact: Artifact) => void;
-  /** Focuses an artifact and reveals the panel. Stable across renders. */
-  open: (artifactId: string) => void;
+  /**
+   * Focuses an artifact and reveals the panel. One the reader `asked` for also comes out from
+   * under the changes. Stable across renders.
+   */
+  open: (artifactId: string, asked?: boolean) => void;
   /** Clears the focus and hides the panel. Stable across renders. */
   close: () => void;
   /**

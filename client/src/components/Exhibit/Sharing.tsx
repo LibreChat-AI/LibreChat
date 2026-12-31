@@ -1,4 +1,6 @@
+import { ErrorCard } from '@librechat/client';
 import type { TArtifactKind } from 'librechat-data-provider';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useArtifactLiveQuery } from '~/data-provider/Exhibits';
 import { useGetStartupConfig } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
@@ -9,12 +11,21 @@ import Names from './Names';
 /** What the page of the newest version can read, for the person who gives it to others. */
 function Reads({ artifactId }: { artifactId: string }) {
   const localize = useLocalize();
-  const { data: live, isError } = useArtifactLiveQuery(artifactId);
-  const calls = Object.entries(live?.calls ?? {});
+  const liveQuery = useArtifactLiveQuery(artifactId);
+  const failure = useQueryFailure(liveQuery, artifactId);
+  const calls = Object.entries(liveQuery.data?.calls ?? {});
   return (
     <div className="text-text-secondary text-sm">
       <p>{localize('com_ui_exhibit_share_live')}</p>
-      {isError && <p role="alert">{localize('com_ui_exhibit_share_live_error')}</p>}
+      {failure && (
+        <ErrorCard
+          inline
+          className="mt-1"
+          message={localize('com_ui_exhibit_share_live_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
+      )}
       {calls.length > 0 && (
         <ul className="mt-1 list-disc ps-5">
           {calls.map(([name, { server, tool }]) => (

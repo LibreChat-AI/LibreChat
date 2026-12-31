@@ -31,7 +31,8 @@ const KIND_LABELS: Record<ApprovalPreview['kind'], string> = {
   generic: 'com_ui_proposed_arguments',
 };
 
-function previewTitle(preview: ApprovalPreview, localize: ApprovalReviewCopy): string {
+/** What a paused call is called, on every surface that names one. */
+export function previewTitle(preview: ApprovalPreview, localize: ApprovalReviewCopy): string {
   if (preview.kind === 'command') return localize('com_ui_review_run_command');
   if (preview.skill != null) return localize('com_ui_review_improve_skill', { 0: preview.skill });
   if (preview.kind === 'create') {
@@ -171,6 +172,8 @@ function ScheduleTerms({
   agent?: string;
   localize: ApprovalReviewCopy;
 }): ReactElement {
+  const { maxRuns } = schedule;
+  const from = schedule.from?.replace('T', ' ');
   const end =
     schedule.until?.replace('T', ' ') ??
     (days == null ? undefined : localize('com_ui_approval_schedule_days', { count: days }));
@@ -181,7 +184,11 @@ function ScheduleTerms({
       localize={localize}
       rows={[
         ['com_ui_approval_schedule_when', scheduleTime(schedule, localize)],
+        ...(from == null ? [] : [['com_ui_approval_schedule_from', from] as const]),
         ...(end == null ? [] : [['com_ui_approval_schedule_until', end] as const]),
+        ...(maxRuns == null
+          ? []
+          : [['com_ui_approval_schedule_runs', maxRuns.toLocaleString()] as const]),
         ['com_ui_approval_schedule_where', localize(schedulePlace(schedule))],
       ]}
     />
@@ -301,6 +308,8 @@ export type ApprovalCardProps = {
   localize: ApprovalReviewCopy;
   /** The call's place in a batch, shown before its title. Omitted for a single call. */
   index?: number;
+  /** A decision already sent, where the card has no controls that could record it. */
+  decision?: DecisionType;
   /** The decision controls, or the notice that stands in for them. */
   children: ReactNode;
 };
@@ -317,6 +326,7 @@ export default function ApprovalCard({
   preview,
   localize,
   index,
+  decision,
   children,
 }: ApprovalCardProps): ReactElement {
   const { getDecision } = useApprovalContext();
@@ -355,7 +365,7 @@ export default function ApprovalCard({
         <ActionMark
           toolName={toolName}
           skill={preview.skill != null}
-          decision={getDecision(actionId, toolCallId)?.decision}
+          decision={decision ?? getDecision(actionId, toolCallId)?.decision}
         />
         <div className="flex min-h-8 min-w-0 flex-1 flex-col justify-center gap-0.5">
           <h3 id={titleId} className="text-text-primary text-sm font-medium wrap-anywhere">

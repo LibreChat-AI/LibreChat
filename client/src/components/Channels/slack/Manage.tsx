@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, Plus } from 'lucide-react';
 import { useIsMutating } from '@tanstack/react-query';
-import { MutationKeys } from 'librechat-data-provider';
+import { MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   Chip,
   Button,
   OGDialog,
+  ErrorCard,
   SlackIcon,
   OGDialogTitle,
   OGDialogHeader,
@@ -14,8 +15,9 @@ import {
 } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import { ScrollSentinel, ErrorCard } from '~/components/ui';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useSlackWorkspaces } from '../useSlackWorkspaces';
+import { ScrollSentinel } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import AddButton from '../AddButton';
 import Workspace from './Workspace';
@@ -93,7 +95,9 @@ export default function Manage({
     setSeen(connections);
     setView({ kind: 'list' });
   }
+  const workspacesKey = [QueryKeys.slackWorkspaces, principalKey] as const;
   const status = useSlackWorkspaces(principalKey, open);
+  const statusFailure = useQueryFailure(status, `${principalKey}:${open}`, workspacesKey);
   /* A view's write keeps it open until it lands, so its outcome is never unmounted unseen. */
   const saving =
     useIsMutating({ mutationKey: [MutationKeys.slackApps, principalKey] }) +
@@ -115,12 +119,12 @@ export default function Manage({
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
       : undefined;
   /* Add workspace hides apps whose workspace is active, so it reads every workspace page first. */
-  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = status;
+  const { hasNextPage, isFetching, fetchNextPage } = status;
+  const failed = statusFailure != null;
   const discovering = view.kind === 'add' && hasNextPage === true;
   useEffect(() => {
-    if (discovering && !isFetchingNextPage && !isError)
-      void fetchNextPage({ cancelRefetch: false });
-  }, [discovering, isFetchingNextPage, isError, fetchNextPage]);
+    if (discovering && !isFetching && !failed) void fetchNextPage({ cancelRefetch: false });
+  }, [discovering, isFetching, failed, fetchNextPage]);
   const go = (next: View) => {
     setView(next);
     // The header stays mounted across views; focus moves to the new title for screen readers.
@@ -193,14 +197,12 @@ export default function Manage({
           )}
           {(view.kind === 'add' || listed) && (
             <Body>
-              {discovering && !isError && <Loading />}
-              {discovering && isError && (
+              {discovering && !failed && <Loading />}
+              {discovering && statusFailure && (
                 <ErrorCard
                   message={localize('com_ui_slack_workspaces_load_error')}
-                  action={{
-                    label: localize('com_ui_retry'),
-                    onClick: () => void fetchNextPage({ cancelRefetch: false }),
-                  }}
+                  manualRetryFailed={statusFailure.manualRetryFailed}
+                  action={retryAction(statusFailure, localize('com_ui_retry'))}
                 />
               )}
               {view.kind === 'add' && first && !discovering && (
@@ -221,14 +223,12 @@ export default function Manage({
               )}
               {listed && (
                 <div className="flex flex-col gap-3">
-                  {status.isLoading && <Loading />}
-                  {status.isError && (
+                  {status.isLoading && !failed && <Loading />}
+                  {statusFailure && (
                     <ErrorCard
                       message={localize('com_ui_slack_workspaces_load_error')}
-                      action={{
-                        label: localize('com_ui_retry'),
-                        onClick: () => void status.refetch(),
-                      }}
+                      manualRetryFailed={statusFailure.manualRetryFailed}
+                      action={retryAction(statusFailure, localize('com_ui_retry'))}
                     />
                   )}
                   {first && empty && (
@@ -307,7 +307,7 @@ export default function Manage({
                       <ScrollSentinel
                         hasMore={status.hasNextPage === true}
                         loading={status.isFetchingNextPage}
-                        disabled={status.isError}
+                        disabled={failed || isFetching}
                         onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
                       />
                       {showLink && linkable && <Hint provider="slack" />}

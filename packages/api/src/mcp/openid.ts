@@ -1,6 +1,7 @@
 import { extractEnvVariable } from 'librechat-data-provider';
 import type { UpstreamTokenProvider } from './oauth/obo';
 import type { MCPOptions } from './types';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { isRetryableOboExchangeError } from './oauth/obo';
 import { MCPAuthenticationRefreshError } from './errors';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
@@ -175,7 +176,8 @@ export async function resolveDirectOpenIDBearerConfig({
     signal?.throwIfAborted();
   } catch (error) {
     signal?.throwIfAborted();
-    if (isAbortError(error)) {
+    /** The person has left no sign-in for such runs, which has a way out of its own. */
+    if (isAbortError(error) || error instanceof BackgroundSignInRequiredError) {
       throw error;
     }
     if (isRetryableOboExchangeError(error)) {

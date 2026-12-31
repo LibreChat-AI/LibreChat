@@ -202,7 +202,6 @@ describe('LeaderElection without Redis', () => {
     const results = await Promise.all(instances.map((instance) => instance.isLeader()));
 
     // Verify all instances report themselves as leaders
-    expect(results.every((isLeader) => isLeader)).toBe(true);
     expect(results.filter((isLeader) => isLeader).length).toBe(10);
   });
 

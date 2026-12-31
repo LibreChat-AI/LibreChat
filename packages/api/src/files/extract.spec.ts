@@ -8,7 +8,12 @@ import {
   hasUsableExtractedText,
   persistExtractedTextFile,
 } from './extract';
-import { EmptyExtractedTextError, SpreadsheetBusyError } from './upload/errors';
+import {
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+} from '~/utils/files';
+import { EmptyExtractedTextError, SpreadsheetBusyError, UploadRefusalError } from './upload/errors';
 import { SpreadsheetLimitError } from './documents/workbook';
 import { UninspectableFileError } from '~/protection/files';
 
@@ -258,5 +263,36 @@ describe('extracted file text inspection boundary', () => {
     });
     expect(store).toHaveBeenCalledWith('usable content');
     expect(sendSuccess).toHaveBeenCalledWith({ text: 'usable content' });
+  });
+
+  it('rejects oversized extracted text with 413 and the storage limit reason (unredacted and redacted)', async () => {
+    const store = jest.fn();
+    const sendSuccess = jest.fn();
+    const res = { status: jest.fn(() => ({ json: jest.fn() })) };
+    const twoMb = 2 * 1024 * 1024;
+    let thrown: unknown;
+    try {
+      await persistExtractedTextFile({
+        text: 'a'.repeat(twoMb + 1),
+        filename: 'long-report.pdf',
+        maxTextBytes: 1024 * 1024,
+        res,
+        store,
+        sendSuccess,
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(UploadRefusalError);
+    expect(resolveUploadErrorStatus(thrown)).toBe(413);
+    expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
+      'com_error_files_extracted_text_limit',
+    );
+    expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
+      'com_error_files_extracted_text_limit',
+    );
+    expect(resolveUploadErrorParams(thrown)).toEqual({ 0: 1 });
+    expect(store).not.toHaveBeenCalled();
   });
 });

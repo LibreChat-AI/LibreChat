@@ -54,6 +54,7 @@ import { resolveVision } from '~/endpoints/vision';
 import { decodeTextBuffer } from '~/files/decode';
 import { sniffImageMimeType } from '~/files/mime';
 import { isBinaryBuffer } from '~/skills/binary';
+import { sliceStart } from '~/utils/text';
 
 const PDF_MAGIC = '%PDF-';
 const INBOUND_IMAGE_EXTENSIONS = new Map([
@@ -67,8 +68,6 @@ const ALLOWED_TEXT_APPLICATION_MIMES = new Set([
   'application/json',
   'application/xml',
   'application/yaml',
-  'application/x-yaml',
-  'application/javascript',
   'application/typescript',
   'application/sql',
   'application/x-sh',
@@ -277,7 +276,7 @@ export function formatInlineSlackFile(filename: string, mediaType: string, text:
   const neutralized = text.replace(/<(\/?slack_file\b)/gi, '&lt;$1');
   const truncated = neutralized.length > CHANNEL_INBOUND_MAX_TEXT_FALLBACK_CHARS;
   const body = truncated
-    ? `${neutralized.slice(0, CHANNEL_INBOUND_MAX_TEXT_FALLBACK_CHARS)}\n[Truncated after ${CHANNEL_INBOUND_MAX_TEXT_FALLBACK_CHARS} characters]`
+    ? `${sliceStart(neutralized, CHANNEL_INBOUND_MAX_TEXT_FALLBACK_CHARS)}\n[Truncated after ${CHANNEL_INBOUND_MAX_TEXT_FALLBACK_CHARS} characters]`
     : neutralized;
   const safeName = sanitizeXmlAttr(filename) || 'attachment';
   const safeType = sanitizeXmlAttr(mediaType) || 'text/plain';

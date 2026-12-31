@@ -12,87 +12,23 @@ describe('fileCursor', () => {
   it('round-trips opaque base64url cursors for updatedAt, filename, bytes, and trashedAt', () => {
     const date = new Date('2026-09-15T12:34:56.789Z');
 
-    const dateCursor = encodeFileCursor({
-      sortBy: 'updatedAt',
-      sortOrder: 'desc',
-      value: date,
-      id: VALID_ID,
-    });
-    expect(dateCursor).toMatch(/^[A-Za-z0-9_-]+$/);
-    expect(dateCursor).not.toContain('.');
-    expect(decodeFileCursor(dateCursor, { sortBy: 'updatedAt', sortOrder: 'desc' })).toEqual({
-      sortBy: 'updatedAt',
-      sortOrder: 'desc',
-      value: date,
-      id: VALID_ID,
-    });
-
-    const nameCursor = encodeFileCursor({
-      sortBy: 'filename',
-      sortOrder: 'asc',
-      value: 'Quarterly Report (2026).pdf',
-      id: VALID_ID,
-    });
-    expect(decodeFileCursor(nameCursor, { sortBy: 'filename', sortOrder: 'asc' })).toEqual({
-      sortBy: 'filename',
-      sortOrder: 'asc',
-      value: 'Quarterly Report (2026).pdf',
-      id: VALID_ID,
-    });
-
-    const sizeCursor = encodeFileCursor({
-      sortBy: 'bytes',
-      sortOrder: 'desc',
-      value: 4096,
-      id: VALID_ID,
-    });
-    expect(decodeFileCursor(sizeCursor, { sortBy: 'bytes', sortOrder: 'desc' })).toEqual({
-      sortBy: 'bytes',
-      sortOrder: 'desc',
-      value: 4096,
-      id: VALID_ID,
-    });
-
-    const trashCursor = encodeFileCursor({
-      sortBy: 'trashedAt',
-      sortOrder: 'desc',
-      value: date,
-      id: VALID_ID,
-    });
-    expect(decodeFileCursor(trashCursor, { sortBy: 'trashedAt', sortOrder: 'desc' })).toEqual({
-      sortBy: 'trashedAt',
-      sortOrder: 'desc',
-      value: date,
-      id: VALID_ID,
-    });
-
-    const cjkName = '文'.repeat(2048);
-    const cjkCursor = encodeFileCursor({
-      sortBy: 'filename',
-      sortOrder: 'asc',
-      value: cjkName,
-      id: VALID_ID,
-    });
-    expect(decodeFileCursor(cjkCursor, { sortBy: 'filename', sortOrder: 'asc' })).toEqual({
-      sortBy: 'filename',
-      sortOrder: 'asc',
-      value: cjkName,
-      id: VALID_ID,
-    });
-
-    const escapedName = '\u0001'.repeat(2048);
-    const escapedCursor = encodeFileCursor({
-      sortBy: 'filename',
-      sortOrder: 'desc',
-      value: escapedName,
-      id: VALID_ID,
-    });
-    expect(decodeFileCursor(escapedCursor, { sortBy: 'filename', sortOrder: 'desc' })).toEqual({
-      sortBy: 'filename',
-      sortOrder: 'desc',
-      value: escapedName,
-      id: VALID_ID,
-    });
+    for (const { sortBy, sortOrder, value } of [
+      { sortBy: 'updatedAt', sortOrder: 'desc', value: date },
+      { sortBy: 'filename', sortOrder: 'asc', value: 'Quarterly Report (2026).pdf' },
+      { sortBy: 'bytes', sortOrder: 'desc', value: 4096 },
+      { sortBy: 'trashedAt', sortOrder: 'desc', value: date },
+      { sortBy: 'filename', sortOrder: 'asc', value: '文'.repeat(2048) },
+      { sortBy: 'filename', sortOrder: 'desc', value: '\u0001'.repeat(2048) },
+    ] as const) {
+      const cursor = encodeFileCursor({ sortBy, sortOrder, value, id: VALID_ID });
+      expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/);
+      expect(decodeFileCursor(cursor, { sortBy, sortOrder })).toEqual({
+        sortBy,
+        sortOrder,
+        value,
+        id: VALID_ID,
+      });
+    }
   });
 
   it('supports null sort values for nullable file fields but rejects null for trashedAt', () => {

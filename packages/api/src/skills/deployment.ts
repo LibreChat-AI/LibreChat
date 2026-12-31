@@ -3,7 +3,7 @@ import path from 'path';
 import yaml from 'js-yaml';
 import crypto from 'crypto';
 import { Types } from 'mongoose';
-import { mergeCodeEnvRef, type CodeEnvRef, type CodeEnvRefMap } from 'librechat-data-provider';
+import { mergeCodeEnvRef, skillFrontmatterOpening } from 'librechat-data-provider';
 import {
   logger,
   partitionIssues,
@@ -17,6 +17,7 @@ import {
   deriveStructuredFrontmatterFields,
   normalizeSkillFrontmatterKeys,
 } from '@librechat/data-schemas';
+import type { CodeEnvRef, CodeEnvRefMap } from 'librechat-data-provider';
 import type { ValidationIssue } from '@librechat/data-schemas';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { parseFrontmatter, guessMimeType } from './import';
@@ -52,7 +53,7 @@ export type DeploymentSkillFile = {
   file_id: string;
   filename: string;
   filepath: string;
-  source: typeof DEPLOYMENT_SKILL_FILE_SOURCE;
+  source: string;
   mimeType: string;
   bytes: number;
   category: 'script' | 'reference' | 'asset' | 'other';
@@ -80,12 +81,13 @@ export type DeploymentSkill = {
   author: Types.ObjectId;
   authorName: string;
   version: number;
-  source: typeof DEPLOYMENT_SKILL_SOURCE;
-  sourceMetadata: { deployment: true; directory: string; plugin?: string };
+  source: string;
+  sourceMetadata: { deployment?: true; directory: string; plugin?: string };
   fileCount: number;
   alwaysApply: boolean;
-  isPublic: true;
-  deployment: true;
+  isPublic: boolean;
+  /** From the operator's folders: there for everybody, without an access check. */
+  deployment: boolean;
   files: DeploymentSkillFile[];
   createdAt: Date;
   updatedAt: Date;
@@ -145,7 +147,15 @@ type ListSkillsByAccessParams = {
   limit: number;
   cursor?: string | null;
   /** See `ListSkillsByAccessParams.listed` in data-schemas. */
-  listed?: { author?: string; on: string[]; off: string[]; allOn: boolean; without?: string[] };
+  listed?: ListedSkills;
+};
+
+type ListedSkills = {
+  author?: string;
+  on: string[];
+  off: string[];
+  allOn: boolean;
+  without?: string[];
 };
 
 type ListSkillsByAccessResult = {
@@ -168,8 +178,10 @@ type ListAlwaysApplyResult = {
 
 type SkillFileRow = Omit<
   DeploymentSkillFile,
-  'codeEnvRef' | 'codeEnvRefs' | 'content' | 'isBinary'
+  'codeEnvRef' | 'codeEnvRefs' | 'content' | 'isBinary' | 'createdAt' | 'updatedAt'
 > & {
+  createdAt?: Date;
+  updatedAt?: Date;
   storageKey?: string;
   storageRegion?: string;
   tenantId?: string;
@@ -191,10 +203,11 @@ export type DeploymentSkillBaseMethods = {
   ) => Promise<SkillDetailRow | null>;
   listSkillsByAccess?: (params: ListSkillsByAccessParams) => Promise<ListSkillsByAccessResult>;
   listAlwaysApplySkills?: (params: ListAlwaysApplyParams) => Promise<ListAlwaysApplyResult>;
-  listSkillFiles?: (skillId: SkillId) => Promise<SkillFileRow[]>;
+  listSkillFiles?: (skillId: SkillId, version?: number) => Promise<SkillFileRow[]>;
   getSkillFileByPath?: (
     skillId: SkillId,
     relativePath: string,
+    version?: number,
   ) => Promise<SkillFileContentRow | null>;
   updateSkillFileContent?: (
     skillId: SkillId,
@@ -275,6 +288,8 @@ export class DeploymentSkillRegistry {
   constructor(
     private readonly directory: string | null,
     skills: DeploymentSkill[],
+    /** Names of skills that cannot be read now. No stored skill takes their place. */
+    private readonly unreadable: ReadonlySet<string> = new Set(),
   ) {
     for (const skill of skills) {
       this.skillsById.set(skill._id.toString(), skill);
@@ -299,6 +314,10 @@ export class DeploymentSkillRegistry {
 
   idByName(name: string): string | undefined {
     return this.skillsByName.get(name)?._id.toString();
+  }
+
+  isUnreadable(name: string): boolean {
+    return this.unreadable.has(name);
   }
 
   hasId(id: SkillId | undefined): boolean {
@@ -326,7 +345,7 @@ export class DeploymentSkillRegistry {
 
   namesByAccess(accessibleIds: Types.ObjectId[]): Set<string> {
     const accessibleSet = new Set(accessibleIds.map((id) => id.toString()));
-    const names = new Set<string>();
+    const names = new Set(this.unreadable);
     for (const skill of this.list()) {
       if (accessibleSet.has(skill._id.toString())) {
         names.add(skill.name);
@@ -547,15 +566,55 @@ export async function loadDeploymentSkillsFromDirectory(
   return new DeploymentSkillRegistry(directory, merged.sort(compareBySkillCursor));
 }
 
+/** The methods that read stored skills know nothing of versions; with a layer they do. */
+export type LayeredSkillMethods = Required<
+  Pick<DeploymentSkillBaseMethods, 'getSkillById' | 'listSkillFiles' | 'getSkillFileByPath'>
+>;
+
+/** Skills that are not rows of the database, to be put in front of the ones that are. */
+export interface SkillLayer {
+  /** Whether an id is one of this layer's, which the stored skills are never asked for. */
+  owns: (id: SkillId) => boolean;
+  /** The skills with these ids, in one version if the caller already holds something of it. */
+  open: (
+    ids: readonly SkillId[],
+    version?: number,
+  ) => DeploymentSkillRegistry | Promise<DeploymentSkillRegistry>;
+  /** Which skills the model may be offered. */
+  select: (listed: ListedSkills) => (skill: DeploymentSkill) => boolean;
+  /** Offer them after the stored ones, which matters where there are more than the model gets. */
+  isLast?: boolean;
+}
+
+const deploymentLayer: SkillLayer = {
+  owns: (id) => registry.hasId(id),
+  open: () => registry,
+  select: ({ off }) => {
+    const hidden = new Set(off);
+    return ({ _id }) => !hidden.has(_id.toString());
+  },
+};
+
 export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethods>(
   base: T,
-): T & Required<Pick<DeploymentSkillBaseMethods, 'getSkillById'>> {
+): T & LayeredSkillMethods {
+  return layerSkillMethods(base, deploymentLayer);
+}
+
+export function layerSkillMethods<T extends DeploymentSkillBaseMethods>(
+  base: T,
+  layer: SkillLayer,
+): T & LayeredSkillMethods {
+  const strip = (ids: Types.ObjectId[]) => ids.filter((id) => !layer.owns(id));
+  const openOne = async (id: SkillId, version?: number) =>
+    layer.owns(id) ? layer.open([id], version) : null;
   const methods = {
     ...base,
     getSkillById: async (id: SkillId): Promise<SkillDetailRow | null> => {
-      const deployment = registry.getById(id);
-      if (deployment) {
-        return toSkillDetailRow(deployment);
+      const own = await openOne(id);
+      if (own) {
+        const skill = own.getById(id);
+        return skill && toSkillDetailRow(skill);
       }
       return base.getSkillById ? base.getSkillById(id) : null;
     },
@@ -564,14 +623,18 @@ export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethod
       accessibleIds: Types.ObjectId[],
       options?: SkillLookupOptions,
     ): Promise<SkillDetailRow | null> => {
-      const deployment = registry.getByName(name, accessibleIds, options);
+      const own = await layer.open(accessibleIds);
+      const deployment = own.getByName(name, accessibleIds, options);
       if (deployment) {
         const row = toSkillDetailRow(deployment);
         /* It keeps its name: one the user may not use does not hand it to a stored skill. */
         return !options?.accept || (await options.accept(row)) ? row : null;
       }
+      if (own.isUnreadable(name)) {
+        return null;
+      }
       const dbSkill = base.getSkillByName
-        ? await base.getSkillByName(name, stripDeploymentIds(accessibleIds), options)
+        ? await base.getSkillByName(name, strip(accessibleIds), options)
         : null;
       return dbSkill;
     },
@@ -579,19 +642,18 @@ export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethod
       params: ListSkillsByAccessParams,
     ): Promise<ListSkillsByAccessResult> => {
       if (params.listed) {
-        return listForModel(params, params.listed, base.listSkillsByAccess);
+        return listForModel(params, params.listed, layer, base.listSkillsByAccess);
       }
-      const dbResult = base.listSkillsByAccess
-        ? await base.listSkillsByAccess({
-            ...params,
-            accessibleIds: stripDeploymentIds(params.accessibleIds),
-          })
-        : { skills: [], has_more: false, after: null };
-      const deploymentNames = registry.namesByAccess(params.accessibleIds);
+      const [own, dbResult] = await Promise.all([
+        layer.open(params.accessibleIds),
+        base.listSkillsByAccess?.({ ...params, accessibleIds: strip(params.accessibleIds) }) ??
+          NO_SKILLS,
+      ]);
+      const deploymentNames = own.namesByAccess(params.accessibleIds);
       const filteredDb = filterDeploymentNameCollisions(dbResult.skills, deploymentNames, 'list');
       const dbPageBoundary = getDbPageBoundary(dbResult);
       const deploymentRows = limitRowsToDbPageBoundary(
-        registry.listByAccess(params).map(toSkillSummaryRow),
+        own.listByAccess(params).map(toSkillSummaryRow),
         dbPageBoundary,
       );
       return mergeSkillPage({
@@ -607,48 +669,51 @@ export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethod
     listAlwaysApplySkills: async (
       params: ListAlwaysApplyParams,
     ): Promise<ListAlwaysApplyResult> => {
-      const dbResult = base.listAlwaysApplySkills
-        ? await base.listAlwaysApplySkills({
-            ...params,
-            accessibleIds: stripDeploymentIds(params.accessibleIds),
-          })
-        : { skills: [], has_more: false, after: null };
-      const deploymentNames = registry.namesByAccess(params.accessibleIds);
+      const [own, dbResult] = await Promise.all([
+        layer.open(params.accessibleIds),
+        base.listAlwaysApplySkills?.({ ...params, accessibleIds: strip(params.accessibleIds) }) ??
+          NO_SKILLS,
+      ]);
+      const deploymentNames = own.namesByAccess(params.accessibleIds);
       const filteredDb = filterDeploymentNameCollisions(
         dbResult.skills,
         deploymentNames,
         'always-apply',
       );
       const dbPageBoundary = getDbPageBoundary(dbResult);
-      return mergeAlwaysApplyPage({
+      return mergeSkillPage({
         dbResult: {
           ...dbResult,
           skills: filteredDb.rows,
         },
         dbPageBoundary,
         deploymentRows: limitRowsToDbPageBoundary(
-          registry.listAlwaysApply(params).map(toAlwaysApplyRow),
+          own.listAlwaysApply(params).map(toAlwaysApplyRow),
           dbPageBoundary,
         ),
         limit: params.limit,
       });
     },
-    listSkillFiles: async (skillId: SkillId): Promise<SkillFileRow[]> => {
-      const deploymentFiles = registry.listFiles(skillId);
-      if (deploymentFiles) {
-        return deploymentFiles.map(toSkillFileRow);
+    listSkillFiles: async (skillId: SkillId, version?: number): Promise<SkillFileRow[]> => {
+      const own = await openOne(skillId, version);
+      if (own) {
+        return (own.listFiles(skillId) ?? []).map(toSkillFileRow);
       }
-      return base.listSkillFiles ? base.listSkillFiles(skillId) : [];
+      return base.listSkillFiles ? base.listSkillFiles(skillId, version) : [];
     },
     getSkillFileByPath: async (
       skillId: SkillId,
       relativePath: string,
+      version?: number,
     ): Promise<SkillFileContentRow | null> => {
-      const deploymentFile = registry.getFileByPath(skillId, relativePath);
-      if (deploymentFile) {
-        return toSkillFileContentRow(deploymentFile);
+      const own = await openOne(skillId, version);
+      if (own) {
+        const file = own.getFileByPath(skillId, relativePath);
+        return file && toSkillFileContentRow(file);
       }
-      return base.getSkillFileByPath ? base.getSkillFileByPath(skillId, relativePath) : null;
+      return base.getSkillFileByPath
+        ? base.getSkillFileByPath(skillId, relativePath, version)
+        : null;
     },
     updateSkillFileContent: async (
       skillId: SkillId,
@@ -656,8 +721,13 @@ export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethod
       update: { content?: string; isBinary?: boolean },
       expectedFileId?: string,
     ): Promise<void> => {
-      const deploymentFile = registry.getFileByPath(skillId, relativePath);
-      if (deploymentFile) {
+      const own = await openOne(skillId);
+      if (own) {
+        const deploymentFile = own.getFileByPath(skillId, relativePath);
+        /** What was read may belong to the version before this one. */
+        if (!deploymentFile || (expectedFileId && deploymentFile.file_id !== expectedFileId)) {
+          return;
+        }
         if (update.content !== undefined) {
           deploymentFile.content = update.content;
         }
@@ -673,7 +743,13 @@ export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethod
     updateSkillFileCodeEnvIds: async (
       updates: Array<{ skillId: SkillId; relativePath: string; codeEnvRef: CodeEnvRef }>,
     ): Promise<{ matchedCount: number; modifiedCount: number } | void> => {
-      const dbUpdates = registry.updateFileCodeEnvRefs(updates);
+      const own = updates.filter(({ skillId }) => layer.owns(skillId));
+      for (const update of own) {
+        const { skillId, codeEnvRef } = update;
+        const version = codeEnvRef.kind === 'skill' ? codeEnvRef.version : undefined;
+        (await layer.open([skillId], version)).updateFileCodeEnvRefs([update]);
+      }
+      const dbUpdates = updates.filter(({ skillId }) => !layer.owns(skillId));
       if (dbUpdates.length === 0) {
         return { matchedCount: updates.length, modifiedCount: updates.length };
       }
@@ -682,7 +758,7 @@ export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethod
         : { matchedCount: 0, modifiedCount: 0 };
     },
   };
-  return methods as T & Required<Pick<DeploymentSkillBaseMethods, 'getSkillById'>>;
+  return methods as T & LayeredSkillMethods;
 }
 
 async function findSkillDirectories(
@@ -1040,7 +1116,7 @@ function parseStructuredFrontmatter(
   content: string,
 ): { frontmatter?: Record<string, unknown>; error?: undefined } | { error: string } {
   const trimmed = content.trim();
-  if (!trimmed.startsWith('---')) {
+  if (!skillFrontmatterOpening(trimmed)) {
     return { frontmatter: {} };
   }
   const after = trimmed.slice(3);
@@ -1077,27 +1153,33 @@ function validateUniqueNames(skills: DeploymentSkill[]): void {
   }
 }
 
-/** The model's skill list with the deployment skills in it, which come first. */
+const NO_SKILLS = { skills: [], has_more: false, after: null };
+
+/** The model's skill list with the layer's skills in it. */
 async function listForModel(
   params: ListSkillsByAccessParams,
-  listed: NonNullable<ListSkillsByAccessParams['listed']>,
+  listed: ListedSkills,
+  layer: SkillLayer,
   listStored: DeploymentSkillBaseMethods['listSkillsByAccess'],
 ): Promise<ListSkillsByAccessResult> {
   const limit = Math.min(Math.max(1, params.limit || 20), 100);
+  const own = await layer.open(params.accessibleIds);
+  const outer = new Set(listed.without);
+  const without = [...outer, ...own.namesByAccess(params.accessibleIds)];
   const stored = listStored
     ? await listStored({
         ...params,
-        accessibleIds: stripDeploymentIds(params.accessibleIds),
-        listed: { ...listed, without: [...registry.namesByAccess(params.accessibleIds)] },
+        accessibleIds: params.accessibleIds.filter((id) => !layer.owns(id)),
+        listed: { ...listed, without },
       })
-    : { skills: [], has_more: false, after: null };
-  const off = new Set(listed.off);
-  const deployment = registry
+    : NO_SKILLS;
+  const isListed = layer.select(listed);
+  const deployment = own
     .listByAccess(params)
-    .filter((skill) => !off.has(skill._id.toString()))
+    .filter((skill) => !outer.has(skill.name) && isListed(skill))
     .map(toSkillSummaryRow);
   const invocable = (skill: SkillSummaryRow) => skill.disableModelInvocation !== true;
-  const rows = [...deployment, ...stored.skills];
+  const rows = layer.isLast ? [...stored.skills, ...deployment] : [...deployment, ...stored.skills];
   const callable = rows.filter(invocable);
   return {
     skills: [...callable, ...rows.filter((skill) => !invocable(skill))].slice(0, limit),
@@ -1106,40 +1188,17 @@ async function listForModel(
   };
 }
 
-function mergeSkillPage({
+function mergeSkillPage<T extends Pick<SkillSummaryRow, '_id' | 'updatedAt'>>({
   dbResult,
   dbPageBoundary,
   deploymentRows,
   limit,
 }: {
-  dbResult: ListSkillsByAccessResult;
+  dbResult: { skills: T[]; has_more?: boolean };
   dbPageBoundary?: Cursor | null;
-  deploymentRows: SkillSummaryRow[];
+  deploymentRows: T[];
   limit: number;
-}): ListSkillsByAccessResult {
-  const boundedLimit = Math.min(Math.max(1, limit || 20), 100);
-  const merged = [...deploymentRows, ...dbResult.skills].sort(compareBySkillCursor);
-  const sliced = merged.slice(0, boundedLimit);
-  const hasMore = merged.length > boundedLimit || dbResult.has_more === true;
-  const cursorRow = getMergedPageCursor(sliced, boundedLimit, dbPageBoundary);
-  return {
-    skills: sliced,
-    has_more: hasMore,
-    after: hasMore && cursorRow ? encodeCursor(cursorRow) : null,
-  };
-}
-
-function mergeAlwaysApplyPage({
-  dbResult,
-  dbPageBoundary,
-  deploymentRows,
-  limit,
-}: {
-  dbResult: ListAlwaysApplyResult;
-  dbPageBoundary?: Cursor | null;
-  deploymentRows: AlwaysApplySkillRow[];
-  limit: number;
-}): ListAlwaysApplyResult {
+}) {
   const boundedLimit = Math.min(Math.max(1, limit || 20), 100);
   const merged = [...deploymentRows, ...dbResult.skills].sort(compareBySkillCursor);
   const sliced = merged.slice(0, boundedLimit);
@@ -1206,7 +1265,7 @@ function toAlwaysApplyRow(skill: DeploymentSkill): AlwaysApplySkillRow {
     body: skill.body,
     author: skill.author,
     source: skill.source,
-    deployment: true,
+    deployment: skill.deployment,
     updatedAt: skill.updatedAt,
     ...(skill.allowedTools !== undefined ? { allowedTools: skill.allowedTools } : {}),
   };
@@ -1231,10 +1290,6 @@ function toSkillFileContentRow(file: DeploymentSkillFile): SkillFileContentRow {
     content: file.content,
     isBinary: file.isBinary,
   };
-}
-
-function stripDeploymentIds(ids: Types.ObjectId[]): Types.ObjectId[] {
-  return ids.filter((id) => !registry.hasId(id));
 }
 
 function hasAccessibleId(ids: Types.ObjectId[], skillId: Types.ObjectId): boolean {

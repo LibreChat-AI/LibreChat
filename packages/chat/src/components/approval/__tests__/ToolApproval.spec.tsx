@@ -21,6 +21,7 @@ import ApprovalProvider, { ResumeSubmitContext, useApprovalContext } from '../co
 import { activeGenerationCreatedAtByConvoId } from '../../../react/steer/atoms';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { ChatSurfaceProvider } from '../../../react/subagents/provider';
+import { approvalTextAtom } from '../../../react/parts/unsent';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { ChatContext } from '../../../react/chat/context';
 import { initEnglish } from '../../../__fixtures__/i18n';
@@ -91,9 +92,11 @@ const approval = (
 
 const renderCards = (cards: React.ReactNode) =>
   render(
-    <ApprovalProvider>
-      <ResumeHost>{cards}</ResumeHost>
-    </ApprovalProvider>,
+    <Provider>
+      <ApprovalProvider>
+        <ResumeHost>{cards}</ResumeHost>
+      </ApprovalProvider>
+    </Provider>,
   );
 
 function DecisionProbe() {
@@ -401,6 +404,35 @@ describe('ToolApproval', () => {
     expect(timelineReason).toHaveValue('not on this machine');
     expect(composerReason).toHaveValue('not on this machine');
     expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
+  });
+
+  test('shows the text that was kept for the card, whichever decision it belongs to', () => {
+    const store = createStore();
+    const kept = { Reject: 'Wrong folder', Respond: 'Use the cache', Edit: '{"path":"/tmp"}' };
+    store.set(approvalTextAtom, {
+      'action-1': {
+        'call-1:reason': kept.Reject,
+        'call-1:responseText': kept.Respond,
+        'call-1:editText': kept.Edit,
+      },
+    });
+    render(
+      <Provider store={store}>
+        <ApprovalProvider>
+          <ResumeHost>
+            <ToolApproval
+              approval={approval(['reject', 'respond', 'edit'])}
+              toolCallId="call-1"
+              args={{ path: '/' }}
+            />
+          </ResumeHost>
+        </ApprovalProvider>
+      </Provider>,
+    );
+    for (const [name, text] of Object.entries(kept)) {
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(screen.getByRole('textbox', { name })).toHaveValue(text);
+    }
   });
 
   test('restores a selected decision when the card remounts inside the same message', () => {

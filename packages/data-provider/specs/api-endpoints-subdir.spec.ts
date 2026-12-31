@@ -150,6 +150,27 @@ describe('resolveAppUrl', () => {
       expect(resolveAppUrl(null)).toBeNull();
       expect(resolveAppUrl(undefined)).toBeUndefined();
     });
+
+    it('keeps encoded ids under the subdirectory prefix without double-prefixing', () => {
+      const mod = loadModuleWithBase('/chat/');
+      const special = 'a/b?c#d%20e f';
+      const encoded = encodeURIComponent(special);
+      const urls = [
+        mod.agents({ path: [special, 'expanded'] }),
+        mod.getPromptGroup(special),
+        mod.conversationTags(special),
+        mod.shareMessages(special),
+      ];
+      expect(urls).toEqual([
+        `/chat/api/agents/${encoded}/expanded`,
+        `/chat/api/prompts/groups/${encoded}`,
+        `/chat/api/tags/${encoded}`,
+        `/chat/api/share/${encoded}`,
+      ]);
+      for (const url of urls) {
+        expect(mod.resolveAppUrl(url)).toBe(url);
+      }
+    });
   });
 
   it('is a no-op at a root deployment', () => {

@@ -2,16 +2,6 @@ import { useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { PermissionBits } from 'librechat-data-provider';
 import {
-  EmptyState,
-  Chip,
-  Alert,
-  Button,
-  Spinner,
-  OGDialog,
-  DropdownPopup,
-  OGDialogTemplate,
-} from '@librechat/client';
-import {
   Cable,
   Play,
   Trash,
@@ -22,6 +12,17 @@ import {
   ChevronRight,
   AlertTriangle,
 } from 'lucide-react';
+import {
+  EmptyState,
+  Chip,
+  Alert,
+  Button,
+  Spinner,
+  OGDialog,
+  ErrorCard,
+  DropdownPopup,
+  OGDialogTemplate,
+} from '@librechat/client';
 import type {
   AdminConnections,
   ConnectionSetup,
@@ -39,6 +40,7 @@ import {
   useEventSetupConnections,
 } from '~/data-provider/Events';
 import { callbackUrl, isProvider, providerLabels, providers, leave } from './pending';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { cn, rowActionClasses } from '~/utils';
 import { ProviderCard, Way } from './Catalog';
 import { setupErrorText } from './errors';
@@ -105,6 +107,7 @@ export default function Connections({
   const localize = useLocalize();
   const lists = access.read || access.use === true;
   const list = useEventSetupConnections(lists);
+  const listFailure = useQueryFailure(list);
   const subscribed = useAllEventSubscriptions(access.use === true);
   const { install, mark, remove } = useEventSetupMutations();
   const tokens = useEventTokenMutations();
@@ -329,23 +332,17 @@ export default function Connections({
 
   return (
     <div className="flex flex-col gap-4">
-      {list.isLoading && (
+      {list.isLoading && !listFailure && (
         <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_events_connections_loading')}
         </p>
       )}
-      {list.isError && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">{localize('com_ui_events_connections_error')}</Alert>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={list.isFetching}
-            onClick={() => void list.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+      {listFailure && (
+        <ErrorCard
+          message={localize('com_ui_events_connections_error')}
+          manualRetryFailed={listFailure.manualRetryFailed}
+          action={retryAction(listFailure, localize('com_ui_retry'))}
+        />
       )}
       {list.data != null && !configured && (
         <Alert variant="warning">{localize('com_ui_events_connections_unconfigured')}</Alert>

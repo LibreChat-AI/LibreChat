@@ -28,11 +28,13 @@ const {
   getAgentCheckpointer,
   performStartupChecks,
   registerShutdownTask,
+  deferScheduleErasure,
   createRunAsker,
   createRunCharges,
   createExitSignal,
   awaitRunStorage,
   createRunSecrets,
+  placePrograms,
   createProgramRunner,
   createSubmissionRouter,
   createRunQueueClient,
@@ -66,6 +68,9 @@ const { attachAuditPolicy, getAppConfig } = require('./services/Config');
 const initializeMCPs = require('./services/initializeMCPs');
 const { getAccessibleMCPServers } = require('./services/MCP');
 const { readHostSettings, runSignIn } = require('./services/Agents/host');
+
+/** The database login of this process may not remove `scheduleruns`; the web process does. */
+deferScheduleErasure();
 
 configureFileConfigRegexEngine();
 configureMessageFilterRegexValidator();
@@ -163,7 +168,10 @@ const open = async ({ config, settings, address }) => {
   ask = createRunAsker(settings);
   db.runCharges.use(createRunCharges(settings, createExitSignal()));
   await runAsSystem(async () => {
-    await initializeMCPs({ sealed: true });
+    await initializeMCPs({
+      sealed: true,
+      programs: placePrograms(config.mcpSettings?.programs),
+    });
     await initializeOAuthReconnectManager();
   });
   initializeBackgroundResponses(address);
@@ -199,6 +207,7 @@ startRunHost({
   },
   loadConfig: () => getAppConfig({ baseOnly: true }),
   redis: { useRedis: cacheConfig.USE_REDIS, ioredis: ioredisClient, keyv: keyvRedisClient },
+  pingDatabase: db.pingDatabase,
 });
 
 /* One run's stray error must not end the others here. */

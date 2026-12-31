@@ -559,3 +559,41 @@ it('shows the unavailable decisions notice when startup policy fails for an acti
   expect(screen.getByText('com_ui_response_review_disabled')).toBeInTheDocument();
   expect(screen.getByRole('textbox')).toBeDisabled();
 });
+
+it.each([403, 404])(
+  'omits Retry on HTTP %i and keeps the account-check hint below the card',
+  async (status) => {
+    getReview.mockRejectedValueOnce({ isAxiosError: true, response: { status } });
+    renderReview();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'com_ui_response_review_unavailable',
+    );
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_response_review_unavailable_hint')).toBeInTheDocument();
+  },
+);
+
+it('hints refresh after a failed retry, then recovers and clears error when switching review', async () => {
+  getReview
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('still offline'))
+    .mockResolvedValueOnce(view);
+  renderReview();
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('com_ui_response_review_unavailable');
+  expect(alert).not.toHaveTextContent('Try refreshing the page');
+  const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+  await userEvent.click(retry);
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent('Try refreshing the page'),
+  );
+  await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+
+  await userEvent.click(retry);
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_response_review_authorize' }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});

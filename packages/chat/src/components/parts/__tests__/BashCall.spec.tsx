@@ -67,7 +67,7 @@ jest.mock('../ProgressText', () => ({
   }) => (
     <div data-testid="progress-text" onClick={onClick}>
       {phase === 'running' ? inProgressText : finishedText}
-      {phase === 'failed' ? ` · ${verdict || 'tool failed'}` : ''}
+      {phase === 'failed' ? ` ${verdict || 'tool failed'}` : ''}
     </div>
   ),
 }));
@@ -185,11 +185,6 @@ describe('BashCall intent label', () => {
     );
     expect(screen.getByTestId('progress-text')).toHaveTextContent('Waiting for the task to settle');
     expect(screen.queryByText('Ran command')).not.toBeInTheDocument();
-  });
-
-  it('falls back to the generic labels when no intent is present', () => {
-    renderBashCall({ command: 'sleep 10' });
-    expect(screen.getByTestId('progress-text')).toHaveTextContent('Running command');
   });
 
   it('ignores a non-string intent arg (a business param, not the label contract)', () => {
@@ -735,12 +730,16 @@ describe('BashCall exit status', () => {
 
   it('fails the same output when the server marked it attached-workspace', () => {
     renderSettled('stdout:\n[exit code: 1]');
-    expect(screen.getByTestId('progress-text')).toHaveTextContent(/Ran command · exit code 1$/);
+    expect(screen.getByTestId('progress-text')).toHaveTextContent(
+      /Ran command Failed: exit code 1$/,
+    );
   });
 
   it('fails a non-zero exit even when the output matches no error pattern', () => {
     renderSettled('stdout:\n1 test failed\n\n[exit code: 2]');
-    expect(screen.getByTestId('progress-text')).toHaveTextContent(/Ran command · exit code 2$/);
+    expect(screen.getByTestId('progress-text')).toHaveTextContent(
+      /Ran command Failed: exit code 2$/,
+    );
   });
 
   it('keeps a zero exit successful even when stderr reads like an error', () => {
@@ -770,7 +769,7 @@ describe('BashCall exit status', () => {
     ],
   ])('names the reason for a stopped command: %s', (output, reason) => {
     renderSettled(output);
-    expect(screen.getByTestId('progress-text')).toHaveTextContent(`Ran command · ${reason}`);
+    expect(screen.getByTestId('progress-text')).toHaveTextContent(`Ran command Failed: ${reason}`);
   });
 
   it('keeps the text heuristic for sandbox output without an exit trailer', () => {

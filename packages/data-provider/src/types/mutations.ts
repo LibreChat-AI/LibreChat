@@ -91,8 +91,15 @@ export type DuplicateAgentBody = {
   agent_id: string;
 };
 
+export type DuplicateAgentResponse = {
+  agent: Agent;
+  actions: Action[];
+  /** The copy lost its linked prompt, because its new owner may not link that prompt. */
+  instructionsPromptOmitted?: boolean;
+};
+
 export type DuplicateAgentMutationOptions = MutationOptions<
-  { agent: Agent; actions: Action[] },
+  DuplicateAgentResponse,
   Pick<DuplicateAgentBody, 'agent_id'>
 >;
 

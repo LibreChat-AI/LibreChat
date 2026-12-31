@@ -1,0 +1,210 @@
+{{- if include "librechat.mcpPrograms.enabled" . }}
+{{- $programs := include "librechat.mcpPrograms.settings" . | fromYaml }}
+{{- if not (kindIs "bool" $programs.separateUsers) }}
+{{- fail "mcpPrograms.separateUsers must be true or false" }}
+{{- end }}
+{{- $separate := $programs.separateUsers }}
+{{- $name := include "librechat.mcpPrograms.fullname" . }}
+{{- $port := include "librechat.mcpPrograms.port" . }}
+{{- $image := printf "%s/%s:%s" .Values.image.registry .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- $start := "/usr/local/libexec/librechat/node" }}
+{{- $service := "/app/packages/api/dist/program-service.cjs" }}
+{{- $podSettings := include "librechat.podSettings" . | fromYaml }}
+{{- $_ := set $podSettings "serviceAccountName" $name }}
+{{- $_ := set $podSettings "enableServiceLinks" false }}
+{{- range $key := list "nodeSelector" "affinity" "tolerations" }}
+{{- with index $programs $key }}{{- $_ := set $podSettings $key . }}{{- end }}
+{{- end }}
+{{- /* An account without any right, so that no cloud role of LibreChat's own comes along. */}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "librechat.mcpPrograms.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "librechat.mcpPrograms.labels" . | nindent 4 }}
+spec:
+  # A connection to a program is several requests, which all have to reach the same process.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "librechat.mcpPrograms.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with $programs.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- merge (include "librechat.mcpPrograms.labels" . | fromYaml) (default dict $programs.podLabels) | toYaml | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      # Kubernetes' own first process then collects what a program leaves behind.
+      shareProcessNamespace: true
+      {{- toYaml $podSettings | nindent 6 }}
+      {{- /* With users of their own there is no `fsGroup`: it would open their folders on a claimed volume to that group. */}}
+      {{- if not $separate }}
+      securityContext:
+        fsGroup: 1000
+      {{- end }}
+      initContainers:
+        # Writes the SHA-256 of the token for the service, which does not get the token itself.
+        - name: provision
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if $separate }}
+          command: [sh, -c, "chmod 1777 /tmp && exec node {{ $service }} provision"]
+          {{- else }}
+          command: [node, {{ $service }}, provision]
+          {{- end }}
+          securityContext:
+            {{- include "librechat.mcpPrograms.securityContext" (dict "separate" $separate "add" false) | nindent 12 }}
+          resources:
+            {{- toYaml $programs.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "librechat.mcpPrograms.tokenMount" . | nindent 12 }}
+            - name: verifier
+              mountPath: /run/mcp-programs-verifier
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: mcp-programs
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [{{ $start }}, {{ $service }}]
+          securityContext:
+            {{- include "librechat.mcpPrograms.securityContext" (dict "separate" $separate "add" $separate) | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+              protocol: TCP
+          startupProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml $programs.resources | nindent 12 }}
+          env:
+            - name: MCP_PROGRAMS_LISTEN
+              value: {{ if contains ":" $programs.listenAddress }}{{ printf "[%s]:%s" $programs.listenAddress $port | quote }}{{ else }}{{ printf "%s:%s" $programs.listenAddress $port | quote }}{{ end }}
+            - name: MCP_PROGRAMS_KEEP_HOURS
+              value: {{ $programs.keepHours | quote }}
+            {{- if not (kindIs "invalid" $programs.group) }}
+            - name: MCP_PROGRAMS_GROUP
+              value: {{ int64 $programs.group | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: folders
+              mountPath: /programs
+            - name: verifier
+              mountPath: /run/mcp-programs-verifier
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- with $programs.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        {{- include "librechat.mcpPrograms.tokenVolume" . | nindent 8 }}
+        - name: folders
+          {{- if $programs.storage.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $programs.storage.existingClaim | quote }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ $programs.storage.sizeLimit }}
+          {{- end }}
+        - name: verifier
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        {{- with $programs.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "librechat.mcpPrograms.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ $port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "librechat.mcpPrograms.selectorLabels" . | nindent 4 }}
+{{- if $programs.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "librechat.mcpPrograms.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "librechat.mcpPrograms.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.selectorLabels" . | nindent 14 }}
+        {{- if (.Values.agentHost).enabled }}
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.agentHost.selectorLabels" . | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: {{ $port }}
+          protocol: TCP
+  egress:
+    - to:
+        {{- if hasKey $programs.networkPolicy "dns" }}
+        {{- toYaml $programs.networkPolicy.dns | nindent 8 }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+        - ipBlock:
+            cidr: 169.254.20.10/32
+        {{- end }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Public addresses, on every port: programs talk to databases and mail servers as well.
+    - to:
+        {{- include "librechat.publicAddresses" . | nindent 8 }}
+    {{- with $programs.networkPolicy.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

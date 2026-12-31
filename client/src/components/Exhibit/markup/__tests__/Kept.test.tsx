@@ -22,6 +22,12 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+
 const list = jest.mocked(dataService.getArtifactNotes);
 const remove = jest.mocked(dataService.deleteArtifactNote);
 const save = jest.mocked(dataService.saveArtifactMarkup);
@@ -134,6 +140,7 @@ beforeAll(() => {
 beforeEach(() => {
   place = { page: 0, part: 0 };
   isSilent = false;
+  mockToast.mockClear();
   remove.mockResolvedValue();
   save.mockResolvedValue({ markupId: 'mk_0123456789abcdef' });
 });
@@ -206,7 +213,7 @@ it('scrolls to a note that is chosen, and opens the version that it is on', asyn
   );
   expect(onVersion).not.toHaveBeenCalled();
   await press(/Note b/);
-  expect(onVersion).toHaveBeenCalledWith(1);
+  expect(onVersion).toHaveBeenCalledWith(1, expect.any(Function));
 });
 
 it('goes back to a note that is chosen again after the page was scrolled', async () => {
@@ -309,6 +316,20 @@ it('lets people delete their own, and editors any, after a question', async () =
   expect(remove).toHaveBeenCalledWith('one', 'b');
 });
 
+it('goes on with the keyboard in the notes once one is deleted, and says so', async () => {
+  await open([note('a', { isOwn: true }), note('b', { isOwn: true })]);
+  const region = screen.getByRole('region', { name: 'Notes' });
+  await press('Delete note 2');
+  await press('Cancel');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Delete note 2' })).toHaveFocus());
+  await press('Delete note 2');
+  await press('Delete');
+  await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(1));
+  await waitFor(() => expect(region).toHaveFocus());
+  expect(mockToast).toHaveBeenCalledTimes(1);
+  expect(mockToast).toHaveBeenCalledWith({ status: 'success', message: 'Note 2 was deleted.' });
+});
+
 it('gives editors the button on every note', async () => {
   await open([note('a'), note('b')], { canEdit: true });
   expect(screen.getAllByRole('button', { name: /^Delete note/ })).toHaveLength(2);
@@ -333,8 +354,10 @@ it('offers another try when the notes could not be loaded', async () => {
       <Host />
     </QueryClientProvider>,
   );
-  await screen.findByText('The notes could not be loaded.');
-  await press('Retry');
+  await screen.findByText("Couldn't load notes");
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  retry.focus();
+  await userEvent.keyboard('{Enter}');
   expect(await screen.findByRole('listitem')).toHaveTextContent('Note a');
 });
 

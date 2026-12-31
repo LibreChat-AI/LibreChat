@@ -499,6 +499,23 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       });
     });
 
+    test('a completion without a local runtime cannot follow a pause into a replacement', async () => {
+      const streamId = 'pause-replacement';
+      const job = await jobStore.createJob(streamId, 'user-1');
+      const action = buildAction(streamId);
+      await manager.approvals.pause(streamId, action, { persistencePending: true });
+
+      const wait = manager.approvals.waitForPausePersistence.bind(manager.approvals);
+      jest.spyOn(manager.approvals, 'waitForPausePersistence').mockImplementationOnce(async () => {
+        await manager.approvals.finishPausePersistence(streamId, action.actionId, job.createdAt);
+        await jobStore.createJob(streamId, 'user-1');
+        return wait(streamId, job.createdAt);
+      });
+
+      await expect(manager.completeJob(streamId)).resolves.toBe(false);
+      await expect(manager.getJobStatus(streamId)).resolves.toBe('running');
+    });
+
     test('holds approval resume behind the paused-response persistence barrier', async () => {
       const streamId = 'stream-pause-persistence-resume-race';
       const job = await manager.createJob(streamId, 'user-1');
@@ -822,6 +839,24 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       expect(job?.metadata.pendingAction?.resumeContext).toEqual(action.resumeContext);
       expect(job?.metadata.pendingAction?.requestFingerprint).toBe('fp-hash');
     });
+  });
+
+  test('a status snapshot saves the expiry notice before the next sweep', async () => {
+    const streamId = 'reload-before-sweep';
+    const job = await manager.createJob(streamId, 'user-1', streamId);
+    const expiresAt = Date.now() + 10000;
+    const action = buildAction(streamId, { expiresAt });
+    expect(await manager.approvals.pause(streamId, action)).toBe(true);
+    let saved = false;
+    manager.setExpiryReasonWriter(async () => {
+      saved = true;
+    });
+    const read = () => manager.getResumeState(streamId, job.createdAt, { forStatus: true });
+    expect((await read())?.pendingAction?.actionId).toBe(action.actionId);
+    jest.spyOn(Date, 'now').mockReturnValue(expiresAt);
+    await read();
+    expect(saved).toBe(true);
+    expect(await manager.getJobStatus(streamId)).toBe('aborted');
   });
 
   describe('peek', () => {

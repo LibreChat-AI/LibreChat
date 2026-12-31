@@ -4,7 +4,6 @@ import type {
   TMessage,
   EventSubmission,
   SubagentUpdateEvent,
-  PtcToolCallEvent,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
 import type { StepEvent, StepEffect, StepContext, StreamState, AnnounceOptions } from '../../core';
@@ -29,10 +28,8 @@ import {
   createStreamState,
   MESSAGE_UPDATE_INTERVAL,
 } from '../../core';
-import { ptcTraceByToolCallId, EMPTY_PTC_TRACE, PTC_TRACE_MAX_ENTRIES, ptcTraceKey } from './ptc';
 import { phaseReceipts, visitPhaseStamps } from './receipt';
-import { sandboxStartingByToolCallId } from './sandbox';
-import { createProgressWriter } from './progress';
+import { createToolWriter } from './tools';
 
 type TUseStepHandler = {
   announcePolite: (options: AnnounceOptions) => void;
@@ -142,131 +139,8 @@ export function useStepHandler({
     }
   }, [subagentStore]);
 
-  /** Tool-call ids whose sandbox-starting atom is set, so completion can clear them. */
-  const knownSandboxAtomKeys = useRef(new Set<string>());
-
-  const sandboxStore = useStore();
-  const setSandboxStarting = useCallback(
-    (toolCallId: string): void => {
-      knownSandboxAtomKeys.current.add(toolCallId);
-      sandboxStore.set(sandboxStartingByToolCallId(toolCallId), true);
-    },
-    [sandboxStore],
-  );
-
-  const clearSandboxStarting = useCallback(
-    (toolCallId?: string | null): void => {
-      if (!toolCallId || !knownSandboxAtomKeys.current.has(toolCallId)) {
-        return;
-      }
-      knownSandboxAtomKeys.current.delete(toolCallId);
-      sandboxStore.set(sandboxStartingByToolCallId(toolCallId), false);
-    },
-    [sandboxStore],
-  );
-
-  const progressStore = useStore();
-  const progress = useMemo(() => createProgressWriter(progressStore), [progressStore]);
-
-  const resetSandboxAtoms = useCallback((): void => {
-    for (const toolCallId of knownSandboxAtomKeys.current) {
-      sandboxStore.set(sandboxStartingByToolCallId(toolCallId), false);
-    }
-    knownSandboxAtomKeys.current.clear();
-  }, [sandboxStore]);
-
-  /** PTC tool call ids with a live trace, so the atoms can be released. */
-  const knownPtcAtomKeys = useRef(new Set<string>());
-  const ptcStore = useStore();
-
-  /**
-   * Folds one `on_ptc_tool_call` envelope into its program's trace: the
-   * `running` event appends a row, the settling event updates that row in
-   * place by `call_id`. Order follows the sandbox's dispatch order, which is
-   * what the code reads like; a round trip can settle out of order.
-   */
-  const applyPtcToolCall = useCallback(
-    (event: PtcToolCallEvent, parentMessageId: string): void => {
-      const { tool_call_id: toolCallId, call_id: callId, name, status } = event;
-      /** No parent message means no occurrence to scope this to; a raw
-       *  `tool_call_id` would leak the rows into whichever card reused it. */
-      if (!toolCallId || !callId || !parentMessageId) {
-        return;
-      }
-      const atomKey = ptcTraceKey(parentMessageId, toolCallId);
-      knownPtcAtomKeys.current.add(atomKey);
-      ptcStore.set(ptcTraceByToolCallId(atomKey), (previous) => {
-        const index = previous.entries.findIndex((entry) => entry.callId === callId);
-        const entry = {
-          callId,
-          name,
-          status,
-          ...(event.args ? { args: event.args } : {}),
-          ...(event.error ? { error: event.error } : {}),
-          ...(event.durationMs != null ? { durationMs: event.durationMs } : {}),
-        };
-
-        if (index !== -1) {
-          const next = [...previous.entries];
-          next[index] = { ...previous.entries[index], ...entry };
-          return { entries: next, dropped: previous.dropped };
-        }
-
-        /** A settle whose row is gone, evicted by the cap, or pruned across
-         *  a resume gap, must not reappear at the tail out of order. */
-        if (status !== 'running') {
-          return previous;
-        }
-
-        const appended = [...previous.entries, entry];
-        const overflow = appended.length - PTC_TRACE_MAX_ENTRIES;
-        if (overflow <= 0) {
-          return { entries: appended, dropped: previous.dropped };
-        }
-        return {
-          entries: appended.slice(overflow),
-          dropped: previous.dropped + overflow,
-        };
-      });
-    },
-    [ptcStore],
-  );
-
-  const resetPtcAtoms = useCallback((): void => {
-    for (const atomKey of knownPtcAtomKeys.current) {
-      ptcStore.set(ptcTraceByToolCallId(atomKey), EMPTY_PTC_TRACE);
-      ptcTraceByToolCallId.remove(atomKey);
-    }
-    knownPtcAtomKeys.current.clear();
-  }, [ptcStore]);
-
-  /**
-   * Settles rows still marked `running` after a stream gap as `interrupted`.
-   * Inner calls carry no durable state: they are not content parts, so the
-   * resume snapshot cannot rebuild them and a settling event lost in the gap
-   * is never replayed, and that means such a row would otherwise spin forever.
-   *
-   * Marked, not removed: a call can also still be executing across the
-   * reconnect, and its settling event then arrives normally on the restored
-   * live stream. That event updates this row in place, so the call reports its
-   * real outcome. Deleting the row would strand it: a settle whose row is
-   * gone is dropped rather than re-appended out of order, and the call would
-   * vanish from the trace despite having run. Settled rows are untouched.
-   */
-  const prunePtcTraces = useCallback((): void => {
-    for (const atomKey of knownPtcAtomKeys.current) {
-      ptcStore.set(ptcTraceByToolCallId(atomKey), (previous) =>
-        previous.entries.some((entry) => entry.status === 'running')
-          ? {
-              ...previous,
-              entries: previous.entries.map((entry) =>
-                entry.status === 'running' ? { ...entry, status: 'interrupted' as const } : entry,
-              ),
-            }
-          : previous,
-      );
-    }
-  }, [ptcStore]);
+  const toolStore = useStore();
+  const tools = useMemo(() => createToolWriter(toolStore), [toolStore]);
 
   /**
    * Per-token deltas fold into the stream state immediately (authoritative), but
@@ -318,23 +192,16 @@ export function useStepHandler({
             announcePolite({ message: effect.message, isStatus: true });
             break;
           case 'sandbox-starting':
-            setSandboxStarting(effect.toolCallId);
-            break;
           case 'sandbox-settled':
-            clearSandboxStarting(effect.toolCallId);
-            progress.apply(effect);
+          case 'ptc':
+          case 'tool-progress':
+            tools.apply(effect);
             break;
           case 'skill-authored':
             onSkillAuthoringComplete?.();
             break;
           case 'artifact-version':
             onArtifactVersion?.(effect.event);
-            break;
-          case 'ptc':
-            applyPtcToolCall(effect.event, effect.parentMessageId);
-            break;
-          case 'tool-progress':
-            progress.apply(effect);
             break;
           case 'subagent':
             applySubagentProgress(effect.invocationKey, effect.events);
@@ -347,11 +214,8 @@ export function useStepHandler({
     },
     [
       announcePolite,
-      setSandboxStarting,
-      clearSandboxStarting,
       onSkillAuthoringComplete,
-      applyPtcToolCall,
-      progress,
+      tools,
       applySubagentProgress,
       onSubagentIndexChange,
       onArtifactVersion,
@@ -429,12 +293,7 @@ export function useStepHandler({
     clearPhaseReceipts();
     resetStreamState(stream.current);
     closeParentSubagentStreams();
-    /** Unlike subagent atoms below, sandbox-starting flags are transient
-     *  status with no audit value; reset them at this boundary so an
-     *  interrupted cold boot can't leak a stale "starting" label onto a
-     *  later tool call that reuses the same id (e.g. `call_0`). */
-    resetSandboxAtoms();
-    progress.reset();
+    tools.reset();
     /** Intentionally NOT calling `resetSubagentAtoms()` here: users need
      *  to be able to reopen the SubagentCall dialog after completion to
      *  audit what the child did. `resetSubagentAtoms` is returned below
@@ -443,13 +302,7 @@ export function useStepHandler({
      *  persisted `subagent_content` takes over for historical messages
      *  once the conversation is saved, and we prevent unbounded
      *  atomFamily growth across multi-conversation sessions. */
-  }, [
-    cancelPendingDeltaFlush,
-    clearPhaseReceipts,
-    closeParentSubagentStreams,
-    resetSandboxAtoms,
-    progress,
-  ]);
+  }, [cancelPendingDeltaFlush, clearPhaseReceipts, closeParentSubagentStreams, tools]);
 
   /**
    * Sync a message into the step handler's streaming copy.
@@ -471,8 +324,8 @@ export function useStepHandler({
     stepHandler,
     clearStepMaps,
     resetSubagentAtoms,
-    resetPtcAtoms,
-    prunePtcTraces,
+    resetPtcAtoms: tools.release,
+    prunePtcTraces: tools.prune,
     syncStepMessage,
     cancelPendingDeltaFlush,
     flushPendingDeltas,

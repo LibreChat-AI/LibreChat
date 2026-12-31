@@ -62,7 +62,7 @@ export default function AskUserQuestionProgress({
   }
 
   return (
-    <div className="border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-1.5 rounded-lg border p-3">
+    <div className="border-border-light bg-surface-secondary rounded-theme-call my-2 flex w-full flex-col gap-1.5 border p-3">
       <div
         className="text-text-secondary flex items-center gap-2 text-xs font-medium"
         role="status"

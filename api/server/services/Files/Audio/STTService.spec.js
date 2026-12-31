@@ -1,6 +1,5 @@
 // Mock all external dependencies so we can test getFileExtensionFromMime in isolation
 jest.mock('axios');
-jest.mock('form-data');
 jest.mock('https-proxy-agent');
 jest.mock('@librechat/data-schemas', () => ({
   logger: { warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -61,6 +60,9 @@ jest.mock('@librechat/api', () => ({
     return require('@librechat/api').getBlockedUninspectableFileField(filters, ['transcript']);
   }),
   handleSTTServiceError: jest.requireActual('@librechat/api').handleSTTServiceError,
+  extractSTTResponseText: jest.requireActual('@librechat/api').extractSTTResponseText,
+  assertUsableSTTTranscript: jest.requireActual('@librechat/api').assertUsableSTTTranscript,
+  STTRefusalError: jest.requireActual('@librechat/api').STTRefusalError,
   removeStagedUpload: jest.requireActual('@librechat/api').removeStagedUpload,
 }));
 jest.mock('librechat-data-provider', () => ({
@@ -153,6 +155,25 @@ describe('STTService.getProviderSchema provider detection', () => {
     });
     await expect(service.getProviderSchema(req)).rejects.toThrow('Multiple providers are set');
   });
+});
+
+it('accepts exactly 25 MB on Azure and rejects one more byte based on the audio buffer', async () => {
+  const service = new STTService();
+  const limit = 25 * 1024 * 1024;
+  const audioBuffer = Buffer.alloc(limit + 1);
+  const audioFile = { originalname: 'voice.wav', mimetype: 'audio/wav', size: limit };
+  axios.post.mockResolvedValueOnce({ status: 200, data: { text: 'hello' } });
+
+  await expect(
+    service.sttRequest(
+      'azureOpenAI',
+      {},
+      { audioBuffer: audioBuffer.subarray(0, limit), audioFile },
+    ),
+  ).resolves.toBe('hello');
+  await expect(service.sttRequest('azureOpenAI', {}, { audioBuffer, audioFile })).rejects.toThrow(
+    'The audio file size exceeds the limit of 25MB',
+  );
 });
 
 describe('STT audio format validation with MIME normalization', () => {
@@ -508,7 +529,7 @@ describe('STT transcript content filtering', () => {
 
     expect(res.sendStatus).toHaveBeenCalledWith(500);
     expect(logger.error).toHaveBeenCalledWith(
-      '[STT] An error occurred while processing the audio:',
+      '[STT] An error occurred while processing the audio (status 503):',
       { type: 'Error', status: 503 },
     );
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(rawProviderDetail);
@@ -700,5 +721,82 @@ describe('STT OpenAI language fallback and extraParams integration', () => {
     const payload = axios.post.mock.calls[0][1];
     expect(payload.language).toBe('pl');
     expect(payload.vad_filter).toBe(true);
+  });
+
+  it('treats an empty string transcript from silent audio as empty text instead of missing data', async () => {
+    axios.post.mockResolvedValueOnce({ status: 200, data: { text: '' } });
+    const service = new STTService();
+
+    const text = await service.sttRequest('openai', baseOpenAISchema, {
+      audioBuffer: Buffer.from('silence'),
+      audioFile: { originalname: 'silent.wav', mimetype: 'audio/wav', size: 7 },
+    });
+
+    expect(text).toBe('');
+  });
+
+  it('returns 400 EMPTY_EXTRACTED_TEXT without error logging from processSpeechToText for silent audio', async () => {
+    axios.post.mockResolvedValueOnce({ status: 200, data: { text: '   ' } });
+    const service = new STTService();
+    const res = createResponse();
+
+    await service.processSpeechToText(createRequest(baseOpenAISchema, ''), res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({
+      code: 'EMPTY_EXTRACTED_TEXT',
+      message: 'com_error_files_no_readable_text',
+    });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('maps Azure local size and format refusals to 413 and 415 in processSpeechToText', async () => {
+    const azureReq = (mimetype) => ({
+      config: {
+        speech: {
+          stt: {
+            azureOpenAI: {
+              instanceName: 'inst',
+              apiKey: 'sk',
+              deploymentName: 'dep',
+              apiVersion: '2024',
+            },
+          },
+        },
+      },
+      file: { path: '/tmp/audio.webm', originalname: 'audio.webm', mimetype, size: 5 },
+      body: {},
+    });
+    const service = new STTService();
+
+    readFileSpy.mockResolvedValueOnce(Buffer.alloc(25 * 1024 * 1024 + 1));
+    const oversizeRes = createResponse();
+    await service.processSpeechToText(azureReq('audio/wav'), oversizeRes);
+    expect(oversizeRes.status).toHaveBeenCalledWith(413);
+    expect(oversizeRes.json).toHaveBeenCalledWith({
+      code: 'STT_AUDIO_TOO_LARGE',
+      message: 'com_ui_speech_audio_too_large',
+    });
+
+    readFileSpy.mockResolvedValueOnce(Buffer.from('audio'));
+    const formatRes = createResponse();
+    await service.processSpeechToText(azureReq('audio/aac'), formatRes);
+    expect(formatRes.status).toHaveBeenCalledWith(415);
+    expect(formatRes.json).toHaveBeenCalledWith({
+      code: 'STT_UNSUPPORTED_AUDIO',
+      message: 'com_ui_speech_audio_unsupported',
+    });
+  });
+
+  it('still throws Missing data when the STT response omits the text field', async () => {
+    axios.post.mockResolvedValueOnce({ status: 200, data: {} });
+    const service = new STTService();
+
+    await expect(
+      service.sttRequest('openai', baseOpenAISchema, {
+        audioBuffer: Buffer.from('audio'),
+        audioFile: { originalname: 'clip.wav', mimetype: 'audio/wav', size: 5 },
+      }),
+    ).rejects.toThrow('Missing data in response from the STT API');
   });
 });

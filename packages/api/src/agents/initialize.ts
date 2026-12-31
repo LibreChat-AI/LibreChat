@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
   callerMay,
@@ -7,6 +7,7 @@ import {
   Constants,
   ErrorTypes,
   EModelEndpoint,
+  FileContext,
   EToolResources,
   canToolResourceConsume,
   paramEndpoints,
@@ -87,6 +88,7 @@ import type { AgentExecutionContext } from './runtime';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
+import type { AgentPlugins } from '~/plugins';
 import type { MCPSignIn } from '~/mcp/signin';
 import type { TurnSource } from './scope';
 import {
@@ -115,6 +117,13 @@ import {
   removeDeniedProviderTools,
 } from './search';
 import {
+  MCP_ALL_PLACEHOLDER_PREFIX,
+  normalizeServerName,
+  requiresEphemeralUserConnection,
+  splitMCPToolKey,
+  normalizeAgentToolKeys,
+} from '~/mcp/utils';
+import {
   resolveAttachedWorkspaceCommandTimeoutMax,
   resolveAttachedWorkspaceCommandTimeoutDefault,
   workspaceTargetParameter,
@@ -137,12 +146,6 @@ import {
   getModelMaxTokens,
   getThreadData,
 } from '~/utils';
-import {
-  normalizeServerName,
-  requiresEphemeralUserConnection,
-  splitMCPToolKey,
-  normalizeAgentToolKeys,
-} from '~/mcp/utils';
 import {
   grantedSkillIds,
   withholdSkills,
@@ -167,6 +170,7 @@ import {
   isFatalAgentInitializationError,
 } from './errors';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
+import { registerMCPSignInTools, selectMCPServerTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, getTemporalAgentInstructions } from './contextUpdates';
 import { registerMemoryTools, memoryToolUsageGuard, agentHasInlineMemoryTools } from './memory';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
@@ -176,7 +180,6 @@ import { getGoogleInputTokenLimit, getGoogleOutputReserve } from '~/endpoints/go
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
-import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -190,6 +193,7 @@ import { prepareQueuedFileSearchContext } from '~/files/rag/queued';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { ContextPartKeys, contributeContext } from './systemParts';
+import { generateArtifactsPrompt, visualsPrompt } from '~/prompts';
 import { filterDirectMcpToolAttachments } from './authorizeTools';
 import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
@@ -217,12 +221,12 @@ import { applyDeferredToolLoading } from './deferral';
 import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
 import { markProjectFile } from '~/files/rag/owner';
-import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
 import { nameRunProject } from './host/context';
 import { resolveA2ATools } from './a2a/context';
 import { getProviderConfig } from '~/endpoints';
+import { withAgentPlugins } from './plugins';
 import { primeResources } from './resources';
 import { pinAgentModel } from './pin';
 
@@ -1048,6 +1052,8 @@ export interface InitializeAgentParams {
   /** `false` when the first agent of the run does not use a project's instructions, which then
    *  reach none of the others. The project's files stay available. */
   useProjectInstructions?: boolean;
+  /** Servers of the person's plugins, by name. Their tools are added to the agent's own. */
+  pluginServers?: readonly string[];
   /** Accessible skill IDs for this user (pre-computed by the caller via ACL query) */
   accessibleSkillIds?: import('mongoose').Types.ObjectId[];
   /** Whether skill file authoring should be exposed even before a user has viewable skills. */
@@ -1088,6 +1094,8 @@ export interface InitializeAgentParams {
    * tool is registered.
    */
   backgroundToolsAvailable?: boolean;
+  /** Nothing a tool does in the background outlasts the run: its caller gets no later turn. */
+  backgroundEndsWithRun?: boolean;
   /**
    * Whether the `tool_intents` capability is enabled for this run. When true,
    * tools opted in via `tool_options[name].describe_intent` (native host
@@ -1095,6 +1103,9 @@ export interface InitializeAgentParams {
    * property, rendered by the client as the call's live status label.
    */
   toolIntentsAvailable?: boolean;
+  /** Whether the agent is told how to draw visuals: the `visuals` capability is on, and whoever
+   *  shows this run's answer draws them. */
+  visualsAvailable?: boolean;
   /** Whether stateful code sessions are available (stateful_code_sessions capability enabled) */
   statefulSessionsAvailable?: boolean;
   /** Explicit deployment allowlist for request types that do not carry LibreChat config on req. */
@@ -1190,6 +1201,10 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   listSkillsByAccess?: TListSkillsByAccess;
   /** Load a single skill by name, constrained to an ACL-accessible ID set. */
   getSkillByName?: TGetSkillByName;
+  /** Puts the plugins of an agent into its run. Asked only for an agent that has some. */
+  addAgentPlugins?: AgentPlugins<
+    NonNullable<InitializeAgentParams['accessibleSkillIds']>[number]
+  >['addParts'];
   /**
    * Load accessible skills with `alwaysApply: true`, eagerly including
    * `body` so the priming pipeline can splice at turn start without a
@@ -1296,18 +1311,24 @@ export async function initializeAgent(
    * accumulates onto it while request-scoped ones opt out.
    */
   captureConfiguredAdditionalInstructions(agent);
+  /** An agent on a remote A2A server gets only the person's words. */
+  const parts = await withAgentPlugins(
+    a2aTools == null ? agent : { ...agent, plugins: undefined },
+    params,
+    { user: runtime.user, appConfig: runtime.appConfig, addParts: db?.addAgentPlugins },
+  );
   /**
    * Skills are one item of a schedule's grant, and one item each of an event trigger's. Left
    * out, the agent runs without them: none is resolved, no catalog is injected and the skill
    * tool is not registered, so the model is not offered what it would only be refused.
    */
-  const { accessibleSkillIds: usableSkillIds = [] } = params;
+  const { accessibleSkillIds: usableSkillIds = [], pluginServers, skillStates } = parts;
   const granted = grantedSkillIds(params.req, inputAgent.id, usableSkillIds);
   const skillsGranted = granted == null;
   if (granted?.length === 0 && usableSkillIds.length > 0) {
     withholdSkills(params.req);
   }
-  const accessibleSkillIds = granted ?? params.accessibleSkillIds;
+  const accessibleSkillIds = granted ?? parts.accessibleSkillIds;
   /** Decided here from the agent being set up, so one agent's picks never reach another. */
   const selectedByAgent = hasSelectedSkills(agent);
   const { user, appConfig } = runtime;
@@ -1539,7 +1560,7 @@ export async function initializeAgent(
             getSkillByName: db.getSkillByName,
             accessibleSkillIds: accessibleSkillIds!,
             userId: user?.id,
-            skillStates: params.skillStates,
+            skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
             selectedByAgent,
           })
@@ -1549,7 +1570,7 @@ export async function initializeAgent(
             listAlwaysApplySkills: db.listAlwaysApplySkills,
             accessibleSkillIds: accessibleSkillIds!,
             userId: user?.id,
-            skillStates: params.skillStates,
+            skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
             selectedByAgent,
           })
@@ -1559,7 +1580,7 @@ export async function initializeAgent(
             accessibleSkillIds: accessibleSkillIds!,
             listSkillsByAccess: db.listSkillsByAccess,
             userId: user?.id,
-            skillStates: params.skillStates,
+            skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
             selectedByAgent,
             maxCatalogSkills: skillConfig?.maxCatalogSkills,
@@ -1659,6 +1680,22 @@ export async function initializeAgent(
       }
       perSkillExtras = union.perSkillExtras;
     }
+  }
+
+  /** Every tool of a plugin's server, found by search, unless the agent has some of them itself. */
+  const pluginToolNames =
+    agent.sdk_runtime != null || !pluginServers?.length
+      ? []
+      : narrowGrantedTools(
+          params.req,
+          agent.id,
+          pluginServers
+            .filter((server) => selectMCPServerTools(baseToolNames, server).length === 0)
+            .map((server) => `${MCP_ALL_PLACEHOLDER_PREFIX}${server}`),
+        );
+  if (pluginToolNames.length > 0) {
+    extraAllowedToolNames = [...extraAllowedToolNames, ...pluginToolNames];
+    agent.tool_options = pluginToolNames.reduce(deferByDefault, agent.tool_options);
   }
 
   const effectiveToolNames =
@@ -2088,7 +2125,7 @@ export async function initializeAgent(
       )) as IMongoFile[] | null) ?? [];
     const hydratedFilesById = new Map(
       hydratedFiles
-        .filter((file) => snapshotFileIds.includes(file.file_id))
+        .filter((file) => snapshotFileIds.includes(file.file_id) && !isFileDeleting(file))
         .map((file) => [file.file_id, file]),
     );
     requestUsageFiles = requestFileIds
@@ -2102,7 +2139,10 @@ export async function initializeAgent(
       .filter((file): file is IMongoFile => file != null);
     conversationImageFiles = conversationImageFileIds
       .map((fileId) => hydratedFilesById.get(fileId))
-      .filter((file): file is IMongoFile => isEditableImageFile(file));
+      .filter(
+        (file): file is IMongoFile =>
+          isEditableImageFile(file) && file.context !== FileContext.viewed_image,
+      );
   }
   if (authorizedRunFiles !== undefined) {
     for (const file of authorizedRunFiles) {
@@ -2500,7 +2540,7 @@ export async function initializeAgent(
     }
     if (extraAllowedToolNames.length > 0) {
       logger.warn(
-        `[allowedTools] loadTools threw with ${extraAllowedToolNames.length} skill-added extra(s); retrying without them`,
+        `[allowedTools] loadTools threw with ${extraAllowedToolNames.length} added tool(s); retrying without them`,
         { errorName: err instanceof Error ? err.name : 'UnknownError' },
       );
       if (!baseToolNames.includes(Tools.file_search)) {
@@ -2516,7 +2556,7 @@ export async function initializeAgent(
        the same as a throw when extras were requested — the agent's own
        tools must still load. */
     logger.warn(
-      `[allowedTools] loadTools returned no result with ${extraAllowedToolNames.length} skill-added extra(s); retrying without them.`,
+      `[allowedTools] loadTools returned no result with ${extraAllowedToolNames.length} added tool(s); retrying without them.`,
     );
     if (!baseToolNames.includes(Tools.file_search)) {
       dropFileSearchResources();
@@ -2894,6 +2934,7 @@ export async function initializeAgent(
       toolRegistry,
       toolOptions: agent.tool_options,
       capabilityToolNames,
+      endsWithRun: params.backgroundEndsWithRun,
       /** Tools of ephemeral request-scoped MCP servers (runtime body
        *  placeholders) never get the param: their connection dies at request
        *  end, so the executor would only downgrade the call to foreground.
@@ -3074,6 +3115,11 @@ export async function initializeAgent(
     }
   }
 
+  if (params.visualsAvailable === true && agent.visuals !== false) {
+    recordConfiguredInstructions(agent, visualsPrompt);
+    contributeContext(agent, ContextPartKeys.visuals, visualsPrompt);
+  }
+
   let skillCount = 0;
   /**
    * IDs authorized for runtime skill execution — starts as the ACL-scoped set
@@ -3114,7 +3160,7 @@ export async function initializeAgent(
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
       workspaceSecrets,
-      skillStates: params.skillStates,
+      skillStates,
       defaultActiveOnShare: params.defaultActiveOnShare,
       selectedByAgent,
       maxCatalogSkills: skillConfig?.maxCatalogSkills,
@@ -3469,7 +3515,11 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
-    skillScope: { ids: accessibleSkillIds?.map(String) ?? [], selectedByAgent },
+    skillScope: {
+      selectedByAgent,
+      ids: accessibleSkillIds?.map(String) ?? [],
+      ...(parts.source && { plugins: parts.source }),
+    },
     shownSkillIds,
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(

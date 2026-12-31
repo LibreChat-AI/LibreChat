@@ -1,9 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const sharp = require('sharp');
-const { convertImageBuffer } = require('@librechat/api');
+const { avatarFileName, prepareImageUpload, sniffImageMimeType } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
-const { resizeImageBuffer } = require('../images/resize');
 const { updateUser, updateFile } = require('~/models');
 const { saveBufferToFirebase } = require('./crud');
 
@@ -29,16 +27,16 @@ async function uploadImageToFirebase({ req, file, file_id, endpoint, resolution 
   const appConfig = req.config;
   const inputFilePath = file.path;
   const inputBuffer = await fs.promises.readFile(inputFilePath);
+  const userId = req.user.id;
   const {
-    buffer: resizedBuffer,
+    buffer: webPBuffer,
+    fileName,
     width,
     height,
-    type,
-  } = await resizeImageBuffer(inputBuffer, resolution, endpoint);
-  const userId = req.user.id;
-  const { buffer: webPBuffer, fileName } = await convertImageBuffer({
-    buffer: resizedBuffer,
-    type,
+  } = await prepareImageUpload({
+    buffer: inputBuffer,
+    resolution,
+    endpoint,
     fileName: `${file_id}__${path.basename(inputFilePath)}`,
     outputType: appConfig.imageOutputType,
   });
@@ -57,8 +55,6 @@ async function uploadImageToFirebase({ req, file, file_id, endpoint, resolution 
 }
 
 /**
- * Local: Updates the file and returns the URL in expected order/format
- * for image payload handling: tuple order of [filepath, URL].
  * @param {Object} req - The request object.
  * @param {MongoFile} file - The file object.
  * @returns {Promise<[MongoFile, string]>} - A promise that resolves to an array of results from updateFile and encodeImage.
@@ -85,14 +81,8 @@ async function prepareImageURL(req, file) {
  */
 async function processFirebaseAvatar({ buffer, userId, manual, agentId }) {
   try {
-    const metadata = await sharp(buffer).metadata();
-    const extension = metadata.format === 'gif' ? 'gif' : 'png';
-    const timestamp = new Date().getTime();
-
-    /** Unique filename with timestamp and optional agent ID */
-    const fileName = agentId
-      ? `agent-${agentId}-avatar-${timestamp}.${extension}`
-      : `avatar-${timestamp}.${extension}`;
+    const extension = sniffImageMimeType(buffer) === 'image/gif' ? 'gif' : 'png';
+    const fileName = avatarFileName(agentId, extension);
 
     const downloadURL = await saveBufferToFirebase({
       userId,

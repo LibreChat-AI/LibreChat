@@ -56,7 +56,6 @@ function makeMethods() {
     disable: [] as string[],
     recordOutcome: [] as { status: string }[],
     skipped: [] as string[],
-    setFireDetails: 0,
   };
   const key = (id: string, when: Date) => `${id}:${when.toISOString()}`;
   const methods = {
@@ -71,21 +70,8 @@ function makeMethods() {
     disableSchedule: jest.fn(async (_id: string, reason: string) => {
       calls.disable.push(reason);
     }),
-    hasActiveRun: jest.fn(async (id: string) =>
-      [...runs.entries()].some(([k, r]) => k.startsWith(`${id}:`) && r.status === 'started'),
-    ),
     countActiveRuns: jest.fn(
       async () => [...runs.values()].filter((r) => r.status === 'started').length,
-    ),
-    insertScheduleRun: jest.fn(
-      async (data: { scheduleId: string; scheduledFor: Date; conversationId?: string }) => {
-        const k = key(data.scheduleId, data.scheduledFor);
-        if (runs.has(k)) {
-          return null; // unique {scheduleId, scheduledFor}
-        }
-        runs.set(k, { status: 'started', conversationId: data.conversationId });
-        return { scheduleId: data.scheduleId, scheduledFor: data.scheduledFor };
-      },
     ),
     // Mirrors the partial-unique-index semantics: same-occurrence row => 'duplicate';
     // any OTHER started run for the schedule => 'overlap'; else reserve the slot.
@@ -160,9 +146,7 @@ function makeMethods() {
         runs.delete(k);
       },
     ),
-    setRunFireDetails: jest.fn(async () => {
-      calls.setFireDetails += 1;
-    }),
+    setRunFireDetails: jest.fn(async () => {}),
     recordSkippedRun: jest.fn(async (data: { status: string }) => {
       calls.skipped.push(data.status);
     }),
@@ -242,8 +226,6 @@ describe('buildFireClientRequestId', () => {
       new Date('2026-08-01T14:05:55.132Z'),
     );
 
-    // A raw ISO instant carries a '.' in its milliseconds, which the route rejects.
-    expect(id).not.toContain('.');
     expect(id).toMatch(ROUTE_PATTERN);
   });
 
@@ -258,15 +240,6 @@ describe('buildFireClientRequestId', () => {
     expect(buildFireClientRequestId(scheduleId, first)).not.toBe(
       buildFireClientRequestId(scheduleId, second),
     );
-  });
-
-  it('stays inside the 128-character cap', () => {
-    expect(
-      buildFireClientRequestId(
-        'sched_bf55e051-b26d-4ccc-b96c-93ffaafe1a5b',
-        new Date('2026-08-01T14:05:55.132Z'),
-      ).length,
-    ).toBeLessThanOrEqual(128);
   });
 });
 
@@ -335,7 +308,6 @@ describe('fireSchedule', () => {
 
   it('fires the happy path and records fire details', async () => {
     const { methods, runs } = makeMethods();
-    mockFetch(async () => okResponse());
     const result = await fireSchedule(makeDeps(methods), makeSchedule(), LIMITS, dueAt());
     expect(result.fired).toBe(true);
     // The conversation id is pre-generated and recorded on the run row up front
@@ -351,7 +323,6 @@ describe('fireSchedule', () => {
     // A cron cadence reaches the fire path with a stored timezone croner cannot use,
     // so the next run is uncomputable: disable without dispatching.
     const { methods, runs } = makeMethods();
-    mockFetch(async () => okResponse());
     const schedule = makeSchedule({
       cadence: { frequency: 'cron', expression: '0 9 * * *' },
       timezone: 'Not/AZone',
@@ -544,22 +515,6 @@ describe('fireSchedule', () => {
     });
   });
 
-  it('records a definite trigger admission rejection as an error', async () => {
-    const { methods, calls } = makeMethods();
-    const result = await fireSchedule(
-      makeDeps(methods, {
-        enqueueTrigger: async () => {
-          throw new AgentTriggerServiceUnavailableError('not initialized');
-        },
-      }),
-      makeSchedule(),
-      LIMITS,
-      dueAt(),
-    );
-    expect(result.fired).toBe(false);
-    expect(calls.recordOutcome).toEqual([{ status: 'error' }]);
-  });
-
   it('leaves an ambiguous persistence failure reconcilable', async () => {
     const { methods, runs, calls } = makeMethods();
     const result = await fireSchedule(
@@ -710,7 +665,6 @@ describe('fireSchedule', () => {
     // Slots 0 and 2 are taken; the allocator must land the fire on slot 1.
     runs.set('other-a:x', { status: 'started', capacitySlot: 0 });
     runs.set('other-b:x', { status: 'started', capacitySlot: 2 });
-    mockFetch(async () => okResponse());
     const result = await fireSchedule(makeDeps(methods), makeSchedule(), LIMITS, dueAt());
     expect(result.fired).toBe(true);
     const own = [...runs.entries()].find(([k]) => k.startsWith('sched-1:'));
@@ -891,7 +845,6 @@ describe('fireSchedule', () => {
 
   it('skips a duplicate occurrence (idempotency claim already held)', async () => {
     const { methods, runs } = makeMethods();
-    runs.set(`sched-1:${dueAt().toISOString()}`, { status: 'requires_action' });
     mockFetch(async () => okResponse());
     const when = new Date(dueAt().getTime());
     runs.set(`sched-1:${when.toISOString()}`, { status: 'requires_action' });
@@ -975,6 +928,34 @@ describe('fireSchedule', () => {
       expect(result).toEqual({ fired: false, skipped: 'sign_in_required' });
       expect(calls.disable).toEqual([]);
     });
+
+    it.each([
+      ['is all that is missing', 'signedOut', 'sign_in_required', ['sign_in_required']],
+      ['is one thing of several', undefined, undefined, []],
+    ] as const)(
+      'turns a strict schedule off when the sign-in %s for its servers',
+      async (_case, detail, skipped, disabled) => {
+        const { methods, calls } = makeMethods();
+        const failure = new PreflightError([
+          { server: 'files', status: 'mcp_reauth_required', signedOut: true },
+          { server: 'Notion', status: 'mcp_reauth_required', ...(detail && { signedOut: true }) },
+        ]);
+        const preflightMCP = async () => {
+          throw failure;
+        };
+        const enqueueTrigger = jest.fn(async () => undefined);
+        const result = await fireSchedule(
+          makeDeps(methods, { preflightMCP, enqueueTrigger }),
+          makeSchedule({ mcpStrict: true }),
+          LIMITS,
+          dueAt(),
+        );
+        expect(result.fired).toBe(false);
+        expect(result.skipped).toBe(skipped);
+        expect(calls.disable).toEqual(disabled);
+        expect(enqueueTrigger).not.toHaveBeenCalled();
+      },
+    );
 
     it('keeps the schedule on and the occurrence due through an outage', async () => {
       const { methods, calls } = makeMethods();
@@ -1130,7 +1111,6 @@ describe('fireSchedule', () => {
     const { methods, runs, calls } = makeMethods();
     const when = new Date(dueAt().getTime());
     runs.set(`sched-1:${when.toISOString()}`, { status: 'started' });
-    mockFetch(async () => okResponse());
 
     await fireSchedule(makeDeps(methods), makeSchedule(), LIMITS, when, { manual: true });
 

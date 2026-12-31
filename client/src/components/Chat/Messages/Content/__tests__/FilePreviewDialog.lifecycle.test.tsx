@@ -6,7 +6,8 @@ import FilePreviewDialog, { getDisplayType } from '../FilePreviewDialog';
 let mockFileMap: Record<string, { llmDeliveryPath: 'text' }> = {};
 let mockShareId: string | undefined;
 let mockPreview: TFilePreview | undefined;
-let mockPreviewError = false;
+let mockPreviewError: boolean | { status: number } = false;
+let mockPreviewErrorUpdatedAt = 0;
 const mockOwnedPreview = jest.fn();
 const mockSharedPreview = jest.fn();
 const mockDownload = jest.fn();
@@ -40,7 +41,9 @@ jest.mock('~/data-provider', () => ({
       data: mockPreview,
       isInitialLoading: !mockPreview && !mockPreviewError,
       isFetching: false,
-      isError: mockPreviewError,
+      isError: !!mockPreviewError,
+      error: mockPreviewError,
+      errorUpdatedAt: mockPreviewErrorUpdatedAt,
       refetch: mockRetry,
     };
   },
@@ -56,6 +59,7 @@ jest.mock('~/data-provider', () => ({
   revokeDownloadURL: (url: string) => mockRevoke(url),
 }));
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   OGDialog: ({ open, children }: React.PropsWithChildren<{ open: boolean }>) =>
     open ? <div>{children}</div> : null,
   OGDialogContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
@@ -64,8 +68,6 @@ jest.mock('@librechat/client', () => ({
   Button: ({ children, onClick }: React.PropsWithChildren<{ onClick: () => void }>) => (
     <button onClick={onClick}>{children}</button>
   ),
-  Radio: jest.requireActual('@librechat/client').Radio,
-  Shimmer: jest.requireActual('@librechat/client').Shimmer,
 }));
 
 const pdf = () => new Blob(['%PDF-1.7\n%original bytes']);
@@ -130,10 +132,37 @@ describe('FilePreviewDialog lifecycle', () => {
     mockShareId = undefined;
     mockPreview = { file_id: 'f1', status: 'ready', text: 'extracted document' };
     mockPreviewError = false;
+    mockPreviewErrorUpdatedAt = 0;
     mockOwnedPreview.mockResolvedValue({});
     mockSharedPreview.mockResolvedValue({});
     mockDownload.mockResolvedValue({ data: 'blob:original' });
   });
+
+  it.each([undefined, 'shared'])(
+    'hides Download for a missing citation (share %s)',
+    async (share) => {
+      mockShareId = share;
+      const preview = share ? mockSharedPreview : mockOwnedPreview;
+      preview.mockResolvedValue({
+        error: { status: 404 },
+        data: share ? new Blob(['stale']) : undefined,
+      });
+      render(<FilePreviewDialog {...props} fileName="cedar.txt" fileType="text/plain" />);
+      expect(await screen.findByText('com_ui_exhibit_shared_gone')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /com_ui_download/ })).toBeNull();
+      expect(screen.queryByText('stale')).toBeNull();
+    },
+  );
+
+  it.each([{ status: 500 }, new Error('offline')])(
+    'keeps a failed preview distinct from a missing file (%p)',
+    async (error) => {
+      mockOwnedPreview.mockResolvedValue({ error });
+      render(<FilePreviewDialog {...props} />);
+      expect(await screen.findByText('com_files_load_failed')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /com_ui_download/ })).toBeInTheDocument();
+    },
+  );
 
   it('opens a text-delivered PDF on its original and switches to the extracted text', async () => {
     mockOwnedPreview.mockResolvedValue({ data: pdf() });
@@ -240,6 +269,38 @@ describe('FilePreviewDialog lifecycle', () => {
     expect(screen.getByRole('button', { name: 'com_ui_download deck.pptx' })).toBeInTheDocument();
   });
 
+  it.each([undefined, 'text'] as const)(
+    'hides Download if a document is inaccessible (delivery %s)',
+    (deliveryPath) => {
+      mockPreviewError = { status: 403 };
+      render(
+        <FilePreviewDialog
+          {...props}
+          fileName="notes.docx"
+          fileType="application/msword"
+          deliveryPath={deliveryPath}
+        />,
+      );
+      expect(screen.getByText('com_ui_exhibit_shared_gone')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /com_ui_download/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
+    },
+  );
+
+  it('omits Retry on HTTP 404 and clears a preview error when switching files', () => {
+    mockPreviewError = { status: 404 };
+    const textOnly = { ...props, fileSource: 'text', deliveryPath: 'text' as const };
+    const view = render(<FilePreviewDialog {...textOnly} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_exhibit_shared_gone');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
+
+    mockPreviewError = false;
+    mockPreview = { file_id: 'f2', status: 'ready', text: 'second file text' };
+    view.rerender(<FilePreviewDialog {...textOnly} fileId="f2" fileName="second.pdf" />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('second file text')).toBeInTheDocument();
+  });
+
   it('labels only XML subtypes as XML in the display type', () => {
     const localize = ((key: string) => key) as Parameters<typeof getDisplayType>[0];
     expect(getDisplayType(localize, 'application/atom+xml', 'feed')).toBe('XML');
@@ -260,6 +321,31 @@ describe('FilePreviewDialog lifecycle', () => {
     mockPreview = { file_id: 'f1', status: 'ready', text: '' };
     view.rerender(<FilePreviewDialog {...textOnly} />);
     expect(screen.queryByText('com_ui_preview_unavailable')).toBeNull();
+  });
+
+  it('shows loading without an error card when Retry returns pending after a failure, then shows ready text', () => {
+    mockPreview = undefined;
+    mockPreviewError = { status: 500 };
+    mockPreviewErrorUpdatedAt = 1000;
+    const textOnly = { ...props, fileSource: 'text', deliveryPath: 'text' as const };
+    const view = render(<FilePreviewDialog {...textOnly} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_files_load_failed');
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRetry).toHaveBeenCalledTimes(1);
+
+    /* Real React Query keeps errorUpdatedAt > 0 on the query after Retry succeeds with pending. */
+    mockPreviewError = false;
+    mockPreview = { file_id: 'f1', status: 'pending' };
+    view.rerender(<FilePreviewDialog {...textOnly} />);
+    expect(screen.getByText('com_ui_loading')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    mockPreview = { file_id: 'f1', status: 'ready', text: 'prepared text' };
+    view.rerender(<FilePreviewDialog {...textOnly} />);
+    expect(screen.getByText('prepared text')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_loading')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('recovers late metadata while open and discards the obsolete text response', async () => {

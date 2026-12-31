@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Provider } from 'jotai';
 import { isAxiosError } from 'axios';
-import { Button } from '@librechat/client';
+import { Button, ErrorCard } from '@librechat/client';
 import { buildApprovalPreviews } from '@librechat/chat';
-import { ViolationTypes } from 'librechat-data-provider';
-import { ApprovalCard, ToolApproval } from '@librechat/chat/components';
-import type { ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
+import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
+import {
+  ApprovalCard,
+  ToolApproval,
+  ToolInputCard,
+  AnsweredInputs,
+  AnsweredQuestions,
+} from '@librechat/chat/components';
+import type { Agents, ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { ResumeSubmitTransport } from '~/components/Chat/Messages/Content/ApprovalContext';
 import ApprovalProvider, {
   ResumeSubmitContext,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
 import AskUserQuestion from '~/components/Chat/Messages/Content/AskUserQuestion';
+import { useGetAgentByIdQuery, useMCPServersQuery } from '~/data-provider';
 import { useResponseReviewDecision } from '~/data-provider/Responses';
 import { useResponseInteraction } from './Controls';
 import useDeadline from './useDeadline';
@@ -21,6 +29,17 @@ const FAILURES = {
   unconfirmed: 'com_ui_response_review_decision_error',
   invalid: 'com_ui_response_review_decision_invalid',
   balance: 'com_error_token_balance_hidden',
+} as const;
+
+type PendingAction = NonNullable<ResponseReviewView['pendingAction']>;
+type ToolDecision = NonNullable<ResponseReviewDecision['decisions']>[number];
+
+/** What was decided about a call, as the page says it once the decision is sent. */
+const DECIDED = {
+  approve: 'com_ui_response_review_approved',
+  reject: 'com_ui_response_review_rejected',
+  edit: 'com_ui_response_review_edited',
+  respond: 'com_ui_response_review_answered',
 } as const;
 
 interface ReviewProps {
@@ -100,13 +119,17 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
         const response = isAxiosError<{ error?: string }>(error) ? error.response : undefined;
         const exhausted =
           response?.status === 429 && response.data?.error === ViolationTypes.TOKEN_BALANCE;
+        /** The card of a tool's question says itself what the content rules found. */
+        const filtered =
+          response?.status === 400 && response.data?.error === ErrorTypes.CONTENT_FILTER_BLOCK;
         setFailure(exhausted ? 'balance' : 'unconfirmed');
         // The request may already have reserved a durable decision. Keep the exact
         // attempt immutable until the owner's refreshed view confirms its state.
         const refreshed = await refresh().catch(() => undefined);
         const rejected =
           exhausted ||
-          (response?.status === 400 && response.data?.error === 'invalid_response_decision') ||
+          /** Always answered before anything is saved. */
+          response?.status === 400 ||
           (response?.status === 403 && response.data?.error === 'response_decision_rejected');
         if (
           mounted.current &&
@@ -119,7 +142,8 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
           !refreshed.data.pendingDecision
         ) {
           setAttempt(undefined);
-          if (!exhausted) setFailure('invalid');
+          const explained = filtered && decision.inputs != null;
+          if (!exhausted) setFailure(explained ? undefined : 'invalid');
         }
         throw error;
       } finally {
@@ -140,6 +164,15 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
       if (saved) throw new Error('Response review is unavailable');
       return submit({ actionId, decisions });
     },
+    ...(action?.payload.type === 'tool_input' && {
+      toolInputs: {
+        payload: action.payload,
+        submit: (actionId, inputs) => {
+          if (saved) throw new Error('Response review is unavailable');
+          return submit({ actionId, inputs });
+        },
+      },
+    }),
   };
 
   if (!action && !saved) return null;
@@ -150,16 +183,11 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
           {localize(expired ? 'com_ui_approval_expired' : 'com_ui_response_review_disabled')}
         </p>
       )}
-      {failure && <p role="alert">{localize(FAILURES[failure])}</p>}
+      {failure && <ErrorCard message={localize(FAILURES[failure])} />}
       {saved && (
         <>
           <p>{localize('com_ui_response_review_saved')}</p>
-          <pre
-            className="bg-surface-secondary overflow-auto rounded-lg p-3 text-sm break-words whitespace-pre-wrap"
-            aria-label={localize('com_ui_response_review_saved')}
-          >
-            {JSON.stringify(saved, null, 2)}
-          </pre>
+          <Saved decision={saved} action={action} />
           {submitted && <p role="status">{localize('com_ui_response_review_decision_queued')}</p>}
           {!submitted && (
             <Button
@@ -182,8 +210,104 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
   );
 }
 
-function Requests({ action }: { action: NonNullable<ResponseReviewView['pendingAction']> }) {
+/** The decision that was sent, beside what it answers. */
+function Saved({ decision, action }: { decision: ResponseReviewDecision; action?: PendingAction }) {
   const localize = useLocalize();
+  const { actionId, answer, answers, inputs, decisions } = decision;
+  const payload = action?.actionId === actionId ? action.payload : undefined;
+  let content: ReactNode;
+  if (payload?.type === 'tool_input' && inputs) {
+    content = <ToolInputs payload={payload} actionId={actionId} answers={inputs} />;
+  } else if (payload?.type === 'tool_approval' && decisions) {
+    content = <Calls payload={payload} actionId={actionId} decisions={decisions} />;
+  } else if (payload?.type === 'ask_user_question') {
+    content = (
+      <div className="flex flex-col gap-4 p-4">
+        <AnsweredQuestions
+          question={payload.question}
+          questions={payload.questions}
+          answer={answer}
+          answers={answers}
+        />
+      </div>
+    );
+  } else {
+    /** What was asked is no longer known, so the decision stands on its own. */
+    const words = answer != null ? [answer] : Object.values(answers ?? {});
+    content = (
+      <div className="flex flex-col gap-4 p-4">
+        {words.map((text, index) => (
+          <AnsweredQuestions key={index} answer={text} />
+        ))}
+        {decisions?.map((item) => (
+          <Decided key={item.tool_call_id} decision={item} />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div
+      role="group"
+      aria-label={localize('com_ui_response_review_saved')}
+      className="border-border-light bg-surface-secondary overflow-hidden rounded-lg border"
+    >
+      {content}
+    </div>
+  );
+}
+
+/** The decision about one call in words, with what was written along with it. */
+function Decided({ decision }: { decision: ToolDecision }) {
+  const localize = useLocalize();
+  const words = decision.decision === 'respond' ? decision.responseText : decision.reason;
+  return (
+    <div className="text-sm">
+      <p className="text-text-primary font-medium">{localize(DECIDED[decision.decision])}</p>
+      {decision.scope === 'session' && (
+        <p className="text-text-secondary mt-0.5">{localize('com_ui_approve_always_hint')}</p>
+      )}
+      {!!words && (
+        <p className="border-border-medium text-text-primary mt-2 border-s-2 ps-3 wrap-anywhere whitespace-pre-wrap">
+          {words}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What tools ask, each under the name its server has in the chat, or what was answered. */
+function ToolInputs({
+  payload,
+  actionId,
+  answers,
+}: {
+  payload: Agents.ToolInputInterruptPayload;
+  actionId: string;
+  answers?: ResponseReviewDecision['inputs'];
+}) {
+  const { data: servers } = useMCPServersQuery();
+  const { data: agent } = useGetAgentByIdQuery(payload.subagent?.agent_id);
+  return payload.requests.map(({ tool_call_id: id, request }) => {
+    const server = servers?.[request.server]?.title?.trim() || request.server;
+    const form = { ...request, server };
+    const answer =
+      answers != null && Object.prototype.hasOwnProperty.call(answers, id)
+        ? answers[id]
+        : undefined;
+    return answers ? (
+      <AnsweredInputs key={id} server={server} inputs={[{ actionId, form, answer }]} />
+    ) : (
+      <ToolInputCard
+        key={id}
+        toolCallId={id}
+        agent={agent?.name ?? undefined}
+        inputs={[{ actionId, form }]}
+      />
+    );
+  });
+}
+
+function Requests({ action }: { action: PendingAction }) {
   const { payload } = action;
   if (payload.type === 'ask_user_question') {
     return (
@@ -195,8 +319,22 @@ function Requests({ action }: { action: NonNullable<ResponseReviewView['pendingA
     );
   }
   if (payload.type === 'tool_input') {
-    return <p role="alert">{localize('com_ui_response_review_disabled')}</p>;
+    return <ToolInputs payload={payload} actionId={action.actionId} />;
   }
+  return <Calls payload={payload} actionId={action.actionId} />;
+}
+
+/** The calls that wait for a decision, each with its controls or with what was decided. */
+function Calls({
+  payload,
+  actionId,
+  decisions,
+}: {
+  payload: Agents.ToolApprovalInterruptPayload;
+  actionId: string;
+  decisions?: ToolDecision[];
+}) {
+  const localize = useLocalize();
   const configs = new Map(payload.review_configs.map((config) => [config.tool_call_id, config]));
   if (
     !payload.action_requests.length ||
@@ -204,29 +342,42 @@ function Requests({ action }: { action: NonNullable<ResponseReviewView['pendingA
   ) {
     return <p role="alert">{localize('com_ui_response_review_disabled')}</p>;
   }
-  const previews = buildApprovalPreviews(payload.action_requests);
+  const decided = new Map(decisions?.map((decision) => [decision.tool_call_id, decision]));
+  /** A changed call is shown as it will run. */
+  const previews = buildApprovalPreviews(
+    payload.action_requests.map((request) => ({
+      ...request,
+      arguments: decided.get(request.tool_call_id)?.editedArguments ?? request.arguments,
+    })),
+  );
   const batch = payload.action_requests.length > 1;
   return (
     <div className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
       {payload.action_requests.map((request, index) => {
         const config = configs.get(request.tool_call_id);
-        if (!config) return null;
+        const decision = decided.get(request.tool_call_id);
+        if (!config || (decisions && !decision)) return null;
         return (
           <ApprovalCard
             key={request.tool_call_id}
-            actionId={action.actionId}
+            actionId={actionId}
             toolCallId={request.tool_call_id}
             toolName={request.name}
             preview={previews[index]}
             localize={localize}
             index={batch ? index : undefined}
+            decision={decision?.decision}
           >
-            <ToolApproval
-              framed
-              toolCallId={request.tool_call_id}
-              args={request.arguments}
-              approval={{ ...config, actionId: action.actionId, description: request.description }}
-            />
+            {decision ? (
+              <Decided decision={decision} />
+            ) : (
+              <ToolApproval
+                framed
+                toolCallId={request.tool_call_id}
+                args={request.arguments}
+                approval={{ ...config, actionId, description: request.description }}
+              />
+            )}
           </ApprovalCard>
         );
       })}

@@ -19,6 +19,7 @@ export interface SkillUploadIntentDeps {
     writerId: string,
     from: 'uploading' | 'committing' | 'committed' | 'abandoned',
     to: 'uploading' | 'committing' | 'committed' | 'abandoned',
+    recoverFiles?: boolean,
   ) => Promise<boolean>;
 }
 
@@ -99,6 +100,7 @@ export async function withSkillUploadIntent<T>(
         writerId,
         'committing',
         'committed',
+        persistedResult == null,
       );
       if (committed) return persistedResult ? persistedResult.value : persisted;
       throw error;

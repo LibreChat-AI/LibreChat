@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useId, useRef } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { PanelRight, Square, X } from 'lucide-react';
 import { getToolDisplayLabel, isDocumentId } from '@librechat/chat';
-import { EmptyState, Button, IconButton, TooltipAnchor, useFocusTrap } from '@librechat/client';
+import {
+  Button,
+  ErrorCard,
+  EmptyState,
+  IconButton,
+  TooltipAnchor,
+  useFocusTrap,
+} from '@librechat/client';
 import {
   resolveChildAgent,
   activeSubagentPanel,
@@ -18,10 +25,13 @@ import type { TaskRow } from '../BackgroundTasks/rows';
 import type { SessionFilesView } from './useFiles';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { visitTaskTarget } from '../BackgroundTasks/jump';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { useForegroundIdentity } from './foreground';
 import Section from '../BackgroundTasks/Section';
 import { sessionWorkspaceSlot } from './state';
+import { SessionChanges } from '../Work/Entry';
 import { SESSION_RAIL_ID } from './state';
+import { useWork } from '../Work/state';
 import { useLocalize } from '~/hooks';
 import SessionRow from './Row';
 import Files from './Files';
@@ -94,6 +104,7 @@ export default function SessionRail({
   onClose: (restoreFocus?: boolean) => void;
 }) {
   const localize = useLocalize();
+  const work = useWork(conversationId);
   const titleId = useId();
   const rootRef = useRef<HTMLElement | null>(null);
   const setRoot = useCallback((element: HTMLElement | null) => {
@@ -159,6 +170,49 @@ export default function SessionRail({
   useEffect(() => {
     if (sheet) closeRef.current?.focus({ preventScroll: true });
   }, [sheet]);
+
+  const orderedIds = [...subagents, ...tools].map((row) => row.id);
+  const prevIdsRef = useRef<string[]>(orderedIds);
+  const activeRow =
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement.closest<HTMLElement>('[data-testid="session-row"]')
+      : null;
+  const activeIndex =
+    activeRow != null && rootRef.current?.contains(activeRow) === true
+      ? Array.from(
+          rootRef.current.querySelectorAll<HTMLElement>('[data-testid="session-row"]'),
+        ).indexOf(activeRow)
+      : -1;
+  const activeId = activeIndex >= 0 ? prevIdsRef.current[activeIndex] : undefined;
+  const nextFocusId =
+    activeId != null && !orderedIds.includes(activeId)
+      ? (prevIdsRef.current.slice(activeIndex + 1).find((id) => orderedIds.includes(id)) ??
+        [...prevIdsRef.current.slice(0, activeIndex)]
+          .reverse()
+          .find((id) => orderedIds.includes(id)) ??
+        null)
+      : undefined;
+
+  useLayoutEffect(() => {
+    const nextIds = [
+      ...rows.filter((row) => row.kind === 'subagent'),
+      ...rows.filter((row) => row.kind === 'tool'),
+    ].map((row) => row.id);
+    prevIdsRef.current = nextIds;
+    if (nextFocusId === undefined) {
+      return;
+    }
+    const allRows = Array.from(
+      rootRef.current?.querySelectorAll<HTMLElement>('[data-testid="session-row"]') ?? [],
+    );
+    const nextIndex = nextFocusId == null ? -1 : nextIds.indexOf(nextFocusId);
+    const candidate = nextIndex >= 0 ? allRows[nextIndex] : undefined;
+    const nextRow = candidate?.closest('[inert]') == null ? candidate : undefined;
+    const target =
+      nextRow?.querySelector<HTMLElement>('button:not([disabled]):not([aria-disabled="true"])') ??
+      closeRef.current;
+    target?.focus({ preventScroll: true });
+  }, [rows, nextFocusId]);
 
   const openRow = useCallback(
     (row: TaskRow): boolean => {
@@ -309,16 +363,19 @@ export default function SessionRail({
             {localize('com_ui_background_tasks_incomplete')}
           </p>
         )}
-        {view.loadFailed && (
-          <div role="alert" className="text-status-error px-2 text-sm">
-            <p>{localize('com_ui_background_tasks_load_failed')}</p>
-            <button
-              type="button"
-              className="text-text-primary focus-visible:ring-focus-control mt-1 rounded underline focus-visible:ring-2 focus-visible:outline-none"
-              onClick={() => void view.retry()}
-            >
-              {localize('com_ui_retry')}
-            </button>
+        {view.loadFailure && (
+          <div className="px-2">
+            <ErrorCard
+              inline
+              message={localize('com_ui_background_tasks_load_failed')}
+              manualRetryFailed={view.loadFailure.manualRetryFailed}
+              action={retryAction(view.loadFailure, localize('com_ui_retry'))}
+            />
+            {!view.incomplete && (
+              <p className="text-text-secondary mt-1 text-xs">
+                {localize('com_ui_background_tasks_load_failed_hint')}
+              </p>
+            )}
           </div>
         )}
         {view.stopFailed && (
@@ -361,12 +418,17 @@ export default function SessionRail({
             {tools.map(toolRow)}
           </Section>
         )}
+        <SessionChanges id={conversationId} close={sheet ? () => onClose(false) : undefined} />
         <Files view={files} />
-        {rows.length === 0 && files.rows.length === 0 && !view.loadFailed && !view.incomplete && (
-          <div className="peer-not-empty:hidden">
-            <EmptyState icon={PanelRight} title={localize('com_ui_session_empty')} />
-          </div>
-        )}
+        {!work?.files.length &&
+          rows.length === 0 &&
+          files.rows.length === 0 &&
+          !view.loadFailed &&
+          !view.incomplete && (
+            <div className="peer-not-empty:hidden">
+              <EmptyState icon={PanelRight} title={localize('com_ui_session_empty')} />
+            </div>
+          )}
       </div>
     </Root>
   );

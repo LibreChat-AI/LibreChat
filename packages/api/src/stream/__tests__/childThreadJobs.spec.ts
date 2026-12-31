@@ -1,9 +1,26 @@
+import { tenantStorage } from '@librechat/data-schemas';
+import type { Agents } from 'librechat-data-provider';
 import { isChildThreadJob, isListedChatJob, isBackgroundChildJob } from '~/stream/metadata';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 
 jest.spyOn(console, 'log').mockImplementation();
+
+const pendingAction = (
+  streamId: string,
+  expiresAt = Date.now() + 60_000,
+): Agents.PendingAction => ({
+  actionId: `action-${streamId}`,
+  streamId,
+  conversationId: streamId,
+  payload: {
+    type: 'ask_user_question',
+    question: { question: 'Continue?' },
+  },
+  createdAt: Date.now(),
+  expiresAt,
+});
 
 describe('child-thread jobs in the active chat list', () => {
   const userId = 'owner';
@@ -72,6 +89,29 @@ describe('child-thread jobs in the active chat list', () => {
     });
   });
 
+  it('reports the owner’s parent chat while a helper outlives the answer, then clears it', async () => {
+    const start = (stream: string, owner: string, parent: string) =>
+      manager.createJob(stream, owner, stream, {
+        initialMetadata: { subagentTaskId: stream, subagentParentConversationId: parent },
+      });
+    await start('helper', userId, chatId);
+    await start('foreign', 'other', 'their-chat');
+    await start('private', userId, 'fixed-schedule:internal');
+    await tenantStorage.run({ tenantId: 'other' }, () => start('tenant', userId, 'elsewhere'));
+    expect(await manager.getActiveChatsForUser(userId)).toMatchObject({
+      activeJobIds: [chatId],
+      besideJobIds: [chatId],
+    });
+    await manager.completeJob(chatId);
+    expect(await manager.getActiveChatsForUser(userId)).toMatchObject({
+      activeJobIds: [],
+      besideJobIds: [chatId],
+    });
+    await manager.completeJob('helper');
+    expect((await manager.getActiveChatsForUser(userId)).besideJobIds).toBeUndefined();
+    expect((await manager.getActiveChatsForUser('other')).besideJobIds).toEqual(['their-chat']);
+  });
+
   it('names the chat that a run with a stream of its own writes into', async () => {
     await manager.createJob('resp_1', userId, 'api-chat', {
       initialMetadata: { writesChat: true },
@@ -81,6 +121,31 @@ describe('child-thread jobs in the active chat list', () => {
     const active = await manager.getActiveChatsForUser(userId);
     expect(active.activeJobIds).toEqual([chatId]);
     expect(active.answering).toEqual({ 'api-chat': ['resp_1'] });
+  });
+
+  it('names as stoppable only the background responses that are under way', async () => {
+    const start = (id: string, endpoint: string, external: boolean) =>
+      manager.createJob(id, userId, `chat-of-${id}`, {
+        initialMetadata: {
+          writesChat: true,
+          endpoint,
+          ...(external && { terminalPersistenceOwner: 'external' as const }),
+        },
+      });
+    await start('resp_plain', 'responses', false);
+    await start('chatcmpl_1', 'chat.completions', false);
+    await start('resp_waits', 'responses', true);
+    const { createdAt } = await start('resp_1', 'responses', true);
+    await jobStore.updateJob('resp_waits', {
+      status: 'requires_action',
+      pendingAction: pendingAction('resp_waits'),
+    });
+    const read = async () => (await manager.getActiveChatsForUser(userId)).stoppableRunIds;
+    expect((await read())?.sort()).toEqual(['resp_1', 'resp_waits']);
+
+    const ended = { status: 'complete' as const, completedAt: Date.now() };
+    await jobStore.updateJob('resp_1', { ...ended, terminalPersistencePending: true }, createdAt);
+    await expect(read()).resolves.toEqual(['resp_waits']);
   });
 
   it('names the chat of a run that has ended until its answer is stored', async () => {
@@ -93,11 +158,97 @@ describe('child-thread jobs in the active chat list', () => {
       createdAt,
     );
     const active = await manager.getActiveChatsForUser(userId);
-    expect(active).toEqual({ activeJobIds: [chatId], answering: { 'api-chat': ['resp_1'] } });
+    expect(active).toEqual({
+      activeJobIds: [chatId],
+      waitingJobIds: [],
+      answering: { 'api-chat': ['resp_1'] },
+    });
 
     await jobStore.finalizeTerminalPersistence('resp_1', createdAt, '{}');
     await expect(manager.getActiveChatsForUser(userId)).resolves.toEqual({
       activeJobIds: [chatId],
+      waitingJobIds: [],
+      answering: {},
+    });
+  });
+
+  it('names only this user and tenant listed chats with live requires_action prompts in waitingJobIds', async () => {
+    const waitingChat = 'waiting-chat';
+    const expiredChat = 'expired-chat';
+    const otherUserChat = 'other-user-chat';
+    const tenantAChat = 'tenant-a-chat';
+    const tenantBChat = 'tenant-b-chat';
+    const privateScheduleChat = 'fixed-schedule:sched-1:occ-1';
+    const apiChatRun = 'resp_waiting';
+
+    const pause = async (
+      streamId: string,
+      owner: string,
+      conversationId: string,
+      opts: {
+        tenantId?: string;
+        expiresAt?: number;
+        initialMetadata?: Parameters<GenerationJobManagerClass['createJob']>[3] extends infer O
+          ? O extends { initialMetadata?: infer M }
+            ? M
+            : never
+          : never;
+      } = {},
+    ) => {
+      const create = () =>
+        manager.createJob(streamId, owner, conversationId, {
+          initialMetadata: opts.initialMetadata,
+        });
+      const { createdAt } = await (opts.tenantId
+        ? tenantStorage.run({ tenantId: opts.tenantId }, create)
+        : create());
+      await jobStore.updateJob(
+        streamId,
+        {
+          status: 'requires_action',
+          pendingAction: pendingAction(streamId, opts.expiresAt),
+        },
+        createdAt,
+      );
+    };
+
+    await pause(waitingChat, userId, waitingChat);
+    await pause(expiredChat, userId, expiredChat, { expiresAt: Date.now() - 1_000 });
+    await pause(otherUserChat, 'other-user', otherUserChat);
+    await pause(tenantAChat, userId, tenantAChat, { tenantId: 'tenant-a' });
+    await pause(tenantBChat, userId, tenantBChat, { tenantId: 'tenant-b' });
+    await pause(privateScheduleChat, userId, privateScheduleChat);
+    await pause(apiChatRun, userId, 'api-chat-2', { initialMetadata: { writesChat: true } });
+    await pause('subagent-waiting', userId, 'subagent-waiting', {
+      initialMetadata: { subagentTaskId: 'task-2', subagentParentConversationId: chatId },
+    });
+    await pause('event-waiting', userId, 'event-waiting', {
+      initialMetadata: { agentEventBindingId: 'binding-2' },
+    });
+
+    const ownerDefault = await manager.getActiveChatsForUser(userId);
+    expect(ownerDefault.activeJobIds.sort()).toEqual([chatId, waitingChat].sort());
+    expect(ownerDefault.waitingJobIds).toEqual([waitingChat]);
+    expect(ownerDefault.answering).toEqual({ 'api-chat-2': [apiChatRun] });
+
+    const ownerTenantA = await manager.getActiveChatsForUser(userId, 'tenant-a');
+    expect(ownerTenantA).toEqual({
+      activeJobIds: [tenantAChat],
+      waitingJobIds: [tenantAChat],
+      answering: {},
+    });
+
+    const ownerTenantB = await manager.getActiveChatsForUser(userId, 'tenant-b');
+    expect(ownerTenantB).toEqual({
+      activeJobIds: [tenantBChat],
+      waitingJobIds: [tenantBChat],
+      answering: {},
+    });
+
+    const other = await manager.getActiveChatsForUser('other-user');
+    expect(other).toEqual({
+      activeJobIds: [otherUserChat],
+      waitingJobIds: [otherUserChat],
       answering: {},
     });
   });

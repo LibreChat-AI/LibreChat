@@ -34,6 +34,7 @@ import type {
 import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
+import type { FinishedPart, SubagentBuffers } from '../aggregation';
 import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
 import type { ForwardedCall, RunSummary } from '../responses/types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
@@ -41,14 +42,15 @@ import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { RetainedAnswerSource } from '../hitl/answers';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { UsageMeter, UsageRecord } from '../meter';
-import type { SubagentBuffers } from '../aggregation';
 import type { AgentRunPrincipal } from '../envelope';
 import type { RatedCall } from '../rating/evidence';
 import type { RunLoop, RunOutcome } from '../loop';
+import type { UsageCharger } from '../charger';
 import type { AnswerPreview } from './preview';
+import type { LiveAnswer } from './live';
+import type { RunTasks } from './tasks';
 import {
   recordCollectedUsage,
-  resolveRunUsageContext,
   hasRecordedPrimaryUsage,
   createSubagentUsageSink,
   recordFallbackTokenUsage,
@@ -58,9 +60,9 @@ import {
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
 } from '../hitl/answers';
+import { bufferSubagentUpdate, collectFinished, nameSubagentServers } from '../aggregation';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
-import { bufferSubagentUpdate, nameSubagentServers } from '../aggregation';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { captureRunContextMeta, resolveRunSeeds } from '../fading';
 import { hydrateMissingIndexTokenCounts } from '~/utils/tokenMap';
@@ -68,6 +70,8 @@ import { createMcpServerNameResolver } from '../mcpIdentity';
 import { createToolTimingAdapter } from '../toolTiming';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
+import { readChatTurnState } from '../chat/state';
+import { createUsageCharger } from '../charger';
 import { createRunRater } from '../rating/run';
 import { isUnseenCall } from '../truncation';
 import { createBatchLoader } from '../batch';
@@ -89,10 +93,15 @@ export interface RemoteRunStep
   > {
   runId: string;
   principal: AgentRunPrincipal;
-  execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>;
+  execution: Pick<
+    AgentExecutionEnrollment,
+    'signal' | 'track' | 'isOver' | 'live' | 'continueAnswer'
+  >;
   setup: RemoteRunSetup;
   /** The files the agents share, for an agent that shares them. */
   runFiles?: RemoteRunFiles;
+  /** What the run started in the background, for a run that can. */
+  tasks?: RunTasks;
   logPrefix: string;
 }
 
@@ -111,7 +120,7 @@ export function createRemoteToolOptions(
   }: RemoteRunStep,
   toolEndCallback: ToolEndCallback,
   services: RemoteAgentServices,
-  deps: Pick<RemoteAgentDeps, 'getSkillToolDeps'>,
+  deps: Pick<RemoteAgentDeps, 'getSkillToolDeps' | 'getKeptCalls'>,
 ): ToolExecuteOptions {
   const { primaryConfig, agentToolContexts, getToolContext, getRoutedToolContext } = setup;
   const background = services.appConfig?.endpoints?.[EModelEndpoint.agents]?.backgroundTasks;
@@ -134,6 +143,7 @@ export function createRemoteToolOptions(
     turnUsage: setup.turnUsage,
     runSignal: execution.signal,
     foregroundRunId: runId,
+    backgroundEndsWithRun: true,
     ordinaryToolCancellation: background?.ordinaryToolCancellation === true,
     backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
     runFiles: runFiles?.session,
@@ -156,6 +166,8 @@ export function createRemoteToolOptions(
       enrich: services.enrichTools,
     }),
     toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
+    keptCalls: deps.getKeptCalls(),
+    agentResourceType: ResourceType.REMOTE_AGENT,
     ...deps.getSkillToolDeps(),
   };
 }
@@ -164,12 +176,17 @@ export function createRemoteToolOptions(
  *  no prompt of its own. */
 export type EstimateUsage = () => { promptTokens?: number; completionTokens: number };
 
-/** Called once when a run ends, however it ends. */
-export type SettleUsage = (
-  outcome: RunOutcome,
-  usage: UsageMetadata[],
-  estimate?: EstimateUsage,
-) => Promise<unknown>;
+export interface UsageSettlement extends Pick<UsageCharger, 'handlers' | 'sink'> {
+  /** Called once when a run ends, however it ends. */
+  settle: (outcome: RunOutcome, estimate?: EstimateUsage) => Promise<unknown>;
+}
+
+/** For a run that another service bills. */
+const UNBILLED: UsageSettlement = {
+  sink: (collect) => collect,
+  handlers: (handlers) => handlers,
+  settle: async () => undefined,
+};
 
 interface UsageHelpers {
   getBalanceConfig: typeof getBalanceConfig;
@@ -180,13 +197,15 @@ interface UsageHelpers {
 }
 
 /**
- * Charges a run as the web chat charges a turn: what the provider reported, however the run ended,
- * and an estimate for a run that did not fail and whose provider reported nothing.
+ * Charges a run as the web chat charges a turn: what the provider reported, call by call and
+ * however the run ends, and an estimate for a run that did not fail and whose provider reported
+ * nothing.
  */
 export function createRemoteUsageSettlement(
-  { runId, agent, principal, conversationId, setup, logPrefix }: RemoteRunStep,
-  { appConfig }: Pick<RemoteAgentServices, 'appConfig'>,
+  { runId, agent, principal, conversationId, setup, execution, logPrefix }: RemoteRunStep,
+  { appConfig, turn }: Pick<RemoteAgentServices, 'appConfig' | 'turn'>,
   { db }: Pick<RemoteAgentDeps, 'db'>,
+  collectedUsage: UsageMetadata[],
   helpers: UsageHelpers = {
     getBalanceConfig,
     getSafeErrorMetadata,
@@ -194,42 +213,34 @@ export function createRemoteUsageSettlement(
     getTransactionsConfig,
     recordFallbackTokenUsage,
   },
-): SettleUsage {
+): UsageSettlement {
+  if (isA2AAgent(agent, appConfig?.endpoints?.agents)) return UNBILLED;
   const { primaryConfig, resolveEndpointTokenConfig } = setup;
-  const unbilled = isA2AAgent(agent, appConfig?.endpoints?.agents);
-  return async (outcome, collectedUsage, estimate) => {
-    if (unbilled) return;
+  const charge = {
+    user: principal.userId,
+    conversationId,
+    messageId: runId,
+    balance: helpers.getBalanceConfig(appConfig),
+    transactions: helpers.getTransactionsConfig(appConfig),
+    model: primaryConfig.model || agent.model_parameters?.model,
+    endpointTokenConfig: primaryConfig.endpointTokenConfig,
+  };
+  const charger = createUsageCharger({
+    collectedUsage,
+    signal: execution.signal,
+    record: (usage, context) =>
+      helpers.recordCollectedUsage(usageDeps(db), {
+        ...charge,
+        collectedUsage: usage,
+        resolveEndpointTokenConfig,
+        context,
+        hold: readChatTurnState(turn).hold,
+      }),
+  });
+  const settle: UsageSettlement['settle'] = async (outcome, estimate) => {
     const aborted = outcome === 'stopped';
-    const charge = {
-      user: principal.userId,
-      conversationId,
-      messageId: runId,
-      balance: helpers.getBalanceConfig(appConfig),
-      transactions: helpers.getTransactionsConfig(appConfig),
-      model: primaryConfig.model || agent.model_parameters?.model,
-      endpointTokenConfig: primaryConfig.endpointTokenConfig,
-    };
     try {
-      const usage = await helpers.recordCollectedUsage(
-        {
-          spendTokens: db.spendTokens,
-          spendStructuredTokens: db.spendStructuredTokens,
-          pricing: {
-            getMultiplier: db.getMultiplier,
-            getCacheMultiplier: db.getCacheMultiplier,
-          },
-          bulkWriteOps: {
-            insertMany: db.bulkInsertTransactions,
-            updateBalance: db.updateBalance,
-          },
-        },
-        {
-          ...charge,
-          collectedUsage,
-          resolveEndpointTokenConfig,
-          context: resolveRunUsageContext(aborted),
-        },
-      );
+      const usage = await charger.settle(aborted);
       if (outcome === 'failed' || !estimate || hasRecordedPrimaryUsage(collectedUsage)) return;
       await helpers.recordFallbackTokenUsage(
         { spendTokens: db.spendTokens },
@@ -246,6 +257,7 @@ export function createRemoteUsageSettlement(
       logger.error(`${logPrefix} Error recording usage:`, helpers.getSafeErrorMetadata(error));
     }
   };
+  return { settle, sink: charger.sink, handlers: charger.handlers };
 }
 
 /** Rates the tool calls of a stored answer, for the person who opens its conversation. */
@@ -299,7 +311,7 @@ export interface RemoteRunParams
   options?: Partial<RunParams>;
   sdkFiles?: RunParams['sdkFiles'];
   processRun?: ResponseExecutionRuntime['processRun'];
-  settleUsage: SettleUsage;
+  settlement: UsageSettlement;
   /** Rates the calls of a run whose answer is stored: its caller is not sent the ratings. */
   rater?: RunParams['rater'];
   /** Publishes the answer so far, for a run whose caller shows it while it is written. */
@@ -330,6 +342,8 @@ export interface RemoteRun {
   readSignatures: () => GoogleThoughtSignatures | undefined;
   /** The context and the cost of the run so far, if it has a meter. */
   readUsage: () => UsageRecord | undefined;
+  /** What the run wrote and which calls it finished, if it was given buffers for its subagents. */
+  readFinished: () => FinishedPart[];
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -381,6 +395,7 @@ const ANSWER_EVENTS = [
 function collectAnswer(
   handlers: RunParams['customHandlers'],
   ending: RunEnding,
+  live: LiveAnswer,
   preview?: AnswerPreview,
   children?: {
     subagents: SubagentBuffers;
@@ -395,6 +410,7 @@ function collectAnswer(
       handle: (name, data: AnswerEvent | undefined, ...rest) => {
         if (data) {
           aggregateContent({ event, data });
+          live.write(event, data, rest[0]);
           const activity = preview && activityOf(event, data);
           if (activity) preview?.report(activity);
           preview?.update(contentParts);
@@ -455,6 +471,7 @@ function collectAnswer(
   const closedHandler = handlers?.[GraphEvents.ON_RUN_STEP_CLOSED];
   collecting[GraphEvents.ON_RUN_STEP_CLOSED] = {
     handle: (name, data, ...rest) => {
+      live.write(GraphEvents.ON_RUN_STEP_CLOSED, data);
       const closed = data as { id?: string; status?: string; cause?: ToolCause } | undefined;
       if (closed?.id && closed.status) {
         const step = stepMap.get(closed.id);
@@ -530,15 +547,14 @@ function collectAnswer(
     };
   }
   /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
-  if (preview) {
-    const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
-    collecting[GraphEvents.ON_REASONING_DELTA] = {
-      handle: (...args) => {
-        preview.report('thinking');
-        return reasoning?.handle(...args);
-      },
-    };
-  }
+  const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
+  collecting[GraphEvents.ON_REASONING_DELTA] = {
+    handle: (name, data, ...rest) => {
+      live.write(GraphEvents.ON_REASONING_DELTA, data, rest[0]);
+      preview?.report('thinking');
+      return reasoning?.handle(name, data, ...rest);
+    },
+  };
   return {
     contentParts,
     handlers: collecting,
@@ -592,13 +608,14 @@ export async function createRemoteRun(
     sdkFiles,
     runFiles,
     processRun = (run, ...args) => run.processStream(...args),
-    settleUsage,
+    settlement,
     logPrefix,
     preview,
     subagents,
     meter,
     contextMeta,
     rater,
+    tasks,
   }: RemoteRunParams,
   services: RemoteAgentServices,
   helpers: RunHelpers = {
@@ -644,9 +661,12 @@ export async function createRemoteRun(
       })
     : { messages: prompt, indexTokenCountMap: counts };
   const ending = createRunEnding();
+  execution.live.limit(agentsConfig?.liveAnswer);
+  execution.continueAnswer();
   const answer = collectAnswer(
     handlers,
     ending,
+    execution.live,
     preview,
     subagents && { subagents, resolveServer: createMcpServerNameResolver(agentToolContexts) },
     meter,
@@ -673,7 +693,8 @@ export async function createRemoteRun(
     summarizationConfig: appConfig?.summarization,
     appConfig,
     signal,
-    customHandlers: answer.handlers,
+    runEnd: tasks,
+    customHandlers: settlement.handlers(answer.handlers),
     onSkillPrimed: turnUsage?.skill,
     modelCallbacks,
     requestBody,
@@ -689,9 +710,8 @@ export async function createRemoteRun(
     isTemporary: services.isTemporary(),
     /** Bills subagent child-run model calls (reported outside the
      *  streamEvents loop) into the same collectedUsage array. */
-    subagentUsageSink: helpers.createSubagentUsageSink(
-      collectedUsage,
-      meter && ((usage) => meter.add(usage)),
+    subagentUsageSink: settlement.sink(
+      helpers.createSubagentUsageSink(collectedUsage, meter && ((usage) => meter.add(usage))),
     ),
   };
   const loop = await createRunLoop(graph, helpers);
@@ -742,8 +762,13 @@ export async function createRemoteRun(
       },
       (outcome) => {
         preview?.close();
+        if (tasks && outcome === 'completed' && loop.run.getInterrupt()) {
+          tasks.keepUntil(() => execution.isOver());
+        } else {
+          tasks?.cancel();
+        }
         const estimable = started && (!resumed || answer.contentParts.length > 0);
-        execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
+        execution.track(settlement.settle(outcome, estimable ? estimate : undefined));
       },
     );
     const failure = signal.aborted ? undefined : ending.failure();
@@ -766,6 +791,7 @@ export async function createRemoteRun(
         maxCountChars: agentsConfig?.maxRetainedToolCountChars,
         stoppedAtToolLimit: ending.read() === 'step_limit',
       }),
+    readFinished: () => (subagents ? collectFinished(answer.contentParts, subagents) : []),
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

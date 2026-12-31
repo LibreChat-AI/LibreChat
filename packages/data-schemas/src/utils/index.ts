@@ -1,5 +1,6 @@
 export * from './principal';
 export * from './mongoUri';
+export { duplicateKeyFields } from './duplicateKey';
 export { storedAttachmentKey } from './attachments';
 export * from './string';
 export * from './search';

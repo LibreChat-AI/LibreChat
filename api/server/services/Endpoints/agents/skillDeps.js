@@ -18,6 +18,7 @@ const {
   grantOwner,
   checkAccess,
   isMemoryEnabled,
+  readWorkspacePicture,
   canAuthorSkillFiles,
   resolveRequestTenantId,
   enrichWithSkillConfigurable,
@@ -29,8 +30,7 @@ const {
   createSkillManagementFileSaver,
   createSkillStorageResolver,
   getDeploymentSkillIdByName,
-  isDeploymentSkillFileSource,
-  getDeploymentSkillDownloadStream,
+  createSkillStrategies,
   bindToolPlan,
 } = require('@librechat/api');
 const {
@@ -42,10 +42,14 @@ const {
 } = require('librechat-data-provider');
 const { checkPermission, grantPermission } = require('~/server/services/PermissionService');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
+const pluginLibrary = require('~/server/services/pluginLibrary');
 const db = require('~/models');
 const { deleteSkillForLegacy } = require('~/server/services/Skills/deletion');
 
-const deploymentSkillMethods = createDeploymentSkillMethods({
+const { findSkillIds: findPluginSkillIds, findServerNames: findPluginServers } = pluginLibrary;
+const { addParts: addAgentPlugins, findAgentSkillIds } = pluginLibrary.agents;
+
+const storedSkillMethods = {
   getSkillById: db.getSkillById,
   getSkillByName: db.getSkillByName,
   listSkillsByAccess: db.listSkillsByAccess,
@@ -54,7 +58,11 @@ const deploymentSkillMethods = createDeploymentSkillMethods({
   getSkillFileByPath: db.getSkillFileByPath,
   updateSkillFileContent: db.updateSkillFileContent,
   updateSkillFileCodeEnvIds: db.updateSkillFileCodeEnvIds,
-});
+};
+/** The operator's skills win over those of plugins, and both over stored ones. */
+const deploymentSkillMethods = createDeploymentSkillMethods(
+  pluginLibrary.withSkills(storedSkillMethods),
+);
 
 function getSkillDbMethods() {
   return deploymentSkillMethods;
@@ -64,14 +72,10 @@ function withDeploymentSkillIds(ids = []) {
   return mergeDeploymentSkillIds(ids);
 }
 
-function getSkillStrategyFunctions(source) {
-  if (isDeploymentSkillFileSource(source)) {
-    return {
-      getDownloadStream: (_req, filepath) => getDeploymentSkillDownloadStream(filepath),
-    };
-  }
-  return getStrategyFunctions(source);
-}
+const getSkillStrategyFunctions = createSkillStrategies({
+  getStrategyFunctions,
+  openPluginFile: pluginLibrary.openFile,
+});
 
 const resolveSkillStorageForConfig = createSkillStorageResolver({
   getFileStrategy,
@@ -297,6 +301,8 @@ const skillToolDeps = {
   checkSkillUse: createSkillUseCheck({
     getUserPrincipals: db.getUserPrincipals,
     hasPermission: db.hasPermission,
+    findPluginSkillIds,
+    findAgentSkillIds,
     getRoleByName: db.getRoleByName,
     getUserById: db.getUserById,
   }),
@@ -327,6 +333,7 @@ const skillToolDeps = {
   getSkillFileByPath: deploymentSkillMethods.getSkillFileByPath,
   updateSkillFileContent: deploymentSkillMethods.updateSkillFileContent,
   readWorkspaceFile,
+  readWorkspacePicture,
   searchWorkspace,
   listWorkspaceFiles,
   writeWorkspaceFile,
@@ -369,6 +376,9 @@ module.exports = {
   getSkillManagementFileSaver,
   canAuthorSkillFiles,
   getSkillDbMethods,
+  findPluginSkillIds,
+  findPluginServers,
+  addAgentPlugins,
   withDeploymentSkillIds,
   getSkillStrategyFunctions,
   buildAgentToolContext,

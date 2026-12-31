@@ -311,6 +311,7 @@ it.each(['expired', 'closed'] as const)(
       const jobs = {
         getJob: jest.fn(async () => undefined),
         abortJob: jest.fn(),
+        endWatch: jest.fn(),
         finishProviderTerminalPersistence: jest.fn(),
       };
       const retire = createChannelResponseRetirement({
@@ -361,6 +362,7 @@ it('preserves pending retirement when an expired generation has no drain proof',
     const jobs = {
       getJob: jest.fn(async () => undefined),
       abortJob: jest.fn(),
+      endWatch: jest.fn(),
       finishProviderTerminalPersistence: jest.fn(),
     };
     const retire = createChannelResponseRetirement({
@@ -574,6 +576,14 @@ describe('the answer so far', () => {
       'a failure that may pass as retryable',
       { status: 'failed', reason: 'model_busy' },
       { failureCode: 'model_busy', retryable: true },
+    ],
+    [
+      'a run that never started as retryable',
+      {
+        status: 'failed',
+        error: { type: 'server_error', code: 'not_started_in_time', message: 'Not started.' },
+      },
+      { failureCode: 'not_started_in_time', failureReason: undefined, retryable: true },
     ],
     [
       'no reason it does not know',

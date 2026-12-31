@@ -8,8 +8,8 @@ import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
 import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { TOOL_GROUP_PREFIX, renderToolGroupUpdate } from './tools';
+import { generateArtifactsPrompt, visualsPrompt } from '~/prompts';
 import { formatMemoryContext, getMemoryAccess } from '../memory';
-import { generateArtifactsPrompt } from '~/prompts';
 import { ContextPartKeys } from '../systemParts';
 import { readMemoryReader } from '../chat/state';
 import { canonicalJson } from './canonical';
@@ -134,6 +134,7 @@ export const SEGMENT_KEY_PREFIX = 'segment:';
 export const LEDGER_PART_KEYS: readonly string[] = [
   ContextPartKeys.memoryGuard,
   ContextPartKeys.artifacts,
+  ContextPartKeys.visuals,
   ContextPartKeys.skills,
   ContextPartKeys.project,
   ContextPartKeys.memory,
@@ -242,6 +243,15 @@ const SOURCES: ContextSource[] = [
     renderAnchor: (_key, mode, agent) =>
       generateArtifactsPrompt({ endpoint: agent.provider ?? '', artifacts: mode as never }) ?? '',
     renderUpdate: describeText(() => 'Artifacts instructions'),
+  },
+  {
+    key: ContextPartKeys.visuals,
+    kind: 'state',
+    /** Stored as a mark: the text is long and the same for every agent. */
+    collect: ({ agent }) =>
+      agent.contextParts?.[ContextPartKeys.visuals] ? [[ContextPartKeys.visuals, 'on']] : [],
+    renderAnchor: () => visualsPrompt,
+    renderUpdate: describeText(() => 'Instructions for visuals'),
   },
   {
     key: ContextPartKeys.skills,

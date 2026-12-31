@@ -24,6 +24,7 @@ import BareStatus from './BareStatus';
 import CopyButton from './CopyButton';
 import { RowNote } from './rating';
 import LangIcon from './LangIcon';
+import { Fix } from './Fix';
 
 /** The SDK's sandbox executors emit this line in place of empty stdout. */
 const SANDBOX_EMPTY_OUTPUT = "stdout: Empty. Ensure you're writing output explicitly.";
@@ -137,6 +138,7 @@ export default function BashCall({
   const intent = useToolCallIntent(args);
   const { showCode, toggleCode, expandStyle, expandRef, phase, hasOutput, bare, rowRef } =
     useToolCallState({
+      toolCallId,
       initialProgress,
       isSubmitting,
       output,
@@ -178,6 +180,7 @@ export default function BashCall({
    *  it runs. It persists as the settled label too (completion is a UI state,
    *  not a tense change); the generic texts are the no-intent fallback. */
   const inProgressText = (() => {
+    if (phase === 'waiting') return intent ?? localize('com_ui_command');
     if (intent != null) {
       return intent;
     }
@@ -234,10 +237,11 @@ export default function BashCall({
             }
             hasInput={!!command || hasOutput}
             isExpanded={showCode}
-            verdict={verdict}
+            verdict={verdict && localize('com_ui_failed_subject', { 0: verdict })}
           />
         </div>
       )}
+      {phase === 'failed' && <Fix callId={toolCallId} />}
       <RowNote open={showCode && phase === 'completed'} />
       <div
         className="tool-call-expand"
@@ -253,7 +257,7 @@ export default function BashCall({
           <div
             className={cn(
               toolPanelSpacingClassName,
-              'border-border-light overflow-hidden rounded-lg border',
+              'border-border-light rounded-theme-call overflow-hidden border',
             )}
           >
             {command && (
@@ -276,7 +280,7 @@ export default function BashCall({
                   onClick={handleCopy}
                   disabled={contentPending}
                   className={cn(
-                    'bg-surface-code absolute inset-e-2 top-2 z-[1]',
+                    'bg-surface-code absolute inset-e-1.75 top-1.75 z-[1] rounded-lg',
                     PANE_COPY_REVEAL,
                     NAV_CLEARANCE.edge,
                   )}

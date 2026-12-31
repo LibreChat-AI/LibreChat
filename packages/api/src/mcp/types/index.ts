@@ -219,6 +219,8 @@ export type ParsedServerConfig = MCPOptions & {
   secretMarks?: { apiKey?: string; clientSecret?: string; oauthHeaders?: Record<string, string> };
   /** Origin of this server definition — determines trust level and placeholder resolution */
   source?: MCPServerSource;
+  /** The plugin this server came with. It is changed and removed only together with it. */
+  pluginId?: string;
   /** Set by the registry when `proxy` is not the value librechat.yaml gives this server. */
   storedProxy?: boolean;
   /** True if access is only via agent (not directly shared with user) */
@@ -295,8 +297,28 @@ export interface ProgramStart {
   user?: Partial<IUser>;
   /** What to run, with all settings filled in. */
   server: StdioServerParameters;
+  /** The variables that its settings give it, without those of this process in `server`. */
+  env?: Record<string, string>;
+  /** Whether its settings name a value of the person, of their sign-in or of the chat. */
+  personal: boolean;
   values: ProgramValues;
 }
+
+/**
+ * Servers a person has that are no rows of the database, such as those of their plugins. Each name
+ * has to stand for one address, since sign-ins are kept under it.
+ */
+export type FindAddedServers = (user: {
+  userId: string;
+  role?: string;
+  /** Only the server with this name is wanted. */
+  name?: string;
+}) => Promise<Record<string, AddedServer>>;
+
+export type AddedServer = MCPOptions & { source: 'user'; pluginId: string } & Pick<
+    ParsedServerConfig,
+    'consumeOnly' | 'conveyedBy'
+  >;
 
 /** Makes the connection to a program that runs somewhere else than in this process. */
 export type ProgramStarter = (start: ProgramStart) => Transport;
@@ -497,6 +519,8 @@ export type UserMCPConnectionOptions = UserConnectionContext &
 export interface ToolDiscoveryOptions {
   serverName: string;
   user?: IUser;
+  /** Pre-resolved config (for example an agent-keyed config) preserved across discovery fallback. */
+  serverConfig?: ParsedServerConfig;
   flowManager?: FlowStateManager<o.MCPOAuthTokens | null>;
   tokenMethods?: TokenMethods;
   signal?: AbortSignal;

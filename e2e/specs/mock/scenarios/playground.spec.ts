@@ -248,6 +248,28 @@ for (const width of [1280, 390]) {
   });
 }
 
+test('a failed playground check removes the loading row without moving focus', async ({ page }) => {
+  await open(page);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  await page.route('**/api/messages/playground/*', async (route) => {
+    await promise;
+    await route.fulfill({ status: 503, json: { message: 'Offline' } });
+  });
+  try {
+    await page.locator('#export-menu-button').click();
+    const loading = page.getByText('Playground mode', { exact: true });
+    await expect(loading).toBeVisible();
+    const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    await archive.focus();
+    await expect(archive).toBeFocused();
+    resolve();
+    await expect(loading).toHaveCount(0);
+    await expect(archive).toBeFocused();
+  } finally {
+    resolve();
+  }
+});
+
 test('protected history offers no playground toggle', async ({ page }) => {
   await open(page);
   await page.route('**/api/messages/playground/*', (route) =>
@@ -365,6 +387,24 @@ async function twoTurns(page: Page) {
   await enterPlayground(page);
   await expect(messagesView(page).locator('[id^="playground-add-"]')).toHaveCount(4);
 }
+
+test('the add message card has even insets and ends before the navigation rail @scenario:playground-ui-insertion', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await twoTurns(page);
+  await messagesView(page).getByRole('button', { name: 'Add message' }).first().click();
+  const editor = page.getByRole('form', { name: 'Add message' });
+  const rail = page.getByRole('navigation', { name: 'Message navigation' });
+  await expect(rail).toBeVisible();
+  await expect(editor.getByRole('textbox')).toBeVisible();
+  const card = (await editor.boundingBox())!;
+  const field = (await editor.getByRole('textbox').boundingBox())!;
+  const left = field.x - card.x;
+  const right = card.x + card.width - field.x - field.width;
+  expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
+  expect(card.x + card.width).toBeLessThanOrEqual((await rail.boundingBox())!.x);
+});
 
 /** Where an element starts in the thread, however far the thread is scrolled. Shortly after a reply
  *  the thread still follows its end, and playground mode makes it longer. */

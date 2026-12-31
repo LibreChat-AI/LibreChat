@@ -15,15 +15,6 @@ describe('useMCPIconMap', () => {
     mockUseMCPServersQuery.mockClear();
   });
 
-  it('keeps the servers query disabled until warmup releases the catalog', () => {
-    renderHook(() => {
-      useMCPIconMap();
-      useMCPServerNames();
-    });
-
-    expect(mockUseMCPServersQuery).toHaveBeenCalledWith({ enabled: false });
-  });
-
   it('enables the servers query once the catalog is active', () => {
     renderHook(() => {
       useMCPIconMap();

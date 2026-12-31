@@ -220,10 +220,7 @@ test.describe('parent activity phases', () => {
     await expect(parent).toBeVisible({ timeout: 30000 });
     await expect(messagesView(page).getByText(finalText)).toBeVisible({ timeout: 30000 });
     await parent.click();
-    await expect(messagesView(page).getByRole('button', { name: childLabels.first })).toBeVisible();
-    await expect(
-      messagesView(page).getByRole('button', { name: childLabels.second }),
-    ).toBeVisible();
+    await expect(messagesView(page).getByRole('button', { name: /remember_fact/ })).toHaveCount(2);
 
     await expect.poll(async () => (await getLabelRequestsFor(request, label)).length).toBe(3);
     const labelRequests = await getLabelRequestsFor(request, label);
@@ -250,10 +247,7 @@ test.describe('parent activity phases', () => {
     await expect(reloadedParent).toBeVisible({ timeout: 30000 });
     await expect(messagesView(page).getByText(finalText)).toBeVisible();
     await reloadedParent.click();
-    await expect(messagesView(page).getByRole('button', { name: childLabels.first })).toBeVisible();
-    await expect(
-      messagesView(page).getByRole('button', { name: childLabels.second }),
-    ).toBeVisible();
+    await expect(messagesView(page).getByRole('button', { name: /remember_fact/ })).toHaveCount(2);
     expect(await getLabelRequestsFor(request, label)).toHaveLength(3);
   });
 });

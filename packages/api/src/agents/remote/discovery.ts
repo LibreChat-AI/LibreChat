@@ -179,7 +179,6 @@ export function createRemoteSubagentHost<TContext>(
       assertModelBoundContent({ ...inspection, agents: [{ name, description }] });
       return {};
     },
-    refuse: (id) => new Error(`Subagent ${id} is no longer available for this run.`),
     initializeAgent: (agent, signal) =>
       initializeLoadedAgent(
         agent,

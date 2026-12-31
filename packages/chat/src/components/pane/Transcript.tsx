@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useStore } from 'jotai';
-import { Button, Spinner, useLocalize } from '@librechat/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, ErrorCard, Spinner, useLocalize } from '@librechat/client';
 import { Constants, ErrorTypes, EModelEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { ChatErrorData, TAttachment, TMessage, TPayload } from 'librechat-data-provider';
 import type { MutableRefObject, ReactElement, ReactNode } from 'react';
@@ -27,18 +27,21 @@ import {
   replyAgent,
   replySender,
 } from './rerun';
+import { isStartRefusal, parseSSEErrorData, getSSEErrorText } from '../../core/resumable/errors';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
-import { createProgressWriter } from '../../react/stream/progress';
+import { toStartGenerationError } from '../../core/resumable/start';
 import { withdrawnTurnMessages } from '../../core/turns/prepare';
 import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
 import { HEADERS_ERROR } from '../../core/transport/headers';
 import { causeKeys, causeOf } from '../../core/errors/cause';
+import { createToolWriter } from '../../react/stream/tools';
 import { stopUnanswered } from '../../core/transport/stop';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
 import { readBranch, showBranch } from './branch';
 import { erred, landed, reported } from './send';
+import { useRetryLoad } from '../../react/retry';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
 
@@ -156,15 +159,28 @@ function Transcript({
     retry: (failures, error) => failures < (statusOf(error) === 404 ? 2 : 3),
   });
   const initial = conversationId === Constants.NEW_CONVO ? empty : query.data;
+  const { refetch: refetchQuery } = query;
+  const refetch = useCallback(() => refetchQuery({ cancelRefetch: false }), [refetchQuery]);
+  const loadScope = `${backendId(backend) ?? ''}:${sessionKey}:${conversationId}`;
+  const loadFailure = useRetryLoad({
+    isError: !initial && query.isError,
+    error: query.error,
+    isFetching: query.isFetching,
+    active: !initial,
+    scope: loadScope,
+    retry: refetch,
+  });
   useReport(watcher, initial ? undefined : loadPhase(query.isError ? query.error : undefined));
-  if (!initial && query.isError) {
-    const cause = causeBehind(query.error);
+  if (loadFailure.visible) {
+    const cause = causeBehind(loadFailure.error);
     return (
       <Notice>
-        <p role="alert">{localize(cause ? causeKeys[cause] : 'com_ui_conversation_load_error')}</p>
-        <Button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
+        <ErrorCard
+          className="w-full max-w-md text-start"
+          message={localize(cause ? causeKeys[cause] : 'com_ui_conversation_load_error')}
+          manualRetryFailed={loadFailure.manualRetryFailed}
+          action={loadFailure.action(localize('com_ui_retry'))}
+        />
       </Notice>
     );
   }
@@ -183,7 +199,7 @@ function Transcript({
       backend={backend}
       id={conversationId}
       initial={initial}
-      refetch={query.refetch}
+      refetch={refetch}
       route={route ?? (agentId ? { target: agentTarget(agentId), picked: true } : undefined)}
       watcher={watcher}
       sessionKey={sessionKey}
@@ -284,20 +300,26 @@ function answerOf(error: unknown): unknown {
 const causeBehind = (error: unknown): ChatFailureCause | undefined =>
   causeOf({ status: statusOf(error), code: failureCode(answerOf(error)) });
 
-/** What a start that failed says about its turn. Only a client error is the server's own no: one
- *  that failed, or a proxy in front of it, may have started the turn all the same. Without the
- *  host's headers nothing was sent. */
-function refusal(error: unknown, target: ChatTarget | undefined): ChatSubmitResult {
+/** A timeout or a replaced run can follow acceptance. Only give back a definite refusal. */
+function refusal(
+  error: unknown,
+  target: ChatTarget | undefined,
+  isNewConversation: boolean,
+  cause: ChatFailureCause | undefined,
+): ChatSubmitResult {
+  if (toStartGenerationError(error)?.hadNetworkRetry) return UNCONFIRMED;
   const status = statusOf(error);
   if (status === undefined) {
     const unsent = error instanceof Error && 'code' in error && error.code === HEADERS_ERROR;
     return unsent ? REFUSED : UNCONFIRMED;
   }
-  if (status < 400 || status >= 500) {
+  const data = answerOf(error);
+  if (!isStartRefusal({ response: { status, data } }, data, { isNewConversation })) {
     return UNCONFIRMED;
   }
-  const cause = causeBehind(error);
-  return status === 404 && target?.agentId ? GONE : { ...REFUSED, ...(cause && { cause }) };
+  return status === 404 && target?.agentId
+    ? GONE
+    : { accepted: false, code: 'refused', ...(cause && { cause }) };
 }
 
 /** Whether a turn the server had started ended on its agent being gone. */
@@ -351,6 +373,8 @@ function Recovery({
 }): ReactElement {
   const client = useQueryClient();
   const store = useStore();
+  const tools = useMemo(() => createToolWriter(store), [store]);
+  useEffect(() => () => tools.release(), [tools]);
   const [seed] = useState(initial);
   const host = useRef({ route, watcher });
   useEffect(() => {
@@ -378,6 +402,7 @@ function Recovery({
   const [problem, setProblem] = useState<Problem>();
   /** Why the saved messages could not be read again, and why the last turn or attachment failed. */
   const [unread, setUnread] = useState<ChatFailureCause>();
+  const [unreadError, setUnreadError] = useState<unknown>();
   const [cause, setCause] = useState<ChatFailureCause>();
   const [retry, setRetry] = useState<() => void>(() => () => undefined);
   useEffect(() => {
@@ -455,6 +480,7 @@ function Recovery({
       if (disposed || follow.conversationId === Constants.NEW_CONVO) return;
       refreshing.set(true);
       setFailed(false);
+      setUnreadError(undefined);
       try {
         const conversation = follow.conversationId;
         const result = await (conversation === id
@@ -483,6 +509,7 @@ function Recovery({
           }
           if (!shows) await withdraw();
           setUnread(causeBehind(result.error));
+          setUnreadError(result.error);
           setFailed(true);
           return false;
         }
@@ -499,8 +526,11 @@ function Recovery({
         if (trouble !== 'rerun') follow.clearError();
         if (ran || refreshedWithoutStream) recall(ran);
         return true;
-      } catch {
-        if (!disposed) setFailed(true);
+      } catch (err) {
+        if (!disposed) {
+          setUnreadError(err);
+          setFailed(true);
+        }
       } finally {
         if (!disposed) refreshing.set(false);
       }
@@ -535,10 +565,9 @@ function Recovery({
         sender: model ? replySender(messages, { endpoint, model }) : undefined,
       };
     };
-    const progress = createProgressWriter(store);
     const applier = createEventApplier({
       schedule: onFrame,
-      onEffect: progress.apply,
+      onEffect: tools.apply,
       author,
       turn: () => (foreign ? undefined : opened?.turn.submission),
       onAttachment({ data, submission }) {
@@ -622,6 +651,9 @@ function Recovery({
           began = false;
           halted = false;
           why = undefined;
+          setFailed(false);
+          setUnread(undefined);
+          setUnreadError(undefined);
           setCause(undefined);
           outcome.current = UNCONFIRMED;
           const sentAt = Date.now();
@@ -639,9 +671,16 @@ function Recovery({
           const started = backend.sendMessages({ ...request, payload });
           const result = await started.catch((error: unknown) => {
             if (!disposed) {
-              outcome.current = refusal(error, turn);
-              code = failureCode(answerOf(error));
-              why = causeBehind(error);
+              const answer = answerOf(error);
+              const sse = typeof answer === 'string' ? parseSSEErrorData(answer) : null;
+              code = failureCode(sse == null ? answer : (getSSEErrorText(sse) ?? sse));
+              why = causeOf({ status: statusOf(error), code });
+              outcome.current = refusal(
+                error,
+                turn,
+                follow.conversationId === Constants.NEW_CONVO,
+                why,
+              );
             }
             throw error;
           });
@@ -766,6 +805,7 @@ function Recovery({
         if (event.type === 'created') {
           reply.name(event.data.turn?.responseMessageId);
         } else if (event.type === 'sync') {
+          tools.prune();
           reply.name(event.data.resumeState?.responseMessageId);
         }
         if (bringsText(event, kind !== 'continue')) {
@@ -811,7 +851,7 @@ function Recovery({
         /* A run can end with no last frame. Words still waiting on a page frame are drawn now, so
            they cannot land later on top of the saved reply. */
         applier.flush();
-        progress.reset();
+        tools.reset();
         /* A settled start ran without a frame, and its answer is read below. */
         if (!shows && !isSettled) void withdraw();
         if (!began) {
@@ -869,9 +909,9 @@ function Recovery({
       lifetime.abort();
       follow.dispose();
       applier.reset();
-      progress.reset();
+      tools.reset();
     };
-  }, [backend, client, id, refetch, refreshing, seed, sessionKey, store]);
+  }, [backend, client, id, refetch, refreshing, seed, sessionKey, store, tools]);
   /** The same functions for the life of the chat: every row reads them, so new ones would
    *  re-render the whole thread. */
   const controls = useMemo(() => {
@@ -952,6 +992,7 @@ function Recovery({
       attachments={attachments}
       refreshing={refreshing}
       failed={failed}
+      unreadError={unreadError}
       problem={problem}
       cause={failed ? unread : cause}
       retry={retry}
@@ -1012,6 +1053,7 @@ function Live({
   attachments,
   refreshing,
   failed,
+  unreadError,
   problem,
   cause,
   retry,
@@ -1035,6 +1077,7 @@ function Live({
   attachments: ReadonlyMap<string, TAttachment[]>;
   refreshing: Flag;
   failed: boolean;
+  unreadError?: unknown;
   problem?: Problem;
   cause?: ChatFailureCause;
   retry: () => void;
@@ -1072,7 +1115,14 @@ function Live({
       restored.current = undefined;
     }
   }, [store, messages, restored, id]);
-  const general = failed || !problem ? 'com_ui_conversation_load_error' : NOTICES[problem];
+  const reconcileFailure = useRetryLoad({
+    isError: failed,
+    error: unreadError,
+    isFetching: reloading,
+    active: chat != null && !running,
+    scope: id,
+    retry,
+  });
   const content = children({
     messages,
     recovering,
@@ -1087,17 +1137,23 @@ function Live({
   return (
     <>
       {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}
-      {chat && (failed || (status === 'error' && problem)) && (
+      {chat && reconcileFailure.visible && (
         <Notice>
-          <p role="alert">{localize(cause ? causeKeys[cause] : general)}</p>
+          <ErrorCard
+            className="w-full max-w-md text-start"
+            message={localize(cause ? causeKeys[cause] : 'com_ui_conversation_load_error')}
+            manualRetryFailed={reconcileFailure.manualRetryFailed}
+            action={reconcileFailure.action(localize('com_ui_retry'))}
+          />
+        </Notice>
+      )}
+      {chat && !reconcileFailure.visible && status === 'error' && problem && (
+        <Notice>
+          <p role="alert">{localize(cause ? causeKeys[cause] : NOTICES[problem])}</p>
           <Button
             type="button"
             disabled={recovering}
             onClick={() => {
-              if (failed) {
-                retry();
-                return;
-              }
               chat.clearError();
               if (problem === 'rerun') {
                 again.current();

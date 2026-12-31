@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide';
-import { apiBaseUrl } from 'librechat-data-provider';
 import { ChevronLeft, FileQuestion, Pencil } from 'lucide-react';
+import { apiBaseUrl, encodePathSegment } from 'librechat-data-provider';
 import {
   Radio,
   Button,
@@ -12,12 +12,17 @@ import {
 } from '@librechat/client';
 import type { TSkillFileContentResponse } from 'librechat-data-provider';
 import SkillTextEditor from '~/components/Skills/display/SkillTextEditor';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useGetSkillFileContentQuery } from '~/data-provider';
+import LoadError from '~/components/ui/LoadError';
 import { useLocalize } from '~/hooks';
 import Preview from './Preview';
 import { cn } from '~/utils';
 
 type View = 'rendered' | 'source';
+
+/** `useGetSkillFileContentQuery` maps terminal 403/404/410 responses to `data: null`. */
+const UNAVAILABLE_ERROR = { status: 404 };
 type Editing = TSkillFileContentResponse & { content: string };
 
 const NO_KEYS = new Set<string>();
@@ -39,10 +44,18 @@ export default function File({
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const { data, isLoading, isError, isFetching, refetch } = useGetSkillFileContentQuery(
-    skillId,
-    path,
-  );
+  const query = useGetSkillFileContentQuery(skillId, path);
+  const { data, isLoading } = query;
+  const scope = `${skillId}:${path}`;
+  const unavailable = !isLoading && !query.isError && data === null;
+  const normalized = {
+    ...query,
+    data: data ?? undefined,
+    isError: query.isError || (!isLoading && data == null),
+    error: unavailable ? UNAVAILABLE_ERROR : query.error,
+  };
+  const loadError = useLoadFailure(normalized, scope);
+  const staleError = useStaleFailure(normalized, scope);
   const viewId = useId();
   const [view, setView] = useState<View>('rendered');
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -54,7 +67,8 @@ export default function File({
   const isText = data != null && !data.isBinary && data.content != null;
   const editable = canEdit && isText && !!data?.fileId && editing == null;
   const rawUrl = useMemo(
-    () => `${apiBaseUrl()}/api/skills/${skillId}/files/${encodeURIComponent(path)}?raw=true`,
+    () =>
+      `${apiBaseUrl()}/api/skills/${encodePathSegment(skillId)}/files/${encodePathSegment(path)}?raw=true`,
     [skillId, path],
   );
   const options = useMemo(
@@ -169,27 +183,23 @@ export default function File({
             onClose={() => setEditing(null)}
           />
         )}
-        {editing == null && isLoading && (
+        {editing == null && isLoading && loadError == null && (
           <div className="flex items-center justify-center py-12">
             <Spinner tone="secondary" className="size-6" aria-label={localize('com_ui_loading')} />
           </div>
         )}
-        {editing == null && !isLoading && (isError || data == null) && (
-          <div className="text-text-secondary flex flex-col items-center justify-center gap-2 py-12">
-            <FileQuestion className="size-8" aria-hidden="true" />
-            <p className="text-sm">{localize('com_ui_skill_file_load_error')}</p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void refetch()}
-              disabled={isFetching}
-            >
-              {localize('com_ui_retry')}
-            </Button>
-          </div>
+        {editing == null && loadError != null && (
+          <LoadError title={localize('com_ui_skill_file_load_error')} failure={loadError} />
         )}
-        {editing == null && data != null && !isLoading && (
+        {editing == null && staleError != null && (
+          <LoadError
+            beside
+            className="mb-2"
+            title={localize('com_ui_skill_file_load_error')}
+            failure={staleError}
+          />
+        )}
+        {editing == null && data != null && !isLoading && loadError == null && (
           <>
             {data.isBinary && isImage && (
               <img

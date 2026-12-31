@@ -14,6 +14,7 @@ import {
 } from './sdk';
 import { getProviderSentence, isProviderRateLimit } from './failures/sentence';
 import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
+import { isAttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
@@ -26,6 +27,19 @@ import { A2ARunError } from './a2a/errors';
 
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
 export const AGENT_ATTACHMENT_LIMIT_EXCEEDED = 'AGENT_ATTACHMENT_LIMIT_EXCEEDED';
+
+export class SubagentRefusal extends Error {
+  constructor(
+    id: string,
+    readonly reason: 'changed' | 'access',
+  ) {
+    super(
+      reason === 'access'
+        ? `You no longer have access to subagent ${id}.`
+        : `Subagent ${id} changed before it could be initialized.`,
+    );
+  }
+}
 
 export class AgentModelPolicyError extends Error {
   readonly status = 403;
@@ -545,6 +559,9 @@ export function getAgentErrorMetadata(
   if (error instanceof CodeInterpreterSpreadsheetUnavailableError) {
     return { status: error.status, code: error.code };
   }
+  if (isAttachmentObjectNotFoundError(error)) {
+    return { status: 400, code: error.code };
+  }
   if (error instanceof SdkAgentRuntimeError) {
     return { status: RUNTIME_STATUS[error.code] ?? 503, code: error.code };
   }
@@ -554,6 +571,13 @@ export function getAgentErrorMetadata(
   // The code names the servers' state, never anything submitted, so a content policy keeps it.
   if (error instanceof PreflightError) {
     return { status: error.status, code: error.code };
+  }
+  if (error instanceof OboTokenResolutionError && error.reason === 'setup_required') {
+    return {
+      status: 403,
+      ...(!protectionEnabled && { code: MCPErrorCodes.SETUP_REQUIRED }),
+      retryable: false,
+    };
   }
   if (error instanceof OboTokenResolutionError) {
     return {

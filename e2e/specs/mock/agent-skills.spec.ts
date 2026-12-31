@@ -314,12 +314,9 @@ test.describe('Agent Builder skills', () => {
       expect(retentionResponse.status(), await retentionResponse.text()).toBe(200);
 
       const retainedAgent = (await retentionResponse.json()) as SkillAgentDetail;
-      const retentionPayload = retentionResponse.request().postDataJSON() as AgentSkillPayload;
-      expect(retentionPayload.skills_enabled).toBe(true);
-      expect(retentionPayload.skills).toHaveLength(2);
-      expect(retentionPayload.skills).toEqual(
-        expect.arrayContaining([deploymentSkill._id, inlineSkill._id]),
-      );
+      expect(retentionResponse.request().postDataJSON()).toEqual({
+        description: retainedDescription,
+      });
       expect(retainedAgent.skills_enabled).toBe(true);
       expect(retainedAgent.skills).toHaveLength(2);
       expect(retainedAgent.skills).toEqual(
@@ -801,12 +798,12 @@ test.describe('Agent Builder skills', () => {
         { timeout: 30000 },
       );
       const dialog = await openSkillsDialog(page, form);
-      const nextPageResponse = await nextPageResponsePromise;
-      expect(nextPageResponse.ok(), await nextPageResponse.text()).toBe(true);
-
       await dialog
         .getByRole('textbox', { name: 'Search skills', exact: true })
         .fill(targetSkillName);
+      const nextPageResponse = await nextPageResponsePromise;
+      expect(nextPageResponse.ok(), await nextPageResponse.text()).toBe(true);
+
       await selectSkill(dialog, targetSkillName);
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();

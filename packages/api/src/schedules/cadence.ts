@@ -68,13 +68,44 @@ export function readCadence(cadence: StoredCadence, timezone: string): TSchedule
 }
 
 /** Whether a schedule has a last run, after which it is finished rather than broken. */
-export function hasEnd(schedule: Pick<ISchedule, 'cadence' | 'endsAt'>): boolean {
-  return schedule.endsAt != null || onceAt(schedule.cadence) != null;
+export function hasEnd(schedule: Pick<ISchedule, 'cadence' | 'endsAt' | 'maxRuns'>): boolean {
+  return schedule.endsAt != null || schedule.maxRuns != null || onceAt(schedule.cadence) != null;
+}
+
+/** Whether every one of a schedule's `maxRuns` has started. */
+export function isUsedUp({ maxRuns, runsUsed }: Pick<ISchedule, 'maxRuns' | 'runsUsed'>): boolean {
+  return maxRuns != null && (runsUsed ?? 0) >= maxRuns;
+}
+
+/** Whether the occurrence due then is one of the runs a schedule has used. */
+export function isCounted({ runsUsedFor }: Pick<ISchedule, 'runsUsedFor'>, due: Date): boolean {
+  return runsUsedFor?.some((counted) => counted.getTime() === due.getTime()) ?? false;
+}
+
+/** The schedule once the occurrence due then is counted, as `takeRun` leaves it. */
+export function withRun<T extends Pick<ISchedule, 'maxRuns' | 'runsUsed' | 'runsUsedFor'>>(
+  schedule: T,
+  due: Date,
+): T {
+  if (schedule.maxRuns == null || isCounted(schedule, due)) return schedule;
+  return {
+    ...schedule,
+    runsUsed: (schedule.runsUsed ?? 0) + 1,
+    runsUsedFor: [...(schedule.runsUsedFor ?? []), due],
+  };
 }
 
 /** Whether a repeating schedule was armed past its end, as a server that knows no end does. */
 export function isPastEnd({ id, endsAt }: Pick<ISchedule, 'id' | 'endsAt'>, due: Date): boolean {
   return endsAt != null && due.getTime() - scheduleJitterMs(id) > endsAt.getTime();
+}
+
+/** Whether it was armed before its start, likewise by a server that knows no start. */
+export function isBeforeStart(
+  { id, startsAt }: Pick<ISchedule, 'id' | 'startsAt'>,
+  due: Date,
+): boolean {
+  return startsAt != null && due.getTime() - scheduleJitterMs(id) < startsAt.getTime();
 }
 
 /**
@@ -99,6 +130,8 @@ export interface ComputeNextRunParams {
   scheduleId: string;
   /** A repeating schedule runs no occurrence after this instant. */
   endsAt?: Date;
+  /** Nor one before this instant. */
+  startsAt?: Date;
   /** Occurrences at or before this instant are skipped (misfire skip-forward). */
   after?: Date;
   disableJitter?: boolean;
@@ -111,7 +144,8 @@ export interface ComputeNextRunParams {
  * (02:30 → 03:30); fall-back ambiguity fires the first occurrence only.
  *
  * A one-time schedule runs at its own moment, with no jitter, and has no next run after it.
- * `endsAt` is held against the occurrence itself, so the jitter never costs one its run.
+ * `startsAt` and `endsAt` are held against the occurrence itself, so the jitter never costs one
+ * its run.
  */
 export function computeNextRunAt(params: ComputeNextRunParams): Date | null {
   const once = onceAt(params.cadence);
@@ -136,7 +170,8 @@ export function computeNextRunAt(params: ComputeNextRunParams): Date | null {
     // directly would skip an occurrence whose jittered time is still in the future
     // but whose unjittered time already passed (e.g. an hourly :00 created at
     // 12:00:30 with 90s jitter must fire at 12:01:30, not 13:01:30).
-    const next = cron.nextRun(new Date(base.getTime() - jitter));
+    const from = Math.max(base.getTime() - jitter, (params.startsAt?.getTime() ?? 0) - 1);
+    const next = cron.nextRun(new Date(from));
     if (next == null || (params.endsAt != null && next > params.endsAt)) {
       return null;
     }
@@ -144,4 +179,17 @@ export function computeNextRunAt(params: ComputeNextRunParams): Date | null {
   } catch {
     return null;
   }
+}
+
+/** The next run of a schedule as it stands, or null where its end or its `maxRuns` leaves none. */
+export function nextRunOf(
+  schedule: Pick<
+    ISchedule,
+    'id' | 'cadence' | 'timezone' | 'startsAt' | 'endsAt' | 'maxRuns' | 'runsUsed'
+  >,
+  after?: Date,
+): Date | null {
+  if (isUsedUp(schedule)) return null;
+  const { id, cadence, timezone, startsAt, endsAt } = schedule;
+  return computeNextRunAt({ cadence, timezone, startsAt, endsAt, scheduleId: id, after });
 }

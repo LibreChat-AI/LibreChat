@@ -233,6 +233,25 @@ describe('useChatOptions', () => {
     ]);
   });
 
+  it('leaves no slot for Playground mode after eligibility fails or rules out this chat', async () => {
+    const client = mockClient.current!;
+    client.setQueryData(startupConfigKey(false), {
+      interface: interfaceSchema.parse({ playground: true }),
+    });
+    const key = [QueryKeys.playground, 'convo-1'];
+    await client.prefetchQuery(key, () => Promise.reject(new Error('Offline')));
+    const { result, rerender } = setup();
+    expect(labels(result.current.items)).not.toContain('Playground mode');
+
+    client.setQueryData(key, { reason: 'agent_history_locked' });
+    rerender();
+    expect(labels(result.current.items)).not.toContain('Playground mode');
+
+    client.setQueryData(key, { revision: null, covered: [] });
+    rerender();
+    expect(labels(result.current.items)).toContain('Playground mode');
+  });
+
   it('places Playground mode in the first group right after Conversation info', () => {
     mockClient.current!.setQueryData(startupConfigKey(false), {
       interface: interfaceSchema.parse({
@@ -265,7 +284,6 @@ describe('useChatOptions', () => {
       'Archive',
       'Delete',
     ]);
-    expect(find(result.current.items, 'Playground mode').className).toBeUndefined();
     expect(labels(setup(true).result.current.items)).toEqual([
       'share',
       'export',

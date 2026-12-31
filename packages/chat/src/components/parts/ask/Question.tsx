@@ -19,11 +19,12 @@ import {
   splitOtherOption,
   ASK_USER_DECLINED_ANSWER,
 } from '../../../core';
-import { askSubmitStatusAtom, getSubmitFailure } from '../../../react/parts/ask';
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import { forceResize, insertTextAtCursor } from '../../../core/textarea';
+import { askSubmitStatusAtom } from '../../../react/parts/ask';
 import { NO_HOST_BINDINGS } from '../../../core/shortcuts';
+import { useSubmitFailure } from '../../approval/failure';
 import AskUserQuestions from './Questions';
 import { NAV_CLEARANCE } from '../rows';
 import AskOptions from '../AskOptions';
@@ -132,7 +133,8 @@ function AskUserQuestionsCard({
   return (
     <div
       className={cn(
-        'bg-surface-secondary rounded-theme-surface-lg my-2 flex w-full flex-col p-2',
+        'bg-surface-secondary rounded-theme-surface-lg my-2 flex flex-col p-2',
+        NAV_CLEARANCE.edge,
         live && '[view-transition-name:ask-question]',
         reserved && 'invisible',
       )}
@@ -222,7 +224,7 @@ function AskUserQuestionSingle({
 
   const status = getAskStatus(actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
-  const failure = getSubmitFailure(status);
+  const failure = useSubmitFailure(actionId, status, 'com_ui_approval_error');
   const showPlaceholder = popoverVisible && isLivePause;
 
   /**
@@ -389,19 +391,15 @@ function AskUserQuestionSingle({
     <div
       ref={cardRef}
       className={cn(
-        'border-border-light bg-surface-primary-alt rounded-theme-surface my-2 flex w-full flex-col gap-2.5 border p-3',
+        'border-border-light bg-surface-primary-alt rounded-theme-surface my-2 flex flex-col gap-2.5 border p-3',
+        NAV_CLEARANCE.edge,
         showPlaceholder && 'invisible',
         isLivePause && !showPlaceholder && '[view-transition-name:ask-question]',
       )}
       aria-hidden={showPlaceholder || undefined}
       onKeyDown={handleCardKeyDown}
     >
-      <div
-        className={cn(
-          'text-text-secondary flex items-start justify-between gap-2',
-          NAV_CLEARANCE.pad,
-        )}
-      >
+      <div className="text-text-secondary flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <span
             aria-hidden="true"
@@ -470,14 +468,14 @@ function AskUserQuestionSingle({
         aria-label={localize('com_ui_your_answer')}
       />
 
-      <div className={cn('flex items-center gap-3', NAV_CLEARANCE.pad)}>
+      <div className="flex items-center gap-3">
         <Button size="compact" variant="outline" disabled={locked} onClick={handleSkip}>
           {localize('com_ui_skip')}
         </Button>
         {failure && (
           <span className="text-text-warning flex min-w-0 items-center text-xs">
             <TriangleAlert className="me-1.5 size-4 shrink-0" aria-hidden="true" />
-            {localize(failure)}
+            {failure}
           </span>
         )}
         <Button

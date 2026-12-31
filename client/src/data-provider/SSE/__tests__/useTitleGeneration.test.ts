@@ -58,12 +58,17 @@ jest.mock('~/utils', () => ({
   updateConvoInAllQueries: (...args: unknown[]) => mockUpdateConvoInAllQueries(...args),
 }));
 
-jest.mock('librechat-data-provider', () => ({
-  apiBaseUrl: () => '',
-  QueryKeys: { conversation: 'conversation', activeJobs: 'activeJobs' },
-  request: { get: jest.fn() },
-  dataService: { genTitle: jest.fn(), getActiveJobs: jest.fn() },
-}));
+jest.mock('librechat-data-provider', () => {
+  const { encodePathSegment } =
+    jest.requireActual<typeof import('librechat-data-provider')>('librechat-data-provider');
+  return {
+    apiBaseUrl: () => '',
+    encodePathSegment,
+    QueryKeys: { conversation: 'conversation', activeJobs: 'activeJobs' },
+    request: { get: jest.fn() },
+    dataService: { genTitle: jest.fn(), getActiveJobs: jest.fn() },
+  };
+});
 
 import { renderHook, act } from '@testing-library/react';
 import type { ChatEvent, ChatTransport } from 'librechat-data-provider';

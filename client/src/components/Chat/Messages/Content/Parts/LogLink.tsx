@@ -6,12 +6,7 @@ import { useCodeOutputDownload, useFileDownload } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
 import { useShareContext } from '~/Providers';
 
-interface LogLinkProps {
-  href: string;
-  filename: string;
-  file_id?: string;
-  user?: string;
-  source?: string;
+interface LogLinkProps extends AttachmentLinkOptions {
   children: React.ReactNode;
 }
 

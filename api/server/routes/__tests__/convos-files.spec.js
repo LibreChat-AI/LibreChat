@@ -1,9 +1,11 @@
 const express = require('express');
+const os = require('os');
 const mongoose = require('mongoose');
 const request = require('supertest');
 const { v4: uuidv4 } = require('uuid');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { createModels } = require('@librechat/data-schemas');
+const { MAX_FORM_FIELDS } = require('@librechat/api');
 const { FileContext, FileSources } = require('librechat-data-provider');
 
 jest.mock('~/server/services/Integrations', () => ({ service: null }));
@@ -57,6 +59,7 @@ describe('DELETE chats and their files', () => {
     app.use(express.json());
     app.use((req, _res, next) => {
       req.user = { id: owner.toString(), role: 'USER' };
+      req.config = { paths: { uploads: os.tmpdir() } };
       next();
     });
     app.use('/api/convos', require('../convos'));
@@ -65,6 +68,32 @@ describe('DELETE chats and their files', () => {
   afterAll(async () => {
     await mongoose.disconnect();
     await mongoServer.stop();
+  });
+
+  it('imports a chat and refuses an import form with too many fields', async () => {
+    const chat = {
+      conversationId: uuidv4(),
+      title: 'Imported',
+      endpoint: 'openAI',
+      messages: [{ messageId: uuidv4(), text: 'Hello', sender: 'User', isCreatedByUser: true }],
+      recursive: false,
+    };
+    const send = (count) =>
+      Array.from({ length: count })
+        .reduce(
+          (form, _, index) => form.field(`field${index}`, 'value'),
+          request(app).post('/api/convos/import'),
+        )
+        .attach('file', Buffer.from(JSON.stringify(chat)), 'chat.json');
+
+    await send(0).expect(201);
+    expect(await mongoose.models.Conversation.countDocuments({ title: 'Imported' })).toBe(1);
+
+    const refused = await send(MAX_FORM_FIELDS + 1).expect(400);
+    expect(refused.body.error).toBe('invalid_request');
+    expect(await mongoose.models.Conversation.countDocuments({ title: 'Imported' })).toBe(1);
+    await mongoose.models.Conversation.deleteMany({});
+    await mongoose.models.Message.deleteMany({});
   });
 
   const createFile = async (fields = {}) => {
@@ -142,6 +171,15 @@ describe('DELETE chats and their files', () => {
     const target = { userId: owner.toString(), fileId: upload };
     expect(await db.restoreFile(target, new Date())).toBe(true);
     expect(await trashed()).not.toContain(upload);
+  });
+
+  it('moves the pictures an agent looked at, which only its answer names', async () => {
+    const viewed = await createFile({ context: FileContext.viewed_image });
+    const conversationId = await createChat({ attachments: [{ file_id: viewed, viewed: true }] });
+
+    await deleteChat(conversationId, { trashFiles: true });
+
+    expect(await trashed()).toContain(viewed);
   });
 
   it('keeps a file another chat still uses and a file someone else owns', async () => {

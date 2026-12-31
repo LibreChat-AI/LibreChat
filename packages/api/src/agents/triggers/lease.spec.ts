@@ -56,6 +56,20 @@ describe('event child generation lease', () => {
     jest.useRealTimers();
   });
 
+  it('starts nothing when another generation holds the lease', async () => {
+    acquireSubagentThreadLease.mockResolvedValue(false);
+    const release = await acquireEventChildGenerationLease({
+      userId: 'user-1',
+      conversationId: 'child-1',
+      streamId: 'child-1',
+      jobCreatedAt: 123,
+    });
+
+    expect(release).toBeNull();
+    expect(releaseSubagentThreadLease).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it('rejects and releases an initial lease that resolves after its deadline', async () => {
     let resolveAcquisition: (acquired: boolean) => void = () => undefined;
     acquireSubagentThreadLease.mockImplementation(
@@ -113,7 +127,61 @@ describe('event child generation lease', () => {
       }),
     );
     expect(release).not.toBeNull();
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(abortGeneration).not.toHaveBeenCalled();
     await release?.();
+  });
+
+  it('rejects and releases an initial lease whose refresh lands after its deadline', async () => {
+    const acquired = Promise.withResolvers<boolean>();
+    const refreshed = Promise.withResolvers<boolean>();
+    acquireSubagentThreadLease.mockReturnValueOnce(acquired.promise);
+    renewSubagentThreadLease.mockReturnValueOnce(refreshed.promise);
+    const acquisition = acquireEventChildGenerationLease({
+      userId: 'user-1',
+      conversationId: 'child-1',
+      streamId: 'child-1',
+      jobCreatedAt: 123,
+    });
+
+    jest.setSystemTime(new Date('2026-08-22T00:00:25.000Z'));
+    acquired.resolve(true);
+    await jest.advanceTimersByTimeAsync(5_000);
+    refreshed.resolve(true);
+
+    await expect(acquisition).resolves.toBeNull();
+    expect(releaseSubagentThreadLease).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('stops at the last confirmed deadline even while the next renewal is pending', async () => {
+    const slow = Promise.withResolvers<boolean>();
+    const stalled = Promise.withResolvers<boolean>();
+    renewSubagentThreadLease.mockReturnValueOnce(slow.promise).mockReturnValueOnce(stalled.promise);
+    const release = await acquireEventChildGenerationLease({
+      userId: 'user-1',
+      conversationId: 'child-1',
+      streamId: 'child-1',
+      jobCreatedAt: 123,
+    });
+
+    await jest.advanceTimersByTimeAsync(29_000);
+    slow.resolve(true);
+    await jest.advanceTimersByTimeAsync(10_999);
+    expect(abortGeneration).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(abortGeneration).toHaveBeenCalledWith('child-1', {
+      expectedCreatedAt: 123,
+      awaitProviderDrain: true,
+    });
+    const releasing = release?.();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(releaseSubagentThreadLease).toHaveBeenCalledWith(
+      expect.objectContaining({ token: acquireSubagentThreadLease.mock.calls[0][0].token }),
+    );
+    stalled.resolve(true);
+    await releasing;
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('aborts when a renewal lands after continuous ownership expired', async () => {

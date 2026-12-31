@@ -13,6 +13,7 @@ import {
   Chip,
   Alert,
   Button,
+  ErrorCard,
   InfoHoverCard,
   OGDialog,
   OGDialogTemplate,
@@ -32,13 +33,12 @@ import type {
 import type { ReactNode, RefObject } from 'react';
 import type { Tone } from './Icon';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useGetAgentsConfig, useLocalize } from '~/hooks';
 import SettingsRow from '~/components/Nav/Settings/Row';
 import Icon, { appImage, serverImage } from './Icon';
 import { useDiscordApplications } from './queries';
-import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
-import Refresh, { useRefresh } from './Refresh';
 import { failedRead } from '~/utils/reload';
 import Application from './Application';
 import { Body, Footer } from '../Frame';
@@ -246,8 +246,10 @@ function Management({
     home();
   }, [staleForm, staleApp, home, changed]);
   const callback = query.data?.pages[0]?.setup.oauthCallbackUrl;
+  const appsKey = [QueryKeys.discordApplications, principal] as const;
+  const guildsKey = [QueryKeys.discordGuilds, principal] as const;
   const guilds = useInfiniteQuery(
-    [QueryKeys.discordGuilds, principal],
+    guildsKey,
     ({ pageParam }) => dataService.getDiscordGuilds(pageParam),
     {
       enabled: query.data !== undefined,
@@ -399,22 +401,15 @@ function Management({
     disconnect.reset();
     setRemoving({ value: guild, open: true });
   };
-  const again = useRefresh(guilds);
-  const reload = useRefresh(query);
-  const retryGuilds = {
-    label: (
-      <>
-        <Refresh spinning={again.busy} />
-        {localize('com_ui_retry')}
-      </>
-    ),
-    disabled: again.busy,
-    'aria-busy': again.busy,
-    onClick: again.run,
-  };
+  const guildsFailure = useQueryFailure(guilds, principal, guildsKey);
+  const appsFailure = useQueryFailure(query, principal, appsKey);
   const guildError = (gap: 3 | 4 | 6) => (
-    <Reveal open={again.failed} gap={gap}>
-      <ErrorCard message={localize('com_ui_discord_guild_error')} action={retryGuilds} />
+    <Reveal open={guildsFailure != null} gap={gap}>
+      <ErrorCard
+        message={localize('com_ui_discord_guild_error')}
+        manualRetryFailed={guildsFailure?.manualRetryFailed}
+        action={retryAction(guildsFailure, localize('com_ui_retry'))}
+      />
     </Reveal>
   );
   const serverList = (items: DiscordGuildSummary[]) =>
@@ -430,20 +425,11 @@ function Management({
     ));
 
   /** An inventory failure shows in the dialog in front, where its Retry can be reached. */
-  const failure = phase !== 'closed' && reload.failed && (
+  const failure = phase !== 'closed' && appsFailure != null && (
     <ErrorCard
       message={localize('com_ui_discord_management_error')}
-      action={{
-        label: (
-          <>
-            <Refresh spinning={reload.busy} />
-            {localize('com_ui_retry')}
-          </>
-        ),
-        disabled: reload.busy,
-        'aria-busy': reload.busy,
-        onClick: reload.run,
-      }}
+      manualRetryFailed={appsFailure.manualRetryFailed}
+      action={retryAction(appsFailure, localize('com_ui_retry'))}
     />
   );
   const formOpen = form?.open === true && enabled && !staleForm;
@@ -665,7 +651,7 @@ function Management({
               )}
             </div>
             {guildError(3)}
-            {guilds.isLoading && <Loading />}
+            {guilds.isLoading && guildsFailure == null && <Loading />}
             {guilds.data && !guilds.hasNextPage && own.length === 0 && (
               <p className="text-text-secondary text-sm">
                 {localize('com_ui_discord_servers_empty')}
@@ -685,7 +671,7 @@ function Management({
                 size="sm"
                 className="self-start"
                 disabled={guilds.isFetchingNextPage}
-                onClick={() => void guilds.fetchNextPage()}
+                onClick={() => void guilds.fetchNextPage({ cancelRefetch: false })}
               >
                 {localize('com_ui_load_more')}
               </Button>
@@ -705,7 +691,7 @@ function Management({
   const empty = applications.length === 0 && !query.hasNextPage;
 
   let content: ReactNode = null;
-  if (phase !== 'closed' && !query.data && !query.isError) content = <Loading />;
+  if (phase !== 'closed' && !query.data && appsFailure == null) content = <Loading />;
   else if (phase !== 'closed' && query.data && !failedRead(query)) {
     const known = new Set(applications.map((app) => app.applicationId));
     const orphans = servers.filter((guild) => !known.has(guild.applicationId));
@@ -781,7 +767,7 @@ function Management({
             <ul className="flex flex-col gap-3">{serverList(orphans)}</ul>
           </section>
         )}
-        {guilds.isLoading && !empty && <Loading />}
+        {guilds.isLoading && guildsFailure == null && !empty && <Loading />}
         {(query.hasNextPage || guilds.hasNextPage) && (
           <Button
             type="button"
@@ -789,8 +775,8 @@ function Management({
             className="self-start"
             disabled={query.isFetchingNextPage || guilds.isFetchingNextPage}
             onClick={() => {
-              if (query.hasNextPage) void query.fetchNextPage();
-              if (guilds.hasNextPage) void guilds.fetchNextPage();
+              if (query.hasNextPage) void query.fetchNextPage({ cancelRefetch: false });
+              if (guilds.hasNextPage) void guilds.fetchNextPage({ cancelRefetch: false });
             }}
           >
             {localize('com_ui_load_more')}

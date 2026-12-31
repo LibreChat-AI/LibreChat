@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys } from 'librechat-data-provider';
 import {
-  Button,
+  ErrorCard,
   OGDialog,
   OGDialogContent,
   OGDialogDescription,
@@ -14,6 +14,7 @@ import type { MessagePartsFilePreviewProps } from '../../react/host';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatRootProps } from './Root';
 import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host';
+import { useRetryLoad } from '../../react/retry';
 import { backendId } from './backend';
 
 type Load = NonNullable<ChatBackend['getFilePreview']>;
@@ -35,15 +36,28 @@ function Preview({ id, scope, load, fileName, onOpenChange, triggerRef }: Previe
     refetchInterval: (data, query) =>
       data?.status === 'pending' && query.state.status !== 'error' ? 2500 : false,
   });
+  const failed = preview.isError || preview.data?.status === 'failed';
+  const failure = useRetryLoad({
+    isError: failed,
+    error: preview.error,
+    isFetching: preview.isFetching,
+    active: preview.data?.status !== 'ready',
+    scope: JSON.stringify([...scope, id]),
+    retry: () => preview.refetch({ cancelRefetch: false }),
+    didFail: (result) => {
+      const res = result as { isError?: boolean; data?: { status?: string } } | undefined;
+      return res?.isError === true || res?.data?.status === 'failed';
+    },
+  });
   let content: ReactNode;
-  if (preview.isError || preview.data?.status === 'failed') {
+  if (failure.visible) {
     content = (
-      <div role="alert" className="text-text-primary">
-        <p>{localize('com_ui_preview_unavailable')}</p>
-        <Button type="button" disabled={preview.isFetching} onClick={() => void preview.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
-      </div>
+      <ErrorCard
+        inline
+        message={localize('com_files_load_failed')}
+        manualRetryFailed={failure.manualRetryFailed}
+        action={failure.action(localize('com_ui_retry'))}
+      />
     );
   } else if (preview.data?.status !== 'ready') {
     content = <p role="status">{localize('com_ui_loading')}</p>;

@@ -8,6 +8,7 @@ import {
   Checkbox,
   Chip,
   ControlCombobox,
+  ErrorCard,
   Input,
   Label,
   MultiSelect,
@@ -36,6 +37,7 @@ import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces
 import { ConnectionLabel, ProviderIcon } from '~/components/Events/Provider';
 import Conditions from '~/components/SidePanel/Agents/Events/Conditions';
 import { eventLabelOf, followOnlyNote, replyNote } from './eventForm';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { RowHead } from '~/components/Workspace/Page/Section';
 import { activityHref } from '~/components/Workspace/paths';
@@ -51,10 +53,12 @@ export function EventConnectionField({
   id,
   f,
   portal = true,
+  agentField = false,
 }: {
   id: string;
   f: EventFormModel;
   portal?: boolean;
+  agentField?: boolean;
 }) {
   const localize = useLocalize();
   const items = useMemo(
@@ -97,7 +101,7 @@ export function EventConnectionField({
           {localize(items.length === 0 ? 'com_ui_events_connect_first' : hint)}
         </Alert>
       )}
-      <div className="flex flex-col gap-1.5">
+      <div data-agent-field={agentField ? '' : undefined} className="flex flex-col gap-1.5">
         <Label htmlFor={`${id}-connection`} variant="secondary">
           {localize('com_ui_events_connection')}
         </Label>
@@ -123,7 +127,15 @@ export function EventConnectionField({
 }
 
 /** Lossless multi-event selector backed by `@librechat/client` `MultiSelect`. */
-export function EventTypeField({ f, disabled }: { f: EventFormModel; disabled?: boolean }) {
+export function EventTypeField({
+  f,
+  disabled,
+  agentField = false,
+}: {
+  f: EventFormModel;
+  disabled?: boolean;
+  agentField?: boolean;
+}) {
   const localize = useLocalize();
   const items = useMemo(
     () =>
@@ -139,8 +151,10 @@ export function EventTypeField({ f, disabled }: { f: EventFormModel; disabled?: 
   );
 
   return (
-    <div className="flex flex-col gap-1.5">
+    <div data-agent-field={agentField ? 'events' : undefined} className="flex flex-col gap-1.5">
       <MultiSelect
+        className={agentField ? 'contents' : undefined}
+        labelClassName={agentField ? 'mb-0' : undefined}
         items={items}
         label={localize('com_ui_events_listen')}
         placeholder={localize('com_ui_automations_event_pick')}
@@ -463,6 +477,7 @@ export function EventRecentRuns({
   const { i18n } = useTranslation();
   const hour12 = useClockFormat();
   const runs = useEventRuns(subscription.id, 3);
+  const failure = useQueryFailure(runs, subscription.id);
   const items = runs.data ?? [];
   const title = localize('com_ui_automations_recent_runs');
   const all = (
@@ -489,26 +504,20 @@ export function EventRecentRuns({
           {all}
         </div>
       )}
-      {runs.isLoading && (
+      {runs.isLoading && !failure && (
         <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_events_run_loading')}
         </p>
       )}
-      {runs.isError && (
-        <p role="alert" className="text-text-destructive flex items-center gap-2 text-xs">
-          <span>{localize('com_ui_events_run_load_error')}</span>
-          <Button
-            type="button"
-            variant="link"
-            size="xs"
-            disabled={runs.isFetching}
-            onClick={() => void runs.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </p>
+      {failure && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_events_run_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
-      {!runs.isLoading && !runs.isError && items.length === 0 && (
+      {!runs.isLoading && !failure && items.length === 0 && (
         <EmptyState icon={History} title={localize('com_ui_events_run_none')} />
       )}
       {items.length > 0 && (

@@ -87,7 +87,7 @@ function makeDependencies(manager: MCPAppsProxyManager) {
   const provider = jest.fn();
   const onOAuthCredentialsChanging = jest.fn(async () => async () => undefined);
   const dependencies: MCPAppsControllerDependencies = {
-    logger: { error: jest.fn() },
+    logger: { info: jest.fn(), error: jest.fn() },
     sandboxPath: '/tmp/mcp-sandbox.html',
     sandboxFrameAncestors: 'https://host.example.com',
     readSandboxFile: jest.fn(() => '<script>/*__CSP_APPLIED__*/ /*__VIEW_CSP__*/</script>'),
@@ -130,6 +130,7 @@ function makeDependencies(manager: MCPAppsProxyManager) {
 
 const makeManager = (): jest.Mocked<MCPAppsProxyManager> => ({
   validateAppBinding: jest.fn(),
+  getAppOrigin: jest.fn(),
   readResource: jest.fn(),
   listResources: jest.fn(),
   listResourceTemplates: jest.fn(),
@@ -515,6 +516,7 @@ describe('createMCPAppsController', () => {
     catalog = [toolName],
   ) => {
     const manager = makeManager();
+    manager.getAppOrigin.mockReturnValue({ agentId: 'agent_1', conversationId: 'chat-1' });
     const sent = jest.fn();
     manager.appToolCall.mockImplementation(async ({ confirmTool }) => {
       await confirmTool?.(catalog);
@@ -536,7 +538,7 @@ describe('createMCPAppsController', () => {
     });
     const response = makeResponse();
     await controller.appToolCall(asHandlerRequest(request), asHandlerResponse(response), jest.fn());
-    return { manager, response, sent };
+    return { manager, response, sent, logger: dependencies.logger };
   };
 
   it.each<[string, string, string[], boolean]>([
@@ -571,7 +573,9 @@ describe('createMCPAppsController', () => {
     ],
     ['calls a tool where rules are switched off', { enabled: false, deny: ['*'] }, true],
   ])('%s', async (_what, rules, runs) => {
-    const { manager, response } = await callUnderRules(rules);
+    const { manager, response, logger } = await callUnderRules(rules);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledTimes(runs ? 0 : 1);
     expect(manager.appToolCall).toHaveBeenCalledTimes(runs ? 1 : 0);
     if (runs) {
       expect(response.json).toHaveBeenCalledWith({ content: [] });
@@ -581,6 +585,17 @@ describe('createMCPAppsController', () => {
     expect(response.json).toHaveBeenCalledWith(
       expect.objectContaining({ error: 'tool_not_allowed' }),
     );
+  });
+
+  it('tells the rules which agent and chat opened the App, before the server is used', async () => {
+    const seen: unknown[] = [];
+    registerToolApprovalHook(({ conversationId }) => ({ executingAgentId, threadId }) => {
+      seen.push([conversationId, executingAgentId, threadId]);
+      return { decision: 'deny' };
+    });
+    const { manager } = await callUnderRules({ mode: 'bypass' });
+    expect(seen).toEqual([['chat-1', 'agent_1', 'chat-1']]);
+    expect(manager.appToolCall).not.toHaveBeenCalled();
   });
 
   it.each([

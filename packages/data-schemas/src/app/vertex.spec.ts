@@ -30,20 +30,12 @@ describe('defaultVertexModels', () => {
     expect(defaultVertexModels[0]).toBe('claude-opus-5');
   });
 
-  it('keeps the modern Sonnet models', () => {
-    expect(defaultVertexModels).toEqual(
-      expect.arrayContaining(['claude-sonnet-5-6', 'claude-sonnet-5', 'claude-sonnet-4-6']),
-    );
-  });
-
-  it('uses bare IDs for the 4.6+ generation and @-dated IDs for older models', () => {
+  it('uses bare IDs for the 4.6+ generation', () => {
     const modern = defaultVertexModels.filter((model) =>
       /claude-(?:opus|sonnet)-(?:4-[6-9]|[5-9])$/.test(model),
     );
     expect(modern.length).toBeGreaterThan(0);
-    modern.forEach((model) => expect(model).not.toContain('@'));
-
-    expect(defaultVertexModels).toContain('claude-3-opus@20240229');
+    defaultVertexModels.forEach((model) => expect(model).not.toContain('@'));
   });
 
   it('has no duplicate entries', () => {
@@ -69,7 +61,7 @@ describe('validateVertexConfig region gating', () => {
     'claude-sonnet-5',
     'claude-haiku-5-5',
   ];
-  const legacy = ['claude-sonnet-4-6', 'claude-3-7-sonnet-20250219', 'claude-3-opus@20240229'];
+  const legacy = ['claude-opus-4-6', 'claude-sonnet-4-6'];
 
   it('drops multi-region-only defaults on a specific regional endpoint', () => {
     const config = validateVertexConfig({ region: 'us-east5' });

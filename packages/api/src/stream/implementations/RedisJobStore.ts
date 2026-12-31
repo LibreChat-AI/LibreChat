@@ -5433,9 +5433,6 @@ export class RedisJobStore implements IJobStoreV2 {
     });
   }
 
-  /**
-   * Clear content state async.
-   */
   private async clearContentStateAsync(
     streamId: string,
     expectedCreatedAt?: number,
@@ -6460,6 +6457,7 @@ export class RedisJobStore implements IJobStoreV2 {
       a2aAnswers: data.a2aAnswers || undefined,
       runTicketId: data.runTicketId || undefined,
       writesChat: data.writesChat === '1' ? true : undefined,
+      questionId: data.questionId || undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt

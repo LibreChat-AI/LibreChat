@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TBackgroundSignInStatus } from 'librechat-data-provider';
 import BackgroundSignInRoute from '../BackgroundSignInRoute';
+import en from '~/locales/en/translation.json';
 
 const mockHttp = { startup: jest.fn(), status: jest.fn(), start: jest.fn(), remove: jest.fn() };
 const mockAuth = {
@@ -36,7 +37,7 @@ const open = (
 ) => {
   mockHttp.startup.mockResolvedValue(offered ? { backgroundSignIn: true, openidLabel } : {});
   mockHttp.status.mockResolvedValue(status);
-  render(
+  return render(
     <RecoilRoot>
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -169,11 +170,66 @@ describe('BackgroundSignInRoute', () => {
   });
 
   it('says when a sign-in failed and when there is nothing to sign in to', async () => {
-    open({ enabled: true, connected: false }, '?background_sign_in=failed');
+    const first = open({ enabled: true, connected: false }, '?background_sign_in=failed');
     expect(await screen.findByText('com_ui_background_sign_in_failed')).toBeInTheDocument();
+    first.unmount();
 
     open({ enabled: false, connected: false });
     expect(await screen.findByText('com_ui_background_sign_in_unavailable')).toBeInTheDocument();
+  });
+
+  it('offers Retry on load failure, hints refresh after a failed retry, and omits Retry on 403/404', async () => {
+    mockHttp.startup.mockResolvedValue({ backgroundSignIn: true, openidLabel: 'SSO' });
+    mockHttp.status
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockResolvedValueOnce({ enabled: true, connected: false });
+    const first = render(
+      <RecoilRoot>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <MemoryRouter initialEntries={['/background-sign-in']}>
+            <BackgroundSignInRoute />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </RecoilRoot>,
+    );
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_background_sign_in_load_error');
+    expect(alert).not.toHaveTextContent(en.com_ui_retry_refresh_hint);
+
+    const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(en.com_ui_retry_refresh_hint),
+    );
+    await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+    fireEvent.click(retry);
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_background_sign_in_connect' }),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    for (const status of [403, 404]) {
+      mockHttp.status.mockRejectedValueOnce({ isAxiosError: true, response: { status } });
+      const view = render(
+        <RecoilRoot>
+          <QueryClientProvider
+            client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+          >
+            <MemoryRouter initialEntries={['/background-sign-in']}>
+              <BackgroundSignInRoute />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </RecoilRoot>,
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'com_ui_background_sign_in_load_error',
+      );
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+      view.unmount();
+    }
   });
 
   it('asks nothing while the deployment has it turned off', async () => {

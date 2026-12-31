@@ -81,6 +81,8 @@ const conversation = {
 const renderRow = (
   props: {
     isGenerating?: boolean;
+    isWaiting?: boolean;
+    isWorking?: boolean;
     convo?: TConversation;
     workspace?: boolean;
     date?: { raw: string; label: string };
@@ -94,6 +96,8 @@ const renderRow = (
           retainView={jest.fn()}
           toggleNav={jest.fn()}
           isGenerating={props.isGenerating}
+          isWaiting={props.isWaiting}
+          isWorking={props.isWorking}
           date={props.date}
           showProjectBadge
         />
@@ -104,6 +108,8 @@ const renderRow = (
 const rowLink = () => screen.getByRole('link', { name: /^com_ui_conversation_label/ });
 const unreadDot = (container: HTMLElement) =>
   container.querySelector('span[aria-hidden="true"].bg-status-info');
+const waitingDot = (container: HTMLElement) =>
+  container.querySelector('span[aria-hidden="true"].bg-status-warning');
 
 describe('Conversation row status', () => {
   beforeEach(() => {
@@ -156,16 +162,11 @@ describe('Conversation row status', () => {
     expect(rowLink()).toContainElement(ring);
   });
 
-  it('sizes the ring in rem so it follows the avatar box at any UI scale', () => {
-    renderRow({ isGenerating: true });
-
-    expect(screen.getByTestId('status-ring').getAttribute('class')).toContain('size-[2.125rem]');
-  });
-
-  it('offsets the ring in rem so it stays centered on the avatar at any UI scale', () => {
+  it('sizes and offsets the ring in rem so it stays centered on the avatar at any UI scale', () => {
     renderRow({ isGenerating: true });
 
     const className = screen.getByTestId('status-ring').getAttribute('class') ?? '';
+    expect(className).toContain('size-[2.125rem]');
     expect(className).toContain('-top-[0.4375rem]');
     expect(className).toContain('-inset-s-[0.4375rem]');
     expect(className).not.toMatch(/\[\d+px\]/);
@@ -182,6 +183,15 @@ describe('Conversation row status', () => {
     expect(screen.getByText('Tool Approval UI').parentElement).toHaveClass('font-semibold');
   });
 
+  it('keeps the answer unread while a helper is still working', () => {
+    mockIsUnseen = true;
+    renderRow({ isWorking: true });
+    expect(screen.getByTestId('status-ring')).toBeInTheDocument();
+    expect(rowLink()).toHaveAccessibleName(
+      'com_ui_conversation_label, com_ui_running_chats, com_ui_unread',
+    );
+  });
+
   it('shows only the ring when a chat with an unseen reply runs again', () => {
     mockIsUnseen = true;
     const { container } = renderRow({ isGenerating: true });
@@ -190,6 +200,25 @@ describe('Conversation row status', () => {
     expect(unreadDot(container)).toBeNull();
     expect(rowLink()).toHaveAccessibleName('com_ui_conversation_label, com_ui_generating');
     expect(screen.getByText('Tool Approval UI').parentElement).not.toHaveClass('font-semibold');
+  });
+
+  it('announces Needs you without a spinner or unread dot when waiting for an answer', () => {
+    mockIsUnseen = true;
+    const { container } = renderRow({ isGenerating: true, isWaiting: true });
+
+    expect(waitingDot(container)).not.toBeNull();
+    expect(screen.queryByTestId('status-ring')).not.toBeInTheDocument();
+    expect(unreadDot(container)).toBeNull();
+    expect(rowLink()).toHaveAccessibleName('com_ui_conversation_label, com_ui_work_needs_you');
+  });
+
+  it('shows the waiting indicator in the gutter when conversation icons are hidden', () => {
+    mockInterface = { conversationIcons: false };
+    const { container } = renderRow({ isGenerating: true, isWaiting: true });
+
+    expect(waitingDot(container)).not.toBeNull();
+    expect(screen.queryByTestId('status-ring')).not.toBeInTheDocument();
+    expect(rowLink()).toHaveAccessibleName('com_ui_conversation_label, com_ui_work_needs_you');
   });
 
   it('draws no status on an idle, read chat', () => {

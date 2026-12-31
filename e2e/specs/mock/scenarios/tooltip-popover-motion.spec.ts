@@ -28,6 +28,42 @@ async function enableBalanceAndHelp(page: Page) {
   );
 }
 
+/** Stub a prompt with a combobox variable so PromptVariablesDialog mounts InputCombobox. */
+async function mockVariablePrompt(page: Page) {
+  const promptGroup = {
+    _id: 'motion-prompt-group',
+    name: 'Motion Combobox Prompt',
+    oneliner: 'Prompt with combobox variable',
+    category: 'general',
+    author: 'dev',
+    authorName: 'Dev',
+    productionId: 'motion-prompt-1',
+    productionPrompt: {
+      _id: 'motion-prompt-1',
+      prompt: 'Summarize {{topic}} in {{tone:formal|casual}} style.',
+      type: 'text',
+    },
+    numberOfGenerations: 0,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  await page.route('**/api/prompts/all*', (route) => route.fulfill({ json: [promptGroup] }));
+  await page.route('**/api/prompts/groups*', (route) => {
+    if (route.request().url().includes('/resolve')) {
+      return route.fulfill({ json: { prompt: promptGroup.productionPrompt.prompt } });
+    }
+    return route.fulfill({
+      json: {
+        promptGroups: [promptGroup],
+        pageNumber: '1',
+        pageSize: '10',
+        pages: '1',
+        has_more: false,
+      },
+    });
+  });
+}
+
 /** Parse a CSS `transform-origin` (`"Xpx Ypx"`) into numeric coordinates. */
 function parseOrigin(value: string): [number, number] {
   const parts = value.trim().split(/\s+/).map(parseFloat);
@@ -103,6 +139,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     isMobile,
   }) => {
     await enableBalanceAndHelp(page);
+    await mockVariablePrompt(page);
     await page.goto(NEW_CHAT_PATH);
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible({
       timeout: 30_000,
@@ -216,6 +253,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     isMobile,
   }) => {
     await enableBalanceAndHelp(page);
+    await mockVariablePrompt(page);
     await page.goto(NEW_CHAT_PATH);
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible({
       timeout: 30_000,
@@ -276,6 +314,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     isMobile,
   }) => {
     await enableBalanceAndHelp(page);
+    await mockVariablePrompt(page);
     await page.goto(NEW_CHAT_PATH);
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible({
       timeout: 30_000,
@@ -300,6 +339,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     // The portaled submenu is positioned from the Help item's scaled rect. Wait for the
     // parent entrance to settle before opening it so both bounds use the same geometry.
     await expect(acctMenu).toHaveCSS('scale', '1');
+    expectOriginMatches(await readOriginMatch(acctMenu, '--popover-transform-origin'));
 
     const helpTrigger = acctMenu.getByRole('menuitem', { name: 'Help' });
     await helpTrigger.click();
@@ -325,7 +365,49 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     await page.keyboard.press('Escape');
     await expect(acctMenu).toBeHidden();
 
-    // 3. Keyboard modality disables unnecessary popover motion on Tab-driven open.
+    // 3. Prompt Variables InputCombobox (.animate-popover)
+    if (isMobile) {
+      await expect(page.getByTestId('close-sidebar-button').first()).toBeHidden();
+    }
+    const composer = page.getByRole('textbox', { name: 'Message input' });
+    await composer.click();
+    await composer.press('/');
+    await expect(page.getByRole('combobox', { name: /Select a prompt/i })).toBeVisible();
+    await page.getByRole('option', { name: /Motion Combobox Prompt/i }).click();
+
+    const variablesDialog = page.getByRole('dialog');
+    await expect(variablesDialog).toBeVisible();
+    const toneInput = variablesDialog.getByRole('combobox', { name: 'tone' });
+    await toneInput.click();
+    const toneList = page.getByRole('listbox');
+    await expect(toneList).toBeVisible();
+
+    const comboboxOrigin = await readOriginMatch(toneList, '--popover-transform-origin');
+    expectOriginMatches(comboboxOrigin);
+    expect(comboboxOrigin.transitionTimingFunction).toBe(`${EASE_OUT}, ${EASE_OUT}`);
+
+    await toneList.getByRole('option', { name: 'casual' }).click();
+    await expect(toneInput).toHaveValue('casual');
+    await page.keyboard.press('Escape');
+    await expect(toneList).toBeHidden();
+    await expect(variablesDialog).toBeVisible();
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await variablesDialog.getByRole('heading').click();
+    await toneInput.click();
+    await expect(toneList).toBeVisible();
+    await expect(toneList).toHaveCSS('transition-duration', '0s');
+    const rmComboAnims = await toneList.evaluate(
+      (el) => document.getAnimations().filter((a) => a.effect?.target === el).length,
+    );
+    expect(rmComboAnims).toBe(0);
+    await page.keyboard.press('Escape');
+    await expect(toneList).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(variablesDialog).toBeHidden();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // 4. Keyboard modality disables unnecessary popover motion on Tab-driven open.
     if (!isMobile) {
       await page.keyboard.press('Tab');
       await modelBtn.focus();
@@ -335,12 +417,8 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       await closeModelMenu(page, modelMenu);
     }
 
-    // 4. Reduced motion disables transitions on both .animate-popover and .popover-ui.
+    // 5. Reduced motion disables transitions on both .animate-popover and .popover-ui.
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    // Escape on the account menu also dismisses the mobile sidebar drawer; wait for it to finish closing.
-    if (isMobile) {
-      await expect(page.getByTestId('close-sidebar-button').first()).toBeHidden();
-    }
     await modelBtn.click();
     await expect(modelMenu).toBeVisible();
     await expect(modelMenu).toHaveCSS('transition-duration', '0s');
@@ -350,7 +428,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     expect(rmModelAnims).toBe(0);
     await closeModelMenu(page, modelMenu);
 
-    // 5. RTL flips Help submenu to the left side with trigger-relative right-edge origin.
+    // 6. RTL flips Help submenu to the left side with trigger-relative right-edge origin.
     if (!isMobile) {
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await page.evaluate(() => {

@@ -1,8 +1,10 @@
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { readdirSync, readFileSync } from 'node:fs';
 import { defineConfig } from 'tsdown';
 
 const here = import.meta.dirname;
+const pdfjs = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 const PACKAGE = /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/;
 const LICENSE = /^(licen[cs]e|notice)/i;
 
@@ -35,10 +37,14 @@ const licenses = {
   },
 };
 
-/** Everything the parsers need, in files that run without `node_modules`. */
+/** Everything the parsers need, in files that run without `node_modules`. `pictures` needs `sharp`. */
 export default defineConfig({
   cwd: path.dirname(here),
-  entry: ['src/files/documents/worker.ts', 'src/files/documents/emf-thread.ts'],
+  entry: {
+    worker: 'src/files/documents/worker.ts',
+    'emf-thread': 'src/files/documents/emf-thread.ts',
+    pictures: 'src/files/pictures/worker.ts',
+  },
   format: ['cjs'],
   platform: 'node',
   target: 'node22',
@@ -52,7 +58,10 @@ export default defineConfig({
     // From source, unused modules are left out, the HTTP client among them.
     'librechat-data-provider': path.join(here, '../../data-provider/src/index.ts'),
   },
-  // pdf.js draws with this package if it is there. Reading text and pages needs no drawing.
-  deps: { alwaysBundle: (id) => !id.startsWith('@napi-rs/canvas'), onlyBundle: false },
+  // pdf.js draws with `@napi-rs/canvas` if it is there. Reading text and pages needs no drawing.
+  // `sharp` is made of native libraries, so it is a dependency of the package.
+  deps: { alwaysBundle: (id) => !/^(@napi-rs\/canvas|sharp$)/.test(id), onlyBundle: false },
   plugins: [licenses],
+  // pdf.js opens these by name while it reads a PDF. They come with their licence.
+  copy: [{ from: path.join(pdfjs, 'cmaps'), to: path.join(here, 'dist') }],
 });

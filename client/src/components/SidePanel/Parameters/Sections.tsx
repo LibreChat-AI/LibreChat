@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { ComponentTypes } from 'librechat-data-provider';
 import type { TSetOption, TConversation, TPreset } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ParameterSection } from './groups';
@@ -92,7 +93,12 @@ export function Section({
           return (
             <div
               key={key}
-              className={cn('*:h-full', isWideParameter(setting) ? 'col-span-2' : 'col-span-1')}
+              className={cn(
+                '*:h-full',
+                isWideParameter(setting) || setting.component === ComponentTypes.Slider
+                  ? 'col-span-2'
+                  : 'col-span-1',
+              )}
             >
               <Component
                 settingKey={key}

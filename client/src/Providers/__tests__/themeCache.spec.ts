@@ -21,7 +21,6 @@ import {
   clearThemeCache,
   writeThemeCache,
   THEME_CACHE_KEY,
-  THEME_CACHE_VERSION,
   reconcileThemeCache,
 } from '../themeCache';
 
@@ -142,7 +141,6 @@ describe('reconcileThemeCache', () => {
 
   it('stamps entries with a version derived from the registry roles', () => {
     expect(cached.v).toBe(themeRoleFingerprint());
-    expect(THEME_CACHE_VERSION).toBe(themeRoleFingerprint());
   });
 });
 
@@ -224,7 +222,7 @@ describe('theme cache storage', () => {
  * - definitions with one or both mode blocks absent.
  * A new role, or a new fallback, joins by construction.
  */
-const PIN = { fingerprint: '1.12.yvfxk0', digest: '1tg9iiy' };
+const PIN = { fingerprint: '1.12.ru41zf', digest: '1prhf2r' };
 
 const digestOf = (text: string): string => {
   let hash = 5381;

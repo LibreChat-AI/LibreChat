@@ -183,14 +183,8 @@ export default function EscalateNowButton({
                 <ArrowUp className="h-[19px] w-[19px]" aria-hidden="true" />
               </Button>
             ) : (
-              <IconButton
-                label={accessibleLabel}
-                size={size}
-                shape={shape}
-                variant="primary"
-                {...actionProps}
-              >
-                <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.4} aria-hidden="true" />
+              <IconButton label={accessibleLabel} size={size} shape={shape} {...actionProps}>
+                <ArrowUp className="text-text-secondary size-4" aria-hidden="true" />
               </IconButton>
             )
           }

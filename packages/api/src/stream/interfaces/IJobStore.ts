@@ -176,6 +176,8 @@ export interface SerializableJobData {
   runTicketId?: string;
   /** See `GenerationJobMetadata.writesChat`. */
   writesChat?: true;
+  /** See `GenerationJobMetadata.questionId`. */
+  questionId?: string;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -647,6 +649,7 @@ export type JobMetadataPatch = Partial<
     | 'a2aAnswers'
     | 'runTicketId'
     | 'writesChat'
+    | 'questionId'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'
@@ -2207,6 +2210,15 @@ export interface IEventTransport {
   onPreempt?(
     streamId: string,
     callback: (msg: PreemptMessage) => void,
+  ): void | (() => void) | Promise<void | (() => void)>;
+
+  /** Tells the server of a generation that a page follows it (Redis mode). */
+  emitWatch?(streamId: string, generationId: number): void | Promise<void>;
+
+  /** The other side of `emitWatch`. The returned function removes only this registration. */
+  onWatch?(
+    streamId: string,
+    callback: (generationId: number) => void,
   ): void | (() => void) | Promise<void | (() => void)>;
 
   /** Get subscriber count for a stream */

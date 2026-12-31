@@ -9,12 +9,14 @@ import {
   Alert,
   Button,
   Skeleton,
+  ErrorCard,
   EmptyState,
   SectionIcons,
   InfoHoverCard,
   TooltipAnchor,
 } from '@librechat/client';
 import type { InstallState, TListingDetail, TListingReview } from 'librechat-data-provider';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { TranslationKeys } from '~/hooks';
 import type { Intent } from './InstallDialog';
 import type { Origin } from './meta';
@@ -25,6 +27,11 @@ import {
   useListingReviewsQuery,
   invalidateListings,
 } from '~/data-provider';
+import useLoadFailure, {
+  retryAction,
+  useQueryFailure,
+  useStaleFailure,
+} from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
@@ -33,7 +40,7 @@ import { KINDS, STATES, errorCode, formatCount } from './meta';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import Denied, { lacking, useMayCreate } from './Rights';
-import useLoadFailure from '~/hooks/useLoadFailure';
+import StartChat from '~/components/Agents/StartChat';
 import LoadError from '~/components/ui/LoadError';
 import { usePublishAccess } from './Publish';
 import InstallDialog from './InstallDialog';
@@ -43,9 +50,8 @@ import Dependencies from './Dependencies';
 import ReportDialog from './ReportDialog';
 import Capabilities from './Capabilities';
 import useRetryDelays from './delays';
-import PageError from './PageError';
 import Connect from './Connect';
-import Retry from './Retry';
+import { cn } from '~/utils';
 
 /** Where a saved install record stands when it is not a working copy. */
 const INSTALL_STATES: Partial<Record<InstallState, TranslationKeys>> = {
@@ -84,36 +90,39 @@ const REVIEW_STATES: Record<TListingReview['state'], TranslationKeys> = {
 function ReviewHistory({ id }: { id: string }) {
   const localize = useLocalize();
   const reviews = useListingReviewsQuery(id);
-  if (reviews.isError) {
-    return (
-      <Section id="marketplace-reviews" title={localize('com_marketplace_review_history')}>
-        <Alert variant="error">
-          <span>{localize('com_marketplace_error_reviews')}</span>
-          <Retry className="ms-3" working={reviews.isFetching} onClick={() => reviews.refetch()} />
-        </Alert>
-      </Section>
-    );
-  }
-  if (reviews.isLoading || !reviews.data || reviews.data.length === 0) {
+  const failure = useQueryFailure(reviews, id);
+  const items = reviews.data ?? [];
+  if (!failure && (reviews.isLoading || items.length === 0)) {
     return null;
   }
   return (
     <Section id="marketplace-reviews" title={localize('com_marketplace_review_history')}>
-      <ul className="flex flex-col gap-2 text-sm">
-        {reviews.data.map((review) => (
-          <li key={review.versionId} className="text-text-primary break-words">
-            <span className="font-medium">
-              {localize('com_marketplace_version_n', { 0: String(review.version) })}
-            </span>
-            <Chip tone={review.state === 'rejected' ? 'warning' : 'surface'} className="ms-2">
-              {localize(REVIEW_STATES[review.state])}
-            </Chip>
-            {review.state === 'rejected' && review.notes && (
-              <p className="text-text-secondary mt-1 whitespace-pre-wrap">{review.notes}</p>
-            )}
-          </li>
-        ))}
-      </ul>
+      <div className="flex flex-col gap-3">
+        {failure && (
+          <ErrorCard
+            message={localize('com_marketplace_error_reviews')}
+            manualRetryFailed={failure.manualRetryFailed}
+            action={retryAction(failure, localize('com_ui_retry'))}
+          />
+        )}
+        {items.length > 0 && (
+          <ul className="flex flex-col gap-2 text-sm">
+            {items.map((review) => (
+              <li key={review.versionId} className="text-text-primary break-words">
+                <span className="font-medium">
+                  {localize('com_marketplace_version_n', { 0: String(review.version) })}
+                </span>
+                <Chip tone={review.state === 'rejected' ? 'warning' : 'surface'} className="ms-2">
+                  {localize(REVIEW_STATES[review.state])}
+                </Chip>
+                {review.state === 'rejected' && review.notes && (
+                  <p className="text-text-secondary mt-1 whitespace-pre-wrap">{review.notes}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </Section>
   );
 }
@@ -128,10 +137,37 @@ function UnsharedNotice({ id }: { id: string }) {
   return <Alert variant="warning">{localize('com_marketplace_unshared')}</Alert>;
 }
 
-function Body({ detail }: { detail: TListingDetail }) {
+function Loading() {
+  const localize = useLocalize();
+  return (
+    <div
+      className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6"
+      aria-busy="true"
+    >
+      <span className="sr-only" role="status">
+        {localize('com_ui_loading')}
+      </span>
+      <Back />
+      <div className="flex items-center gap-3">
+        <Skeleton className="size-12 rounded-xl" />
+        <Skeleton className="h-7 w-1/2" />
+      </div>
+      <Skeleton className="h-4 w-3/4" />
+      <Skeleton className="h-40" />
+    </div>
+  );
+}
+
+function Body({
+  detail,
+  refreshError,
+}: {
+  detail: TListingDetail;
+  refreshError?: LoadFailure | null;
+}) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
-  const { listing, version, versions } = detail;
+  const { listing, version, versions, agentId } = detail;
   /** The intent outlives the dialog's close, so its last view stays on screen while it leaves. */
   const [intent, setIntent] = useState<Intent>('install');
   const [installing, setInstalling] = useState(false);
@@ -140,6 +176,8 @@ function Body({ detail }: { detail: TListingDetail }) {
   const moderator = config?.marketplaceModerator === true;
   const { user } = useAuthContext();
   const status = useListingInstallQuery(listing.id, undefined, listing.kind);
+  const statusError = useQueryFailure(status, listing.id);
+  const statusFailed = statusError != null && status.data == null;
   const installed = status.data?.installed === true;
   /** Any install record, usable or not (disabled by a takedown, orphaned, pending), can be removed. */
   const recorded = status.data?.state != null;
@@ -149,8 +187,8 @@ function Body({ detail }: { detail: TListingDetail }) {
   const { section, one } = KINDS[listing.kind];
   const Icon = SectionIcons[section];
   const connecting = installed && status.data?.state === 'needs_auth';
-  const installable = offered && !installed && !status.isError;
-  const updatable = offered && !status.isError && status.data?.updateAvailable === true;
+  const installable = offered && !installed && !statusFailed;
+  const updatable = offered && !statusFailed && status.data?.updateAvailable === true;
   const { may } = useMayCreate();
   const denied =
     (installable || updatable) && !status.isLoading
@@ -166,6 +204,9 @@ function Body({ detail }: { detail: TListingDetail }) {
     setIntent(next);
     setInstalling(true);
   };
+  if (listing.kind === 'agent' && status.isLoading && !statusError) {
+    return <Loading />;
+  }
   const facts = [
     author != null ? localize('com_marketplace_by', { 0: author }) : null,
     localize('com_marketplace_installs', {
@@ -202,14 +243,25 @@ function Body({ detail }: { detail: TListingDetail }) {
               </div>
             </div>
           </div>
-          <div className="ms-auto flex flex-wrap items-center gap-2">
+          <div
+            className={cn(
+              'ms-auto flex flex-wrap items-center gap-2',
+              agentId && updatable && 'max-sm:gap-x-1',
+            )}
+          >
+            {agentId && <StartChat agentId={agentId} />}
             {updatable && (
-              <Button variant="submit" disabled={denied.length > 0} onClick={() => open('update')}>
+              <Button
+                variant={agentId ? 'outline' : 'submit'}
+                disabled={denied.length > 0}
+                onClick={() => open('update')}
+              >
                 {localize('com_marketplace_update')}
               </Button>
             )}
             {installable && (
               <Button
+                variant={agentId ? 'outline' : 'default'}
                 disabled={version == null || status.isLoading || denied.length > 0}
                 onClick={() => open('install')}
               >
@@ -274,11 +326,19 @@ function Body({ detail }: { detail: TListingDetail }) {
       )}
       {isOwner && offered && listing.visibility !== 'tenant' && <UnsharedNotice id={listing.id} />}
       {moderator && <JobStatus id={listing.id} enabled={listing.state === 'removed'} />}
-      {status.isError && (
-        <Alert variant="error">
-          <span>{localize('com_marketplace_error_install_status')}</span>
-          <Retry className="ms-3" working={status.isFetching} onClick={() => status.refetch()} />
-        </Alert>
+      {refreshError && (
+        <LoadError
+          beside
+          title={localize('com_marketplace_listing_load_error')}
+          failure={refreshError}
+        />
+      )}
+      {statusError && (
+        <ErrorCard
+          message={localize('com_marketplace_error_install_status')}
+          manualRetryFailed={statusError.manualRetryFailed}
+          action={retryAction(statusError, localize('com_ui_retry'))}
+        />
       )}
       {connecting && (
         <Section id="marketplace-connect" title={localize('com_marketplace_setup_required')}>
@@ -388,27 +448,12 @@ export default function Detail() {
 
   /** A taken-down or hidden listing refetches as not found while the cached detail is still held. */
   const missing = query.isError && errorCode(query.error) === ListingErrorCodes.NOT_FOUND;
-  const loadError = useLoadFailure(query);
+  const loadError = useLoadFailure(query, slug);
+  const staleError = useStaleFailure(query, slug);
   const delays = useRetryDelays();
   let content: React.ReactNode;
   if (query.isLoading && !loadError) {
-    content = (
-      <div
-        className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6"
-        aria-busy="true"
-      >
-        <span className="sr-only" role="status">
-          {localize('com_ui_loading')}
-        </span>
-        <Back />
-        <div className="flex items-center gap-3">
-          <Skeleton className="size-12 rounded-xl" />
-          <Skeleton className="h-7 w-1/2" />
-        </div>
-        <Skeleton className="h-4 w-3/4" />
-        <Skeleton className="h-40" />
-      </div>
-    );
+    content = <Loading />;
   } else if (loadError && !missing) {
     content = (
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6">
@@ -422,17 +467,6 @@ export default function Detail() {
         </div>
       </div>
     );
-  } else if (query.isError && !missing) {
-    content = (
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6">
-        <Back />
-        <PageError
-          message="com_marketplace_error_load"
-          busy={query.isFetching}
-          onRetry={() => query.refetch()}
-        />
-      </div>
-    );
   } else if (query.data == null || missing) {
     content = (
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-4 md:px-6">
@@ -443,7 +477,7 @@ export default function Detail() {
       </div>
     );
   } else {
-    content = <Body key={query.data.listing.id} detail={query.data} />;
+    content = <Body key={query.data.listing.id} detail={query.data} refreshError={staleError} />;
   }
 
   return <div className="text-text-primary min-h-0 flex-1 overflow-y-auto">{content}</div>;

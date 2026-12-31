@@ -11,6 +11,7 @@ import type {
   AgentInstructionsPrompt,
   SdkRuntimeBinding,
 } from 'librechat-data-provider';
+import type { AgentPlugin } from 'librechat-data-provider';
 
 export interface ISupportContact {
   name?: string;
@@ -44,6 +45,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   skills_enabled?: boolean;
   skill_authoring_enabled?: boolean;
   skills_scope?: SkillsScope;
+  plugins?: AgentPlugin[];
   tool_kwargs?: Array<unknown>;
   actions?: string[];
   author: Types.ObjectId;
@@ -53,6 +55,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   text_only?: boolean;
   allow_parameter_overrides?: boolean | null;
   allow_caller_instructions?: boolean | null;
+  visuals?: boolean | null;
   stateful_code_sessions?: boolean;
   stateful_code_environment?: 'user' | 'agent-user' | 'conversation';
   code_environment_id?: string;

@@ -30,6 +30,7 @@ import type {
   PartRenderers,
   ToolRenderProps,
 } from './partTypes';
+import type { PauseLabel } from '../react/parts/pause';
 import {
   AttachmentGroup,
   getDroppedFileReasonKey,
@@ -37,12 +38,14 @@ import {
 } from './parts/Attachment';
 import { getActivityLabelPart, getActivityLabelText } from '../core/parts/activityLabels';
 import { HostedQuestion, HostedToolApproval, HostedToolInput } from './approval/hosted';
-import { isBashProgrammaticToolCall } from '../core/parts/routing';
-import { getAskUserQuestionPart } from '../core/parts/questions';
+import { getAskUserQuestionPart, getSubmittedAskAnswer } from '../core/parts/questions';
+import { AGENT_STYLE_TOOLS, isBashProgrammaticToolCall } from '../core/parts/routing';
 import Reasoning, { ReasoningMarker } from './parts/Reasoning';
 import BackgroundTaskCall from './parts/BackgroundTaskCall';
 import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
+import { awaitingRefusal } from '../react/parts/pause';
+import { useToolInputs } from '../react/parts/inputs';
 import { ToolPreparation } from './parts/preparation';
 import LockedArtifact from './parts/LockedArtifact';
 import AskUserQuestionCall from './parts/ask/Call';
@@ -165,6 +168,7 @@ const renderFileAuthoring =
   (toolName: 'create_file' | 'edit_file'): ToolRenderer =>
   ({ toolCall, attachments, isSubmitting, hideAttachments, onToolExpand }) => (
     <FileAuthoringCall
+      toolCallId={toolCall.id}
       toolName={toolName}
       args={toolCall.args}
       output={toolCall.output ?? ''}
@@ -320,10 +324,14 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   gemini_image_gen: renderImageGen,
   /** Dedicated Q&A record: the generic tool card would label the
    *  interrupt-resolved call "cancelled" and dump raw JSON args. */
-  ask_user_question: ({ toolCall, isSubmitting, showCursor, onToolExpand }) => (
+  ask_user_question: ({ part, toolCall, isSubmitting, showCursor, onToolExpand }) => (
     <AskUserQuestionCall
       args={toolCall.args}
-      output={typeof toolCall.output === 'string' ? toolCall.output : ''}
+      output={
+        typeof toolCall.output === 'string' && toolCall.output
+          ? toolCall.output
+          : (getSubmittedAskAnswer(part) ?? '')
+      }
       toolCallId={toolCall.id}
       isSubmitting={isSubmitting}
       runStepStatus={toolCall.runStepStatus}
@@ -559,10 +567,9 @@ function WorkspaceNotice({ label }: { label: NoticeLabel }) {
  * before it has anything to report. A call paused for approval or by a question of its tool also
  * gets the controls, whatever card draws it, while it has nothing to show yet.
  */
-const wrapTool = (
-  card: ReactNode,
-  { toolCall, isSubmitting, attachments, hideAttachments }: ToolRenderProps,
-): ReactNode => {
+function ToolFrame({ card, props }: { card: ReactNode; props: ToolRenderProps }): ReactNode {
+  const { toolCall, isSubmitting, attachments, hideAttachments } = props;
+  const inputs = useToolInputs(toolCall.inputs, toolCall.id ?? '');
   const notice = toolCall.runStepStatus !== 'cancelled' ? workspaceNotice(toolCall) : undefined;
   if (notice != null) {
     card = (
@@ -574,14 +581,37 @@ const wrapTool = (
       </>
     );
   }
+  const approval = getPendingToolApproval(toolCall);
+  const input = getPendingToolInput({ ...toolCall, inputs });
+  let pause: PauseLabel | undefined;
+  if (approval != null) {
+    pause = 'com_ui_tool_waiting';
+  } else if (input != null) {
+    pause =
+      input.form.questions[0]?.kind === 'link'
+        ? 'com_ui_tool_input_waiting'
+        : 'com_ui_tool_input_waiting_answer';
+  } else if (awaitingRefusal(toolCall)) {
+    pause = 'com_ui_tool_input_declined';
+  }
+  // A live preview of an image, search or helper would show work that has not started yet.
+  if (
+    pause &&
+    isSubmitting &&
+    toolCall.runStepStatus == null &&
+    (toolCall.name === Tools.web_search ||
+      toolCall.name === Constants.SUBAGENT ||
+      AGENT_STYLE_TOOLS.has(toolCall.name ?? ''))
+  ) {
+    card = renderDefaultTool(props);
+  }
   const framed = (
-    <ToolPreparation call={toolCall} isSubmitting={isSubmitting}>
+    <ToolPreparation call={toolCall} isSubmitting={isSubmitting} pause={pause}>
       {card}
     </ToolPreparation>
   );
-  const approval = getPendingToolApproval(toolCall);
   if (approval == null) {
-    return getPendingToolInput(toolCall) != null && toolCall.runStepStatus == null ? (
+    return input != null && toolCall.runStepStatus == null ? (
       <>
         {framed}
         <HostedToolInput inputs={toolCall.inputs} toolCallId={toolCall.id ?? ''} />
@@ -596,7 +626,11 @@ const wrapTool = (
       <HostedToolApproval approval={approval} toolCallId={toolCall.id ?? ''} args={toolCall.args} />
     </>
   );
-};
+}
+
+const wrapTool = (card: ReactNode, props: ToolRenderProps): ReactNode => (
+  <ToolFrame card={card} props={props} />
+);
 
 /** Historical tool call shapes: code interpreter, retrieval, and function calls. */
 const renderHistoricalToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({

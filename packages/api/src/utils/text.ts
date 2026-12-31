@@ -25,6 +25,24 @@ export function normalizeString(value: unknown): string | undefined {
  */
 const TRUNCATION_SAFETY_BUFFER = 0.98;
 
+/** The share of the limit at which the search for the longest fitting text is close enough. */
+const SUFFICIENT_FILL = 0.9;
+
+/** How far back a cut looks for the end of a word. Text without spaces is cut where it is. */
+const WORD_LOOKBACK = 100;
+
+/** The start of a text, at most `length` long, without half a word or half a surrogate pair. */
+export function sliceStart(text: string, length: number): string {
+  const end = (text.codePointAt(length - 1) ?? 0) > 0xffff ? length - 1 : length;
+  const head = text.slice(0, end);
+  if (end >= text.length || /\s/.test(text[end])) {
+    return head;
+  }
+  const from = Math.max(0, end - WORD_LOOKBACK);
+  const wordEnd = head.slice(from).search(/(?<=\S)\s+\S*$/);
+  return wordEnd < 0 ? head : head.slice(0, from + wordEnd);
+}
+
 /**
  * Processes text content by counting tokens and truncating if it exceeds the specified limit.
  * Uses ratio-based estimation to minimize expensive tokenCountFn calls.
@@ -32,33 +50,41 @@ const TRUNCATION_SAFETY_BUFFER = 0.98;
  * @param text - The text content to process
  * @param tokenLimit - The maximum number of tokens allowed
  * @param tokenCountFn - Function to count tokens (can be sync or async)
+ * @param preserve - Which part of a text that is too long is kept
+ * @param reserve - Tokens of the limit that a cut leaves free, for what the caller adds to it
  * @returns Promise resolving to object with processed text, token count, and truncation status
  *
  * @remarks
  * This function uses a ratio-based estimation algorithm instead of binary search.
  * Binary search would require O(log n) tokenCountFn calls (~17 for 100k chars),
  * while this approach typically requires only 2-3 calls for a 90%+ reduction in CPU usage.
+ * Only text of very uneven density, which defeats the estimate, is searched by halving at the end,
+ * so the result never exceeds the limit.
  */
 export async function processTextWithTokenLimit({
   text,
-  tokenLimit,
+  tokenLimit: fullLimit,
   tokenCountFn,
   preserve = 'start',
+  reserve = 0,
 }: {
   text: string;
   tokenLimit: number;
   tokenCountFn: TokenCountFn;
   preserve?: 'start' | 'end';
+  reserve?: number;
 }): Promise<{ text: string; tokenCount: number; wasTruncated: boolean }> {
   const originalTokenCount = await tokenCountFn(text);
 
-  if (originalTokenCount <= tokenLimit) {
+  if (originalTokenCount <= fullLimit) {
     return {
       text,
       tokenCount: originalTokenCount,
       wasTruncated: false,
     };
   }
+
+  const tokenLimit = Math.max(0, fullLimit - reserve);
 
   logger.debug(
     `[textTokenLimiter] Text content exceeds token limit: ${originalTokenCount} > ${tokenLimit}, truncating...`,
@@ -71,7 +97,7 @@ export async function processTextWithTokenLimit({
     if (position <= 0) {
       return '';
     }
-    return preserve === 'end' ? text.slice(-position) : text.substring(0, position);
+    return preserve === 'end' ? text.slice(-position) : sliceStart(text, position);
   };
 
   let truncatedText = sliceText(charPosition);
@@ -86,6 +112,27 @@ export async function processTextWithTokenLimit({
     truncatedText = sliceText(charPosition);
     tokenCount = await tokenCountFn(truncatedText);
     iterations++;
+  }
+
+  if (tokenCount > tokenLimit) {
+    /* `fits` only moves to a length that was counted and `over` only shrinks, so this ends within
+       the limit whatever the counter returns. */
+    let fits = 0;
+    let over = charPosition;
+    truncatedText = '';
+    tokenCount = 0;
+    while (over - fits > 1 && tokenCount < tokenLimit * SUFFICIENT_FILL) {
+      const middle = Math.floor((fits + over) / 2);
+      const candidate = sliceText(middle);
+      const count = await tokenCountFn(candidate);
+      if (count <= tokenLimit) {
+        fits = middle;
+        truncatedText = candidate;
+        tokenCount = count;
+      } else {
+        over = middle;
+      }
+    }
   }
 
   logger.warn(

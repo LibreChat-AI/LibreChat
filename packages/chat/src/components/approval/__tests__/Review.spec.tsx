@@ -72,6 +72,7 @@ function renderRequest(props: ApprovalRequestRenderProps) {
 
 jest.mock('@librechat/client', () => ({
   cn: (...names: unknown[]) => names.filter(Boolean).join(' '),
+  useLocalize: () => (key: string) => key,
   Button: jest
     .requireActual('react')
     .forwardRef(
@@ -245,6 +246,26 @@ describe('PendingToolApproval', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
       expect(submitToolApproval).toHaveBeenCalledTimes(2);
+    });
+
+    test('a decision the content rules refuse says so, until it is sent again', async () => {
+      const { host, submitToolApproval } = createHost({ conversationId: 'conversation-1' });
+      renderWithHost(host);
+      await approveBoth();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      act(() =>
+        submitToolApproval.mock.calls[0][1].onError({
+          response: { status: 400, data: { error: 'content_filter_block', label: 'A name' } },
+        }),
+      );
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'com_ui_approval_refused com_error_filter_found',
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      act(() => submitToolApproval.mock.calls[1][1].onError(new Error('offline')));
+      expect(screen.getByRole('alert')).toHaveTextContent(/^com_ui_approval_error$/);
     });
 
     test('an empty balance is named as the reason and Continue can be used again', async () => {
@@ -546,6 +567,13 @@ describe('reviewing a schedule', () => {
     const terms = await review({ cron: '0 9 * * *', until: '2099-07-01T09:00' });
     expect(terms).toHaveLength(4);
     expect(terms[2]).toHaveTextContent('2099-07-01 09:00');
+  });
+
+  test('says from when a repeating one runs, and how many times', async () => {
+    const terms = await review({ cron: '0 9 * * *', from: '2099-01-15T00:00', max_runs: 1500 });
+    expect(terms).toHaveLength(5);
+    expect(terms[2]).toHaveTextContent('2099-01-15 00:00');
+    expect(terms[3]).toHaveTextContent((1500).toLocaleString());
   });
 
   test('says when the server ends one that names no end itself', async () => {

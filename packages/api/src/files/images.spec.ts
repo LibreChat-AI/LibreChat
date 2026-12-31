@@ -88,6 +88,38 @@ describe('files/images', () => {
     expect(avatar.llmDeliveryPath).toBeUndefined();
   });
 
+  it('caps storageFileName for long filenames while preserving record.filename', async () => {
+    const png = await makePng();
+    const { deps, saveBuffer } = baseDeps();
+    const resizeAndConvert = jest.fn();
+    const longFilename = `${'a'.repeat(220)}.png`;
+    const fileId = '12345678-1234-4321-8123-123456789abc';
+
+    const saved = (await uploadImageBuffer(
+      {
+        req: { user: { id: 'user-1' }, config: {} as never },
+        context: FileContext.image_generation,
+        resize: false,
+        metadata: {
+          buffer: png,
+          width: 16,
+          height: 16,
+          bytes: png.length,
+          filename: longFilename,
+          file_id: fileId,
+          type: 'image/png',
+        },
+      },
+      { ...deps, resizeAndConvert },
+    )) as Record<string, unknown>;
+
+    expect(saved.filename).toBe(longFilename);
+    const savedArg = saveBuffer.mock.calls[0][0];
+    expect(Buffer.byteLength(savedArg.fileName, 'utf8')).toBeLessThanOrEqual(255);
+    expect(savedArg.fileName.startsWith(`${fileId}-`)).toBe(true);
+    expect(savedArg.fileName.endsWith('.png')).toBe(true);
+  });
+
   it('records the image an area edit was made from', async () => {
     const png = await makePng();
     const { deps } = baseDeps();

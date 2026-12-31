@@ -3,6 +3,7 @@ import type { OpenIDRefreshParams } from '~/auth/refresh';
 import { BackgroundSignInError, BackgroundSignInRefusedError } from './errors';
 import { applyGoogleOfflineAuth, getOpenIdIssuer } from '~/auth/openid';
 import { getOpenIDAuthorizationAudience } from '~/utils/oidc';
+import { resolveOAuthCallbackUrl } from '~/oauth/url';
 
 const OFFLINE_ACCESS = 'offline_access';
 /** Every other failure says nothing about the token, so it must not cost the user their sign-in. */
@@ -64,9 +65,9 @@ export interface OpenIDLogin {
  * none of these settings, and asks the web process instead.
  */
 export function readOpenIDLogin(env: NodeJS.ProcessEnv): OpenIDLogin {
-  const origin = env.DOMAIN_SERVER || 'http://localhost:3080';
+  const origin = env.DOMAIN_SERVER?.trim() || 'http://localhost:3080';
   return {
-    redirectUri: `${origin}${env.OPENID_CALLBACK_URL || '/oauth/openid/callback'}`,
+    redirectUri: resolveOAuthCallbackUrl(origin, env.OPENID_CALLBACK_URL, '/oauth/openid/callback'),
     scope: env.OPENID_SCOPE,
     audience: env.OPENID_AUDIENCE,
   };

@@ -1,6 +1,13 @@
 /**
  * @jest-environment jsdom
  */
+import axios from 'axios';
+import {
+  listAgents,
+  getAgentById,
+  getExpandedAgentById,
+  getCodeEnvironmentStatus,
+} from './data-service';
 import { DEFAULT_CLIENT_LIMITS, getClientLimit, setClientLimits } from './clientLimits';
 import { configSchema } from './config';
 
@@ -27,6 +34,38 @@ describe('client timeouts', () => {
     expect(getClientLimit('logoutRetryMs')).toBe(3_000);
     setClientLimits({ logoutRetryMs: 8_000 });
     expect(getClientLimit('logoutRetryMs')).toBe(8_000);
+  });
+
+  it('ends a code workspace status request after fifteen seconds unless configured otherwise', async () => {
+    const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: {} });
+    await getCodeEnvironmentStatus('vm');
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/vm/status'), {
+      timeout: 15_000,
+    });
+    setClientLimits({ codeStatusMs: 20_000 });
+    await getCodeEnvironmentStatus('vm');
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/vm/status'), {
+      timeout: 20_000,
+    });
+    get.mockRestore();
+  });
+
+  it.each([
+    ['the agent list', () => listAgents({ requiredPermission: 1 })],
+    ['one agent', () => getAgentById({ agent_id: 'agent_1' })],
+    ["an agent's settings", () => getExpandedAgentById({ agent_id: 'agent_1' })],
+  ])('ends a request for %s after thirty seconds unless configured otherwise', async (_, load) => {
+    const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: {} });
+    await load();
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/api/agents'), {
+      timeout: 30_000,
+    });
+    setClientLimits({ agentMs: 90_000 });
+    await load();
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/api/agents'), {
+      timeout: 90_000,
+    });
+    get.mockRestore();
   });
 
   it('falls back to defaults for invalid values', () => {

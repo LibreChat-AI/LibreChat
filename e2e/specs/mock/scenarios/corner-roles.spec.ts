@@ -6,9 +6,9 @@ import { probeStyle } from './style.helpers';
 
 /**
  * The menu panel (`.popover-ui`), the tooltip (`.tooltip`) and the tab trigger (`rounded-theme-tab`)
- * take their corners from the `menuRadius`, `tooltipRadius` and `tabRadius` roles. Their defaults
- * are the literals they drew before, so the default theme is unchanged in both modes, and the
- * ClickHouse theme rounds all three at Click UI's 0.25rem.
+ * take their corners from the `menuRadius`, `tooltipRadius` and `tabRadius` roles. The default theme
+ * draws a menu at 16px in both modes, and the ClickHouse theme rounds all three at Click UI's
+ * 0.25rem.
  */
 
 type Mode = 'light' | 'dark';
@@ -50,14 +50,14 @@ async function corners(page: Page): Promise<string[]> {
 }
 
 test.describe('menu, tooltip and tab corners', () => {
-  test('the default theme keeps its menu, tooltip and tab corners in both modes @scenario:corner-roles-default-unchanged', async ({
+  test('the default theme draws its menu, tooltip and tab corners in both modes @scenario:corner-roles-default-unchanged', async ({
     page,
   }) => {
     for (const mode of ['light', 'dark'] as const) {
       const modePage = mode === 'light' ? page : await page.context().newPage();
       await openChat(modePage, mode);
 
-      expect(await corners(modePage)).toEqual(['11.2px', '4.4px', '2.96px']);
+      expect(await corners(modePage)).toEqual(['16px', '4.4px', '2.96px']);
     }
   });
 

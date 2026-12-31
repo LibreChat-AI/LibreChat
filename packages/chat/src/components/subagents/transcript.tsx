@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useContext, useRef, useState } from 'react';
 import { Maximize2, Minimize2 } from 'lucide';
 import { ContentTypes } from 'librechat-data-provider';
-import { Alert, Button, MorphIcon, cn, useLocalize } from '@librechat/client';
+import { Button, ErrorCard, MorphIcon, cn, useLocalize } from '@librechat/client';
 import type { SearchResultData, TMessageContentParts } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
 import type { ReactNode, UIEvent } from 'react';
@@ -9,6 +9,7 @@ import type { ChildActivity, ChildActivityItem } from '../../react/subagents/ada
 import type { SteerReceiptState } from '../composer/steering/Receipt';
 import type { ToolContentQuery } from '../../react/parts/disclosure';
 import type { TaskContentScope } from '../../react/subagents/scope';
+import type { RetryLoad } from '../../react/retry';
 import {
   isAbnormalTerminalStatus,
   isLiveSubagentStatus,
@@ -25,6 +26,8 @@ import MessageTimestamp from '../messages/MessageTimestamp';
 import ScrollToBottom from '../messages/ScrollToBottom';
 import { renderContentParts } from '../contentRenderer';
 import { useMessagePartsHost } from '../../react/host';
+import { useRetryLoad } from '../../react/retry';
+import { localizeTaskResult } from './notice';
 import EmptyText from '../EmptyText';
 
 const AT_BOTTOM_THRESHOLD_PX = 120;
@@ -71,6 +74,14 @@ function RetainedControlMessage({
   const [expanded, setExpanded] = useState(false);
   const reveal = useCallback(() => setExpanded(true), []);
   const retained = useSubagentsHost().useRetainedControl(scope, control.invocationId, expanded);
+  const failure = useRetryLoad({
+    isError: retained.isError,
+    error: retained.error,
+    isFetching: retained.isFetching,
+    active: expanded && retained.message == null,
+    scope: `${scope.parentConversationId}:${scope.threadId}:${scope.taskId}:${control.invocationId}`,
+    retry: retained.refetch,
+  });
   return (
     <>
       {renderSteer({
@@ -82,14 +93,16 @@ function RetainedControlMessage({
         hasMore: retained.message == null,
         onExpand: reveal,
       })}
-      {retained.isFetching && <span role="status">{localize('com_ui_loading')}</span>}
-      {retained.isError && (
-        <Alert variant="error">
-          <span>{localize('com_ui_conversation_load_error')}</span>
-          <Button variant="ghost" size="sm" onClick={retained.refetch}>
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+      {retained.isFetching && !failure.visible && (
+        <span role="status">{localize('com_ui_loading')}</span>
+      )}
+      {failure.visible && (
+        <ErrorCard
+          className="mt-1"
+          message={localize('com_ui_conversation_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={failure.action(localize('com_ui_retry'))}
+        />
       )}
     </>
   );
@@ -377,6 +390,7 @@ const toContentPart = (item: ChildActivityItem): TMessageContentParts => {
         : { toolExecutionDurationMs: item.toolExecutionDurationMs }),
       ...(item.inputValidationError === true ? { inputValidationError: true } : {}),
       ...(item.approval == null ? {} : { approval: item.approval }),
+      ...(item.inputs == null ? {} : { inputs: item.inputs }),
     },
   } as TMessageContentParts;
 };
@@ -451,6 +465,8 @@ export function SubagentActivityContent({
   authorHeader,
   searchResults,
   toolContentQuery,
+  failure,
+  hideError = false,
 }: {
   toolContentQuery?: ToolContentQuery;
   authorHeader?: ReactNode;
@@ -466,16 +482,29 @@ export function SubagentActivityContent({
    *  chat (see `EmptyTextPart`). */
   underHeaderIcon?: boolean;
   onCancelControl?: (controlId: string) => void;
+  failure?: RetryLoad;
+  hideError?: boolean;
 }): ReactNode {
   const localize = useLocalize();
   const host = useMessagePartsHost();
   const showThinking = host.useShowThinking();
   const isSubmitting = isLiveSubagentStatus(activity.status);
-  const parts = useMemo(() => content ?? getActivityContent(activity), [content, activity]);
-  const errorNotice = (
-    <Alert variant="error" role="alert">
-      {localize('com_ui_conversation_load_error')}
-    </Alert>
+  const parts = useMemo(() => {
+    const raw = content ?? getActivityContent(activity);
+    const [part] = raw;
+    if (raw.length !== 1 || part?.type !== ContentTypes.TEXT || typeof part.text !== 'string') {
+      return raw;
+    }
+    const text = localizeTaskResult(part.text, localize);
+    return text === part.text ? raw : [{ ...part, text }];
+  }, [content, activity, localize]);
+  const errorNotice = hideError ? null : (
+    <ErrorCard
+      className={parts.length > 0 ? 'mb-2' : undefined}
+      message={localize('com_ui_conversation_load_error')}
+      manualRetryFailed={failure?.manualRetryFailed}
+      action={failure?.action(localize('com_ui_retry'))}
+    />
   );
 
   let body: ReactNode;
@@ -565,6 +594,8 @@ export function SubagentActivity({
   headerInset = false,
   onCancelControl,
   notice,
+  failure,
+  hideError,
 }: {
   activity: ChildActivity;
   activityId?: string;
@@ -574,6 +605,8 @@ export function SubagentActivity({
   headerInset?: boolean;
   notice?: ReactNode;
   onCancelControl?: (controlId: string) => void;
+  failure?: RetryLoad;
+  hideError?: boolean;
 }): ReactNode {
   const statusHeader = isAbnormalTerminalStatus(activity.status) ? (
     <div className="border-border-light shrink-0 border-b px-4 py-2">
@@ -589,6 +622,8 @@ export function SubagentActivity({
         state={state}
         showPrompt={showPrompt}
         onCancelControl={onCancelControl}
+        failure={failure}
+        hideError={hideError}
       />
     </>
   );

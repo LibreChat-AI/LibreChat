@@ -1,4 +1,9 @@
-import type { Collection, CreateIndexesOptions, IndexSpecification } from 'mongodb';
+import type {
+  Collection,
+  IndexDescriptionInfo,
+  CreateIndexesOptions,
+  IndexSpecification,
+} from 'mongodb';
 import logger from '~/config/winston';
 
 interface RetryOptions {
@@ -12,12 +17,28 @@ interface RetryOptions {
   logPermanentFailure?: boolean;
 }
 
+/**
+ * What Amazon DocumentDB answers when two servers create the same index in the same instant.
+ * The second text can also mean a lasting name clash, so both get the limited attempts of
+ * `retryWithBackoff` rather than the open wait for a running build.
+ */
+const SAME_INDEX_RACES = [
+  'Non-unique',
+  'internal namespace name generated from requested index is same',
+];
+
 const DEFAULT_OPTIONS: Required<Omit<RetryOptions, 'onRetry'>> = {
   maxAttempts: 5,
   baseDelayMs: 100,
   maxDelayMs: 10_000,
   jitter: true,
-  retryableErrors: ['deadlock', 'lock timeout', 'write conflict', 'ECONNRESET'],
+  retryableErrors: [
+    'deadlock',
+    'lock timeout',
+    'write conflict',
+    'ECONNRESET',
+    ...SAME_INDEX_RACES,
+  ],
   logPermanentFailure: true,
 };
 
@@ -128,17 +149,23 @@ export const leavesIndexes = (): boolean => checksOnly;
 /** MongoDB's code for a collection that is not there yet. */
 const NAMESPACE_NOT_FOUND = 26;
 
+/** The indexes of a collection, none where it is not there yet. */
+export async function readIndexes(
+  collection: Pick<Collection, 'listIndexes'>,
+): Promise<IndexDescriptionInfo[]> {
+  try {
+    return await collection.listIndexes().toArray();
+  } catch (error) {
+    if ((error as { code?: number }).code === NAMESPACE_NOT_FOUND) return [];
+    throw error;
+  }
+}
+
 /** The declared indexes that the database does not have, by their keys. */
 export async function findMissingIndexes(model: IndexedModel): Promise<string[]> {
   const { schema, collection, modelName } = model;
   if (!schema || !collection) throw new Error(`The indexes of ${modelName} cannot be checked`);
-  const found = await collection
-    .listIndexes()
-    .toArray()
-    .catch((error: { code?: number }) => {
-      if (error.code === NAMESPACE_NOT_FOUND) return [];
-      throw error;
-    });
+  const found = await readIndexes(collection);
   const present = new Map(found.map(({ key, unique }) => [JSON.stringify(key), unique === true]));
   return schema
     .indexes()
@@ -176,6 +203,13 @@ export function isIndexBuildInProgress(error: unknown): boolean {
     return true;
   }
   return (candidate?.message ?? '').toLowerCase().includes(INDEX_BUILD_IN_PROGRESS_MESSAGE);
+}
+
+/** Whether another server's work on the same collection refused this build, so that it is worth another try. */
+export function isIndexBuildOvertaken(error: Error): boolean {
+  return (
+    isIndexBuildInProgress(error) || SAME_INDEX_RACES.some((text) => error.message.includes(text))
+  );
 }
 
 /**

@@ -13,6 +13,7 @@ import {
 import { resolveToolCallPhase } from '../../core/parts/toolCallPhase';
 import { useToolCallIntent } from '../../react/parts/intent';
 import useProgress from '../../react/parts/useProgress';
+import { useToolPause } from '../../react/parts/pause';
 import { useMessagePartsHost } from '../../react/host';
 import useRowHandoff from '../../react/parts/handoff';
 import { isXmlMime } from '../../core/parts/preview';
@@ -394,7 +395,9 @@ export default function RetrievalCall({
    * inference read `initialProgress` while the label read the animated
    * `rawProgress`.
    */
+  const pause = useToolPause();
   const phase = resolveToolCallPhase({
+    waiting: pause != null,
     runStepStatus,
     displayProgress: rawProgress,
     reportedProgress: initialProgress,
@@ -475,6 +478,7 @@ export default function RetrievalCall({
     <div>
       <span className="sr-only" aria-live="polite" aria-atomic="true">
         {(() => {
+          if (pause) return pause;
           if (phase === 'running') {
             return preparationText ?? localize('com_ui_searching_files');
           }
@@ -519,7 +523,7 @@ export default function RetrievalCall({
                 return (
                   <div
                     key={`${item.fileId ?? item.fileName}-${i}`}
-                    className="border-border-light bg-surface-secondary overflow-hidden rounded-lg border"
+                    className="border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border"
                   >
                     <FileHeader
                       fileName={item.fileName}

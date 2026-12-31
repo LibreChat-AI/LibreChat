@@ -1,4 +1,4 @@
-const sharp = require('sharp');
+const { readImageSize } = require('@librechat/api');
 
 /**
  * Determines the file type of a buffer
@@ -29,11 +29,7 @@ const getBufferMetadata = async (buffer) => {
   let dimensions = {};
 
   if (fileType && fileType.mime.startsWith('image/') && extension !== 'unknown') {
-    const imageMetadata = await sharp(buffer).metadata();
-    dimensions = {
-      width: imageMetadata.width,
-      height: imageMetadata.height,
-    };
+    dimensions = await readImageSize(buffer);
   }
 
   return {
@@ -55,7 +51,6 @@ const cleanFileName = (fileName) => {
     return fileName;
   }
 
-  // Remove UUID pattern: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx__
   const cleaned = fileName.replace(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}__/i,
     '',

@@ -1,37 +1,60 @@
 import React from 'react';
 import { useRecoilState } from 'recoil';
-import { Dropdown } from '@librechat/client';
+import { Dropdown, ErrorCard } from '@librechat/client';
 import type { Option } from '~/common';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize, useTTSBrowser, useTTSExternal } from '~/hooks';
 import Row from '~/components/Nav/Settings/Row';
 import { logger } from '~/utils';
 import store from '~/store';
 
-export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
+function VoiceRow({
+  kind,
+  voices,
+  voice,
+  onChange,
+  isLoading = false,
+  disabled,
+}: {
+  kind: 'Browser' | 'External';
+  voices: (string | Option)[];
+  voice?: string;
+  onChange: (value: string) => void;
+  isLoading?: boolean;
+  disabled: boolean;
+}) {
   const localize = useLocalize();
-  const { voices = [] } = useTTSBrowser();
-  const [voice, setVoice] = useRecoilState(store.voice);
+  const slug = `${kind.toLowerCase()}-voice-dropdown`;
+  const labelId = `${slug}-label`;
+
+  if (voices.length === 0) {
+    return (
+      <Row id={labelId} label={localize('com_nav_voice_select')}>
+        <span role="status" aria-labelledby={labelId} className="text-text-secondary text-sm">
+          {localize(isLoading ? 'com_ui_loading' : 'com_nav_voice_none')}
+        </span>
+      </Row>
+    );
+  }
 
   const handleVoiceChange = (newValue?: string | Option) => {
-    logger.log('Browser Voice changed:', newValue);
+    logger.log(`${kind} Voice changed:`, newValue);
     const newVoice = typeof newValue === 'string' ? newValue : newValue?.value;
     if (newVoice != null) {
-      return setVoice(newVoice.toString());
+      return onChange(newVoice.toString());
     }
   };
-
-  const labelId = 'browser-voice-dropdown-label';
 
   return (
     <Row id={labelId} label={localize('com_nav_voice_select')}>
       <Dropdown
-        key={`browser-voice-dropdown-${voices.length}`}
+        key={`${slug}-${voices.length}`}
         value={voice ?? ''}
         options={voices}
         onChange={handleVoiceChange}
         minWidth="12.5rem"
         sizeClasses="max-w-[min(25rem,90vw)]"
-        testId="BrowserVoiceDropdown"
+        testId={`${kind}VoiceDropdown`}
         className="z-50"
         aria-labelledby={labelId}
         disabled={disabled}
@@ -40,35 +63,63 @@ export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean 
   );
 }
 
+export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
+  const { voices = [] } = useTTSBrowser();
+  const [voice, setVoice] = useRecoilState(store.voice);
+  return (
+    <VoiceRow
+      kind="Browser"
+      voices={voices}
+      voice={voice}
+      onChange={setVoice}
+      disabled={disabled}
+    />
+  );
+}
+
 export function ExternalVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
   const localize = useLocalize();
-  const { voices = [] } = useTTSExternal();
+  const { voices, voicesQuery } = useTTSExternal();
   const [voice, setVoice] = useRecoilState(store.voice);
+  const failure = useQueryFailure(voicesQuery);
+  const action = retryAction(
+    failure,
+    localize('com_ui_retry'),
+    disabled ? { disabled: true } : undefined,
+  );
 
-  const handleVoiceChange = (newValue?: string | Option) => {
-    logger.log('External Voice changed:', newValue);
-    const newVoice = typeof newValue === 'string' ? newValue : newValue?.value;
-    if (newVoice != null) {
-      return setVoice(newVoice.toString());
-    }
-  };
-
-  const labelId = 'external-voice-dropdown-label';
-
+  if (voices.length === 0 && failure != null) {
+    return (
+      <Row label={localize('com_nav_voice_select')}>
+        <ErrorCard
+          inline
+          message={localize('com_nav_voice_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={action}
+        />
+      </Row>
+    );
+  }
   return (
-    <Row id={labelId} label={localize('com_nav_voice_select')}>
-      <Dropdown
-        key={`external-voice-dropdown-${voices.length}`}
-        value={voice ?? ''}
-        options={voices}
-        onChange={handleVoiceChange}
-        minWidth="12.5rem"
-        sizeClasses="max-w-[min(25rem,90vw)]"
-        testId="ExternalVoiceDropdown"
-        className="z-50"
-        aria-labelledby={labelId}
+    <>
+      <VoiceRow
+        kind="External"
+        voices={voices}
+        voice={voice}
+        onChange={setVoice}
+        isLoading={voicesQuery.isLoading && failure == null}
         disabled={disabled}
       />
-    </Row>
+      {failure != null && (
+        <div className="px-2 pb-1.5">
+          <ErrorCard
+            inline
+            message={localize('com_nav_voice_load_error')}
+            manualRetryFailed={failure.manualRetryFailed}
+            action={action}
+          />
+        </div>
+      )}
+    </>
   );
 }

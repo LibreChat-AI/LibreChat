@@ -1,5 +1,6 @@
 import { megabyte, isNativelyReadableText, documentParserMimeTypes } from 'librechat-data-provider';
 import type { FiltersConfig } from 'librechat-data-provider';
+import type { DocumentText } from './documents/pages';
 import {
   getBlockedUninspectableFileField,
   hasActiveFileFieldPolicy,
@@ -10,6 +11,7 @@ import {
   DocumentServiceError,
   EmptyExtractedTextError,
   SpreadsheetBusyError,
+  UploadRefusalError,
 } from './upload/errors';
 import { contentFilterBlockResponse } from '../middleware/contentFilter';
 import { extractFileContent } from '../protection/adapters/submissions';
@@ -126,11 +128,11 @@ export async function extractContextText({
   readonly shouldUseConfiguredText: boolean;
   readonly filters?: FiltersConfig;
   readonly parseText: (allowNativeFallback: boolean) => Promise<{ text: string }>;
-  readonly resolveDocumentText: () => Promise<{ text: string } | null | undefined>;
+  readonly resolveDocumentText: () => Promise<DocumentText | null | undefined>;
   readonly extractInspectable?: typeof extractInspectableFileText;
   readonly log: { warn: (message: string, metadata?: unknown) => void };
   readonly details: (error: unknown) => { errorMetadata: unknown };
-}): Promise<{ text: string }> {
+}): Promise<DocumentText> {
   const nativeReadable = isNativelyReadableText(mimeType);
   if (shouldUseConfiguredText && !nativeReadable) {
     try {
@@ -234,8 +236,14 @@ export async function persistExtractedTextFile<TResult>({
   assertUsableExtractedText(text);
   const textBytes = Buffer.byteLength(text, 'utf8');
   if (textBytes > maxTextBytes) {
-    throw new Error(
-      `Extracted text from "${filename}" exceeds the ${maxTextBytes / megabyte}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
+    const limitMB = Number((maxTextBytes / megabyte).toFixed(2));
+    throw new UploadRefusalError(
+      `Extracted text from "${filename}" exceeds the ${limitMB}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
+      413,
+      {
+        userMessage: 'com_error_files_extracted_text_limit',
+        userMessageParams: { 0: limitMB },
+      },
     );
   }
   if (hasActiveFieldPolicy(filters, [isTranscript ? 'transcript' : 'extracted_text'])) {

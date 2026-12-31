@@ -112,12 +112,6 @@ function createChatHost<TToolContext extends WorkspaceAttachmentToolContext>(
         requiredPermission: PermissionBits.VIEW,
       }),
     describeAgent: ({ author, _id }) => ({ author, learningAclId: _id }),
-    refuse: (id, reason) =>
-      new Error(
-        reason === 'access'
-          ? `You no longer have access to subagent ${id}.`
-          : `Subagent ${id} changed before it could be initialized.`,
-      ),
     initializeAgent: async (agent, signal) => {
       const { isValid, error } = await detachOnAbort(deps.validateAgentModel(agent), signal);
       signal.throwIfAborted();
@@ -131,6 +125,7 @@ function createChatHost<TToolContext extends WorkspaceAttachmentToolContext>(
         signal,
         requestBody,
         accessibleSkillIds,
+        pluginServers: connected.computePluginServers?.(agent),
         loadTools: deps.loadTools(signal),
         skillStates: access.skillStates,
         requestFiles: connected.requestFiles,

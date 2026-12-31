@@ -8,9 +8,6 @@ import { SmartLoader } from './SmartLoader';
 import { cn } from '~/utils';
 import './motion.css';
 
-/**
- * Props for the CategoryTabs component
- */
 interface CategoryTabsProps {
   /** Array of agent categories to display as tabs */
   categories: t.TMarketplaceCategory[];
@@ -231,7 +228,6 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
     const newCategory = categories[newIndex];
     if (newCategory) {
       onChange(newCategory.value);
-      // Focus the new tab
       setTimeout(() => {
         const newTab = document.getElementById(`category-tab-${newCategory.value}`);
         if (newTab) {
@@ -242,7 +238,6 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
     }
   };
 
-  // Early return if no categories available
   if (!isLoading && (!categories || categories.length === 0)) {
     return <EmptyState icon={Tags} title={localize('com_ui_no_categories')} />;
   }

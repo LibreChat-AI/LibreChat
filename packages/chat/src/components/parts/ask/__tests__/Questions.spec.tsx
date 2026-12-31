@@ -9,6 +9,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
 import type { AskAnswerStatus } from '../../../../react/parts/ask';
 import { ChatSurfaceProvider } from '../../../../react/subagents/provider';
+import { keepAnswerRefusal } from '../../../../react/parts/inputs';
 import { askSubmitStatusAtom } from '../../../../react/parts/ask';
 import { ASK_USER_DECLINED_ANSWER } from '../../../../core';
 import { initEnglish } from '../../../../__fixtures__/i18n';
@@ -759,11 +760,28 @@ describe('AskUserQuestions', () => {
   test.each<[AskAnswerStatus, string]>([
     ['error', "Your answer couldn't be sent. Try again."],
     ['balance', 'You do not have enough balance left for this request.'],
+    [
+      'unavailable',
+      "Agents can't run right now, so nothing was sent. Try again in a few minutes. If this keeps happening, tell your administrator.",
+    ],
   ])('says why an answer failed (%s) and stays answerable', (status, text) => {
     act(() => setStatus(`ask-failed-${status}`, status));
     renderBatch(`ask-failed-${status}`);
     expect(screen.getByText(text)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Skip' })).toBeEnabled();
+  });
+
+  test('names what the content rules found in an answer', () => {
+    act(() => {
+      keepAnswerRefusal(getDefaultStore(), 'ask-refused', {
+        response: { data: { error: 'content_filter_block', rule: 'email_address' } },
+      });
+      setStatus('ask-refused', 'error');
+    });
+    renderBatch('ask-refused');
+    expect(
+      screen.getByText('Your answer was not sent. Found: email address. Remove it and try again.'),
+    ).toBeInTheDocument();
   });
 
   test('skips the whole batch from any step', () => {

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Alert } from '@librechat/client';
-import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useOpenEventConnections } from '~/components/Events/state';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -8,9 +8,11 @@ import { activityHref } from '~/components/Workspace/paths';
 import { isProvider } from '~/components/Events/pending';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
+import { useQueryFailure } from '~/hooks/useLoadFailure';
 import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize, usePageTitle } from '~/hooks';
 import Event from '~/components/Automations/Event';
+import LoadError from '~/components/ui/LoadError';
 
 function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
   const next = new URLSearchParams(params);
@@ -35,12 +37,30 @@ function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boo
  * accounts).
  */
 export default function Automations() {
-  const { data: config, isSuccess, isError } = useGetStartupConfig();
+  const startup = useGetStartupConfig();
+  const { data: config, isSuccess } = startup;
+  const configFailure = useQueryFailure(startup);
   const localize = useLocalize();
   const mobile = useDrawerViewport();
   usePageTitle(localize('com_ui_automations'));
   if (isSuccess && config.automationsUnavailable !== 'clustered') {
     return <AvailableAutomations />;
+  }
+  let body = (
+    <p role="status" className="text-text-secondary text-sm">
+      {localize('com_ui_loading')}
+    </p>
+  );
+  if (isSuccess) {
+    body = <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>;
+  } else if (configFailure != null) {
+    body = (
+      <LoadError
+        title={localize('com_ui_automations_load_error')}
+        failure={configFailure}
+        className="min-h-0 flex-1"
+      />
+    );
   }
   return (
     <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 p-4 md:p-6">
@@ -48,22 +68,14 @@ export default function Automations() {
         {mobile && <OpenSidebar className="size-9 shrink-0" />}
         <h1 className="text-base font-semibold">{localize('com_ui_automations')}</h1>
       </header>
-      {isSuccess || isError ? (
-        <Alert variant={isSuccess ? 'warning' : 'error'}>
-          {localize(
-            isSuccess ? 'com_ui_automations_unavailable_clustered' : 'com_ui_error_connection',
-          )}
-        </Alert>
-      ) : (
-        <p role="status" className="text-text-secondary text-sm">
-          {localize('com_ui_loading')}
-        </p>
-      )}
+      {body}
     </main>
   );
 }
 
 function AvailableAutomations() {
+  const navigate = useNavigate();
+  const { state } = useLocation();
   const [params, setParams] = useSearchParams();
   const openEventConnections = useOpenEventConnections();
   const schedule = params.get('schedule');
@@ -98,21 +110,29 @@ function AvailableAutomations() {
     return <Navigate to={activityHref(next.toString())} replace />;
   }
 
+  function leave() {
+    if (typeof state?.automationList === 'string') {
+      navigate(
+        { pathname: '/workspace/automations', search: state.automationList },
+        { replace: true, state: { automationSearch: state.automationSearch } },
+      );
+      return;
+    }
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (schedule) {
+        next.delete('schedule');
+      } else {
+        next.delete('subscription');
+        next.delete('provider');
+      }
+      next.delete('agent');
+      return next;
+    });
+  }
+
   if (schedule != null && schedule !== '') {
-    return (
-      <Schedule
-        id={schedule}
-        agentId={params.get('agent') || undefined}
-        onLeave={() =>
-          setParams((prev) => {
-            const next = new URLSearchParams(prev);
-            next.delete('schedule');
-            next.delete('agent');
-            return next;
-          })
-        }
-      />
-    );
+    return <Schedule id={schedule} agentId={params.get('agent') || undefined} onLeave={leave} />;
   }
 
   if (subscription != null && subscription !== '') {
@@ -121,15 +141,7 @@ function AvailableAutomations() {
         id={subscription}
         provider={params.get('provider')}
         agentId={params.get('agent')}
-        onLeave={() =>
-          setParams((prev) => {
-            const next = new URLSearchParams(prev);
-            next.delete('subscription');
-            next.delete('provider');
-            next.delete('agent');
-            return next;
-          })
-        }
+        onLeave={leave}
       />
     );
   }

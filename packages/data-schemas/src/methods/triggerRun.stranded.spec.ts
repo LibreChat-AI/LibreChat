@@ -218,13 +218,9 @@ describe('stranded: ended runs still owing their subscription step', () => {
     await ended('s', minutes(2), minutes(1));
   });
 
-  it('returns the least recently examined first, then the earliest settled', async () => {
-    expect(keys(await runs.stranded('subscription', minutes(10), 3))).toEqual(['r', 'q', 's']);
-  });
-
   it('stamps every row it returns as examined, and no other', async () => {
     const before = new Date();
-    await runs.stranded('subscription', minutes(10), 3);
+    expect(keys(await runs.stranded('subscription', minutes(10), 3))).toEqual(['r', 'q', 's']);
     for (const key of ['r', 'q', 's']) {
       expect((await row(key))?.reconciledAt?.getTime()).toBeGreaterThanOrEqual(before.getTime());
     }

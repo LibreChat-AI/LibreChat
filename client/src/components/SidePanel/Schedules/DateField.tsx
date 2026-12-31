@@ -6,7 +6,8 @@ import { toDateValue } from './cadence';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** A day in the schedule's own zone: the one it runs once on, or the last one it repeats on. */
+/** A day in the schedule's own zone: the one it runs once on, or the first or last one it
+ *  repeats on. */
 export default function DateField({
   f,
   id,
@@ -16,7 +17,7 @@ export default function DateField({
 }: {
   f: ScheduleForm;
   id: string;
-  name?: 'date' | 'endDate';
+  name?: 'date' | 'startDate' | 'endDate';
   labelledBy: string;
   describedBy?: string;
 }) {

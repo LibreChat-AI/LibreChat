@@ -1,4 +1,5 @@
 import type * as t from './types';
+import { encodePathSegment } from './api-endpoints';
 import { EndpointURLs } from './config';
 import * as s from './schemas';
 
@@ -17,7 +18,7 @@ function getUserTimezone(): string | undefined {
  * miss the `/:endpoint` route.
  */
 export const generationServer = (endpoint: string): string =>
-  `${EndpointURLs[s.EModelEndpoint.agents]}/${encodeURIComponent(endpoint)}`;
+  `${EndpointURLs[s.EModelEndpoint.agents]}/${encodePathSegment(endpoint)}`;
 
 export default function createPayload(submission: t.TSubmission) {
   const {

@@ -25,8 +25,6 @@ jest.mock('~/hooks', () => ({
       com_ui_agent_version_no_agent: 'No agent selected',
       com_ui_agent_version_error: 'Error loading versions',
       com_ui_agent_version_empty: 'No versions available',
-      com_ui_agent_version_restore_confirm: 'Are you sure you want to restore this version?',
-      com_ui_agent_version_restore: 'Restore',
     };
     return translations[key] || key;
   }),
@@ -64,7 +62,6 @@ describe('VersionContent', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    window.confirm = jest.fn(() => true);
   });
 
   test('renders different UI states correctly', () => {
@@ -139,5 +136,46 @@ describe('VersionContent', () => {
     rerender(<VersionContent {...defaultProps} isLoading={true} error={new Error('Test')} />);
     expect(queryByTestId('spinner')).toBeInTheDocument();
     expect(queryByText('Error loading versions')).not.toBeInTheDocument();
+  });
+
+  test('keeps loaded versions visible beside Retry on refresh failure and hides Retry on 403/404', () => {
+    const retry = jest.fn();
+    const err500 = { isAxiosError: true, response: { status: 500 } };
+    const { getAllByTestId, getByRole, queryByRole, rerender } = render(
+      <VersionContent
+        {...defaultProps}
+        error={err500}
+        failure={{ error: err500, isRetrying: false, retry }}
+      />,
+    );
+
+    expect(getAllByTestId('version-item')).toHaveLength(3);
+    expect(getByRole('alert')).toHaveTextContent('Error loading versions');
+    fireEvent.click(getByRole('button', { name: 'com_ui_retry' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    const err403 = { isAxiosError: true, response: { status: 403 } };
+    rerender(
+      <VersionContent
+        {...defaultProps}
+        versionContext={{ ...mockContext, versionIds: [] }}
+        error={err403}
+        failure={{ error: err403, isRetrying: false, retry }}
+      />,
+    );
+    expect(getByRole('alert')).toHaveTextContent('Error loading versions');
+    expect(queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+
+    const err404 = { isAxiosError: true, response: { status: 404 } };
+    rerender(
+      <VersionContent
+        {...defaultProps}
+        versionContext={{ ...mockContext, versionIds: [] }}
+        error={err404}
+        failure={{ error: err404, isRetrying: false, retry }}
+      />,
+    );
+    expect(getByRole('alert')).toHaveTextContent('Error loading versions');
+    expect(queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 });

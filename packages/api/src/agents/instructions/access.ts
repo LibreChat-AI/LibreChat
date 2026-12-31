@@ -91,6 +91,15 @@ export interface InstructionsPromptAccess {
      *  caller's per-request role cache. */
     req?: InstructionsPromptAccessRequest;
   }): Promise<InstructionsPromptWriteResult>;
+  /** Whether the user may bring a stored link back or into another agent, on a restore or a
+   *  copy: an unchanged or removed link always, any other with PROMPTS USE and VIEW on its
+   *  group. The link of a deleted group stays allowed, because nothing can resolve it. */
+  canCarryLink(input: {
+    user: InstructionsPromptAccessUser;
+    previous: AgentInstructionsPrompt | null | undefined;
+    next: AgentInstructionsPrompt | null | undefined;
+    req?: InstructionsPromptAccessRequest;
+  }): Promise<boolean>;
   /** Replaces every link the editor cannot VIEW — on the agent itself and inside every
    *  `versions[i]` snapshot — with a restricted stub before an EDIT-scoped response.
    *  Batches every distinct linked group into a single permission lookup. A deleted
@@ -192,7 +201,7 @@ function collectLinkGroupIds(
  */
 export function createInstructionsPromptAccess(deps: {
   getResourcePermissionsMap: GetResourcePermissionsMap;
-  promptService: Pick<PromptService, 'resolvePrompt'>;
+  promptService: Pick<PromptService, 'resolvePrompt' | 'readPromptGroup'>;
   assertAgentInstructionsContent: AssertAgentInstructionsContent;
   canUsePrompts: CanUsePrompts;
   canManagePrompts: (user: InstructionsPromptAccessUser) => Promise<boolean>;
@@ -300,6 +309,45 @@ export function createInstructionsPromptAccess(deps: {
     };
   }
 
+  /** PROMPTS USE and VIEW on the link's group: independent lookups, so they run together. */
+  async function readLinkRights(
+    user: InstructionsPromptAccessUser,
+    groupId: string,
+    req?: InstructionsPromptAccessRequest,
+  ): Promise<boolean> {
+    const [usable, visible] = await Promise.all([
+      canUsePrompts(user, req),
+      canViewGroup({
+        userId: user.id,
+        role: user.role,
+        tenantId: user.tenantId,
+        idOnTheSource: user.idOnTheSource,
+        groupId,
+      }),
+    ]);
+    return usable && visible;
+  }
+
+  async function canCarryLink({
+    user,
+    previous,
+    next,
+    req,
+  }: {
+    user: InstructionsPromptAccessUser;
+    previous: AgentInstructionsPrompt | null | undefined;
+    next: AgentInstructionsPrompt | null | undefined;
+    req?: InstructionsPromptAccessRequest;
+  }): Promise<boolean> {
+    if (next == null || isSameLink(previous, next)) {
+      return true;
+    }
+    if (await readLinkRights(user, next.groupId, req)) {
+      return true;
+    }
+    return (await promptService.readPromptGroup(next.groupId)) == null;
+  }
+
   async function validateLinkWrite({
     user,
     previous,
@@ -335,22 +383,8 @@ export function createInstructionsPromptAccess(deps: {
     }
     // A genuinely new or changed link (never a removal, and never a re-selection of the
     // unchanged value — both returned above): the role must grant PROMPTS USE, and the
-    // next group must be VIEWable. The two checks are independent and run concurrently;
-    // a role failure takes precedence over a VIEW failure.
-    const [usable, nextVisible] = await Promise.all([
-      canUsePrompts(user, req),
-      canViewGroup({
-        userId: user.id,
-        role: user.role,
-        tenantId: user.tenantId,
-        idOnTheSource: user.idOnTheSource,
-        groupId: next.groupId,
-      }),
-    ]);
-    if (!usable) {
-      return { ok: false, status: 403, code: InstructionsPromptErrorCode.FORBIDDEN };
-    }
-    if (!nextVisible) {
+    // next group must be VIEWable.
+    if (!(await readLinkRights(user, next.groupId, req))) {
       // FORBIDDEN regardless of whether the group exists, so group existence is never
       // revealed through a new link.
       return { ok: false, status: 403, code: InstructionsPromptErrorCode.FORBIDDEN };
@@ -469,6 +503,7 @@ export function createInstructionsPromptAccess(deps: {
 
   return {
     canViewGroup,
+    canCarryLink,
     validateLinkWrite,
     presentForEditor,
     presentVersionsForEditor,

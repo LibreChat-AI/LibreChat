@@ -127,8 +127,17 @@ function SkillsCommandContent({
     return agent.skills ?? [];
   }, [agentId, agentsMap]);
 
-  const { data, isLoading, isError, fetchNextPage, hasNextPage, isFetchingNextPage } =
-    useSkillsInfiniteQuery({ limit: 50 });
+  const {
+    data,
+    error,
+    isLoading,
+    isFetching,
+    isError,
+    refetch,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useSkillsInfiniteQuery({ limit: 50 });
 
   /* Auto-fetch all pages so client-side search covers the full catalog,
      not just the first page. The skills API is server-side capped. */
@@ -136,10 +145,10 @@ function SkillsCommandContent({
     if (isError) {
       return;
     }
-    if (hasNextPage && !isFetchingNextPage) {
-      fetchNextPage();
+    if (hasNextPage && !isFetching && !isFetchingNextPage) {
+      void fetchNextPage({ cancelRefetch: false });
     }
-  }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
+  }, [hasNextPage, isFetching, isFetchingNextPage, isError, fetchNextPage]);
 
   const skillOptions: MentionOption[] = useMemo(() => {
     if (!data?.pages) {
@@ -189,13 +198,23 @@ function SkillsCommandContent({
     [setEphemeralAgent, setPendingManualSkills],
   );
 
+  const handleRetry = useCallback(
+    () =>
+      hasNextPage ? fetchNextPage({ cancelRefetch: false }) : refetch({ cancelRefetch: false }),
+    [fetchNextPage, hasNextPage, refetch],
+  );
+
   return (
     <SkillsPopover
       textAreaRef={textAreaRef}
       placeholder={localize('com_ui_skills_command_placeholder')}
       skills={skillOptions}
       isLoading={isLoading || isFetchingNextPage}
+      isFetching={isFetching}
       isError={isError}
+      error={error}
+      scope={`${conversationId}:${agentId ?? ''}`}
+      onRetry={handleRetry}
       notices={{
         error: localize('com_ui_skills_load_error'),
         empty: localize('com_ui_skills_empty'),

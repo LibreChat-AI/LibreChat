@@ -14,15 +14,21 @@ import type { TurnGeneration } from './context';
 import type { TicketLedger } from './ledger';
 import type { RunTicket } from './ticket';
 import {
+  nameRefusal,
+  getRefusalCode,
+  getProviderRefusal,
+  getOboFailureReason,
+  isRetryableOboExchangeError,
+} from '~/mcp/oauth/obo';
+import {
   BACKGROUND_SIGN_IN_REQUIRED_CODE,
   BackgroundSignInRequiredError,
 } from '~/auth/background/errors';
-import { getOboFailureReason, isRetryableOboExchangeError } from '~/mcp/oauth/obo';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunTicket, getRunTurn } from './context';
+import { generationKey, turnSchema } from './ledger';
 import { withSourceIdentity } from '~/app/service';
 import { readRunTicket } from './ticket';
-import { turnSchema } from './ledger';
 
 const reasons = [
   'missing',
@@ -87,6 +93,7 @@ export function createRunAsker({
     try {
       response = await fetch(new URL(path, web.url), {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
         body: JSON.stringify({ ...question, ticket, turn: getRunTurn() }),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -109,6 +116,7 @@ export function createRunAsker({
 
 export interface RunQuestionDependencies {
   signingSecret: () => string;
+  isBanned: (userId: string) => Promise<boolean>;
   tickets: Pick<TicketLedger, 'read' | 'end' | 'follow'>;
   /** Says how far the generation of a chat turn is. */
   jobs: Pick<typeof GenerationJobManager, 'getGenerationSettlementState'>;
@@ -154,7 +162,13 @@ export type RunAnswers = <T extends RunQuestion>(
  * The web side of every question. Whose run it is and whether it may still ask is read from the
  * ticket and from what this process noted, never from the question.
  */
-export function createRunAnswers(graceMs: () => number, deps: RunQuestionDependencies): RunAnswers {
+export function createRunAnswers(
+  graceMs: () => number,
+  deps: RunQuestionDependencies,
+): {
+  admitQueue: (question: RunQuestion) => Promise<Admitted>;
+  answer: RunAnswers;
+} {
   /** When the run ended, or nothing while it goes on. A response that is gone ended long ago. */
   async function endOf(run: RunTicket, named?: TurnGeneration): Promise<number | undefined> {
     const { ticketId } = run;
@@ -168,32 +182,52 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
     if (!run.turn) return undefined;
     const entry = noted ?? named;
     if (!entry) return run.issuedAt + TURN_START_MS;
-    if (!noted) await deps.tickets.follow(ticketId, entry);
-    /** Its chat may be at a later turn by now, whose job is not this run's. */
     const job = await deps.jobs.getGenerationSettlementState(entry.streamId);
-    if (job && job.createdAt !== entry.createdAt) return job.createdAt;
-    if (job?.status === 'running' || job?.status === 'requires_action') return undefined;
-    if (job?.completedAt != null) return job.completedAt;
-    await deps.tickets.end(ticketId);
-    return Date.now();
+    if (job && (job.userId !== run.userId || job.tenantId !== run.tenantId)) {
+      throw new RunRefusal('run_ended', run.runId);
+    }
+    const current = job?.createdAt === entry.createdAt ? job : undefined;
+    // A recorded turn survives a resume. Only its first report needs to match the handover.
+    if (!noted) {
+      if (!current || (current.runTicketId != null && current.runTicketId !== ticketId)) {
+        throw new RunRefusal('run_ended', run.runId);
+      }
+      await deps.tickets.follow(ticketId, entry);
+    }
+    if (current?.status === 'running' || current?.status === 'requires_action') return undefined;
+
+    // Remember the first end even if the next message is itself replaced or cleaned up.
+    const key = generationKey(entry.streamId, entry.createdAt);
+    const recorded = await deps.tickets.read(key);
+    if (typeof recorded === 'number') return recorded;
+    const endedAt = current ? current.completedAt : job?.createdAt;
+    await deps.tickets.end(key, endedAt);
+    const end = await deps.tickets.read(key);
+    return typeof end === 'number' ? end : 0;
   }
 
   /** The run and its user, while the run may still ask. */
-  async function admit({ ticket, turn }: RunQuestion, afterEnd = false): Promise<Admitted> {
-    const run = readRunTicket(ticket, deps.signingSecret());
+  async function admit(
+    { ticket, turn }: RunQuestion,
+    afterEnd = false,
+    purpose?: 'queue',
+  ): Promise<Admitted> {
+    const run = readRunTicket(ticket, deps.signingSecret(), purpose);
     if (!run) throw new RunRefusal('invalid_run_ticket');
     const { userId, tenantId } = run;
-    const [endedAt, found, isActive] = await tenantStorage.run({ tenantId, userId }, async () =>
+    const scope = { tenantId, userId };
+    const [endedAt, found, isActive, banned] = await tenantStorage.run(scope, async () =>
       Promise.all([
         afterEnd ? undefined : endOf(run, turn),
         deps.db.findUser({ _id: userId }),
         deps.db.isAgentTriggerPrincipalActive(userId),
+        deps.isBanned(userId),
       ]),
     );
     if (endedAt != null && endedAt + graceMs() <= Date.now()) {
       throw new RunRefusal('run_ended', run.runId);
     }
-    if (!found || !isActive || (found.tenantId ?? tenantId) !== tenantId) {
+    if (!found || !isActive || banned || (found.tenantId ?? tenantId) !== tenantId) {
       throw new RunRefusal('run_user_unavailable', run.runId);
     }
     /** The stored account is a plain record, which has no `id` of its own. */
@@ -216,13 +250,17 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
       logger.warn('[agent host] A run was refused', { code, runId });
       return refuse(res, 403, { code: error.code });
     }
-    logger.error('[agent host] A run got no answer', getSafeErrorMetadata(error));
+    logger.error(`[agent host] A run got no answer${nameRefusal(error)}`, {
+      ...getSafeErrorMetadata(error),
+      ...getProviderRefusal(error),
+    });
     const retryable = isRetryableOboExchangeError(error);
-    const code = getOboFailureReason(error) ?? 'token_unavailable';
+    /** The run renews an ended sign-in token and names what is missing, so it is told why. */
+    const code = getRefusalCode(error) ?? getOboFailureReason(error) ?? 'token_unavailable';
     refuse(res, retryable ? 503 : 502, { code, retryable });
   }
 
-  return (schema, work, options) => async (req, res) => {
+  const answer: RunAnswers = (schema, work, options) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return refuse(res, 400, { code: 'invalid_token_request' });
@@ -236,4 +274,5 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
       fail(res, error);
     }
   };
+  return { admitQueue: (question) => admit(question, true, 'queue'), answer };
 }

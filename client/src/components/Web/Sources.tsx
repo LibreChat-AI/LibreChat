@@ -7,7 +7,6 @@ import { Tools } from 'librechat-data-provider';
 import { StackedFavicons } from '@librechat/chat/components';
 import { X, Globe, Newspaper, Image, ChevronDown, File, Download } from 'lucide-react';
 import {
-  Button,
   OGDialog,
   AnimatedTabs,
   OGDialogClose,
@@ -21,7 +20,7 @@ import { FaviconImage, getCleanDomain } from '~/components/Web/SourceHovercard';
 import { useOptionalMessagesConversation, useSearchContext } from '~/Providers';
 import SourcesErrorBoundary from './SourcesErrorBoundary';
 import { useFileDownload } from '~/data-provider';
-import { cn, triggerDownload } from '~/utils';
+import { triggerDownload } from '~/utils';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -93,12 +92,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
 
           <Ariakit.Hovercard
             gutter={16}
-            className={cn(
-              'border-border-medium bg-surface-secondary text-text-primary z-[999] w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border p-3 shadow-lg',
-              'origin-top-left scale-95 opacity-0 transition-[opacity,transform] duration-150 ease-out',
-              'data-[enter]:scale-100 data-[enter]:opacity-100',
-              'data-[leave]:scale-95 data-[leave]:opacity-0',
-            )}
+            className="animate-popover border-border-medium bg-surface-secondary text-text-primary z-[999] w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border p-3 shadow-lg"
             portal={true}
             unmountOnHide={true}
           >
@@ -713,41 +707,15 @@ function SourcesComponent({ messageId, conversationId }: SourcesProps = {}) {
 
 // Enhanced error boundary wrapper with accessibility features
 export default function Sources(props: SourcesProps) {
-  const localize = useLocalize();
-
   const handleError = (error: Error, errorInfo: React.ErrorInfo) => {
     // Log error for monitoring/analytics
     console.error('Sources component error:', { error, errorInfo });
-
-    // Could send to error tracking service here
-    // analytics.track('sources_error', { error: error.message });
   };
-
-  const fallbackUI = (
-    <div
-      className="border-border-medium bg-surface-secondary flex flex-col items-center justify-center rounded-lg border p-4 text-center"
-      role="alert"
-      aria-live="polite"
-    >
-      <div className="text-text-secondary mb-2 text-sm">
-        {localize('com_sources_error_fallback')}
-      </div>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => window.location.reload()}
-        className="bg-surface-primary rounded-md py-1"
-        aria-label={localize('com_sources_reload_page')}
-      >
-        {localize('com_ui_refresh')}
-      </Button>
-    </div>
-  );
 
   return (
     <SourcesErrorBoundary
+      key={`${props.conversationId ?? ''}:${props.messageId ?? ''}`}
       onError={handleError}
-      fallback={fallbackUI}
       showDetails={process.env.NODE_ENV === 'development'}
     >
       <SourcesComponent {...props} />

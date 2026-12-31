@@ -152,7 +152,6 @@ describe('adding a source', () => {
 
   it('refuses while events are off, and adds nothing', async () => {
     config = null;
-    app = build();
     const res = await add();
     expect([res.status, res.body.code]).toEqual([409, ConnectionError.unconfigured]);
     const listed = await request(app).get('/sources').set('x-tenant', TENANT);
@@ -161,7 +160,6 @@ describe('adding a source', () => {
 
   it("holds the tenant to the deployment's limit, even when adds race", async () => {
     config = on(2);
-    app = build();
     const results = await Promise.all([1, 2, 3, 4, 5].map((n) => add(`Source ${n}`)));
 
     expect(results.filter((res) => res.status === 201)).toHaveLength(2);
@@ -258,7 +256,6 @@ describe("another tenant's sources, and connections that are not sources", () =>
 describe('removing a source', () => {
   it("removes it whole, and gives its place to the tenant's next source", async () => {
     config = on(1);
-    app = build();
     const created = await add();
     const id = created.body.source.id;
     const res = await request(app).delete(`/sources/${id}`).set('x-tenant', TENANT);

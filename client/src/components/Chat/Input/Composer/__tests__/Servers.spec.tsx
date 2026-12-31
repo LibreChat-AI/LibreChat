@@ -34,6 +34,7 @@ jest.mock('~/hooks/Input/useToolFavorites', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
+  useHasAccess: () => true,
   useLocalize: () => (key: string, options?: Record<string, string | number>) =>
     options ? `${key}:${options['0']}` : key,
   useAuthContext: () => ({ user: { id: 'user-1' } }),

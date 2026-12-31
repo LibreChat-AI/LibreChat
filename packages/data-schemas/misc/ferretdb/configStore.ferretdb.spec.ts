@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import type { ConfigStoreHarness } from '~/app/conformance';
 import { describeConfigStoreConformance } from '~/app/conformance';
+import { loseNextConfigCreate } from '~/methods/test-helpers';
 import { createConfigStore } from '~/methods/config';
 import { createConfigModel } from '~/models/config';
 
@@ -59,6 +60,8 @@ const harness: ConfigStoreHarness = {
   async reset() {
     await mongoose.models.Config.deleteMany({});
   },
+
+  loseNextCreateAcknowledgement: () => loseNextConfigCreate(mongoose),
 };
 
 if (FERRETDB_URI) {

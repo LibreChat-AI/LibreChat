@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createToolPolicyHook } from '@librechat/agents';
 import { isSensitiveEnvVar } from 'librechat-data-provider';
 import { digestMCPAuthorityValue, logger } from '@librechat/data-schemas';
@@ -14,10 +15,18 @@ import type { Run, IState } from '@librechat/agents';
 import type { ToolApprovalExecution } from '~/tools/approval';
 import type { RunApprovals } from '~/agents/host/context';
 import type { ParsedServerConfig } from '~/mcp/types';
+import {
+  getProgramChecks,
+  withoutProgramChecks,
+  getToolApprovalExecutionScope,
+} from '~/tools/approval';
+import {
+  withToolApprovalExecution,
+  getToolApprovalIdentity,
+  markToolRefusal,
+} from '~/tools/approval';
 import { bindToolApproval, getToolApprovalBinding, getToolApprovalName } from '~/tools/approval';
-import { withToolApprovalExecution, getToolApprovalIdentity } from '~/tools/approval';
 import { bindToolReviewAuthority, getToolReviewAuthority } from '~/tools/approval';
-import { getToolApprovalExecutionScope } from '~/tools/approval';
 import { requiresEphemeralUserConnection } from '~/mcp/utils';
 import { projectMCPApprovalAuthority } from '~/mcp/approval';
 import { getToolApprovalAuthKind } from '~/tools/approval';
@@ -323,19 +332,24 @@ export function createAgentToolApprovalSession({
   let pending: Array<{ grant: ToolApprovalGrantBinding; resolve: (status: GrantStatus) => void }> =
     [];
   let scheduled = false;
-  const approved = (grant: ToolApprovalGrantBinding): Promise<GrantStatus> =>
-    new Promise((resolve) => {
+  const approved = (grant: ToolApprovalGrantBinding, signal?: AbortSignal): Promise<GrantStatus> =>
+    new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const finish = (status: GrantStatus) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        resolve(status);
+      };
       const timer = setTimeout(
-        () => resolve({ binding: grant.binding, approved: false, available: false }),
+        () => finish({ binding: grant.binding, approved: false, available: false }),
         lookupTimeoutMs,
       );
-      pending.push({
-        grant,
-        resolve: (status) => {
-          clearTimeout(timer);
-          resolve(status);
-        },
-      });
+      signal?.addEventListener('abort', abort, { once: true });
+      pending.push({ grant, resolve: finish });
       if (scheduled) return;
       scheduled = true;
       queueMicrotask(() => {
@@ -367,7 +381,7 @@ export function createAgentToolApprovalSession({
           }, decline);
       });
     });
-  return {
+  const session: AgentToolApprovalSession = {
     addAgent: (agent) => {
       owners.set(agent.id, agent);
     },
@@ -440,17 +454,56 @@ export function createAgentToolApprovalSession({
       }
       return result;
     },
+    async runProgramTool(caller, input, invoke, signal = new AbortController().signal) {
+      signal.throwIfAborted();
+      // The SDK supplies the final arguments but no inner call ID at invoke time.
+      // Recheck the agent mode under a fresh ID that cannot inherit a reviewed call.
+      const agentId = caller?.executingAgentId;
+      if (!agentId || !owners.has(agentId)) {
+        throw markToolRefusal(new Error('MCP approval requires the executing agent identity.'));
+      }
+      const executionScope = getToolApprovalExecutionScope(caller.executionContext);
+      const callId = randomUUID();
+      let checked = false;
+      const validateExecution: ToolApprovalExecution['validateExecution'] = async (
+        tool,
+        invocation,
+      ) => {
+        signal.throwIfAborted();
+        if (checked) throw new Error('Each program tool requires its own approval check.');
+        checked = true;
+        const request = {
+          hook_event_name: 'PreToolUse' as const,
+          runId: caller.runId,
+          executingAgentId: agentId,
+          executionContext: caller.executionContext,
+          toolName: tool.name,
+          toolUseId: callId,
+          toolInput: input,
+        };
+        let decision = (await session.hook(request, signal))?.decision;
+        // The normal execution check evaluates the baseline for explicit modes only.
+        if (decision == null && policy) {
+          const check = createToolPolicyHook(mapToolApprovalPolicy(policy(), tool.name) ?? {});
+          decision = (await check(request, signal))?.decision;
+        }
+        signal.throwIfAborted();
+        if (decision === 'ask' || decision === 'deny') {
+          throw new Error('Tool approval is required. Run this tool in the foreground for review.');
+        }
+        Object.assign(invocation, { agentId, toolCallId: callId, executionScope, signal });
+        await session.validateExecution(tool, invocation);
+        signal.throwIfAborted();
+      };
+      try {
+        return await withToolApprovalExecution({ ...session, validateExecution }, invoke);
+      } finally {
+        retireCall(approvalCallKey(agentId, callId, executionScope));
+      }
+    },
     async validateExecution(tool, invocation) {
       const owner = invocation.agentId == null ? undefined : owners.get(invocation.agentId);
-      if (
-        !owner &&
-        (reviewedBindings.size > 0 ||
-          Array.from(owners.values()).some((agent) =>
-            ['ask', 'chat', 'always'].includes(
-              agent.tool_options?.[tool.name]?.approval_mode ?? '',
-            ),
-          ))
-      ) {
+      if (!owner) {
         throw new Error('MCP approval requires the executing agent identity.');
       }
       const options = owner?.tool_options?.[tool.name];
@@ -515,7 +568,7 @@ export function createAgentToolApprovalSession({
               toolInput: {},
               toolUseId: callId ?? '',
             },
-            new AbortController().signal,
+            invocation.signal ?? new AbortController().signal,
           )
         : undefined;
       if (baseline?.decision === 'deny') throw new Error('Administrator policy blocks this tool.');
@@ -528,7 +581,7 @@ export function createAgentToolApprovalSession({
         return;
       }
       const consent = calls.get(key);
-      const current = consent && (await approved(consent));
+      const current = consent && (await approved(consent, invocation.signal));
       const manual = reviewedBindings.get(key);
       if (
         consent?.canRemember !== true ||
@@ -625,7 +678,7 @@ export function createAgentToolApprovalSession({
         );
       }
       if (checkStorage && !witness.reviewOnly) {
-        const current = await approved(consent);
+        const current = await approved(consent, invocation.signal);
         if (!invocation.ownership || transportWitnesses.get(invocation.ownership) !== witness) {
           throw new Error(
             'Tool approval invocation changed before transport dispatch. Request approval again.',
@@ -665,6 +718,7 @@ export function createAgentToolApprovalSession({
       }
     },
     async rememberHook(input) {
+      if (getProgramChecks()) return {};
       const key = approvalCallKey(
         input.executingAgentId,
         input.toolUseId,
@@ -704,9 +758,18 @@ export function createAgentToolApprovalSession({
       }
       return {};
     },
-    async hook(input) {
+    async hook(input, signal) {
       const agent = input.executingAgentId == null ? undefined : owners.get(input.executingAgentId);
       const mode = agent?.tool_options?.[input.toolName]?.approval_mode;
+      const program = getProgramChecks();
+      if (program) {
+        // Sandbox IDs have no foreground review lifecycle, including on refusal or failure.
+        if (!agent || mode == null) return {};
+        if (mode === 'allow' || mode === 'ask') return { decision: mode };
+        const grant = scope && resolveAgentToolGrantBinding(agent, input.toolName, scope);
+        const status = storage && grant && (await approved(grant, program.signal));
+        return { decision: status?.approved ? 'allow' : 'ask' };
+      }
       const executionScope = getToolApprovalExecutionScope(input.executionContext);
       const key = approvalCallKey(input.executingAgentId, input.toolUseId, executionScope);
       const previous = proposals.get(key);
@@ -723,7 +786,7 @@ export function createAgentToolApprovalSession({
       const ownership =
         previous?.dispatched === false ? previous.ownership : Symbol('toolInvocation');
       const target = scope && resolveToolReviewBinding(agent, input.toolName, scope);
-      const status = target ? await approved(target) : undefined;
+      const status = target ? await approved(target, signal) : undefined;
       if (target) {
         target.executionScope = executionScope;
         target.oauthEpoch = target.authKind === 'other' ? null : status?.oauthEpoch;
@@ -778,7 +841,7 @@ export function createAgentToolApprovalSession({
         target.canRemember = false;
         target.unavailable = 'disabled';
       }
-      if (input.toolInput.run_in_background === true) {
+      if (input.toolInput?.run_in_background === true) {
         target.canRemember = false;
         target.unavailable = 'background';
         ready.delete(key);
@@ -800,6 +863,7 @@ export function createAgentToolApprovalSession({
       return { decision: storage && status?.approved === true ? 'allow' : 'ask' };
     },
   };
+  return session;
 }
 
 const sessions = new WeakMap<object, AgentToolApprovalSession>();
@@ -811,9 +875,10 @@ export function bindRunToolApprovalSession(
     const processStream = run.processStream;
     run.processStream = function (...args) {
       const execution = sessions.get(this);
+      const invoke = () => processStream.apply(this, args);
       return execution
-        ? withToolApprovalExecution(execution, () => processStream.apply(this, args))
-        : processStream.apply(this, args);
+        ? withoutProgramChecks(() => withToolApprovalExecution(execution, invoke))
+        : invoke();
     };
   }
   sessions.set(run, session);

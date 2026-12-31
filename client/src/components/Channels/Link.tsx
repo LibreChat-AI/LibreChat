@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, useRef } from 'react';
 import { CopyButton, useCopyCode } from '@librechat/chat/components';
-import { Alert, Button, Spinner, ThemeSelector } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Alert, Button, ErrorCard, Spinner, ThemeSelector } from '@librechat/client';
 import {
   Bot,
   Hash,
@@ -25,6 +25,7 @@ import type {
   ChannelConsentView,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { discordAuthorizeURL, withBasePath } from '~/utils/redirect';
 import { failedRead, useReload } from '~/utils/reload';
 import Logo from '~/components/Brand/Logo';
@@ -128,8 +129,9 @@ function OwnedLink({
     retry: false,
     cacheTime: 0,
   });
+  const previewFailure = useQueryFailure(preview, JSON.stringify([principalKey, ticket]));
   /** A failed reload leaves the page as it is, unless it says the ticket is gone. */
-  const failed = failedRead(preview);
+  const failed = failedRead(preview) || (previewFailure != null && preview.data === undefined);
   const reload = useReload(preview);
   const accept = useMutation({
     mutationKey: [MutationKeys.channelLinkTicket, principalKey, id],
@@ -285,10 +287,19 @@ function OwnedLink({
   if (resume) verifyLabel = 'com_ui_discord_link_continue';
   else if (proof?.authMode === 'oauth') verifyLabel = 'com_ui_discord_link_verify';
   else if (modal) verifyLabel = 'com_ui_discord_pin_approve';
-  const retryable =
-    !reauthenticate && (failed || acceptFailed || Boolean(mutationError) || error === 'changed');
+  const retryableError =
+    !failed && !reauthenticate && (Boolean(mutationError) || error === 'changed');
+  const retryPreviewAction = {
+    label: localize('com_ui_retry'),
+    disabled: !enabled || accept.isLoading,
+    'aria-busy': preview.isFetching,
+    onClick: () => {
+      accept.reset();
+      void preview.refetch({ cancelRefetch: false });
+    },
+  };
 
-  if (ticket && Boolean(principalKey) && enabled && preview.isLoading) {
+  if (ticket && Boolean(principalKey) && enabled && preview.isLoading && !failed) {
     return (
       <main
         key="loading"
@@ -512,11 +523,31 @@ function OwnedLink({
             {!ticket && !discord && (
               <Alert variant="error">{localize('com_ui_channel_link_invalid')}</Alert>
             )}
-            {error && !(discord && (error === 'invalid_ticket' || error === 'expired')) && (
-              <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>
+            {error &&
+              !(discord && (error === 'invalid_ticket' || error === 'expired')) &&
+              (retryableError && !acceptFailed ? (
+                <ErrorCard message={localize(linkErrorKeys[error])} action={retryPreviewAction} />
+              ) : (
+                <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>
+              ))}
+            {failed && (
+              <ErrorCard
+                message={localize('com_ui_channel_link_load_error')}
+                manualRetryFailed={previewFailure?.manualRetryFailed}
+                action={retryAction(previewFailure, localize('com_ui_retry'), {
+                  disabled: !enabled || accept.isLoading,
+                  onClick: () => {
+                    accept.reset();
+                    previewFailure?.retry();
+                  },
+                })}
+              />
             )}
-            {(failed || acceptFailed) && (
-              <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
+            {!failed && acceptFailed && (
+              <ErrorCard
+                message={localize('com_ui_channel_link_error')}
+                action={retryPreviewAction}
+              />
             )}
             {code && (
               <section
@@ -613,20 +644,6 @@ function OwnedLink({
             {unusable && (
               <Button asChild size="lg" variant="outline" className="w-full">
                 <a href={withBasePath('/')}>{localize('com_ui_channel_link_go_home')}</a>
-              </Button>
-            )}
-            {retryable && (
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                disabled={!enabled || accept.isLoading}
-                onClick={() => {
-                  accept.reset();
-                  void preview.refetch();
-                }}
-              >
-                {localize('com_ui_retry')}
               </Button>
             )}
 

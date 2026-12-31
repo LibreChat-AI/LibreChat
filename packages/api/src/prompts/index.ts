@@ -13,3 +13,4 @@ export { createPromptService } from './service';
 export type { PromptService, PromptServiceDependencies, PromptServiceListResult } from './service';
 export * from './store';
 export * from './types';
+export * from './visuals';

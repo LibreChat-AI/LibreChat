@@ -4,10 +4,9 @@ import { parseToolName } from '@librechat/chat';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys, UNKNOWN_TOOL, dataService, toolCauses } from 'librechat-data-provider';
 import {
-  Alert,
-  Button,
   Dropdown,
   EmptyState,
+  ErrorCard,
   InfoHoverCard,
   SectionIcons,
   Skeleton,
@@ -27,7 +26,9 @@ import type {
   ToolResultsParams,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { getResponseStatus } from '~/utils/errors';
 import { useMCPServerNames } from '~/hooks/MCP';
 import { exact, percent } from '../format';
 import Pager from './Pager';
@@ -56,12 +57,17 @@ export default function Tools({ period, locale }: Props) {
   );
   const [{ order, page }, setFilters] = useAtom(filters);
   const params = { ...period, page, order };
+  const scope = JSON.stringify([user?.tenantId, user?.id, user?.role, params]);
   const query = useQuery<ToolResultsPage, { response?: { status?: number } }>(
     [QueryKeys.toolResults, user?.tenantId, user?.id, user?.role, params],
     () => dataService.getToolResults(params),
     { enabled: !!user?.id, cacheTime: 0, retry: false, refetchOnMount: 'always' },
   );
-  const status = query.error?.response?.status;
+  const failure = useQueryFailure(query, scope);
+  const error = failure?.error ?? query.error;
+  const status =
+    (error as { response?: { status?: number } } | null)?.response?.status ??
+    getResponseStatus(error);
   if (!user?.id || status === 401 || status === 403 || status === 404) return null;
   const rows = query.data?.items ?? [];
   const hasMore = query.data?.hasMore === true;
@@ -100,22 +106,23 @@ export default function Tools({ period, locale }: Props) {
         ) : null
       }
     >
-      {query.isError && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Alert>{localize('com_ui_tool_results_error')}</Alert>
-          <Button size="sm" variant="outline" onClick={() => void query.refetch()}>
-            {localize('com_agents_error_retry')}
-          </Button>
-        </div>
+      {failure && (
+        <ErrorCard
+          inline
+          className={rows.length > 0 ? 'mb-3' : undefined}
+          message={localize('com_ui_tool_results_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
-      {query.isLoading && <Skeleton className="h-48 rounded-lg" />}
+      {query.isLoading && !failure && <Skeleton className="h-48 rounded-lg" />}
       {query.data?.partial === true && (
         <p className="text-text-secondary mb-3 text-xs">{localize('com_ui_item_partial')}</p>
       )}
-      {query.isSuccess && rows.length === 0 && (
+      {query.isSuccess && !failure && rows.length === 0 && (
         <EmptyState icon={SectionIcons.insights} title={localize('com_ui_tool_results_none')} />
       )}
-      {query.isSuccess && rows.length > 0 && (
+      {rows.length > 0 && (
         <div className="-mx-4 -mb-4 overflow-x-auto tabular-nums @xl/insights:-mx-5 @xl/insights:-mb-5">
           <Table unwrapped className="table-fixed" aria-label={localize('com_ui_tool_results')}>
             <TableHeader filled={false}>

@@ -1,12 +1,19 @@
 import React from 'react';
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
 import { render, screen } from '@testing-library/react';
 import { Route, Routes, MemoryRouter } from 'react-router-dom';
 import MarketplaceRoute from '../MarketplaceV2';
 
 const mockStartup = jest.fn();
 let mockRoles: Record<string, object> = { USER: {} };
-const mockRole = { isError: false, isFetching: false, refetch: jest.fn() };
+let mockRole: {
+  isError: boolean;
+  isFetching: boolean;
+  error?: unknown;
+  errorUpdatedAt?: number;
+  refetch: jest.Mock;
+} = { isError: false, isFetching: false, error: undefined, errorUpdatedAt: 0, refetch: jest.fn() };
 
 /** The page's frame is real; only the chat it hosts for prompt previews is left out. */
 jest.mock('~/components/Workspace/Host', () => ({
@@ -26,11 +33,6 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { role: 'USER' }, roles: mockRoles }),
 }));
-jest.mock('~/components/Marketplace/Retry', () => ({ onClick }: { onClick: () => void }) => (
-  <button type="button" onClick={onClick}>
-    {'retry'}
-  </button>
-));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
 jest.mock('~/components/SidePanel', () => ({
   SidePanelGroup: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -69,11 +71,23 @@ describe('Marketplace route', () => {
   describe('when the role fails to load', () => {
     beforeEach(() => {
       mockRoles = {};
-      mockRole.isError = true;
+      mockRole = {
+        isError: true,
+        isFetching: false,
+        error: { response: { status: 500 } },
+        errorUpdatedAt: 1,
+        refetch: jest.fn(),
+      };
     });
     afterEach(() => {
       mockRoles = { USER: {} };
-      mockRole.isError = false;
+      mockRole = {
+        isError: false,
+        isFetching: false,
+        error: undefined,
+        errorUpdatedAt: 0,
+        refetch: jest.fn(),
+      };
     });
 
     it('renders v1 without waiting for the role when the flag is off', () => {
@@ -82,11 +96,66 @@ describe('Marketplace route', () => {
       expect(screen.getByText('v1 page')).toBeInTheDocument();
     });
 
-    it('offers a retry instead of loading forever when the flag is on', () => {
-      mockStartup.mockReturnValue({ data: { marketplaceV2: true }, isLoading: false });
+    it('offers a retry instead of loading forever when the flag is on', async () => {
+      mockStartup.mockReturnValue({
+        data: { marketplaceV2: true, interface: { marketplace: { retryDelaysMs: [] } } },
+        isLoading: false,
+      });
       renderAt('/workspace/marketplace');
-      screen.getByRole('button', { name: 'retry' }).click();
-      expect(mockRole.refetch).toHaveBeenCalled();
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      expect(mockRole.refetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([403, 404])('offers no retry when the role load fails with HTTP %s', (status) => {
+      mockRole.error = Object.assign(new Error(`HTTP ${status}`), {
+        isAxiosError: true,
+        response: { status },
+      });
+      mockStartup.mockReturnValue({
+        data: { marketplaceV2: true, interface: { marketplace: { retryDelaysMs: [] } } },
+        isLoading: false,
+      });
+      renderAt('/workspace/marketplace');
+      expect(screen.getByRole('alert')).toHaveTextContent('com_marketplace_error_load');
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('when the startup config fails to load', () => {
+    it('offers a retry on transient error and omits it on HTTP 403 and 404', async () => {
+      const refetch = jest.fn();
+      mockStartup.mockReturnValue({
+        data: undefined,
+        isLoading: false,
+        isError: true,
+        isFetching: false,
+        error: Object.assign(new Error('500'), { isAxiosError: true, response: { status: 500 } }),
+        errorUpdatedAt: 1,
+        refetch,
+      });
+      const first = renderAt('/workspace/marketplace');
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      expect(refetch).toHaveBeenCalledTimes(1);
+      first.unmount();
+
+      for (const status of [403, 404]) {
+        mockStartup.mockReturnValue({
+          data: undefined,
+          isLoading: false,
+          isError: true,
+          isFetching: false,
+          error: Object.assign(new Error(`${status}`), {
+            isAxiosError: true,
+            response: { status },
+          }),
+          errorUpdatedAt: 1,
+          refetch,
+        });
+        const view = renderAt('/workspace/marketplace');
+        expect(screen.getByRole('alert')).toHaveTextContent('com_marketplace_error_load');
+        expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+        view.unmount();
+      }
     });
   });
 

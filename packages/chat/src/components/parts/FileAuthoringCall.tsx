@@ -106,6 +106,7 @@ export default function FileAuthoringCall({
   toolName,
   isSubmitting,
   runStepStatus,
+  toolCallId,
   initialProgress = 0.1,
   args,
   output = '',
@@ -115,6 +116,7 @@ export default function FileAuthoringCall({
   onExpand,
 }: {
   toolName: FileAuthoringToolName;
+  toolCallId?: string;
   initialProgress: number;
   isSubmitting: boolean;
   runStepStatus?: PartMetadata['runStepStatus'];
@@ -174,6 +176,7 @@ export default function FileAuthoringCall({
   }
 
   const { showCode, toggleCode, expandStyle, expandRef, phase, bare, rowRef } = useToolCallState({
+    toolCallId,
     initialProgress,
     isSubmitting,
     output,
@@ -269,7 +272,7 @@ export default function FileAuthoringCall({
             <div
               className={cn(
                 toolPanelSpacingClassName,
-                'border-border-light bg-surface-secondary overflow-hidden rounded-lg border',
+                'border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border',
               )}
             >
               <CodeWindowHeader

@@ -67,6 +67,8 @@ export type TListAgentQueuedTurnsRequest = z.infer<typeof listAgentQueuedTurnsSc
 
 export const cancelAgentQueuedTurnSchema = z.object({
   queuedTurnId: z.string().trim().min(1),
+  /** The sender sends the message at once instead: the ones queued behind it wait for its reply. */
+  resend: z.boolean().optional(),
 });
 export type TCancelAgentQueuedTurnRequest = z.infer<typeof cancelAgentQueuedTurnSchema>;
 

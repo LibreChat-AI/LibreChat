@@ -944,7 +944,7 @@ describe('Session', () => {
       const { isRemembered } = renderSession();
       await userEvent.click(toggle());
       const sheet = await screen.findByRole('dialog', { name: 'com_ui_session' });
-      expect(sheet.closest('.fixed.inset-0')).not.toBeNull();
+      expect(sheet.closest('[data-panel-transition]')).not.toBeNull();
       expect(within(sheet).getByRole('button', { name: 'com_ui_session_close' })).toHaveFocus();
       /** A sheet is a visit, not a layout choice: it is not what the docked rail remembers. */
       expect(isRemembered()).toBe(false);
@@ -1080,5 +1080,115 @@ describe('foreground subagents in Session', () => {
     );
     expect(within(rail).getByTestId('session-row')).toHaveTextContent('com_ui_cancelled');
     expect(within(rail).queryByRole('button', { name: /Newer branch/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('Session row stop and removal focus', () => {
+  it('keeps focus on the Stop button with a spinner while stopping and ignores a second press', async () => {
+    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index({ tasks: [] }));
+    const cancelSubagent = jest
+      .spyOn(dataService, 'controlSubagentTask')
+      .mockImplementation(() => new Promise(() => {}));
+    const otherChild = {
+      ...runningChild,
+      threadId: 'thread-other',
+      taskId: 'task-other',
+      title: 'Check changelog',
+    };
+    renderSession({ children: [runningChild, otherChild] });
+    const rail = await openRail();
+    const stopButton = await within(rail).findByRole('button', {
+      name: 'com_ui_background_tasks_stop: Research the API',
+    });
+    const otherStop = within(rail).getByRole('button', {
+      name: 'com_ui_background_tasks_stop: Check changelog',
+    });
+
+    act(() => stopButton.focus());
+    await userEvent.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(stopButton).toHaveAttribute('aria-disabled', 'true');
+      expect(stopButton).toHaveAttribute('aria-busy', 'true');
+      expect(stopButton).toHaveAccessibleName('com_ui_background_tasks_stopping: Research the API');
+    });
+    expect(stopButton).not.toBeDisabled();
+    expect(otherStop).toHaveAttribute('aria-disabled', 'true');
+    expect(stopButton.querySelector('svg.spinner')).not.toBeNull();
+    expect(stopButton).toHaveFocus();
+
+    await userEvent.keyboard('{Enter}');
+    expect(cancelSubagent).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves focus to the row once the Stop button goes after settling', async () => {
+    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index({ tasks: [] }));
+    let resolveStop!: (value: Awaited<ReturnType<typeof dataService.controlSubagentTask>>) => void;
+    jest
+      .spyOn(dataService, 'controlSubagentTask')
+      .mockImplementation(() => new Promise((resolve) => (resolveStop = resolve)));
+    renderSession({ children: [runningChild] });
+    const rail = await openRail();
+    const stopButton = await within(rail).findByRole('button', {
+      name: 'com_ui_background_tasks_stop: Research the API',
+    });
+
+    act(() => stopButton.focus());
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(stopButton).toHaveAttribute('aria-busy', 'true'));
+
+    jest.spyOn(dataService, 'getParentSubagents').mockResolvedValue({
+      parentConversationId: conversationId,
+      children: [{ ...runningChild, status: 'cancelled' }],
+      childrenTruncated: false,
+    });
+    await act(async () => {
+      resolveStop({
+        receipt: {
+          invocationId: 'inv-1',
+          action: 'cancel',
+          status: 'applied',
+          createdAt: startedAt,
+          updatedAt: startedAt,
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(within(rail).queryByRole('button', { name: /stopping:/i })).toBeNull(),
+    );
+    expect(
+      within(rail).getByRole('button', {
+        name: 'com_ui_background_tasks_open_subagent: Research the API',
+      }),
+    ).toHaveFocus();
+  });
+
+  it('moves focus to the next row, previous row, then Close when focused rows leave', async () => {
+    const firstTask = index().tasks[0];
+    const secondTask = {
+      ...firstTask,
+      taskId: 'task-second',
+      toolCallId: 'call-second',
+      startedAt: new Date(Date.now() - 10_000).toISOString(),
+    };
+    const getTasks = jest
+      .spyOn(dataService, 'getBackgroundTasks')
+      .mockResolvedValue(index({ tasks: [secondTask, firstTask] }));
+    const { queryClient } = renderSession();
+    const rail = await openRail();
+    await waitFor(() => expect(within(rail).getAllByTestId('session-row')).toHaveLength(2));
+
+    const rows = within(rail).getAllByTestId('session-row');
+    act(() => within(rows[0]).getAllByRole('button')[0].focus());
+    getTasks.mockResolvedValue(index({ tasks: [firstTask] }));
+    await queryClient.refetchQueries([QueryKeys.backgroundTasks, conversationId]);
+    await waitFor(() => expect(within(rail).getAllByTestId('session-row')).toHaveLength(1));
+    expect(within(rail).getByRole('button', { name: /^Rerun the focused specs/ })).toHaveFocus();
+
+    getTasks.mockResolvedValue(index({ tasks: [] }));
+    await queryClient.refetchQueries([QueryKeys.backgroundTasks, conversationId]);
+    await waitFor(() => expect(within(rail).queryAllByTestId('session-row')).toHaveLength(0));
+    expect(within(rail).getByRole('button', { name: 'com_ui_session_close' })).toHaveFocus();
   });
 });

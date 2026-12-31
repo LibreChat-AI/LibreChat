@@ -1,5 +1,6 @@
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryKeys } from 'librechat-data-provider';
 import { render, screen } from '@testing-library/react';
 import { MessageRender } from '@librechat/chat/components';
 import { StreamHostProvider } from '@librechat/chat/react';
@@ -40,6 +41,8 @@ const chatContext = {
 const PROMPT = 'Say briefly what changed on this pull request.';
 
 function renderMessage(overrides: Partial<TMessage>) {
+  const queryClient = new QueryClient();
+  queryClient.setQueryData([QueryKeys.endpoints], {});
   const message = {
     messageId: 'turn',
     parentMessageId: '00000000-0000-0000-0000-000000000000',
@@ -49,7 +52,7 @@ function renderMessage(overrides: Partial<TMessage>) {
     ...overrides,
   } as TMessage;
   return render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <RecoilRoot>
         <MemoryRouter>
           <ShareMessagesProvider messages={[]}>

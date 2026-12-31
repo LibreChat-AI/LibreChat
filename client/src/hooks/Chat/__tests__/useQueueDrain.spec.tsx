@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useQueueDrain, isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
 import {
   Constants,
+  QueryKeys,
   ReasoningEffort,
   DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS,
 } from 'librechat-data-provider';
@@ -26,6 +27,7 @@ import {
   queuedMessagesByConvoId,
   pendingRunEndByConvoId,
   drainAfterAbortByIndex,
+  detachFirstQueue,
   runEndByIndex,
   resetQueueFamilies,
   recoveryDispositionsFamily,
@@ -37,9 +39,12 @@ import type {
   SettledQueuedTurnReceipt,
 } from '@librechat/chat';
 import type { MutableSnapshot } from 'recoil';
+import useQueueDrafts from '~/components/Chat/Input/Composer/useQueueDrafts';
 import { agentQueuedTurnsQueryKey } from '~/data-provider/SSE/queuedTurns';
+import { PRODUCT_SESSION_END_EVENT } from '~/utils/productSession';
 import { streamStatusQueryKey } from '~/data-provider/SSE/queries';
 import { SteerHostTestProvider } from 'test/steerHost';
+import { AuthContext } from '~/hooks/AuthContext';
 
 const mockMarkFilesUsage = jest.fn();
 jest.mock('~/data-provider', () => ({
@@ -148,6 +153,37 @@ describe('useQueueDrain', () => {
   beforeEach(() => {
     getDefaultStore().set(recoveryDispositionsFamily(CONVO_ID), {});
     mockMarkFilesUsage.mockClear();
+  });
+
+  it('keeps the run end until the next local edit settles, then sends only the saved text', () => {
+    const row = queuedMessage('edit', 'original');
+    const peer = queuedMessage('peer', 'later');
+    const { ask, setters } = setup();
+    act(() => {
+      setters.setQueue!([{ ...row, draft: 'in progress' }, peer]);
+      setters.setRunEnd!(runEnd());
+    });
+    expect(setters.queue?.map((item) => item.id)).toEqual(['edit', 'peer']);
+    expect(ask).not.toHaveBeenCalled();
+    act(() => setters.setQueue!([{ ...row, text: 'saved' }, peer]));
+    expect(ask.mock.calls.map(([message]) => message.text)).toEqual(['saved']);
+    expect(setters.queue).toEqual([peer]);
+    expect(setters.runEnd).toBeNull();
+  });
+
+  it('does not auto-send a later row when cancelling or holding offline an edit that paused the run end', () => {
+    const row = queuedMessage('edit', 'original');
+    const peer = queuedMessage('peer', 'later');
+    const { ask, setters } = setup();
+    act(() => {
+      setters.setQueue!([{ ...row, draft: 'in progress' }, peer]);
+      setters.setRunEnd!(runEnd());
+    });
+    expect(ask).not.toHaveBeenCalled();
+    act(() => setters.setQueue!([{ ...row, needsExplicitSend: true, heldByUser: true }, peer]));
+    expect(ask).not.toHaveBeenCalled();
+    expect(setters.queue?.map((item) => item.id)).toEqual(['edit', 'peer']);
+    expect(setters.runEnd).toBeNull();
   });
 
   it('moves a held new-conversation head without spending its terminal boundary', async () => {
@@ -1558,5 +1594,155 @@ describe('useQueueDrain', () => {
     await waitFor(() =>
       expect(ask).toHaveBeenCalledWith({ text: 'after the hold' }, emptyOverrides),
     );
+  });
+
+  it('never auto-sends or overtakes a delivery-uncertain row and drops it once server history confirms it', async () => {
+    const uncertain: QueuedMessage = {
+      id: 'q-uncertain',
+      text: 'possibly sent',
+      createdAt: 1,
+      needsExplicitSend: true,
+      deliveryUncertain: true,
+      clientRequestId: 'req-uncertain',
+      sentMessageIds: ['u-uncertain'],
+    };
+    const later = queuedMessage('q-later', 'do not overtake');
+    const { ask, setters, queryClient } = setup(() => {
+      getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [uncertain, later]);
+    });
+
+    // Local start-failure optimistic pair must NOT prune the uncertain row.
+    act(() => {
+      queryClient.setQueryData(
+        [QueryKeys.messages, CONVO_ID],
+        [
+          {
+            messageId: 'u-uncertain',
+            conversationId: CONVO_ID,
+            isCreatedByUser: true,
+            text: 'possibly sent',
+          },
+          {
+            messageId: 'err-uncertain',
+            parentMessageId: 'u-uncertain',
+            conversationId: CONVO_ID,
+            isCreatedByUser: false,
+            error: true,
+            metadata: { streamStartFailed: true },
+          },
+        ],
+      );
+      setters.setRunEnd!(runEnd({ generationCreatedAt: 1234 }));
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(ask).not.toHaveBeenCalled();
+    expect(setters.queue?.map((item) => item.id)).toEqual(['q-uncertain', 'q-later']);
+
+    // Once server history confirms the sent message landed, the uncertain row disappears
+    // without resending it, unblocking the later row on the next clean completion.
+    act(() => {
+      queryClient.setQueryData(
+        [QueryKeys.messages, CONVO_ID],
+        [
+          {
+            messageId: 'u-uncertain',
+            conversationId: CONVO_ID,
+            isCreatedByUser: true,
+            text: 'possibly sent',
+          },
+          {
+            messageId: 'reply-uncertain',
+            parentMessageId: 'u-uncertain',
+            conversationId: CONVO_ID,
+            isCreatedByUser: false,
+            text: 'Server answered it',
+          },
+        ],
+      );
+    });
+
+    await waitFor(() => expect(setters.queue?.map((item) => item.id)).toEqual(['q-later']));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('keeps a delivery-uncertain row in NEW_CONVO when another first message starts or finishes', async () => {
+    const store = getDefaultStore();
+    const uncertainNew: QueuedMessage = {
+      id: 'q-new-uncertain',
+      text: 'possibly sent from new chat',
+      createdAt: 1,
+      needsExplicitSend: true,
+      deliveryUncertain: true,
+      clientRequestId: 'req-new-uncertain',
+      sentMessageIds: ['u-new-uncertain'],
+    };
+    const ordinaryNew = queuedMessage('q-new-ordinary', 'belongs to the new chat');
+
+    // Path 1: detachFirstQueue must leave the deliveryUncertain row in NEW_CONVO.
+    store.set(queuedMessagesByConvoId(Constants.NEW_CONVO), [uncertainNew, ordinaryNew]);
+    expect(detachFirstQueue(store, 'other-first-req', 'other-convo')).toBe(true);
+    expect(store.get(queuedMessagesByConvoId(Constants.NEW_CONVO))).toEqual([uncertainNew]);
+    expect(store.get(queuedMessagesByConvoId('other-convo'))).toEqual([ordinaryNew]);
+
+    // Path 2: useQueueDrain run-end migration must also leave deliveryUncertain in NEW_CONVO.
+    const { ask, setters } = setup(() => {
+      store.set(queuedMessagesByConvoId(Constants.NEW_CONVO), [uncertainNew, ordinaryNew]);
+      store.set(queuedMessagesByConvoId(CONVO_ID), []);
+    });
+    act(() => {
+      setters.setRunEnd!(runEnd({ startedAsNewConvo: true }));
+    });
+    await waitFor(() =>
+      expect(ask).toHaveBeenCalledWith({ text: ordinaryNew.text }, emptyOverrides),
+    );
+    expect(setters.newConvoQueue).toEqual([uncertainNew]);
+    expect(setters.queue).toEqual([]);
+  });
+});
+
+describe('useQueueDrafts', () => {
+  afterEach(() => {
+    sessionStorage.clear();
+    resetQueueFamilies();
+  });
+
+  it('clears stored queue edits on session end even after unmounting and drops stale NEW_CONVO keys', () => {
+    const store = getDefaultStore();
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <AuthContext.Provider value={{ user: { id: 'user-draft' } } as never}>
+        {children}
+      </AuthContext.Provider>
+    );
+
+    store.set(queuedMessagesByConvoId(Constants.NEW_CONVO), [
+      { id: 'draft-1', text: 'original', draft: 'edited', createdAt: 1 },
+    ]);
+    const { rerender, unmount } = renderHook(({ key }) => useQueueDrafts(key, true), {
+      initialProps: { key: String(Constants.NEW_CONVO) },
+      wrapper,
+    });
+    expect(
+      Object.keys(sessionStorage).filter((key) => key.startsWith('queue-edits:')),
+    ).toHaveLength(1);
+
+    // Migrating off NEW_CONVO once its queue is empty clears the 'new' storage entry.
+    act(() => {
+      store.set(queuedMessagesByConvoId(Constants.NEW_CONVO), []);
+      store.set(queuedMessagesByConvoId('convo-real'), [
+        { id: 'draft-1', text: 'original', draft: 'edited', createdAt: 1 },
+      ]);
+    });
+    rerender({ key: 'convo-real' });
+    const storedKeys = Object.keys(sessionStorage).filter((key) => key.startsWith('queue-edits:'));
+    expect(storedKeys).toHaveLength(1);
+    expect(storedKeys[0]).toContain('convo-real');
+
+    // Logging out after unmounting the chat still wipes stored queue edits.
+    unmount();
+    window.dispatchEvent(new Event(PRODUCT_SESSION_END_EVENT));
+    expect(
+      Object.keys(sessionStorage).filter((key) => key.startsWith('queue-edits:')),
+    ).toHaveLength(0);
   });
 });

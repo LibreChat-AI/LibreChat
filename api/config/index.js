@@ -1,9 +1,7 @@
 const { EventSource } = require('eventsource');
 const { Time } = require('librechat-data-provider');
-const { encryptV2, decryptV2 } = require('@librechat/data-schemas');
 const {
   mcpConfig,
-  createSealer,
   MCPManager,
   FlowStateManager,
   createMCPFlowSeal,
@@ -12,6 +10,7 @@ const {
   MCPServersRegistry,
   OAuthReconnectionManager,
 } = require('@librechat/api');
+const { getSealer } = require('~/cache/sealer');
 
 global.EventSource = EventSource;
 
@@ -19,10 +18,6 @@ global.EventSource = EventSource;
 let flowManager = null;
 /** @type {FlowStateManager} */
 let actionFlowManager = null;
-
-/** Encrypts the credentials that processes share. The one that executes runs has no key for it. */
-const getSealer = () =>
-  createSealer({ key: process.env.CREDS_KEY, encrypt: encryptV2, decrypt: decryptV2 });
 
 /**
  * Flow manager for MCP OAuth flows. Uses the longer MCP OAuth TTL so the auth
@@ -64,7 +59,16 @@ function getActionFlowStateManager(flowsCache) {
  * The registry of MCP servers. Inspected servers are shared, with their sign-in credentials sealed.
  * @param {Parameters<typeof MCPServersRegistry.createInstance>} args without the sealer
  */
-function createMCPServersRegistry(mongoose, domains, addresses, resolver, apps, sealed, programs) {
+function createMCPServersRegistry(
+  mongoose,
+  domains,
+  addresses,
+  resolver,
+  apps,
+  sealed,
+  programs,
+  findAddedServers,
+) {
   return MCPServersRegistry.createInstance(
     mongoose,
     domains,
@@ -74,6 +78,7 @@ function createMCPServersRegistry(mongoose, domains, addresses, resolver, apps, 
     sealed,
     getSealer(),
     programs,
+    findAddedServers,
   );
 }
 

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { buildLoginRedirectUrl } from 'librechat-data-provider';
-import { Alert, Button, Spinner, useToastContext } from '@librechat/client';
+import { Alert, ErrorCard, Spinner, useToastContext } from '@librechat/client';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { AdminConnection } from 'librechat-data-provider';
 import type { Pending } from '~/components/Events/pending';
 import { isProvider, providerLabels, returnPath, take } from '~/components/Events/pending';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useClockFormat, useLocalize } from '~/hooks';
 import { useEventSetupAccess } from '~/data-provider/Events';
 import { setupErrorCode } from '~/components/Events/errors';
@@ -33,6 +34,7 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
   const navigate = useNavigate();
   const { showToast } = useToastContext();
   const access = useEventSetupAccess(isAuthReady && isAuthenticated);
+  const accessFailure = useQueryFailure(access);
   if (!isAuthReady) {
     return <Loading />;
   }
@@ -40,25 +42,19 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
     // The callback was taken off the address already, so sign-in is handed the bare path.
     return <Navigate to={buildLoginRedirectUrl(location.pathname, '', '')} replace />;
   }
-  if (access.isLoading) {
+  if (access.isLoading && !accessFailure) {
     return <Loading />;
   }
-  if (setupErrorCode(access.error) === 'AGENT_EVENTS_NOT_SUPPORTED') {
+  if (setupErrorCode(accessFailure?.error ?? access.error) === 'AGENT_EVENTS_NOT_SUPPORTED') {
     return <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>;
   }
-  if (access.isError || access.data == null) {
+  if (accessFailure || access.data == null) {
     return (
-      <div className="flex flex-col items-start gap-2">
-        <Alert variant="error">{localize('com_ui_events_connections_error')}</Alert>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={access.isFetching}
-          onClick={() => void access.refetch()}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      </div>
+      <ErrorCard
+        message={localize('com_ui_events_connections_error')}
+        manualRetryFailed={accessFailure?.manualRetryFailed}
+        action={retryAction(accessFailure, localize('com_ui_retry'))}
+      />
     );
   }
   if (pending != null) {

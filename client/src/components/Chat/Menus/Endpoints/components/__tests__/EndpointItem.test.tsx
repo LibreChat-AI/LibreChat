@@ -11,6 +11,12 @@ let mockSelectedValues: SelectedValues = { endpoint: '', model: '', modelSpec: '
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useFavorites: () => ({
+    isFavoriteModel: () => false,
+    toggleFavoriteModel: jest.fn(),
+    isFavoriteAgent: () => false,
+    toggleFavoriteAgent: jest.fn(),
+  }),
 }));
 
 jest.mock('~/components/Chat/Menus/Endpoints/ModelSelectorContext', () => ({
@@ -85,5 +91,52 @@ describe('EndpointItem', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Custom' }));
 
     expect(mockHandleSelectEndpoint).toHaveBeenCalledWith(customEndpoint);
+  });
+
+  it('renders a single retryable option for an unavailable model list without nested buttons', () => {
+    const onRetry = jest.fn();
+    render(
+      <EndpointItem
+        endpoint={{
+          value: 'anthropic',
+          label: 'Anthropic',
+          hasModels: true,
+          isUnavailable: true,
+          onRetry,
+          icon: null,
+        }}
+        endpointIndex={0}
+      />,
+    );
+
+    const option = screen.getByRole('button', { name: /com_error_models_not_loaded/ });
+    expect(option).toHaveTextContent('com_ui_retry');
+    expect(option.querySelector('button')).toBeNull();
+
+    fireEvent.click(option, { detail: 1 });
+    fireEvent.click(option, { detail: 2 });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits Retry when the unavailable endpoint cannot be retried and keeps loaded models visible', () => {
+    render(
+      <EndpointItem
+        endpoint={{
+          value: 'agents',
+          label: 'Agents',
+          hasModels: true,
+          isUnavailable: true,
+          models: [{ name: 'agent-1' }],
+          agentNames: { 'agent-1': 'Research' },
+          icon: null,
+        }}
+        endpointIndex={0}
+      />,
+    );
+
+    const option = screen.getByRole('button', { name: /com_ui_agents_load_error/ });
+    expect(option).toHaveAttribute('aria-disabled', 'true');
+    expect(option).not.toHaveTextContent('com_ui_retry');
+    expect(screen.getByText('Research')).toBeInTheDocument();
   });
 });

@@ -49,6 +49,7 @@ export type {
 export interface CodeWorkspaceResult extends CodeWorkspaceStatus {
   recovery?: CodeEnvironmentReconciliation;
   required: boolean;
+  undecided?: boolean;
   supportsEnvironmentDecisions: boolean;
   locked: boolean;
   mode?: CodeEnvironmentMode;
@@ -290,6 +291,7 @@ export default function useCodeWorkspace(
   );
   return {
     ...status,
+    undecided,
     recovery,
     required,
     supportsEnvironmentDecisions,
@@ -318,6 +320,7 @@ export default function useCodeWorkspace(
       configurationLoaded: endpointsConfig !== undefined || agentsConfig != null,
       catalogPending,
       recoveryPending: recovery != null,
+      recoveryFailed: recovery?.status === 'error',
       replacingDecision,
       statuses: Object.fromEntries(
         attachedEnvironments.map(({ id }, index) => [id, statuses[index]]),

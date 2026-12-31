@@ -1,9 +1,10 @@
 import { memo } from 'react';
-import { Switch } from '@librechat/client';
+import { ErrorCard, Switch } from '@librechat/client';
 import { FileText, Image as ImageIcon } from 'lucide-react';
 import type { SessionFilesView } from './useFiles';
 import type { TranslationKeys } from '~/hooks';
 import type { FileRow } from './rows';
+import { retryAction } from '~/hooks/useLoadFailure';
 import Section from '../BackgroundTasks/Section';
 import { cn, formatFileSize } from '~/utils';
 import { useLocalize } from '~/hooks';
@@ -89,7 +90,7 @@ const FileItem = memo(function FileItem({
  */
 export default function Files({ view }: { view: SessionFilesView }) {
   const localize = useLocalize();
-  const { rows, excluded, known, setExcluded, failed, retry } = view;
+  const { rows, excluded, known, setExcluded, failed, loadFailure } = view;
   if (rows.length === 0) {
     return null;
   }
@@ -107,16 +108,17 @@ export default function Files({ view }: { view: SessionFilesView }) {
         ) : undefined
       }
     >
-      {failed === 'load' && (
-        <li role="alert" className="text-status-error px-2 pb-1 text-xs">
-          <p>{localize('com_ui_session_files_load_failed')}</p>
-          <button
-            type="button"
-            className="text-text-primary focus-visible:ring-focus-control mt-1 rounded underline focus-visible:ring-2 focus-visible:outline-none"
-            onClick={retry}
-          >
-            {localize('com_ui_retry')}
-          </button>
+      {failed === 'load' && loadFailure != null && (
+        <li className="px-2 pb-1">
+          <ErrorCard
+            inline
+            message={localize('com_ui_session_files_load_failed')}
+            manualRetryFailed={loadFailure.manualRetryFailed}
+            action={retryAction(loadFailure, localize('com_ui_retry'))}
+          />
+          <p className="text-text-secondary mt-1 text-xs">
+            {localize('com_ui_session_files_load_failed_hint')}
+          </p>
         </li>
       )}
       {(failed === 'error' || failed === 'full') && (

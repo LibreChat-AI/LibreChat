@@ -160,6 +160,7 @@ jest.mock('openid-client/passport', () => {
     lastVerifyCallback = verify;
     this.name = 'openid';
     this.options = options;
+    this._callbackURL = options.callbackURL;
     this.verify = verify;
   });
   mockStrategy.prototype.authorizationRequestParams = jest.fn(() => new URLSearchParams());
@@ -305,6 +306,23 @@ describe('setupOpenId', () => {
       claims: () => ({ ...tokenset.claims(), employeeNumber: 12345 }),
     });
     expect(user.username).toBe('12345');
+  });
+
+  it('defaults OPENID_CALLBACK_URL and aligns callbackURL with currentUrl for trailing slashes', async () => {
+    process.env.DOMAIN_SERVER = 'https://example.com/';
+    delete process.env.OPENID_CALLBACK_URL;
+    await setupOpenId();
+
+    const openid = require('openid-client/passport').__getStrategyByName('openid');
+    const admin = require('openid-client/passport').__getStrategyByName('openidAdmin');
+    expect(openid.options.callbackURL).toBe('https://example.com/oauth/openid/callback');
+    expect(openid.currentUrl({ originalUrl: '/oauth/openid/callback?code=1' }).href).toBe(
+      'https://example.com/oauth/openid/callback?code=1',
+    );
+    expect(admin.options.callbackURL).toBe('https://example.com/api/admin/oauth/openid/callback');
+    expect(admin.currentUrl({ originalUrl: '/api/admin/oauth/openid/callback?code=1' }).href).toBe(
+      'https://example.com/api/admin/oauth/openid/callback?code=1',
+    );
   });
 
   it('stores scalar profile fields from configured lists', async () => {
@@ -1532,6 +1550,7 @@ describe('setupOpenId', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'newUserId',
       input: 'https://example.com/avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(saveParams).toEqual(
@@ -1552,6 +1571,7 @@ describe('setupOpenId', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'newUserId',
       input: 'https://example.com/avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -1564,6 +1584,7 @@ describe('setupOpenId', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'newUserId',
       input: 'https://example.com/avatar.png',
+      wait: false,
       fetchOptions: {
         headers: {
           Authorization: 'Bearer fake_access_token',
@@ -1621,6 +1642,7 @@ describe('setupOpenId', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'newUserId',
       input: 'https://example.com/avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(saveParams).toEqual(

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import {
+  needsAllowHttp,
   isCodeWorkerShell,
   createComputerSetupCommand,
   createCodeWorkerSetupCommand,
@@ -13,6 +14,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
   disclosureChevronVariants,
+  ErrorCard,
   Input,
   Dropdown,
   Label,
@@ -39,6 +41,7 @@ import {
   usePairCodeEnvironmentMutation,
   useUpdateCodeEnvironmentSettingsMutation,
 } from '~/data-provider';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize } from '~/hooks';
 import Row from './Row';
 
@@ -136,6 +139,11 @@ function WorkerCommand({ pairing }: { pairing: CodeEnvironmentPairingResponse['p
       <p className="text-text-secondary text-xs">
         {localize('com_ui_code_environment_pairing_description')}
       </p>
+      {needsAllowHttp(pairing.endpoint) && (
+        <p className="text-text-secondary text-xs">
+          {localize('com_ui_code_environment_pairing_http')}
+        </p>
+      )}
       <CommandBlock command={command} />
     </div>
   );
@@ -255,6 +263,7 @@ export function CodeEnvironmentsManager() {
   const query = useCodeEnvironmentsQuery(true, {
     refetchInterval: (data) => (data?.setupInstance == null ? false : 5_000),
   });
+  const loadFailure = useQueryFailure(query);
   const pairMutation = usePairCodeEnvironmentMutation();
   const deleteMutation = useDeleteCodeEnvironmentMutation();
   const [name, setName] = useState('');
@@ -374,21 +383,13 @@ export function CodeEnvironmentsManager() {
   const pairLabel = localize('com_ui_code_environment_pair');
   const deleteLabel = localize('com_ui_delete');
 
-  let pairingControls = (
-    <p className="text-text-secondary text-sm">{localize('com_ui_code_environment_unavailable')}</p>
-  );
-  if (query.isLoading) {
+  let pairingControls: JSX.Element | null = null;
+  if (query.isLoading && loadFailure == null) {
     pairingControls = (
       <div role="status" className="text-text-secondary flex items-center gap-2 text-sm">
         <Spinner />
         {localize('com_ui_loading')}
       </div>
-    );
-  } else if (query.isError) {
-    pairingControls = (
-      <p className="text-text-destructive text-sm">
-        {localize('com_ui_code_environment_load_error')}
-      </p>
     );
   } else if (controlPlanes.length > 0) {
     pairingControls = (
@@ -447,6 +448,12 @@ export function CodeEnvironmentsManager() {
         </Button>
       </form>
     );
+  } else if (query.data != null) {
+    pairingControls = (
+      <p className="text-text-secondary text-sm">
+        {localize('com_ui_code_environment_unavailable')}
+      </p>
+    );
   }
 
   const setupInstance = query.data?.setupInstance;
@@ -479,6 +486,13 @@ export function CodeEnvironmentsManager() {
 
   return (
     <div className="flex w-full flex-col gap-4">
+      {loadFailure != null && (
+        <ErrorCard
+          message={localize('com_ui_code_environment_load_error')}
+          manualRetryFailed={loadFailure.manualRetryFailed}
+          action={retryAction(loadFailure, localize('com_ui_retry'))}
+        />
+      )}
       {pairingControls}
 
       {pairing != null && <WorkerCommand pairing={pairing} />}

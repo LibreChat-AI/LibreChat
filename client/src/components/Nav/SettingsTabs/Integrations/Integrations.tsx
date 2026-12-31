@@ -5,6 +5,7 @@ import { AgentCapabilities } from 'librechat-data-provider';
 import {
   Button,
   EmptyState,
+  ErrorCard,
   Chip,
   GithubIcon,
   OGDialog,
@@ -37,6 +38,7 @@ import {
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
 import LangfuseConnection, { LangfuseTile, getListStatus } from './LangfuseConnection';
+import { joinFailures, retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
@@ -49,7 +51,6 @@ import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
 import SettingsRow from '~/components/Nav/Settings/Row';
 import Letters from '~/components/Events/Letters';
-import { ErrorCard } from '~/components/ui';
 import { signInUse } from './Accounts';
 import { setups } from './setups';
 import Webhooks from './Webhooks';
@@ -478,24 +479,26 @@ export default function Integrations() {
     }
   };
 
+  const integrationsFailure = useQueryFailure(integrations, principalKey);
+  const accessFailure = useQueryFailure(access, principalKey);
+  const listFailure = useQueryFailure(list, principalKey);
+  const loadFailure = joinFailures(
+    integrationsFailure,
+    accessFailure,
+    canList ? listFailure : null,
+  );
+
   /** A failed read hides what it would list, so it says so and offers to read again. */
   const linkStatus = !hasSlackLinks && !hasDiscordLinks && accounts;
-  const failed = (integrations.isError || access.isError || (canList && list.isError)) && (
+  const failed = loadFailure && (
     <ErrorCard
       message={localize(
-        integrations.isError
+        integrationsFailure != null
           ? 'com_ui_integrations_accounts_error'
           : 'com_ui_events_connections_error',
       )}
-      action={{
-        label: localize('com_ui_retry'),
-        disabled: integrations.isFetching || access.isFetching || list.isFetching,
-        onClick: () => {
-          if (integrations.isError) void integrations.refetch();
-          if (access.isError) void access.refetch();
-          if (canList && list.isError) void list.refetch();
-        },
-      }}
+      manualRetryFailed={loadFailure.manualRetryFailed}
+      action={retryAction(loadFailure, localize('com_ui_retry'))}
     />
   );
 

@@ -30,6 +30,7 @@ import { isRetryableNetworkError } from './resumable/start';
 import { markApproval, markToolInputs } from './pending';
 import { reportListenerError } from './listeners';
 import { SerialJobExecutor } from './executor';
+import { own } from './parts/inputs';
 
 /**
  * Where a chat keeps its messages, status and error. AI SDK: `ChatState`. The app backs it with
@@ -1234,9 +1235,8 @@ export class Chat {
       this.action = undefined;
       this.decisions.clear();
       this.releasedPause = undefined;
-      if (this.publishUnframedStop(result, generation)) {
-        return getStopResult(result, generation.stoppedConversationId);
-      }
+      this.publishUnframedStop(result, generation);
+      return getStopResult(result, generation.stoppedConversationId);
     }
     /** The server confirmed the stop, so this generation is over however its stream ended. */
     if (active.disconnected && this.error === active.disconnected) {
@@ -1455,33 +1455,23 @@ export class Chat {
     if (!owns()) {
       return getStopResult(result, generation.stoppedConversationId);
     }
-    const failed = this.detached?.error ?? detached.error;
     this.detached = undefined;
     this.action = undefined;
     this.decisions.clear();
     this.releasedPause = undefined;
-    if (this.publishUnframedStop(result, generation)) {
-      return getStopResult(result, generation.stoppedConversationId);
-    }
-    if (this.error === failed) {
-      this.clearFailure();
-    }
-    this.notify();
+    this.publishUnframedStop(result, generation);
     return getStopResult(result, generation.stoppedConversationId);
   }
 
   /**
    * Reports a stop whose end no attached stream will frame: one the run had already settled, one
    * the server could not save, or one it stopped and saved, whose abort frame no stream is left to
-   * carry. The host reloads what the server kept. Returns whether it did.
+   * carry. The host reloads what the server kept.
    */
-  private publishUnframedStop(result: ChatAbortResult, generation: Generation): boolean {
+  private publishUnframedStop(result: ChatAbortResult, generation: Generation): void {
     const settledAs = getSettledAs(result);
     const persistenceFailed = result.persistenceFailed;
     const stopFramed = !settledAs && !persistenceFailed;
-    if (!settledAs && !persistenceFailed && !stopFramed) {
-      return false;
-    }
     const outcome = getStopOutcome({
       settledAs,
       persistenceFailed,
@@ -1500,7 +1490,6 @@ export class Chat {
       false,
       owed,
     );
-    return true;
   }
 
   /** Stops a pause restored without a stream on the server, which frees the chat for a turn. */
@@ -1543,17 +1532,7 @@ export class Chat {
       responseId: generation.responseId,
       responseUnknown: generation.responseId === undefined,
     };
-    if (this.publishUnframedStop(result, unframed)) {
-      return getStopResult(result, generation.stoppedConversationId);
-    }
-    if (this.status === 'error' && !this.unaddressed) {
-      /**
-       * The stop confirmed the end a dropped connection left unknown. A lost start still owed its
-       * own abort keeps the failure it reported.
-       */
-      this.clearFailure();
-    }
-    this.notify();
+    this.publishUnframedStop(result, unframed);
     return getStopResult(result, generation.stoppedConversationId);
   }
 
@@ -1811,7 +1790,7 @@ export class Chat {
       throw new Error('The question is no longer pending');
     }
     this.assertNotResuming(action);
-    if (action.payload.requests.some(({ tool_call_id }) => !inputs[tool_call_id])) {
+    if (action.payload.requests.some(({ tool_call_id }) => !own(inputs, tool_call_id))) {
       throw new Error('Every waiting tool call must be answered');
     }
     await this.resume(action, { inputs });

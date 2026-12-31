@@ -8,6 +8,9 @@ export type RenderProp<
 export interface MenuItemProps {
   id?: string;
   label?: string;
+  /** A second, quieter line under the label. The row then stays readable and reachable by keys
+   *  while disabled, so that the line can say why. */
+  description?: string;
   onClick?: (e: React.MouseEvent<HTMLButtonElement | HTMLDivElement>) => void;
   icon?: React.ReactNode;
   kbd?: string;

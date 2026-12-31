@@ -28,6 +28,7 @@ let mockProjectQueryState = {
 let mockAvailableFilesState = {
   data: { pages: [{ files: [] as TFile[], nextCursor: null }] },
   isLoading: false,
+  isFetching: false,
   isFetchingNextPage: false,
   hasNextPage: false,
   fetchNextPage: jest.fn(),
@@ -96,8 +97,12 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: { id: 'user-1' } }),
   useOnline: jest.requireActual('~/hooks/useOnline').default,
   useToolFavorites: () => ({ favoriteKeys: new Set(), toggle: jest.fn() }),
-  useLocalize: () => (key: string, options?: { count?: number; name?: string }) => {
+  useLocalize: () => (key: string, options?: Record<string, string | number | undefined>) => {
     const translations: Record<string, string> = {
+      com_error_files_empty: 'Empty files are not allowed.',
+      com_error_files_document_parser_limit: `This file exceeds the ${options?.[0] ?? ''} MB document parser limit. Try a shorter document.`,
+      com_error_files_document_unreadable:
+        "This document can't be read. It may be password-protected, damaged or too large.",
       com_error_files_upload: 'An error occurred while uploading the file.',
       com_error_files_upload_canceled: 'The file upload was canceled.',
       com_ui_add: 'Add',
@@ -169,6 +174,7 @@ describe('ProjectResources', () => {
     mockAvailableFilesState = {
       data: { pages: [{ files: [], nextCursor: null }] },
       isLoading: false,
+      isFetching: false,
       isFetchingNextPage: false,
       hasNextPage: false,
       fetchNextPage: jest.fn(),
@@ -288,6 +294,43 @@ describe('ProjectResources', () => {
     } finally {
       mockStartupConfig = undefined;
     }
+  });
+
+  it('refuses an empty file before uploading and localizes server error keys with params', async () => {
+    mockUploadMutateAsync
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { message: 'com_error_files_document_unreadable' } },
+      })
+      .mockRejectedValueOnce({
+        response: {
+          status: 413,
+          data: { message: 'com_error_files_document_parser_limit', messageParams: { 0: 15 } },
+        },
+      });
+    renderResources();
+    const input = screen.getByTestId('project-upload-input');
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File([], 'empty.txt', { type: 'text/plain' }),
+          new File(['bad'], 'locked.pdf', { type: 'application/pdf' }),
+          new File(['big'], 'huge.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+
+    expect(await screen.findByText('Empty files are not allowed.')).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "This document can't be read. It may be password-protected, damaged or too large.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'This file exceeds the 15 MB document parser limit. Try a shorter document.',
+      ),
+    ).toBeInTheDocument();
+    expect(mockUploadMutateAsync).toHaveBeenCalledTimes(2);
   });
 
   it('says the project changed, not that it is full, when the attach lost a revision race', async () => {
@@ -706,5 +749,57 @@ describe('ProjectResources', () => {
       projectId: 'project-1',
       file_id: 'ready-id',
     });
+  });
+
+  it('shows the picker error card with Retry when a refresh fails over a cached empty list', async () => {
+    mockAvailableFilesState = {
+      ...mockAvailableFilesState,
+      data: { pages: [{ files: [], nextCursor: null }] },
+      isError: true,
+    };
+    renderResources();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Add files' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No eligible files')).not.toBeInTheDocument();
+  });
+
+  it('keeps the picker sentinel inactive without a loading row during a refetch, then loads the next page once it settles', async () => {
+    const fetchNextPage = jest.fn(async () => ({ isError: false }));
+    mockAvailableFilesState = {
+      ...mockAvailableFilesState,
+      data: {
+        pages: [
+          {
+            files: [{ ...uploadedFile, file_id: 'first-id', filename: 'first.txt' }] as TFile[],
+            nextCursor: null,
+          },
+        ],
+      },
+      hasNextPage: true,
+      isFetching: true,
+      isFetchingNextPage: false,
+      fetchNextPage,
+    };
+    const view = renderResources();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Add files' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+
+    expect(screen.queryByText('Loading')).not.toBeInTheDocument();
+    await reachListEnd();
+    expect(fetchNextPage).not.toHaveBeenCalled();
+
+    mockAvailableFilesState = {
+      ...mockAvailableFilesState,
+      isFetching: false,
+    };
+    view.rerender(<ProjectResources project={project} />);
+    await reachListEnd();
+    expect(fetchNextPage).toHaveBeenCalledWith({ cancelRefetch: false });
   });
 });

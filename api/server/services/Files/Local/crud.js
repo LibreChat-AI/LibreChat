@@ -7,6 +7,8 @@ const {
   toLocalUrlPath,
   resolveLocalFile,
   writeLocalFile,
+  prefixFileName,
+  replaceFileExtension,
   saveLocalBuffer: saveBufferToLocalPath,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
@@ -66,12 +68,8 @@ async function saveFileFromURL(
         ? path.join(paths.imageOutput, userId.toString())
         : path.join(paths.publicPath, basePath, userId.toString());
 
-    // Replace or append the correct extension
-    const extRegExp = new RegExp(path.extname(fileName) + '$');
-    fileName = fileName.replace(extRegExp, `.${extension}`);
-    if (!path.extname(fileName)) {
-      fileName += `.${extension}`;
-    }
+    // Replace or append the correct extension within the filesystem byte budget
+    fileName = replaceFileExtension(fileName, extension);
 
     await writeLocalFile(outputPath, fileName, buffer);
 
@@ -135,14 +133,19 @@ async function uploadLocalFile({ req, file, file_id }) {
   const { uploads } = appConfig.paths;
   const userPath = path.join(uploads, req.user.id);
 
-  const fileName = `${file_id}__${path.basename(inputFilePath)}`;
+  const fileName = prefixFileName(`${file_id}__`, path.basename(inputFilePath));
   const newPath = await writeLocalFile(userPath, fileName, inputBuffer);
   const filepath = toLocalUrlPath('uploads', req.user.id, path.basename(newPath));
 
   let height, width;
   if (file.mimetype && file.mimetype.startsWith('image/')) {
     try {
-      const { width: imgWidth, height: imgHeight } = await resizeImageBuffer(inputBuffer, 'high');
+      const { width: imgWidth, height: imgHeight } = await resizeImageBuffer(
+        inputBuffer,
+        'high',
+        undefined,
+        { wait: false },
+      );
       height = imgHeight;
       width = imgWidth;
     } catch (error) {

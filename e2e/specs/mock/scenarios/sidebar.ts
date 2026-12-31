@@ -72,9 +72,13 @@ export async function openChatHistory(page: Page) {
   const narrow = (page.viewportSize()?.width ?? Infinity) <= NARROW_MAX_WIDTH;
   if (!narrow) {
     /* The rail button of the panel already showing collapses the sidebar, so it is pressed
-       only to switch panels. */
+       only to switch panels. On a Projects page the rail marks Projects, so there the list
+       itself tells that it is showing. */
     const trigger = page.getByTestId('nav-panel-conversations');
-    if ((await trigger.getAttribute('aria-pressed')) !== 'true') {
+    const list = page
+      .getByLabel('Control panel')
+      .getByRole('region', { name: 'Chats', exact: true });
+    if ((await trigger.getAttribute('aria-pressed')) !== 'true' && !(await list.isVisible())) {
       await trigger.click();
     }
     return;
@@ -101,4 +105,78 @@ export async function openConversationMenu(row: Locator) {
   }
   await expect(menu).toBeAttached();
   await menu.dispatchEvent('click');
+}
+
+const nextFrames = (page: Page, count = 3) =>
+  page.evaluate(
+    (frames) =>
+      new Promise<void>((resolve) => {
+        let remaining = frames;
+        const step = () => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            resolve();
+          } else {
+            requestAnimationFrame(step);
+          }
+        };
+        requestAnimationFrame(step);
+      }),
+    count,
+  );
+
+const sidebarLoading = (page: Page): Locator =>
+  page.getByRole('region', { name: 'Chats' }).getByRole('status').filter({ hasText: 'Loading...' });
+
+/**
+ * Waits for the sidebar list around `row` to settle, then hovers `row` in place.
+ *
+ * Scrolling a conversation row into view can trigger a next-page fetch (`ListLoading`) whose
+ * unread chats join `Finished` above `Today`, and late `Projects` data shifts rows below it.
+ * `Convo` gates its action slot's `pointer-events` on `:hover`, so a row that moves out from
+ * under the pointer leaves Playwright's subsequent `click()` hit-testing the row itself until
+ * timeout.
+ */
+export async function hoverSidebarRow(row: Locator): Promise<void> {
+  const page = row.page();
+  const loading = sidebarLoading(page);
+
+  await expect(row).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  await row.scrollIntoViewIfNeeded();
+  const before = await row.boundingBox();
+  /* `useOuterScrollWindow` measures on the next animation frame and `Conversations` commits
+   * `ListLoading` on the render after that; three frames let any scroll-triggered page fetch
+   * announce itself before we wait for it to finish. */
+  await nextFrames(page, 3);
+  await expect(loading).toHaveCount(0);
+  /* `Conversations` runs `recomputeRowHeights` in a `requestAnimationFrame` after items change. */
+  await nextFrames(page, 2);
+  const after = await row.boundingBox();
+  if (before && after && Math.abs(after.y - before.y) > 1) {
+    await row.scrollIntoViewIfNeeded();
+    await nextFrames(page, 3);
+    await expect(loading).toHaveCount(0);
+    await nextFrames(page, 2);
+  }
+  await row.hover();
+}
+
+/**
+ * Reveals a sidebar row's menu trigger by pointer hover and clicks it with a real pointer click.
+ *
+ * The list can move at any moment, for instance when the page learns that a chat stopped working
+ * and drops its `Running` heading. A `click()` that is already waiting then never ends: the row is
+ * no longer under the pointer, so its trigger takes no clicks, and Playwright moves the pointer
+ * only once the trigger would take one. Each try therefore hovers the row where it is now.
+ */
+export async function clickRowMenu(
+  row: Locator,
+  label = 'Conversation menu options',
+): Promise<void> {
+  const button = row.getByRole('button', { name: label, exact: true });
+  await expect(async () => {
+    await hoverSidebarRow(row);
+    await button.click({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
 }

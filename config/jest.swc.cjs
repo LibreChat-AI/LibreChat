@@ -95,7 +95,7 @@ const JEST_EXPORT_STAR_HELPER =
   '            });';
 
 const SWC_SINGLE_EXPORT_RE =
-  /^(Object\.defineProperty\(exports, "[^"]+", \{\n    enumerable: true,\n    get: function\(\) \{\n        )(return [^;\n]+;)(\n    \}\n\}\);)/;
+  /^(Object\.defineProperty\(exports, "[^"]+", \{\n {4}enumerable: true,\n {4}get: function\(\) \{\n {8})(return [^;\n]+;)(\n {4}\}\n\}\);)/;
 
 /**
  * Adjusts SWC's generated CommonJS export preamble so it matches babel-jest semantics:
@@ -184,11 +184,12 @@ function createTransformer(transformerConfig = {}) {
 
   const delegateFor = (sourcePath) => {
     const lower = sourcePath.toLowerCase();
-    const bucket = lower.endsWith('.tsx')
-      ? 'tsx'
-      : lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts')
-        ? 'ts'
-        : 'js';
+    let bucket = 'js';
+    if (lower.endsWith('.tsx')) {
+      bucket = 'tsx';
+    } else if (lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts')) {
+      bucket = 'ts';
+    }
     let transformer = delegates.get(bucket);
     if (!transformer) {
       transformer = swcJest.createTransformer(buildSwcOptions(sourcePath, normalizedConfig));

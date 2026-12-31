@@ -156,7 +156,7 @@
     "conversations": [
       {
         "agent_id": "<agent main>",
-        "chatMembershipRevision": 1,
+        "chatMembershipRevision": 2,
         "chatPublishedTickets": [],
         "chatWriteReservations": [],
         "conversationId": "<id:1>",

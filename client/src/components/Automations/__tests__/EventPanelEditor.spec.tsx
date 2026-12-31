@@ -176,6 +176,7 @@ jest.mock('librechat-data-provider', () => ({
     updateAgentEventSubscription: jest.fn(),
     deleteAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
+    getAgentEventSubscriptionWatches: jest.fn(),
     confirmAgentEventSubscriptionGrant: jest.fn(),
     revokeAgentEventSubscriptionGrant: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),
@@ -319,6 +320,7 @@ describe('EventPanelEditor', () => {
       placeholders: true,
     });
     service.getAgentEventSubscriptionGrant.mockResolvedValue(makeGrant('active'));
+    service.getAgentEventSubscriptionWatches.mockResolvedValue({ watches: [] });
     service.getAgentEventSubscriptionRuns.mockResolvedValue({
       runs: [
         {

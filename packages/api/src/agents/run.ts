@@ -162,6 +162,13 @@ import {
   inspectAssistantHistory,
 } from '~/protection/assistant';
 import {
+  explainSubagentEdit,
+  withTeamNotices,
+  createSubagentWakeupHandleHook,
+  agentUsesSubagentCompletionWakeups,
+  usesSubagentCompletionWakeups,
+} from '~/agents/subagentDelivery';
+import {
   CHECK_BACKGROUND_TASK_NAME,
   registerBackgroundTaskTool,
   stripBackgroundFromToolRegistry,
@@ -177,16 +184,18 @@ import {
   registerA2APausedTasks,
 } from './a2a';
 import {
+  getSummaryKey,
+  getBedrockSummaryOptions,
+  getBedrockSummaryAuth,
+  loadSummaryServiceKey,
+  resolveSummaryCredentials,
+} from './summarizer';
+import {
   isHITLEnabled,
   resolveToolApprovalPolicy,
   isToolApprovalPauseCapable,
   exemptAskUserQuestionFromApproval,
 } from '~/agents/hitl/policy';
-import {
-  createSubagentWakeupHandleHook,
-  agentUsesSubagentCompletionWakeups,
-  usesSubagentCompletionWakeups,
-} from '~/agents/subagentDelivery';
 import {
   constructAzureURL,
   getAzureTargetURL,
@@ -255,7 +264,6 @@ import {
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
-import { getSummaryKey, loadSummaryServiceKey, resolveSummaryCredentials } from './summarizer';
 import { isSessionReadTool, SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { getProviderConfig, resolveToolNameMaxLength } from '~/endpoints/config/providers';
@@ -308,11 +316,13 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createToolProfiler } from './hooks/profile';
 import { applyTestRunHook } from '~/agents/testHook';
+import { withoutVisuals } from '~/prompts/visuals';
 import { frameDynamicInstructions } from './tail';
 import { askingToolHandler } from './hitl/input';
 import { getToolNameAliases } from '~/mcp/alias';
 import { reportCauses } from '~/insights/tools';
 import { getRunSecrets } from './host/context';
+import { endRefusedCalls } from './hitl/kept';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -727,6 +737,7 @@ type RunAgent = Omit<Agent, 'tools'> & {
    * may use the active request's authorization and tool-loading context.
    */
   lazySubagentConfigs?: LazySubagentAgent[];
+  skippedEditedTeam?: boolean;
   /** The saved agent this was set up from, which a paused team is compared with. */
   source?: Agent;
   /** All-or-nothing saved-agent teams resolved by initialize.js. */
@@ -1209,12 +1220,39 @@ function expandTransportURL(url: string, targetsAzure: boolean): string {
     .join('');
 }
 
+function hasUnresolvedAzureURL(url: string): boolean {
+  return splitAzureURLTemplates(url).some(
+    (part, index) => index % 2 === 0 && hasUnresolvedPlaceholder(part),
+  );
+}
+
+const SUMMARY_OPTIONS = ['apiKey', 'baseURL'];
+const KEY_OPTIONS = ['apiKey'];
+const AZURE_PATH_OPTIONS = [
+  'azureOpenAIApiKey',
+  'azureOpenAIApiDeploymentName',
+  'azureOpenAIApiVersion',
+  'azureOpenAIBasePath',
+];
+const AZURE_CLIENT_OPTIONS = [...AZURE_PATH_OPTIONS, 'azureOpenAIApiInstanceName'];
+const AZURE_KEY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
+const AZURE_SUMMARY_OPTIONS = [...SUMMARY_OPTIONS, ...AZURE_CLIENT_OPTIONS];
+const BEDROCK_CLIENT_OPTIONS = ['bedrockBearerToken', 'endpointHost', 'region'];
+const BEDROCK_SUMMARY_OPTIONS = [
+  ...BEDROCK_CLIENT_OPTIONS,
+  'bedrockApiKey',
+  'bedrockApiSecret',
+  'bedrockApiSessionToken',
+  'profile',
+];
+
 /**
  * Admin-authored transport values may reference environment variables, as endpoint credentials
  * do. Expanded once, before resolution and before the parameters are layered over the client.
  */
 function expandSummarizationTransport(
   parameters: SummarizationConfig['parameters'],
+  options: readonly string[],
   targetsAzure: boolean,
 ): SummarizationConfig['parameters'] {
   if (!isPlainObject(parameters)) {
@@ -1222,11 +1260,20 @@ function expandSummarizationTransport(
   }
   const params = parameters as Record<string, unknown>;
   const expanded: Record<string, unknown> = { ...params };
-  if (typeof params.apiKey === 'string') {
-    expanded.apiKey = extractEnvVariable(params.apiKey);
+  /** Keep expanding shared options for every client, but only require the ones it reads. */
+  for (const key of SUMMARY_OPTIONS) {
+    const value = params[key];
+    if (!options.includes(key) && typeof value === 'string') {
+      expanded[key] = extractEnvVariable(value);
+    }
   }
-  if (typeof params.baseURL === 'string') {
-    expanded.baseURL = expandTransportURL(params.baseURL, targetsAzure);
+  for (const key of options) {
+    const value = params[key];
+    if (typeof value !== 'string') {
+      continue;
+    }
+    expanded[key] =
+      key === 'baseURL' ? expandTransportURL(value, targetsAzure) : extractEnvVariable(value);
   }
   if (isPlainObject(params.configuration) && typeof params.configuration.baseURL === 'string') {
     expanded.configuration = {
@@ -1235,6 +1282,40 @@ function expandSummarizationTransport(
     };
   }
   return expanded as SummarizationConfig['parameters'];
+}
+
+/** Validate only the settings read by the selected client, including model-selected Responses. */
+function hasUnavailableSummaryOption(
+  options: readonly string[],
+  parameters: SummarizationConfig['parameters'],
+  original: SummarizationConfig['parameters'],
+  targetsAzure: boolean,
+  tenantId?: string,
+): boolean {
+  if (!parameters) {
+    return false;
+  }
+  for (const key of options) {
+    const value = parameters[key];
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const unresolved =
+      targetsAzure && key === 'baseURL'
+        ? hasUnresolvedAzureURL(value)
+        : hasUnresolvedPlaceholder(value);
+    if (unresolved || isUserProvided(value) || !isNonEmptyString(value)) {
+      const raw = original?.[key];
+      const variable =
+        typeof raw === 'string' && raw.trim().match(/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/)?.[0];
+      warnUnresolvedSummarization(
+        `Summarization is disabled: "summarization.parameters.${key}"${variable ? ` (${variable})` : ''} needs a value set on the server.`,
+        tenantId,
+      );
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -1434,6 +1515,21 @@ function isSameAddress(left: string, right: string | undefined): boolean {
   return left.replace(/\/+$/, '') === right?.replace(/\/+$/, '');
 }
 
+/** The Azure SDK uses a resolved base path and deployment before consulting the instance name. */
+function azureClientOptions(
+  env: Environment,
+  parameters: SummarizationConfig['parameters'],
+  client?: Record<string, unknown>,
+): string[] {
+  const path =
+    parameters?.azureOpenAIBasePath ?? client?.azureOpenAIBasePath ?? env.AZURE_OPENAI_BASE_PATH;
+  const deployment =
+    parameters?.azureOpenAIApiDeploymentName ??
+    client?.azureOpenAIApiDeploymentName ??
+    env.AZURE_OPENAI_API_DEPLOYMENT_NAME;
+  return path && deployment ? AZURE_PATH_OPTIONS : AZURE_CLIENT_OPTIONS;
+}
+
 /** Why nothing is sent to an address the parameters name without a key that may go there. */
 const NO_SUMMARY_KEY =
   'the address in "summarization.parameters" needs an API key set with it, or one the server sets for that endpoint.';
@@ -1622,9 +1718,9 @@ function resolveAzureSummarization(
   const sourceOptions = source?.model_parameters as Partial<t.OAIClientOptions> | undefined;
   const overridden = storedTransport && overrides.baseURL != null;
   const leavesTarget = address != null && leavesAzureTarget(address, target);
-  let apiKey = overrides.apiKey ?? target.azureOptions.azureOpenAIApiKey;
+  let apiKey = ownKey ?? target.azureOptions.azureOpenAIApiKey;
   if (address != null) {
-    apiKey = getSummaryKey(parameters, ownKey ?? target.azureOptions.azureOpenAIApiKey);
+    apiKey = getSummaryKey(parameters, apiKey);
     if (apiKey == null || (isKeyWithheld && (ownKey != null || leavesTarget))) {
       warnUnresolvedSummarization(
         `Summarization with Azure OpenAI model "${model}" is disabled: ${NO_SUMMARY_KEY}`,
@@ -1647,10 +1743,7 @@ function resolveAzureSummarization(
         typeof value === 'string' && (isUserProvided(value) || hasUnresolvedPlaceholder(value)),
     ) ||
     isUserProvided(resolvedBaseURL) ||
-    (resolvedBaseURL != null &&
-      splitAzureURLTemplates(resolvedBaseURL).some(
-        (segment, index) => index % 2 === 0 && hasUnresolvedPlaceholder(segment),
-      ))
+    (resolvedBaseURL != null && hasUnresolvedAzureURL(resolvedBaseURL))
   ) {
     warnUnresolvedSummarization(
       `Summarization with Azure OpenAI model "${model}" is disabled: it needs a server-configured Azure OpenAI API key and base URL.`,
@@ -2208,7 +2301,7 @@ function resolveSummarizationProvider(
      */
     if (customEndpointConfig.provider === EModelEndpoint.anthropic) {
       const { llmConfig } = getAnthropicLLMConfig(apiKey, {
-        modelOptions: {},
+        modelOptions: target.model ? { model: target.model } : {},
         proxy: process.env.PROXY ?? undefined,
         reverseProxyUrl: baseURL,
         withholdVariables: true,
@@ -2253,7 +2346,11 @@ function resolveSummarizationProvider(
       {
         reverseProxyUrl: baseURL,
         requestIdentity: { userId: headerContext.user?.id, tenantId: headerContext.user?.tenantId },
-        ...(isGpt6Cyber(target.model) ? { modelOptions: { model: target.model } } : {}),
+        ...(target.model &&
+        (isGpt6Cyber(target.model) ||
+          customEndpointConfig.customParams?.defaultParamsEndpoint === EModelEndpoint.anthropic)
+          ? { modelOptions: { model: target.model } }
+          : {}),
         proxy: process.env.PROXY ?? null,
         withholdVariables: true,
         storedEndpoint,
@@ -2452,15 +2549,59 @@ function shapeSummarizationConfig(
   const targetsAzure =
     rawProvider === EModelEndpoint.azureOpenAI ||
     (agentEndpoint === EModelEndpoint.azureOpenAI && config?.provider == null);
-  const userParameters = expandSummarizationTransport(named, targetsAzure);
+  const selfAzureModel =
+    agentEndpoint === EModelEndpoint.azureOpenAI &&
+    (model === fallbackModel || model === agent?.model);
+  const providerName = rawProvider?.toLowerCase();
+  let options = KEY_OPTIONS;
+  if (targetsAzure) {
+    options = AZURE_SUMMARY_OPTIONS;
+  } else if (providerName === Providers.BEDROCK) {
+    options = BEDROCK_SUMMARY_OPTIONS;
+  }
+  const userParameters = expandSummarizationTransport(
+    config?.enabled === false ? undefined : named,
+    options,
+    targetsAzure,
+  );
+  const selfBedrock = providerName === Providers.BEDROCK && fallbackProvider === Providers.BEDROCK;
+  const summaryAuth = selfBedrock ? getBedrockSummaryAuth(process.env, userParameters) : undefined;
+  let required: string[] | undefined;
+  if (targetsAzure) {
+    /** Responses uses the native key only as a fallback. Chat also reads it on its own client. */
+    required = isNonEmptyString(userParameters?.apiKey) ? SUMMARY_OPTIONS : AZURE_KEY_OPTIONS;
+  } else if (providerName === Providers.BEDROCK) {
+    /** A ready client already has its region and host unless summary credentials replace it. */
+    const inherited: Record<string, unknown> | undefined = agent?.model_parameters;
+    const keepsClient = selfBedrock && inherited?.client != null && !summaryAuth;
+    required = keepsClient ? undefined : BEDROCK_CLIENT_OPTIONS;
+  }
+  if (
+    required != null &&
+    hasUnavailableSummaryOption(
+      required,
+      userParameters,
+      named,
+      targetsAzure,
+      headerContext.tenantId,
+    )
+  ) {
+    return {
+      enabled: false,
+      config: {
+        provider: rawProvider,
+        model,
+        parameters: undefined,
+        reserveRatio: config?.reserveRatio,
+      },
+      contextPruning: config?.contextPruning as ContextPruningConfig | undefined,
+    };
+  }
   /** Compared before variables are expanded, as librechat.yaml holds them. */
   const storedTransport = isStoredSummarization(appConfig, config?.parameters);
   const needsOwnKey =
     storedTransport && appConfig != null && sendsOperatorCredential(appConfig, config?.parameters);
 
-  const selfAzureModel =
-    agentEndpoint === EModelEndpoint.azureOpenAI &&
-    (model === fallbackModel || model === agent?.model);
   const transportOverrides = summarizationTransportOverrides(userParameters);
   const azureSource = selfAzureModel && agent ? azureSummarizationSource(agent) : undefined;
   const azureAddress =
@@ -2469,6 +2610,7 @@ function shapeSummarizationConfig(
   const overridesAzureTransport =
     transportOverrides.baseURL != null ||
     transportOverrides.apiKey != null ||
+    isNonEmptyString(userParameters?.azureOpenAIApiKey) ||
     typeof userParameters?.useResponsesApi === 'boolean' ||
     (azureSource != null && azureAddress != null && leavesAzureTarget(azureAddress, azureSource));
   const selectsAzureDeployment =
@@ -2534,6 +2676,43 @@ function shapeSummarizationConfig(
           leavesAgentClient,
           isWithheld: needsOwnKey,
         }));
+  /** A custom endpoint's name alone doesn't say whether its client reads baseURL. */
+  let clientOptions: string[] | undefined;
+  if (targetsAzure && selectedTarget.provider === Providers.AZURE) {
+    /** Without overrides of its own, a self-summary runs on the agent's client options. */
+    clientOptions = azureClientOptions(
+      process.env,
+      userParameters,
+      selectedTarget.clientOverrides ?? agent?.model_parameters,
+    );
+  } else if (!targetsAzure && isOpenAILikeProvider(selectedTarget.provider)) {
+    clientOptions = SUMMARY_OPTIONS;
+  } else if (selectedTarget.provider === Providers.ANTHROPIC) {
+    /** Bearer and Vertex factories hold their own credentials. */
+    const client: Record<string, unknown> | undefined =
+      selectedTarget.clientOverrides ??
+      (fallbackProvider === Providers.ANTHROPIC ? agent?.model_parameters : undefined);
+    clientOptions = client?.createClient == null ? KEY_OPTIONS : undefined;
+  } else if (selectedTarget.provider === Providers.GOOGLE) {
+    clientOptions = KEY_OPTIONS;
+  } else if (selectedTarget.provider === Providers.BEDROCK) {
+    clientOptions = getBedrockSummaryOptions(
+      process.env,
+      userParameters,
+      selectedTarget.clientOverrides ??
+        (fallbackProvider === Providers.BEDROCK ? agent?.model_parameters : undefined),
+    );
+  }
+  const invalidClientOptions =
+    clientOptions != null &&
+    !transportUnavailable &&
+    hasUnavailableSummaryOption(
+      clientOptions,
+      userParameters,
+      named,
+      false,
+      headerContext.tenantId,
+    );
   /** The endpoint whose client the summary uses, unless it has one of its own. */
   let source: string | undefined;
   if (targetsAzure) {
@@ -2551,6 +2730,7 @@ function shapeSummarizationConfig(
     config?.enabled !== false &&
     isNonEmptyString(model) &&
     !transportUnavailable &&
+    !invalidClientOptions &&
     selectedTarget.unavailable !== true &&
     !setsSummarizationAddress(selectedTarget.provider, targetsAzure, userParameters)
       ? getWithheldCredential({
@@ -2586,9 +2766,33 @@ function shapeSummarizationConfig(
   }
   const resolvedTarget: typeof selectedTarget = ownTarget ?? selectedTarget;
   const isWithheld = withheld != null && ownTarget == null;
-  const { provider, clientOverrides } = resolvedTarget;
+  const { provider } = resolvedTarget;
+  let { clientOverrides } = resolvedTarget;
+  if (provider === Providers.BEDROCK && summaryAuth && !clientOverrides) {
+    /** A ready AWS client signs as the agent. Keep its proxy handler, not its identity. */
+    const inherited: Record<string, unknown> | undefined = agent?.model_parameters;
+    const client = inherited?.client;
+    const handler =
+      isPlainObject(client) && isPlainObject(client.config)
+        ? client.config.requestHandler
+        : undefined;
+    clientOverrides = {
+      ...summaryAuth,
+      client: undefined,
+      credentials: undefined,
+      region: inherited?.region,
+      endpointHost: inherited?.endpointHost ?? process.env.BEDROCK_REVERSE_PROXY,
+      clientOptions: {
+        ...summaryAuth.clientOptions,
+        ...(handler != null && { requestHandler: handler }),
+      },
+    };
+  }
   const targetUnavailable =
-    transportUnavailable || isWithheld || selectedTarget.unavailable === true;
+    transportUnavailable ||
+    invalidClientOptions ||
+    isWithheld ||
+    selectedTarget.unavailable === true;
   const trigger =
     config?.trigger?.type && typeof config?.trigger?.value === 'number'
       ? { type: config.trigger.type, value: config.trigger.value }
@@ -2948,7 +3152,10 @@ function shapeSummarizationConfig(
       provider,
       model: selectedTarget.model ?? model,
       parameters:
-        isWithheld || selectedTarget.unavailable === true || guardedParameters == null
+        invalidClientOptions ||
+        isWithheld ||
+        selectedTarget.unavailable === true ||
+        guardedParameters == null
           ? undefined
           : toSendableParameters(guardedParameters),
       prompt: config?.prompt,
@@ -3094,7 +3301,7 @@ function createLazySubagentConfig(
   ancestors: Set<string>,
   depth: number,
   prebuiltGraphInputs?: ReadonlyMap<string, AgentInputs>,
-  onResolvedAgent?: (agent: RunAgent) => void,
+  onResolvedAgent?: (agent: RunAgent, context?: SubagentResolveContext) => void,
   members?: RunFileMembers,
 ): SubagentConfig {
   const resolveInputs = async (context: SubagentResolveContext): Promise<AgentInputs> => {
@@ -3108,12 +3315,10 @@ function createLazySubagentConfig(
     if (child.a2a != null) {
       return toInput(resolvedChild, { a2a: { binding: child.a2a, signal: context.signal } });
     }
-    onResolvedAgent?.(resolvedChild);
-    /** Graph members initialized with the child may run on its per-call machine. */
-    for (const graph of resolvedChild.subagentGraphConfigs ?? []) {
-      for (const member of graph.memberConfigs) {
-        onResolvedAgent?.(member);
-      }
+    if (onResolvedAgent) {
+      forEachLoadedAgent([resolvedChild], (agent) =>
+        onResolvedAgent(agent, agent === resolvedChild ? context : undefined),
+      );
     }
     const childInputs = buildIsolatedAgentInputs(resolvedChild, toInput);
     const resolutionState: SubagentBuildState = {
@@ -3189,6 +3394,18 @@ function enqueueSubagentChildren(
         pending.push(member);
       }
     }
+  }
+}
+
+function forEachLoadedAgent(agents: readonly RunAgent[], visit: (agent: RunAgent) => void): void {
+  const visited = new Set<string>();
+  const pending = [...agents];
+  for (const agent of pending) {
+    if (!agent?.id || visited.has(agent.id)) continue;
+    visited.add(agent.id);
+    visit(agent);
+    // Only initialized children and graph members have a tool surface for this run.
+    enqueueSubagentChildren(agent, pending, visited, false, false);
   }
 }
 
@@ -3453,7 +3670,7 @@ function outgoingHandoffEdges(edges: readonly GraphEdge[] | undefined, agentId: 
  * when subagents are disabled or no spawn targets are available.
  */
 function buildIsolatedAgentInputs(child: RunAgent, toInput: BuildAgentInput): AgentInputs {
-  const childInputs = toInput(child, { isSubagent: true });
+  const childInputs = withoutVisuals(toInput(child, { isSubagent: true }));
   if ((child.backgroundToolNames?.length ?? 0) > 0) {
     childInputs.toolDefinitions = stripBackgroundFromToolDefinitions(
       childInputs.toolDefinitions,
@@ -3519,7 +3736,7 @@ function buildSubagentConfigs(
   depth = 0,
   prebuiltGraphInputs?: ReadonlyMap<string, AgentInputs>,
   detachedTasksEnabled = false,
-  onResolvedAgent?: (agent: RunAgent) => void,
+  onResolvedAgent?: (agent: RunAgent, context?: SubagentResolveContext) => void,
 ): SubagentConfigEntry[] {
   agent = { ...agent, subagents: resolveSubagents(agent.subagents, agentsEConfig?.capabilities) };
   if (!agent.subagents?.enabled) {
@@ -3596,7 +3813,9 @@ function buildSubagentConfigs(
     /**
      * Provided even when nothing needs sanitizing while a cache key is in play.
      */
+    const quietInput = withoutVisuals(agentInput);
     const needsOwnInputs =
+      quietInput !== agentInput ||
       hasBackground ||
       hasInjectedIntent ||
       hasPlannedTools ||
@@ -3607,7 +3826,7 @@ function buildSubagentConfigs(
       selfChildInputs = ownSealableInputs(
         hasBackground || hasInjectedIntent || hasPlannedTools
           ? {
-              ...agentInput,
+              ...quietInput,
               ...(liveSelfInstructions !== undefined ? { instructions: liveSelfInstructions } : {}),
               toolDefinitions: shareDeferredDefinitions(
                 stripIntentFromToolDefinitions(
@@ -3627,7 +3846,7 @@ function buildSubagentConfigs(
                   ? new Map(sanitizedToolRegistry)
                   : sanitizedToolRegistry,
             }
-          : agentInput,
+          : quietInput,
       );
       delete (selfChildInputs as AgentInputs & { graphTools?: unknown }).graphTools;
       if (hasPlannedTools) {
@@ -3867,6 +4086,7 @@ function registerPluginHooks(
     agents?: ReadonlyMap<string, RunAgent>;
     readEarlier?: PluginHookSourceOptions['readEarlier'];
     canContinue: boolean;
+    clientToolNames?: ReadonlySet<string>;
     agent: RunAgent | undefined;
     names?: ToolNames;
     askDecisionSupported: boolean;
@@ -3938,6 +4158,7 @@ export async function createRun({
   sessionStart,
   sessionSendApproval,
   steering,
+  runEnd,
   activityLabel,
   activityPhase,
   eventActorCheckpointing = false,
@@ -4112,6 +4333,8 @@ export async function createRun({
      */
     preemption?: StreamPreemption & Partial<Pick<SteerPreemption, 'disable'>>;
   };
+  /** Decides whether the run may end once its model has answered, within `hookMs`. */
+  runEnd?: { hook: TerminalSteerHook; hookMs: number };
   /**
    * Run-scoped tool-batch summary hook (PostToolBatch). Like steering, it
    * registers independently of the approval policy and needs no checkpointer;
@@ -4406,15 +4629,7 @@ export async function createRun({
 
   // Independently initialized agents must reserve the same live paths before advertising uploads.
   const codeFileAgents = new Map<string, RunAgent>();
-  const visitedCodeFileAgents = new Set<string>();
-  const pendingCodeFileAgents: Array<RunAgent | null | undefined> = [...agents];
-  for (let index = 0; index < pendingCodeFileAgents.length; index++) {
-    const agent = pendingCodeFileAgents[index];
-    if (!agent?.id || codeFileAgents.has(agent.id)) continue;
-    codeFileAgents.set(agent.id, agent);
-    visitedCodeFileAgents.add(agent.id);
-    enqueueSubagentChildren(agent, pendingCodeFileAgents, visitedCodeFileAgents, false, false);
-  }
+  forEachLoadedAgent(agents, (agent) => codeFileAgents.set(agent.id, agent));
   for (const agent of codeFileAgents.values()) {
     /** The turn context already announced the paths planned at initialization in the message. */
     prepareQueuedCodeFileContext(
@@ -4664,7 +4879,7 @@ export async function createRun({
     );
     const observer =
       !registration && !summarizeOnly && messages?.length
-        ? agentUsage?.callback(agent.id, isSubagent)
+        ? agentUsage?.callback(agent.id, isSubagent, signal)
         : undefined;
     const llmConfig = withModelCallbacks(
       Object.assign(
@@ -5099,6 +5314,8 @@ export async function createRun({
   /** Only where there is one to list: a `PreToolUse` hook also turns eager tool execution off. */
   const fileMembers =
     runFilesActive && attachedCodeEnvironmentAgentIds.size > 0 ? createRunFileMembers() : undefined;
+  const hasLazyChildren = agents.some((agent) => agent.lazySubagentConfigs?.length);
+  const skippedTeams = hasLazyChildren ? new Set<string>() : undefined;
   const subagentBuildState: SubagentBuildState = {
     configCount: 0,
     rootAgentIds: agents.map((agent) => agent.id),
@@ -5145,7 +5362,12 @@ export async function createRun({
       0,
       prebuiltGraphInputs,
       activeSubagentTasks != null,
-      (resolvedAgent) => registerResolvedMCPToolAliases(resolvedAgent),
+      (resolvedAgent, context) => {
+        registerResolvedMCPToolAliases(resolvedAgent);
+        if (resolvedAgent.skippedEditedTeam && context) {
+          skippedTeams?.add(context.executionId);
+        }
+      },
     );
     if (subagentConfigs.length > 0) {
       agentInput.subagentConfigs = subagentConfigs;
@@ -5455,6 +5677,19 @@ export async function createRun({
       internal: true,
     });
   }
+  // Even a subagent-only PostToolUse hook disables eager execution for every tool.
+  // Resumes also need to explain the SDK's separate checkpoint mismatch.
+  if (
+    (sessionStartSource === 'resume' || hooks?.hasResultAlteringHooks()) &&
+    (hasLazyChildren || agents.some((agent) => agent.subagentGraphConfigs?.length))
+  ) {
+    hooks ??= new HookRegistry();
+    hooks.register('PostToolUse', {
+      pattern: String(Constants.SUBAGENT),
+      hooks: [explainSubagentEdit],
+      internal: true,
+    });
+  }
   /** Activity labels register BEFORE the steer drain: the label must claim
    *  its slot while the batch's tool parts are still the content tail. If a
    *  steer drained first, its injected part would flush the tool block in
@@ -5468,6 +5703,10 @@ export async function createRun({
   if (activityPhase != null) {
     hooks = hooks ?? new HookRegistry();
     hooks.register('PostToolBatch', { hooks: [activityPhase.hook] });
+  }
+  if (runEnd != null) {
+    hooks = hooks ?? new HookRegistry();
+    hooks.register('StopFinalize', { hooks: [runEnd.hook], timeout: runEnd.hookMs });
   }
   if (steering != null && isSteeringSupported()) {
     hooks = hooks ?? new HookRegistry();
@@ -5512,6 +5751,7 @@ export async function createRun({
     names,
     readEarlier,
     canContinue: !summarizeOnly,
+    clientToolNames,
     agent: agents[0],
     agents: codeFileAgents,
     userId: user?.id,
@@ -5579,12 +5819,18 @@ export async function createRun({
       ...runHandlers,
       [GraphEvents.ON_SUBAGENT_UPDATE]: agentUsage.children(
         runHandlers?.[GraphEvents.ON_SUBAGENT_UPDATE],
+        signal,
       ),
     };
   }
   runHandlers = reportCauses(runHandlers, toolHandler, signal, sessionSpend ? undefined : rater);
   runHandlers = redactSubagentFailures(runHandlers);
-  runHandlers = applyRulesToCode(runHandlers, hooks, hitl != null || a2aChildHost.canAsk);
+  if (inputs) endRefusedCalls(hooks, toolHandler);
+  runHandlers = applyRulesToCode(
+    runHandlers,
+    hooks,
+    approvalWiring != null || grantPolicy != null || a2aChildHost.canAsk,
+  );
   if (protection != null) {
     runHandlers = {
       ...runHandlers,
@@ -5634,6 +5880,18 @@ export async function createRun({
       },
     };
   }
+  let subagentContext: RunConfig['subagentContext'];
+  if (a2aChildren.size > 0) {
+    subagentContext = wrapSubagentContext(
+      (agentId) => a2aChildren.has(agentId),
+      runFilesActive ? runFiles : undefined,
+    );
+  } else if (runFilesActive && runFiles) {
+    subagentContext = { prepare: runFiles.prepare, complete: runFiles.complete };
+  }
+  if (skippedTeams) {
+    subagentContext = withTeamNotices(skippedTeams, subagentContext);
+  }
   const runConfig = {
     claimQueuedCompaction,
     runId: resolvedRunId,
@@ -5651,17 +5909,7 @@ export async function createRun({
     subagentTasks: activeSubagentTasks,
     // Without it a subagent that cannot start logs nothing beyond the SDK's fixed `cause`.
     onSubagentResolutionFailure: reportSubagentResolutionFailure,
-    ...(a2aChildren.size > 0
-      ? {
-          subagentContext: wrapSubagentContext(
-            (agentId) => a2aChildren.has(agentId),
-            runFilesActive ? runFiles : undefined,
-          ),
-        }
-      : runFilesActive &&
-        runFiles != null && {
-          subagentContext: { prepare: runFiles.prepare, complete: runFiles.complete },
-        }),
+    subagentContext,
     // Exclude side-effecting / large-free-form-arg tools from eager execution.
     // Eager speculatively runs a tool mid-stream; for a big streamed arg (a
     // file body, a bash heredoc, a code block) the accumulated args can diverge

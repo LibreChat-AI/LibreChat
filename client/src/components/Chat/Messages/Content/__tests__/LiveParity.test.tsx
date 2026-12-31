@@ -3,8 +3,8 @@ import { RecoilRoot } from 'recoil';
 import { Provider, useSetAtom } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { resolveAskUserQuestionPart } from '@librechat/chat';
-import { getLiveActivity } from '@librechat/chat/components';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { getLiveActivity, ResumeSubmitContext } from '@librechat/chat/components';
 import { ContentTypes, Tools, Constants, ToolCallTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
@@ -340,8 +340,8 @@ describe('live fold parity with the cards it hides', () => {
     );
     const header = within(screen.getByTestId('activity-phase-card')).getByRole('button');
 
-    expect(header).toHaveAccessibleName('Checked background tasks · 3 checks');
-    expect(screen.getByTestId('live-phase-combo')).toHaveTextContent('· 3 checks');
+    expect(header).toHaveAccessibleName('Checked background tasks 3 checks');
+    expect(screen.getByTestId('live-phase-combo')).toHaveTextContent('3 checks');
     expect(header).not.toHaveTextContent('check_background_task');
 
     view.rerender(
@@ -368,12 +368,12 @@ describe('live fold parity with the cards it hides', () => {
     act(() => {
       jest.advanceTimersByTime(500);
     });
-    expect(header).toHaveAccessibleName('Checking background tasks · 4 checks');
+    expect(header).toHaveAccessibleName('Checking background tasks 4 checks');
   });
 
   it.each([
-    ['error', 'Failed: Background tasks · 1/1 failed'],
-    ['cancelled', 'Cancelled · 1 cancelled'],
+    ['error', 'Failed: Background tasks 1/1 failed'],
+    ['cancelled', 'Cancelled 1 cancelled'],
   ])('keeps the %s verdict of a polled background task in the live fold', (status, label) => {
     const output = JSON.stringify({
       background_task_id: 'bg1',
@@ -481,7 +481,7 @@ describe('live fold parity with the cards it hides', () => {
     expect(combo.parentElement).not.toContainElement(outcome);
     expect(
       within(screen.getByTestId('activity-phase-card')).getAllByRole('button')[0],
-    ).toHaveAccessibleName(/×2 · 1\/2 failed$/);
+    ).toHaveAccessibleName(/×2 1\/2 failed$/);
   });
 
   it('changes the multiplier with the throttled status line', () => {
@@ -801,19 +801,22 @@ describe('live fold parity with the cards it hides', () => {
       expect(header.querySelector('.lucide-x')).not.toBeNull();
     });
 
-    it.each(['failed', 'cancelled'] as const)('retains %s after a span settles', (status) => {
+    it.each([
+      ['failed', 'Reviewed the work'],
+      ['cancelled', 'Reviewed the work, 1 cancelled'],
+    ] as const)('retains %s after a span settles', (status, name) => {
       mount(
         [toPart({ name: 'read_file', output: 'done', runStepStatus: status }), summary(1)],
         undefined,
         true,
       );
-      const header = screen.getByRole('button', { name: 'Reviewed the work' });
+      const header = screen.getByRole('button', { name });
       expect(
         header.querySelector(status === 'failed' ? '.lucide-circle-x' : '.lucide-x'),
       ).not.toBeNull();
     });
 
-    it('retains attachment-backed failure on the nested group after files are hoisted', () => {
+    it('retains attachment-backed failure on the phase and its call after files are hoisted', () => {
       mount(
         [
           toPart({ name: 'set_memory', output: 'Memory saved' }),
@@ -824,9 +827,11 @@ describe('live fold parity with the cards it hides', () => {
         true,
       );
       fireEvent.click(screen.getByRole('button', { name: 'Reviewed the work' }));
-      const group = screen.getByRole('button', { name: /Ran 2 actions.*1\/2 failed/ });
-      expect(group).toHaveAccessibleName(/1\/2 failed/);
-      expect(group.querySelector('.lucide-circle-x')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: 'Show 1 failed call out of 2 calls' }),
+      ).toBeVisible();
+      expect(screen.getByRole('button', { name: /Memory.*Failed/ })).toBeVisible();
+      expect(screen.queryByRole('button', { name: /Ran 2 actions/ })).toBeNull();
     });
 
     it('shows the sites a search read on the live row, one per domain, with no card mounted', () => {
@@ -973,24 +978,57 @@ describe('live activity hardening transitions', () => {
   afterEach(() => jest.useRealTimers());
 
   const frame = (content: TMessageContentParts[], extra?: React.ReactNode) => (
-    <QueryClientProvider client={new QueryClient()}>
-      <RecoilRoot>
-        <Provider>
-          {extra}
-          <ContentParts
-            content={content}
-            messageId="m1"
-            conversationId="c1"
-            isCreatedByUser={false}
-            isLast
-            isLatestMessage
-            isSubmitting
-            showThinking={false}
-          />
-        </Provider>
-      </RecoilRoot>
-    </QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <RecoilRoot>
+          <Provider>
+            <ResumeSubmitContext.Provider
+              value={{ submitAskAnswer: jest.fn(), submitToolApproval: jest.fn() }}
+            >
+              {extra}
+              <ContentParts
+                content={content}
+                messageId="m1"
+                conversationId="c1"
+                isCreatedByUser={false}
+                isLast
+                isLatestMessage
+                isSubmitting
+                showThinking={false}
+              />
+            </ResumeSubmitContext.Provider>
+          </Provider>
+        </RecoilRoot>
+      </QueryClientProvider>
+    </MemoryRouter>
   );
+
+  it.each(['approve', 'reject'])('only starts the command clock on approval (%s)', (decision) => {
+    jest.useFakeTimers();
+    const call = {
+      name: Tools.bash_tool,
+      args: { intent: 'Check the fixtures', command: 'npm test' },
+      output: '',
+    };
+    const approval = { actionId: 'review', allowed_decisions: ['approve', 'reject'] };
+    const view = render(frame([toPart({ ...call, approval })]));
+    act(() => jest.advanceTimersByTime(6000));
+    expect(screen.getByText('waiting')).toBeInTheDocument();
+    expect(screen.queryByTestId('command-time')).toBeNull();
+
+    view.rerender(frame([toPart({ ...call, approval: { ...approval, decision } })]));
+    if (decision === 'approve') {
+      fireEvent.click(screen.getByRole('button', { name: /Check the fixtures/ }));
+    }
+    act(() => jest.advanceTimersByTime(1200));
+    expect(screen.queryByText('waiting')).toBeNull();
+    if (decision === 'approve') {
+      expect(screen.getByTestId('command-time')).toHaveTextContent('1.2s');
+    } else {
+      expect(screen.getByText('declined')).toBeInTheDocument();
+      expect(screen.queryByTestId('command-time')).toBeNull();
+    }
+  });
 
   it('shows a thought only as finished sentences, each held for a second', () => {
     jest.useFakeTimers();

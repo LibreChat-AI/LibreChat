@@ -226,7 +226,7 @@
     "conversations": [
       {
         "agent_id": "<agent main>",
-        "chatMembershipRevision": 1,
+        "chatMembershipRevision": 2,
         "chatPublishedTickets": [],
         "chatWriteReservations": [],
         "conversationId": "<id:2>",
@@ -317,6 +317,16 @@
           "version": 1
         },
         "content": [
+          {
+            "tool_call": {
+              "args": "{\"value\":\"one\"}",
+              "id": "call_golden_101_1",
+              "name": "echo_mcp_plain",
+              "output": "plain echo one",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
           {
             "text": "Done",
             "type": "text"

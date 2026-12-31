@@ -140,6 +140,7 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/code'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/errors'),
+    ...jest.requireActual('../../../../packages/api/src/files/upload/validate'),
     extractContextText: jest.requireActual('../../../../packages/api/src/files/extract')
       .extractContextText,
     persistExtractedTextFile: jest.requireActual('../../../../packages/api/src/files/extract')
@@ -171,7 +172,7 @@ jest.mock('@librechat/api', () => {
       source: finding.source,
       field: finding.field,
     })),
-    sendUploadSuccess: jest.fn((res, sseStream, message, result, warning) => {
+    sendUploadSuccess: jest.fn((res, sseStream, message, result, _env, warning) => {
       const payload = warning ? { message, ...result, warning } : { message, ...result };
       if (sseStream) {
         sseStream.sendData(payload);
@@ -262,6 +263,8 @@ jest.mock('~/server/services/Config', () => ({
 jest.mock('~/server/utils/queue', () => ({
   LB_QueueAsyncCall: jest.fn(),
 }));
+
+jest.mock('./pictures', () => ({ clean: () => jest.fn() }));
 
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(),
@@ -1096,6 +1099,23 @@ describe('processAgentFileUpload', () => {
         expect.objectContaining({ allowNativeFallback: false }),
       );
       expect(getStrategyFunctions).toHaveBeenCalledWith(FileSources.document_parser);
+    });
+
+    test('keeps PDF page gaps when the configured reader returns no text', async () => {
+      process.env.RAG_API_URL = 'http://rag-api.test';
+      mergeFileConfig.mockReturnValue(
+        makeFileConfig({ textSupportedMimeTypes: [/^application\/pdf$/] }),
+      );
+      require('@librechat/api').parseText.mockResolvedValueOnce({ text: '' });
+      const pdfGaps = { total: 2, missing: 1, ranges: [[2, 2]] };
+      setupStoredFileUpload({ text: 'first page', pdfGaps });
+
+      await processAgentFileUpload({ req: makeReq(), res: mockRes, metadata: makeMetadata() });
+
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'first page', pdfGaps }),
+        true,
+      );
     });
 
     test('fails closed when RAG and its document-parser fallback cannot extract text', async () => {
@@ -3478,6 +3498,7 @@ describe('sweepExpiredFiles', () => {
       expect.objectContaining({
         getExpiredFiles: db.getExpiredFiles,
         releaseHeldFiles: db.releaseHeldFiles,
+        getUserById: expect.any(Function),
         processDeleteRequest: expect.any(Function),
         incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
         deferExpiredFile: db.deferExpiredFile,
@@ -3937,7 +3958,21 @@ describe('filterFile endpoint resolution', () => {
 
     expect(() =>
       filterFile({ req: makeFilterReq('agents'), image: true, endpoint: 'Disabled Provider' }),
-    ).toThrow(/uploads are disabled/i);
+    ).toThrow(
+      expect.objectContaining({
+        message: expect.stringMatching(/uploads are disabled/i),
+        userErrorStatusCode: 403,
+      }),
+    );
+
+    const emptyReq = makeFilterReq('agents');
+    emptyReq.file = { ...emptyReq.file, size: 0 };
+    expect(() => filterFile({ req: emptyReq, image: false, endpoint: 'Custom Provider' })).toThrow(
+      expect.objectContaining({
+        message: 'com_error_files_empty',
+        userErrorStatusCode: 400,
+      }),
+    );
   });
 
   test('does not apply an endpoint disabled flag to avatars', () => {

@@ -81,15 +81,16 @@ test.describe('composer code workspace chips', () => {
     await openCodeChat(page);
     const menu = await openChip(page, WORKSPACE);
 
+    const touch = await page.evaluate(() => window.matchMedia('(any-pointer: coarse)').matches);
     for (const name of ['primary', 'librechat', 'agents', 'librechat-ai']) {
       const row = menu.getByRole('menuitemradio', { name: new RegExp(`^${name}(\\s|$)`) });
       await expect(row).toHaveCount(1);
       const box = await row.boundingBox();
       expect(box, `${name} row`).not.toBeNull();
-      expect(box?.height ?? Infinity, `${name} row height`).toBeLessThan(40);
+      expect(box?.height ?? Infinity, `${name} row height`).toBeLessThan(touch ? 48 : 40);
     }
     await expect(
-      menu.getByRole('menuitemradio', { name: /librechat.*danny-avila\/LibreChat · dev/ }),
+      menu.getByRole('menuitemradio', { name: /librechat.*danny-avila\/LibreChat dev/ }),
     ).toBeVisible();
     await expect(menu.getByText('AGENTS.md')).toHaveCount(0);
     await expect(menu.getByText('CLAUDE.md')).toHaveCount(0);
@@ -101,39 +102,31 @@ test.describe('composer code workspace chips', () => {
   }) => {
     await installCodeMocks(page, { environments: [singleMachine()] });
     await openCodeChat(page);
-    const checkout = chip(page, CHECKOUT);
-    await expect(checkout).toContainText('Auto checkout');
-
-    let menu = await openChip(page, CHECKOUT);
-    await menu.getByRole('menuitemradio', { name: /Isolated worktree/ }).click();
-    await expect(openMenu(page)).toHaveCount(0);
-    await expect(checkout).toContainText('Worktree');
-    await expect(checkout).not.toContainText('Auto checkout');
-
-    menu = await openChip(page, CHECKOUT);
-    await expect(menu.getByRole('menuitemradio', { name: /Isolated worktree/ })).toBeChecked();
-    await menu.getByRole('menuitemradio', { name: /^Auto/ }).click();
-    await expect(openMenu(page)).toHaveCount(0);
-    await expect(checkout).toContainText('Auto checkout');
-
-    /** The same flow without a pointer. */
-    await checkout.focus();
+    const trigger = chip(page, WORKSPACE);
+    const menu = await openChip(page, WORKSPACE);
+    const automatic = menu.getByRole('menuitemradio', { name: 'Automatic' });
+    const isolated = menu.getByRole('menuitemradio', { name: 'Own copy' });
+    await expect(automatic).toBeChecked();
+    await isolated.click();
+    await expect(menu).toHaveCount(0);
+    await trigger.click();
+    await expect(isolated).toBeChecked();
+    await automatic.click();
+    await expect(menu).toHaveCount(0);
+    await trigger.focus();
     await page.keyboard.press('Enter');
-    menu = openMenu(page);
-    await expect(menu).toBeVisible();
-    /** The menu is visible before it takes focus; Enter opens it on its first item. */
-    await expect(menu.getByRole('menuitemradio', { name: /^Auto/ })).toBeFocused();
-    await page.keyboard.press('ArrowDown');
-    const isolated = menu.getByRole('menuitemradio', { name: /Isolated worktree/ });
+    await expect(automatic).toBeChecked();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowUp');
+    await expect(automatic).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
     await expect(isolated).toBeFocused();
-    await expect(isolated).toHaveAttribute('data-active-item', 'true');
     await page.keyboard.press('Enter');
-    await expect(openMenu(page)).toHaveCount(0);
-    await expect(checkout).toContainText('Worktree');
-    await expect(checkout).toBeFocused();
-
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toBeFocused();
     await page.keyboard.press('ArrowDown');
-    await expect(openMenu(page)).toBeVisible();
+    await expect(isolated).toBeChecked();
     await closeMenu(page);
   });
 
@@ -149,22 +142,16 @@ test.describe('composer code workspace chips', () => {
       ],
     });
     await openCodeChat(page);
-    const checkout = chip(page, CHECKOUT);
-    await expect(checkout).toBeVisible();
-    await expect(checkout).toBeEnabled();
-    await expect(checkout).not.toHaveAttribute('aria-disabled', 'true');
-    await expect(checkout).toContainText('Auto checkout');
-
-    const menu = await openChip(page, CHECKOUT);
-    await expect(menu.getByRole('menuitemradio')).toHaveCount(2);
-    await expect(menu.getByRole('menuitemradio', { name: /^Auto/ })).toBeVisible();
-    await expect(menu.getByRole('menuitemradio', { name: /Registered checkout/ })).toBeVisible();
-    await expect(menu.getByRole('menuitemradio', { name: /Isolated worktree/ })).toHaveCount(0);
-
-    await menu.getByRole('menuitemradio', { name: /Registered checkout/ }).click();
-    await expect(openMenu(page)).toHaveCount(0);
-    await expect(checkout).not.toContainText('Auto checkout');
-    await expect(checkout).toContainText(/Registered|Source/);
+    const menu = await openChip(page, WORKSPACE);
+    const files = menu.locator(CHECKOUT);
+    await expect(files.getByRole('menuitemradio')).toHaveCount(2);
+    await expect(files.getByRole('menuitemradio', { name: 'Automatic' })).toBeChecked();
+    await expect(files.getByRole('menuitemradio', { name: 'Own copy' })).toHaveCount(0);
+    const source = files.getByRole('menuitemradio', { name: 'Shared folder' });
+    await source.click();
+    await expect(menu).toHaveCount(0);
+    await openChip(page, WORKSPACE);
+    await expect(source).toBeChecked();
   });
 
   test('several machines choose their checkout in the workspace menu @scenario:multi-machine-checkout-in-workspace-menu', async ({
@@ -180,23 +167,17 @@ test.describe('composer code workspace chips', () => {
     const studio = menu.locator('[data-code-environment-id="env-studio"]');
     for (const environment of [zima, studio]) {
       await expect(environment.getByRole('menuitemradio', { name: /^Auto/ })).toBeVisible();
-      await expect(
-        environment.getByRole('menuitemradio', { name: /Isolated worktree/ }),
-      ).toBeVisible();
-      await expect(
-        environment.getByRole('menuitemradio', { name: /Registered checkout/ }),
-      ).toBeVisible();
+      await expect(environment.getByRole('menuitemradio', { name: /Own copy/ })).toBeVisible();
+      await expect(environment.getByRole('menuitemradio', { name: /Shared folder/ })).toBeVisible();
     }
     /** Auto is the starting choice; pick another, then return to Auto. */
     await expect(zima.getByRole('menuitemradio', { name: /^Auto/ })).toBeChecked();
-    await zima.getByRole('menuitemradio', { name: /Registered checkout/ }).click();
+    await zima.getByRole('menuitemradio', { name: /Shared folder/ }).click();
     await closeMenuIfOpen(page);
 
     menu = await openChip(page, WORKSPACE);
     const zimaReopened = menu.locator('[data-code-environment-id="env-zimacube"]');
-    await expect(
-      zimaReopened.getByRole('menuitemradio', { name: /Registered checkout/ }),
-    ).toBeChecked();
+    await expect(zimaReopened.getByRole('menuitemradio', { name: /Shared folder/ })).toBeChecked();
     await zimaReopened.getByRole('menuitemradio', { name: /^Auto/ }).click();
     await closeMenuIfOpen(page);
 
@@ -230,14 +211,6 @@ test.describe('composer code workspace chips', () => {
     await openCodeChat(page);
     const ids = ['env-zimacube', 'env-studio'];
 
-    const machines = await openChip(page, '[data-testid="code-machine"]');
-    for (const id of ids) {
-      const item = machines.getByRole('menuitem', { name: new RegExp(`^${name}\\s*${id}$`) });
-      await expect(item).toBeVisible();
-      await expectUnclipped(item.getByText(id, { exact: true }));
-    }
-    await closeMenu(page);
-
     const menu = await openChip(page, WORKSPACE);
     for (const id of ids) {
       /** The group's label is what assistive technology announces with each row. */
@@ -245,7 +218,7 @@ test.describe('composer code workspace chips', () => {
       await expect(section).toBeVisible();
       await expectUnclipped(section.getByText(id, { exact: true }));
       await expect(
-        section.getByRole('menuitemradio', { name: /^librechat.*danny-avila\/LibreChat · dev/ }),
+        section.getByRole('menuitemradio', { name: /^librechat.*danny-avila\/LibreChat dev/ }),
       ).toBeVisible();
     }
     await closeMenu(page);
@@ -257,7 +230,7 @@ test.describe('composer code workspace chips', () => {
     await installCodeMocks(page, { environments: [singleMachine()] });
     await openCodeChat(page);
 
-    for (const selector of [CHECKOUT, APPROVAL]) {
+    for (const selector of [WORKSPACE, APPROVAL]) {
       const button = chip(page, selector);
       await openChip(page, selector);
       await expect(button).toHaveAttribute('aria-expanded', 'true');
@@ -285,7 +258,7 @@ test.describe('composer code workspace chips', () => {
       await page.getByText('Temporary chat', { exact: true }).click();
     }
 
-    const surface = page.locator('.rounded-t-theme-surface-lg').first();
+    const surface = page.getByTestId('composer-surface');
     await expect(surface).toBeVisible();
     await expect(chip(page, WORKSPACE)).toBeVisible();
     await expect

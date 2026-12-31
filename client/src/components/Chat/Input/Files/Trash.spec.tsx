@@ -125,6 +125,123 @@ it('keeps a file whose deletion failed, without offering restore', async () => {
   }
 });
 
+it('enables restore for a failed Trash item marked restorable', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const past = new Date(Date.now() - 60000).toISOString();
+  const list = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockResolvedValueOnce({
+      files: [
+        {
+          file_id: 'legacy',
+          filename: 'legacy.py',
+          bytes: 5,
+          type: 'text/plain',
+          trashedAt: past,
+          purgeAfter: past,
+          deletion: 'failed',
+          restorable: true,
+        },
+      ],
+      nextCursor: null,
+    })
+    .mockResolvedValue({ files: [], nextCursor: null });
+  const restore = jest
+    .spyOn(dataService, 'restoreTrashedFiles')
+    .mockResolvedValue({ changed: ['legacy'], failed: [] });
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_files_actions: legacy.py' }),
+    );
+    const restoreItem = await screen.findByRole('menuitem', { name: 'com_files_restore' });
+    expect(restoreItem).not.toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(restoreItem);
+    await waitFor(() => expect(restore).toHaveBeenCalledWith(['legacy']));
+  } finally {
+    list.mockRestore();
+    restore.mockRestore();
+    client.clear();
+  }
+});
+
+it('lets an unverified failed item try restore on demand and shows the error when refused', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const past = new Date(Date.now() - 60000).toISOString();
+  const list = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockResolvedValueOnce({
+      files: [
+        {
+          file_id: 'slow',
+          filename: 'slow.py',
+          bytes: 12,
+          type: 'text/plain',
+          trashedAt: past,
+          purgeAfter: past,
+          deletion: 'failed',
+          unverified: true,
+        },
+      ],
+      nextCursor: null,
+    })
+    .mockResolvedValue({
+      files: [
+        {
+          file_id: 'slow',
+          filename: 'slow.py',
+          bytes: 12,
+          type: 'text/plain',
+          trashedAt: past,
+          purgeAfter: past,
+          deletion: 'failed',
+        },
+      ],
+      nextCursor: null,
+    });
+  const restore = jest
+    .spyOn(dataService, 'restoreTrashedFiles')
+    .mockResolvedValue({ changed: [], failed: ['slow'] });
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_files_actions: slow.py' }),
+    );
+    const restoreItem = await screen.findByRole('menuitem', { name: 'com_files_restore' });
+    expect(restoreItem).not.toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(restoreItem);
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_files_trash_change_error');
+    expect(restore).toHaveBeenCalledWith(['slow']);
+    await userEvent.click(screen.getByRole('button', { name: 'com_files_actions: slow.py' }));
+    await waitFor(() =>
+      expect(screen.getByRole('menuitem', { name: 'com_files_restore' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      ),
+    );
+    expect(screen.getByRole('menuitem', { name: 'com_files_purge' })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  } finally {
+    list.mockRestore();
+    restore.mockRestore();
+    client.clear();
+  }
+});
+
 it('follows a running deletion until it ends', async () => {
   jest.useFakeTimers();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -244,3 +361,62 @@ it.each([null, 'second'])(
     }
   },
 );
+
+it('omits Retry on HTTP 403 and keeps loaded trash rows visible when a later page fails', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const list = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }));
+  try {
+    const view = render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_files_load_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    view.unmount();
+  } finally {
+    list.mockRestore();
+    client.clear();
+  }
+
+  const pagedClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const pagedList = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockResolvedValueOnce({
+      files: [
+        {
+          file_id: 't1',
+          filename: 'kept.txt',
+          bytes: 12,
+          type: 'text/plain',
+          trashedAt: '2026-12-01T00:00:00.000Z',
+          purgeAfter: '2027-01-01T00:00:00.000Z',
+        },
+      ],
+      nextCursor: 'page-2',
+    })
+    .mockRejectedValueOnce(new Error('page-2-down'))
+    .mockResolvedValueOnce({ files: [], nextCursor: null });
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={pagedClient}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(await screen.findByText('kept.txt')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_files_load_error');
+    expect(screen.getByText('kept.txt')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(pagedList.mock.calls).toEqual([[undefined], ['page-2'], ['page-2']]);
+  } finally {
+    pagedList.mockRestore();
+    pagedClient.clear();
+  }
+});

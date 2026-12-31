@@ -1,5 +1,6 @@
 require('regenerator-runtime/runtime');
 const { TextEncoder, TextDecoder } = require('node:util');
+const { TransformStream } = require('node:stream/web');
 
 if (typeof globalThis.TextEncoder === 'undefined') {
   globalThis.TextEncoder = TextEncoder;
@@ -7,6 +8,8 @@ if (typeof globalThis.TextEncoder === 'undefined') {
 if (typeof globalThis.TextDecoder === 'undefined') {
   globalThis.TextDecoder = TextDecoder;
 }
+/** jsdom lacks the web streams, and the MCP client library extends this one when it loads. */
+globalThis.TransformStream ??= TransformStream;
 
 /** jsdom lacks fetch primitives; react-router builds a Request per navigation and reads its fields */
 if (typeof globalThis.Request === 'undefined') {

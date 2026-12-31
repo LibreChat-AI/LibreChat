@@ -7,8 +7,6 @@ jest.mock('~/models', () => ({
   getUserKeyExpiry: jest.fn(),
 }));
 
-jest.mock('~/server/middleware/requireJwtAuth', () => (req, res, next) => next());
-
 let mockCredentialsConfig;
 
 jest.mock('~/server/middleware', () => ({

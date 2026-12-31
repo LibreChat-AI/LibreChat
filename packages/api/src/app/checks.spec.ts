@@ -12,11 +12,24 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 import { handleRateLimits } from './limits';
-import { checkWebSearchConfig } from './checks';
+import { checkHealth, checkWebSearchConfig } from './checks';
 import { logger } from '@librechat/data-schemas';
 import { extractVariableName as extract } from 'librechat-data-provider';
 
 const extractVariableName = extract as jest.MockedFunction<typeof extract>;
+
+describe('checkHealth', () => {
+  it.each([undefined, '', '   '])('skips the RAG probe when RAG_API_URL is %p', async (url) => {
+    jest.replaceProperty(process, 'env', { ...process.env, RAG_API_URL: url });
+    const probe = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unreachable'));
+    jest.clearAllMocks();
+
+    await checkHealth();
+
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+  });
+});
 
 describe('checkWebSearchConfig', () => {
   let originalEnv: NodeJS.ProcessEnv;

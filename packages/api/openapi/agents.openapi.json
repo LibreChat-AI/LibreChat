@@ -46,7 +46,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, or a malformed JSON body",
+            "description": "Invalid request, or a malformed JSON body. Also returned for aborted requests, content-length mismatches, or unreadable request bodies.",
             "content": {
               "application/json": {
                 "schema": {
@@ -56,6 +56,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/JsonParseError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RequestBodyError"
                     }
                   ]
                 }
@@ -115,6 +118,26 @@
                       "$ref": "#/components/schemas/AccountDeletionConflict"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the server size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported request body charset or content encoding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
                 }
               }
             }
@@ -461,7 +484,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, or a malformed JSON body",
+            "description": "Invalid request, or a malformed JSON body. Also returned for aborted requests, content-length mismatches, or unreadable request bodies.",
             "content": {
               "application/json": {
                 "schema": {
@@ -471,6 +494,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/JsonParseError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RequestBodyError"
                     }
                   ]
                 }
@@ -530,6 +556,26 @@
                       "$ref": "#/components/schemas/AccountDeletionConflict"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the server size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported request body charset or content encoding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
                 }
               }
             }
@@ -1304,7 +1350,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, or a malformed JSON body",
+            "description": "Invalid request, or a malformed JSON body. Also returned for aborted requests, content-length mismatches, or unreadable request bodies.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1314,6 +1360,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/JsonParseError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RequestBodyError"
                     }
                   ]
                 }
@@ -1373,6 +1422,26 @@
                       "$ref": "#/components/schemas/AccountDeletionConflict"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the server size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported request body charset or content encoding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
                 }
               }
             }
@@ -1581,7 +1650,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, or a malformed JSON body",
+            "description": "Invalid request, or a malformed JSON body. Also returned for aborted requests, content-length mismatches, or unreadable request bodies.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1591,6 +1660,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/JsonParseError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RequestBodyError"
                     }
                   ]
                 }
@@ -1650,6 +1722,26 @@
                       "$ref": "#/components/schemas/AccountDeletionConflict"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the server size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported request body charset or content encoding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
                 }
               }
             }
@@ -2284,7 +2376,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, or a malformed JSON body",
+            "description": "Invalid request, or a malformed JSON body. Also returned for aborted requests, content-length mismatches, or unreadable request bodies.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2294,6 +2386,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/JsonParseError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RequestBodyError"
                     }
                   ]
                 }
@@ -2346,6 +2441,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AccountDeletionConflict"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the server size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported request body charset or content encoding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestBodyError"
                 }
               }
             }
@@ -2797,6 +2912,29 @@
               "none"
             ]
           },
+          "plugins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
           "text_only": {
             "type": "boolean"
           },
@@ -2807,6 +2945,12 @@
             ]
           },
           "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "visuals": {
             "type": [
               "boolean",
               "null"
@@ -3352,6 +3496,29 @@
               "none"
             ]
           },
+          "plugins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
           "text_only": {
             "type": "boolean"
           },
@@ -3362,6 +3529,12 @@
             ]
           },
           "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "visuals": {
             "type": [
               "boolean",
               "null"
@@ -3544,7 +3717,10 @@
             "type": "string"
           },
           "recursion_limit": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "conversation_starters": {
             "type": "array",
@@ -3945,6 +4121,29 @@
               "none"
             ]
           },
+          "plugins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
           "text_only": {
             "type": "boolean"
           },
@@ -3955,6 +4154,12 @@
             ]
           },
           "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "visuals": {
             "type": [
               "boolean",
               "null"
@@ -4137,7 +4342,10 @@
             "type": "string"
           },
           "recursion_limit": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "conversation_starters": {
             "type": "array",
@@ -5292,6 +5500,32 @@
         },
         "required": [
           "error",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "RequestBodyError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "request_too_large",
+              "too_many_parameters",
+              "unsupported_charset",
+              "unsupported_encoding",
+              "request_aborted",
+              "request_size_invalid",
+              "request_depth_exceeded",
+              "invalid_request_body"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
           "message"
         ],
         "additionalProperties": false

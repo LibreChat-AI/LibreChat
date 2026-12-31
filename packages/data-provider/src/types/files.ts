@@ -31,6 +31,8 @@ export enum FileContext {
   execute_code = 'execute_code',
   execute_code_snapshot = 'execute_code_snapshot',
   image_generation = 'image_generation',
+  /** A copy of a picture that an agent looked at, kept to show it in the chat. */
+  viewed_image = 'viewed_image',
   /** Stored file context; no new output uses it. */
   assistants_output = 'assistants_output',
   message_attachment = 'message_attachment',
@@ -76,7 +78,7 @@ export type PptxMetafileConfig = {
 };
 
 export type FileConfig = {
-  /** Enable after all replicas and rollback targets support retained file destinations. */
+  /** Set false to keep files with vector or code copies. */
   retainedFileCleanup?: boolean;
   deletionRetryLimit?: number;
   vectorOwnershipTrackingStart?: string;
@@ -127,7 +129,7 @@ export type FileConfig = {
 };
 
 export type FileConfigInput = {
-  /** Fail closed on embedded-file deletion until marker-aware readers are deployed. */
+  /** Set false to keep files with vector or code copies. */
   retainedFileCleanup?: boolean;
   deletionRetryLimit?: number;
   vectorOwnershipTrackingStart?: string;
@@ -202,6 +204,35 @@ export type CodeOutputProvenance = {
   sha256: string;
 };
 
+/** One-based inclusive ranges, bounded even when every other page is empty. */
+export type PdfGaps = {
+  total: number;
+  missing: number;
+  ranges: number[][];
+};
+
+/** Keep the chip tooltip and the model note short. */
+export const MAX_PDF_GAP_RANGES = 3;
+
+export function formatPdfPages(
+  gaps: PdfGaps,
+  range: (start: number, end: number) => string,
+): string {
+  if (!Array.isArray(gaps.ranges) || gaps.ranges.length > MAX_PDF_GAP_RANGES) return '';
+  const pages: string[] = [];
+  let shown = 0;
+  for (const pair of gaps.ranges) {
+    if (!Array.isArray(pair)) return '';
+    const [start, end] = pair;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return '';
+    if (start < 1 || end < start || end > gaps.total) return '';
+    shown += end - start + 1;
+    pages.push(start === end ? String(start) : range(start, end));
+  }
+  if (!pages.length) return '';
+  return pages.join(', ') + (shown < gaps.missing ? ', …' : '');
+}
+
 export type TFile = {
   _id?: string;
   __v?: number;
@@ -234,6 +265,7 @@ export type TFile = {
   expiredAt?: string | Date | null;
   preview?: string;
   text?: string;
+  pdfGaps?: PdfGaps;
   /** Bounded display-only snippet, never editable source text. */
   textPreview?: string;
   /**
@@ -435,14 +467,20 @@ export type TrashPage = FilePage<TrashedFile> & {
   total?: number;
 };
 
+export type AgentFileEntry = TFile | (Pick<TFile, 'file_id' | 'filename'> & { trashed: true });
+
 export type TrashedFile = Pick<
   TFile,
   'file_id' | 'filename' | 'originalName' | 'bytes' | 'type' | 'context'
 > & {
   trashedAt: string;
   purgeAfter: string;
-  /** Set once deleting for good has started: still running, or failed. Neither can be restored. */
+  /** Set once deleting for good has started: still running, or failed. */
   deletion?: 'running' | 'failed';
+  /** Set when a failed purge can still be restored after reuse and backing storage verification. */
+  restorable?: boolean;
+  /** Set when a failed purge could not be verified within the list budget; Restore verifies on demand. */
+  unverified?: boolean;
 };
 
 /** Why an account was kept: some of its files could not be removed. */
@@ -460,6 +498,8 @@ export type DeleteFilesResponse = {
   result?: Record<string, unknown>;
   deletedFileIds?: string[];
   failedFileIds?: string[];
+  /** Files moved to Trash instead of being deleted. */
+  trashedFileIds?: string[];
   /** The failed files that an upload still holds. */
   lockedFiles?: FileLock[];
   /** The failed files this server is not set up to delete. An administrator has to act. */

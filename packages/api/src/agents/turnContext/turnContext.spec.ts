@@ -3,8 +3,8 @@ import type { ContextEntry, SendSnapshot, TurnContextAgent } from './registry';
 import type { TurnContextMessage } from './anchor';
 import type { TurnPlan } from './ledger';
 import { assembleSystemPrompt, contributeContext, ContextPartKeys } from '../systemParts';
+import { generateArtifactsPrompt, visualsPrompt } from '~/prompts';
 import { formatContextUpdate } from '../contextUpdates';
-import { generateArtifactsPrompt } from '~/prompts';
 import { formatMemoryContext } from '../memory';
 import { applyTurnContext } from './anchor';
 import { planTurnContext } from './ledger';
@@ -19,6 +19,7 @@ const WEB_SEARCH_RUNTIME = '# `web_search` Runtime Context\nConversation started
 
 interface State {
   artifacts?: boolean;
+  visuals?: boolean;
   project?: string;
   skills?: string;
   guard?: string;
@@ -43,6 +44,9 @@ function buildAgent(state: State): TurnContextAgent {
   }
   if (state.artifacts) {
     contributeContext(agent, ContextPartKeys.artifacts, ARTIFACTS);
+  }
+  if (state.visuals) {
+    contributeContext(agent, ContextPartKeys.visuals, visualsPrompt);
   }
   if (state.skills) {
     contributeContext(agent, ContextPartKeys.skills, state.skills);
@@ -171,7 +175,7 @@ describe('planTurnContext', () => {
       ['Quote prices in EUR.', WEB_SEARCH_RUNTIME, 'Likes tea.'].join('\n\n'),
     );
     expect(plan.currentEntries).toEqual([]);
-    expect(texts).toEqual([undefined]);
+    expect(texts).toStrictEqual([undefined]);
     expect(plan.memoryTexts).toEqual(['Likes tea.']);
   });
 
@@ -197,6 +201,21 @@ describe('planTurnContext', () => {
     );
     expect(turn4.texts.filter(Boolean)).toHaveLength(2);
     expect(turn4.plan.block).toBe(first.block);
+  });
+
+  it('announces the instructions for visuals once to a chat that began without them', () => {
+    const convo = new Conversation();
+    const first = convo.send(base, minutes(0)).plan;
+    const turn2 = convo.send({ ...base, visuals: true }, minutes(1));
+    expect(turn2.plan.block).toBe(first.block);
+    expect(turn2.plan.currentEntries).toEqual([{ key: 'visuals', value: 'on' }]);
+    expect(last(turn2.texts)).toBe(
+      `<context_update>\nInstructions for visuals:\n${visualsPrompt}\n</context_update>`,
+    );
+    expect(convo.send({ ...base, visuals: true }, minutes(2)).plan.currentEntries).toEqual([]);
+
+    const fresh = new Conversation().send({ ...base, visuals: true }, minutes(0));
+    expect(fresh.plan.block).toContain(visualsPrompt);
   });
 
   describe('toggles flipped before sending', () => {
@@ -378,7 +397,7 @@ describe('planTurnContext', () => {
     const { plan, texts } = convo.send({ project: 'Quote prices in EUR.' }, minutes(0));
     expect(plan.anchor).toEqual([{ key: 'project', value: 'Quote prices in EUR.' }]);
     expect(plan.block).toBe('Quote prices in EUR.');
-    expect(texts).toEqual([undefined, undefined, undefined]);
+    expect(texts).toStrictEqual([undefined, undefined, undefined]);
   });
 
   it('shows queued upload files with their own message only', () => {

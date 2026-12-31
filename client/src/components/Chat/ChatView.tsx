@@ -34,6 +34,8 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import useScheduledAnswer from '~/hooks/Chat/scheduled';
+import useWithoutUnderWay from '~/hooks/Chat/underWay';
+import { joinFailures } from '~/hooks/useLoadFailure';
 import PlaygroundHost from './Playground/Host';
 import { branchMemory } from '~/utils/branch';
 import useTarget from '~/hooks/Chat/target';
@@ -120,7 +122,9 @@ function ChatViewScreen({
   configuredFooter,
   submission,
 }: ChatViewScreenProps) {
-  const { messages, isLoading, isFetching } = useChatSessionMessages(conversationId, index);
+  const session = useChatSessionMessages(conversationId, index);
+  const { isLoading, isFetching } = session;
+  const messages = useWithoutUnderWay(session.messages, conversationId);
   const pauses = useDrawnAskPauses(messages);
   useBranchRecall({
     conversationId,
@@ -288,10 +292,15 @@ function ChatViewPane({
       failed: target.failed || (addedChatHelpers.conversation != null && addedTarget.failed),
       denied: target.denied || (addedChatHelpers.conversation != null && addedTarget.denied),
       missing: target.missing || (addedChatHelpers.conversation != null && addedTarget.missing),
+      failure: joinFailures(
+        target.failure,
+        addedChatHelpers.conversation != null ? addedTarget.failure : null,
+      ),
       retry: () => {
         target.retry();
         if (addedChatHelpers.conversation) addedTarget.retry();
       },
+      selected: target,
     }),
     [target, addedTarget, addedChatHelpers.conversation],
   );

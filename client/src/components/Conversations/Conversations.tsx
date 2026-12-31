@@ -7,9 +7,23 @@ import { List, CellMeasurer, CellMeasurerCache } from 'react-virtualized';
 import { Shimmer, Spinner, EmptyState, useRemScale, buttonVariants } from '@librechat/client';
 import { Archive, ChevronDown, MessageSquareDashed, MessageSquareOff, SearchX } from 'lucide-react';
 import type { TConversation } from 'librechat-data-provider';
+import type { ErrorCardAction } from '@librechat/client';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { ConversationDragItem } from './dnd';
+import {
+  isStatusGroup,
+  runningChats,
+  besideChats,
+  waitingChats,
+  splitRunningIds,
+  unlistedRunningIds,
+  WAITING_CHATS_GROUP,
+  RUNNING_CHATS_GROUP,
+  FINISHED_CHATS_GROUP,
+  groupConversationsByStatus,
+} from './running';
 import {
   CONVERSATION_DRAG_TYPE,
   markExternalHover,
@@ -17,14 +31,6 @@ import {
   useEffectiveProjectId,
   useUnpinDroppedConversation,
 } from './dnd';
-import {
-  isStatusGroup,
-  runningChats,
-  unlistedRunningIds,
-  RUNNING_CHATS_GROUP,
-  FINISHED_CHATS_GROUP,
-  groupConversationsByStatus,
-} from './running';
 import {
   chatFilterCountAtom,
   chatFilterTagsAtom,
@@ -34,8 +40,10 @@ import {
 } from './chatFilters';
 import { useLocalize, TranslationKeys, useElementSize, useOuterScrollWindow } from '~/hooks';
 import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
+import useListedConversations from '~/hooks/Conversations/listed';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ErrorCard, ListLoading } from '~/components/ui';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { groupConversations, cn } from '~/utils';
 import { facetFilterCountAtom } from './facets';
 import Convo from './Convo';
@@ -67,6 +75,8 @@ interface ConversationsProps {
   hasNextPage?: boolean;
   /** Whether the initial conversations request failed without usable rows. */
   isError?: boolean;
+  /** Shared load or next-page failure from the query owner. */
+  failure?: LoadFailure | null;
   /** Re-run the conversations request from the error state. */
   onRetry?: () => void;
   /** The sidebar's single scroll viewport: the list is windowed by it rather than
@@ -171,6 +181,7 @@ type DateLabelProps = {
 };
 
 const statusSectionLabels: Record<string, TranslationKeys> = {
+  [WAITING_CHATS_GROUP]: 'com_a11y_chats_waiting_section',
   [RUNNING_CHATS_GROUP]: 'com_a11y_chats_running_section',
   [FINISHED_CHATS_GROUP]: 'com_a11y_chats_finished_section',
   com_ui_pinned: 'com_a11y_chats_pinned_section',
@@ -248,6 +259,7 @@ const Conversations: FC<ConversationsProps> = ({
   chatsHeaderTrailing,
   hasNextPage = false,
   isError = false,
+  failure,
   onRetry,
   scrollViewport,
   scrollContent,
@@ -335,6 +347,21 @@ const Conversations: FC<ConversationsProps> = ({
     activeJobIdsRef.current = next;
     return next;
   }, [activeJobsData]);
+  const besideIds = useMemo(() => besideChats(activeJobsData), [activeJobsData]);
+  const listedIds = useMemo(
+    () => (besideIds.size ? new Set([...activeJobIds, ...besideIds]) : activeJobIds),
+    [activeJobIds, besideIds],
+  );
+  const waitingIdsRef = useRef<ReadonlySet<string> | null>(null);
+  const waitingIds = useMemo(() => {
+    const next = waitingChats(activeJobsData);
+    const previous = waitingIdsRef.current;
+    if (previous && next.size === previous.size && [...next].every((id) => previous.has(id))) {
+      return previous;
+    }
+    waitingIdsRef.current = next;
+    return next;
+  }, [activeJobsData]);
 
   const filteredConversations = useMemo(
     () => rawConversations.filter(Boolean) as TConversation[],
@@ -359,43 +386,46 @@ const Conversations: FC<ConversationsProps> = ({
   const isUnnarrowed =
     !search.query && !isArchivedView && filterTags.length === 0 && facetFilterCount === 0;
   const listsNewestFirst = sort.field === 'updatedAt' && sort.direction === 'desc';
-  const runningIdsToFetch = useMemo(
+  const unlistedIds = useMemo(
     () =>
       isUnnarrowed && isChatsExpanded && listsNewestFirst
-        ? unlistedRunningIds(datedConversations, activeJobIds).filter((id) =>
-            /** API runs can be many at once. `useReplyWatcher` refreshes the list for theirs. */
-            activeJobsData?.activeJobIds.includes(id),
-          )
+        ? unlistedRunningIds(datedConversations, listedIds)
         : [],
-    [
-      isUnnarrowed,
-      isChatsExpanded,
-      listsNewestFirst,
-      datedConversations,
-      activeJobIds,
-      activeJobsData,
-    ],
+    [isUnnarrowed, isChatsExpanded, listsNewestFirst, datedConversations, listedIds],
   );
-  const unlistedRunning = useRunningConversationsQuery(runningIdsToFetch);
+  const [runningIdsToFetch, answeringIds] = useMemo(
+    () => splitRunningIds(unlistedIds, activeJobsData),
+    [unlistedIds, activeJobsData],
+  );
+  const fetchedRunning = useRunningConversationsQuery(runningIdsToFetch);
+  /** API runs can be many at once, so nothing is asked for one: `useReplyWatcher` has refreshed
+   *  the lists when it began. */
+  const answeringRows = useListedConversations(answeringIds);
+  const unlistedRunning = useMemo(
+    () => [...fetchedRunning, ...answeringRows],
+    [fetchedRunning, answeringRows],
+  );
   /** The archive keeps its server order, while search still promotes active matches. */
   const groupedConversations = useMemo(
     () =>
       groupConversationsByStatus(
         datedConversations,
-        activeJobIds,
+        listedIds,
         {
           field: sort.field,
           direction: sort.direction,
           includePinned: isArchivedView,
         },
         isUnnarrowed ? unlistedRunning : undefined,
+        waitingIds,
       ),
     [
       datedConversations,
-      activeJobIds,
+      listedIds,
       isArchivedView,
       isUnnarrowed,
       unlistedRunning,
+      waitingIds,
       sort.direction,
       sort.field,
     ],
@@ -557,7 +587,8 @@ const Conversations: FC<ConversationsProps> = ({
       }
 
       if (item.type === 'convo') {
-        const isGenerating = activeJobIds.has(item.convo.conversationId ?? '');
+        const convoId = item.convo.conversationId ?? '';
+        const isGenerating = activeJobIds.has(convoId);
         /** Keyed by chat, not by the row index react-virtualized passes: an index key
          *  keeps a row's local state (an open delete dialog, a rename field) in its slot
          *  while a different chat moves into it. */
@@ -569,6 +600,8 @@ const Conversations: FC<ConversationsProps> = ({
               retainView={moveToTop}
               toggleNav={toggleNav}
               isGenerating={isGenerating}
+              isWorking={besideIds.has(convoId)}
+              isWaiting={waitingIds.has(convoId)}
               showProjectBadge
               draggable
             />
@@ -578,7 +611,7 @@ const Conversations: FC<ConversationsProps> = ({
 
       return null;
     },
-    [cache, flattenedItems, moveToTop, toggleNav, activeJobIds, sort.field],
+    [cache, flattenedItems, moveToTop, toggleNav, activeJobIds, besideIds, waitingIds, sort.field],
   );
 
   const getRowHeight = useCallback(
@@ -626,10 +659,9 @@ const Conversations: FC<ConversationsProps> = ({
   );
   const isListError =
     isChatsExpanded &&
-    isError &&
-    !isLoading &&
-    !isSearchLoading &&
-    filteredConversations.length === 0;
+    filteredConversations.length === 0 &&
+    (failure != null || (isError && !isLoading && !isSearchLoading));
+  const hasStaleFailure = isChatsExpanded && failure != null && filteredConversations.length > 0;
 
   /** A list that came back empty is a dead end the user has to be able to leave: say why
    *  it is empty and offer the way back. A drained page can still contain only pinned rows,
@@ -691,9 +723,38 @@ const Conversations: FC<ConversationsProps> = ({
         tabIndex={-1}
         containerRole="rowgroup"
       />
+      {hasStaleFailure && failure != null && (
+        <div className="px-3 pt-2">
+          <ErrorCard
+            inline
+            message={localize('com_ui_chats_load_error')}
+            manualRetryFailed={failure.manualRetryFailed}
+            action={retryAction(failure, localize('com_ui_retry'))}
+          />
+        </div>
+      )}
     </div>
   );
-  if (isSearchLoading || isEmptyWordingPending) {
+  if (isListError) {
+    let listRetryAction: ErrorCardAction | undefined = onRetry
+      ? { label: localize('com_ui_retry'), onClick: onRetry }
+      : undefined;
+    if (failure != null) {
+      listRetryAction = retryAction(failure, localize('com_ui_retry'));
+    }
+    body = (
+      <div className="flex flex-1 items-center justify-center" data-testid="convo-list-error">
+        <div className="w-full px-3">
+          <ErrorCard
+            className="w-full"
+            message={localize('com_ui_chats_load_error')}
+            manualRetryFailed={failure?.manualRetryFailed}
+            action={listRetryAction}
+          />
+        </div>
+      </div>
+    );
+  } else if (isSearchLoading || isEmptyWordingPending) {
     body = (
       <div
         className="text-text-primary flex flex-1 items-center justify-center"
@@ -702,20 +763,6 @@ const Conversations: FC<ConversationsProps> = ({
       >
         <Spinner className="m-0" />
         <Shimmer className="ms-2">{localize('com_ui_loading')}</Shimmer>
-      </div>
-    );
-  } else if (isListError) {
-    body = (
-      <div
-        className="flex flex-1 items-center justify-center"
-        data-testid="convo-list-error"
-        role="alert"
-      >
-        <ErrorCard
-          className="w-full"
-          message={localize('com_ui_chats_load_error')}
-          action={onRetry ? { label: localize('com_ui_retry'), onClick: onRetry } : undefined}
-        />
       </div>
     );
   } else if (isEmpty) {

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { parseToolName } from '@librechat/chat';
 import { useQuery } from '@tanstack/react-query';
 import { useGetAllEffectivePermissionsQuery } from 'librechat-data-provider/react-query';
-import { Tag, Alert, Button, Skeleton, SectionIcons, InfoHoverCard } from '@librechat/client';
+import { Tag, Button, ErrorCard, Skeleton, SectionIcons, InfoHoverCard } from '@librechat/client';
 import {
   QueryKeys,
   Permissions,
@@ -23,9 +23,11 @@ import type {
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useMCPServersQuery } from '~/data-provider';
+import { getResponseStatus } from '~/utils/errors';
 import { useUsagePeriod } from './period';
 import { exact } from '../format';
 import Card from '../Card';
@@ -58,12 +60,17 @@ export default function Fixes({ range, period, locale }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const { selection, expired } = useUsagePeriod(range, period);
+  const scope = JSON.stringify([user?.tenantId, user?.id, user?.role, selection, range.to]);
   const query = useQuery<ToolFixes, { response?: { status?: number } }>(
     [QueryKeys.toolFixes, user?.tenantId, user?.id, user?.role, selection, range.to],
     () => dataService.getToolFixes(selection),
     { enabled: !!user?.id && !expired, cacheTime: 0, retry: false, refetchOnMount: 'always' },
   );
-  const status = query.error?.response?.status;
+  const failure = useQueryFailure(query, scope);
+  const error = failure?.error ?? query.error;
+  const status =
+    (error as { response?: { status?: number } } | null)?.response?.status ??
+    getResponseStatus(error);
   if (!user?.id || expired || status === 401 || status === 403 || status === 404) return null;
   const { data } = query;
   return (
@@ -77,15 +84,16 @@ export default function Fixes({ range, period, locale }: Props) {
         />
       }
     >
-      {query.isError && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Alert>{localize('com_ui_fixes_error')}</Alert>
-          <Button size="sm" variant="outline" onClick={() => void query.refetch()}>
-            {localize('com_agents_error_retry')}
-          </Button>
-        </div>
+      {failure && (
+        <ErrorCard
+          inline
+          className={data != null ? 'mb-3' : undefined}
+          message={localize('com_ui_fixes_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
-      {query.isLoading && <Skeleton className="h-24 rounded-lg" />}
+      {query.isLoading && !failure && <Skeleton className="h-24 rounded-lg" />}
       {data?.partial === true && (
         <p className="text-text-secondary mb-3 text-xs">{localize('com_ui_item_partial')}</p>
       )}

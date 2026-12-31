@@ -135,6 +135,35 @@ export function canStopGeneration(job: Pick<GenerationJob, 'metadata'>, user: St
   return job.metadata?.tenantId == null || job.metadata.tenantId === user.tenantId;
 }
 
+export type FindNewChatRunResult =
+  | { ok: true; value: { streamId: string; job: GenerationJob } | null }
+  | { ok: false; error: { code: 'ambiguous' } };
+
+/**
+ * The run that a page means when it stops a chat whose id it does not know yet. Only a run whose
+ * stream is its chat's own can be meant: one that was started through the API has an id of its own
+ * and no page follows it. With several such chats, the start time that the page knows tells which.
+ */
+export async function findNewChatRun(
+  { user, generationCreatedAt }: Pick<StopGenerationInput, 'user' | 'generationCreatedAt'>,
+  jobs: Pick<typeof GenerationJobManager, 'getJob' | 'getActiveJobIdsForUser'>,
+): Promise<FindNewChatRunResult> {
+  const streamIds = await jobs.getActiveJobIdsForUser(user.id, user.tenantId);
+  const active = await Promise.all(
+    streamIds.map(async (streamId) => ({ streamId, job: await jobs.getJob(streamId) })),
+  );
+  const found = active.flatMap(({ streamId, job }) => {
+    if (job?.status !== 'running' && job?.status !== 'requires_action') return [];
+    if (!canStopGeneration(job, user)) return [];
+    const { conversationId } = job.metadata;
+    if (conversationId && conversationId !== streamId) return [];
+    if (generationCreatedAt != null && job.createdAt !== generationCreatedAt) return [];
+    return [{ streamId, job }];
+  });
+  if (found.length > 1) return { ok: false, error: { code: 'ambiguous' } };
+  return { ok: true, value: found[0] ?? null };
+}
+
 const CONTEXT = 'api/server/routes/agents/index.js';
 
 /** The HTTP answer for a stop outcome; the route only applies it. */
@@ -310,7 +339,7 @@ export async function stopGeneration(
   let fixedPersisted = false;
   const abortResult = await deps.jobs.abortJob(streamId, {
     expectedCreatedAt: job.createdAt,
-    ...(failure && { failed: true }),
+    ...(failure ? { failed: true } : { stopped: true }),
     ...(privateTarget && {
       expectedProviderExecutionId: privateTarget.providerExecutionId,
       expectedActiveStatus: privateTarget.actionId ? 'requires_action' : 'running',
@@ -679,7 +708,7 @@ async function persistStoppedTurn(
       iconURL: jobData.iconURL,
       model: jobData.model,
       unfinished: plan.responseUnfinished,
-      ...partialAssistantFields(jobData),
+      ...partialAssistantFields(jobData, input.failure == null),
       error: false,
       isCreatedByUser: false,
       ...(Array.isArray(jobData.userSubmittedPaths) &&

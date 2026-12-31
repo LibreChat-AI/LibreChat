@@ -6,6 +6,7 @@ import { Provider, createStore } from 'jotai';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { AskAnswerView, AskPopoverProps } from '../Popover';
 import { composerOverlayCountFamily } from '../../../../react/overlay';
+import { keepAnswerRefusal } from '../../../../react/parts/inputs';
 import { initEnglish } from '../../../../__fixtures__/i18n';
 import AskPopover from '../Popover';
 
@@ -153,11 +154,31 @@ describe('AskPopover', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Your answer couldn't be sent. Try again.");
   });
 
+  it('names what the content rules found in an answer', () => {
+    const store = createStore();
+    keepAnswerRefusal(store, 'ask-1', {
+      response: { data: { error: 'content_filter_block', rule: 'email_address' } },
+    });
+    render(
+      <Provider store={store}>
+        <Host initial={view({ errored: true })} />
+      </Provider>,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Your answer was not sent. Found: email address. Remove it and try again.',
+    );
+  });
+
   it('names an empty balance as the reason an answer failed', () => {
     render(<Host initial={view({ errored: true, exhausted: true })} />);
     expect(screen.getByRole('alert')).toHaveTextContent(
       'You do not have enough balance left for this request.',
     );
+  });
+
+  it('says that nothing was sent while no agent can run', () => {
+    render(<Host initial={view({ errored: true, unavailable: true })} />);
+    expect(screen.getByRole('alert')).toHaveTextContent(/nothing was sent/);
   });
 
   it('renders a batch through the host card, with Escape wired to move it to the chat', () => {

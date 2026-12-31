@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
 import { PromptsHostContext } from '../../host';
+import en from '~/locales/en/translation.json';
 import PromptPage from '../Page';
 
 const mockUpdateGroup = jest.fn();
@@ -320,7 +321,7 @@ describe('PromptPage', () => {
     userEvent.click(await screen.findByRole(role, { name }));
 
   it.each([
-    ['dismissing the failure', () => press('com_ui_dismiss')],
+    ['dismissing the failure', () => press(en.com_ui_dismiss)],
     ['opening another version', () => press('com_ui_version_var:1')],
     ['deploying another version', () => press('com_ui_deploy com_ui_version_var:1')],
     [

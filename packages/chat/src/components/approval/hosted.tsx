@@ -29,15 +29,18 @@ export function HostedQuestion(
 export function HostedToolInput({
   toolCallId,
   inputs: asked,
+  agent,
 }: {
   toolCallId: string;
   inputs: Agents.ToolInputRecord[] | undefined;
+  /** The subagent whose tool asks. */
+  agent?: string;
 }): ReactNode {
   const { useApprovalResumeHost = useNoResumeHost } = useMessagePartsHost();
   const resumeHost = useApprovalResumeHost();
   const inputs = useToolInputs(asked, toolCallId);
   return inputs && getPendingToolInput({ inputs }) ? (
-    <ToolInputCard inputs={inputs} toolCallId={toolCallId} resumeHost={resumeHost} />
+    <ToolInputCard inputs={inputs} toolCallId={toolCallId} agent={agent} resumeHost={resumeHost} />
   ) : null;
 }
 

@@ -41,8 +41,10 @@ export interface CommandPopoverProps<T extends CommandRow = CommandOption> {
   activeIndex: number;
   onActiveIndexChange: Dispatch<SetStateAction<number>>;
   isLoading?: boolean;
-  /** A message shown under the search field while open, such as an empty or failed list. */
+  /** A message shown under the search field while open, such as an empty list. */
   notice?: ReactNode;
+  /** A failed-load alert shown under the search field, outside the status container. */
+  errorNotice?: ReactNode;
   /** Enter or Tab on an option, or a click; the key event lets the caller decide its default. */
   onSelect: (option: T, event?: KeyboardEvent<HTMLInputElement>) => void;
   /** The popover asks to close; a key event is present unless focus left the input. */
@@ -77,12 +79,15 @@ export default function CommandPopover<T extends CommandRow>({
   onActiveIndexChange,
   isLoading = false,
   notice,
+  errorNotice,
   onSelect,
   onDismiss,
 }: CommandPopoverProps<T>): React.JSX.Element {
   const listboxId = useId();
   const remScale = useRemScale();
   const { renderCommandList } = useComposerHost();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const errorNoticeRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -119,6 +124,15 @@ export default function CommandPopover<T extends CommandRow>({
       return;
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
+      if (
+        e.key === 'Tab' &&
+        !e.shiftKey &&
+        errorNoticeRef.current?.querySelector(
+          'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+        ) != null
+      ) {
+        return;
+      }
       const option = matches[activeIndex];
       if (option == null) {
         onDismiss('commit', e);
@@ -166,9 +180,32 @@ export default function CommandPopover<T extends CommandRow>({
     renderRow,
   };
 
+  const scheduleBlurClose = (relatedTarget: EventTarget | null) => {
+    if (relatedTarget instanceof Node && containerRef.current?.contains(relatedTarget)) {
+      return;
+    }
+    cancelBlurClose();
+    blurTimer.current = setTimeout(() => onDismiss('blur'), BLUR_CLOSE_DELAY);
+  };
+
   return (
     <div className="absolute bottom-28 z-10 w-full space-y-2">
-      <div className="popover border-border-light bg-surface-tertiary-alt rounded-theme-popover border p-2 shadow-lg">
+      <div
+        ref={containerRef}
+        className="popover border-border-light bg-surface-tertiary-alt rounded-theme-popover border p-2 shadow-lg"
+        onFocus={cancelBlurClose}
+        onBlur={(e) => scheduleBlurClose(e.relatedTarget)}
+        onKeyDown={(e) => {
+          if (
+            e.key === 'Escape' &&
+            e.target instanceof HTMLElement &&
+            e.target.getAttribute('role') !== 'combobox'
+          ) {
+            e.preventDefault();
+            onDismiss('escape');
+          }
+        }}
+      >
         <Input
           ref={inputRef}
           role="combobox"
@@ -183,11 +220,17 @@ export default function CommandPopover<T extends CommandRow>({
           value={searchValue}
           onKeyDown={handleKeyDown}
           onChange={(e) => onSearchChange(e.target.value)}
-          onFocus={onOpen}
-          onBlur={() => {
-            blurTimer.current = setTimeout(() => onDismiss('blur'), BLUR_CLOSE_DELAY);
+          onFocus={() => {
+            cancelBlurClose();
+            onOpen();
           }}
+          onBlur={(e) => scheduleBlurClose(e.relatedTarget)}
         />
+        {open && errorNotice != null && (
+          <div ref={errorNoticeRef} className="px-2 py-1.5">
+            {errorNotice}
+          </div>
+        )}
         {open && isLoading && matches.length === 0 && (
           <div className="text-text-primary flex h-32 items-center justify-center">
             <Spinner />

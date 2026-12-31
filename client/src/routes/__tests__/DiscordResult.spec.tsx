@@ -45,10 +45,6 @@ function open(query: string) {
   return { client, ...view };
 }
 
-beforeEach(() => {
-  jest.clearAllMocks();
-});
-
 it('hides the stale verified status after a failed revalidation and recovers on retry', async () => {
   const guild = {
     applicationId: APPLICATION_ID,
@@ -120,7 +116,7 @@ it('passes on only a flow ID the server could have made, and renders without a c
 
   open(query + flowId).unmount();
   open(query + 'another-flow').unmount();
-  expect(posted.map((message) => message.flowId)).toEqual([flowId, undefined]);
+  expect(posted.map((message) => message.flowId)).toStrictEqual([flowId, undefined]);
 
   refuse = true;
   open(query + flowId);

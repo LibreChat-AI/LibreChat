@@ -86,6 +86,15 @@ const links = () => screen.queryAllByRole('button', { name: /Click to (open|clos
 
 beforeEach(() => jest.clearAllMocks());
 
+it('has the focus once it is clicked, also where the browser leaves that on the area around it', () => {
+  const { container } = draw([call({ output: saved() })]);
+  const [link] = links();
+  container.tabIndex = -1;
+  container.focus();
+  fireEvent.click(link);
+  expect(link).toHaveFocus();
+});
+
 it('opens what a call published, and closes it again', () => {
   const { unmount } = draw([call({ output: saved() })]);
   expect(screen.getByRole('button', { name: /Created Report/ })).toBeInTheDocument();
@@ -296,7 +305,7 @@ it.each([
 ])('says why nothing was saved: %s', (code, reason) => {
   const output = JSON.stringify({ saved: false, live_version: 2, error: { code } });
   draw([call({ name: 'update_artifact', output })]);
-  expect(screen.getByText(`· ${reason}`)).toBeInTheDocument();
+  expect(screen.getByText(reason)).toBeInTheDocument();
   expect(links()).toEqual([]);
 });
 

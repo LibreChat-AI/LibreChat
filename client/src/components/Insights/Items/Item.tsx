@@ -7,15 +7,18 @@ import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
   SectionIcons,
   EmptyState,
+  ErrorCard,
   Dropdown,
   InfoHoverCard,
-  RetryableError,
   Skeleton,
 } from '@librechat/client';
 import type { UsageDays, UsageKind, UsageDetail, UsagePeriod } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import useLoadFailure, { retryAction, useStaleFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
+import { getResponseStatus } from '~/utils/errors';
+import LoadError from '~/components/ui/LoadError';
 import { formatRecentChatDate } from '../dates';
 import Daily, { chartPeriod } from './Daily';
 import { exact } from '../format';
@@ -51,20 +54,23 @@ function Report({ kind, itemId, initialPeriod }: Props) {
   if (custom) {
     options.unshift({ value: 'dashboard', label: localize('com_ui_usage_dashboard_period') });
   }
+  const scope = JSON.stringify([user?.tenantId, user?.id, user?.role, kind, itemId, period]);
   const query = useQuery<UsageDetail, { response?: { status?: number } }>(
     [QueryKeys.itemUsage, user?.tenantId, user?.id, user?.role, kind, itemId, period],
     () => dataService.getItemUsage(kind, itemId, period),
     { enabled: !!user?.id, cacheTime: 0, retry: false, refetchOnMount: 'always' },
   );
-  const status = query.error?.response?.status;
+  const loadFailure = useLoadFailure(query, scope);
+  const staleFailure = useStaleFailure(query, scope);
+  const error = loadFailure?.error ?? staleFailure?.error ?? query.error;
+  const status =
+    (error as { response?: { status?: number } } | null)?.response?.status ??
+    getResponseStatus(error);
   if (!user?.id || status === 401 || status === 403 || status === 404) {
     return initialPeriod ? (
       <EmptyState icon={SectionIcons.insights} title={localize('com_ui_usage_unavailable')} />
     ) : null;
   }
-  // A retry without cached data returns to loading. Keep the countdown
-  // mounted until success so a persistent failure exhausts the retry budget.
-  const failed = query.isError || (query.isLoading && query.errorUpdatedAt > 0);
   const title = localize('com_ui_usage');
   return (
     <Card
@@ -94,21 +100,24 @@ function Report({ kind, itemId, initialPeriod }: Props) {
         />
       }
     >
-      {failed && (
-        <RetryableError
-          key={'days' in period ? period.days : 'dashboard'}
-          title={localize('com_ui_item_error')}
-          onRetry={() => void query.refetch()}
-          isRetrying={query.isFetching}
-          labels={{
-            retry: localize('com_agents_error_retry'),
-            retrying: localize('com_agents_error_retrying'),
-            countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
-          }}
-        />
+      {loadFailure && (
+        <LoadError key={scope} title={localize('com_ui_item_error')} failure={loadFailure} />
       )}
-      {!failed && (query.isFetching || !query.data) && <Skeleton className="h-28 rounded-lg" />}
-      {!failed && !query.isFetching && query.data && <Details data={query.data} period={period} />}
+      {!loadFailure && !query.data && <Skeleton className="h-28 rounded-lg" />}
+      {!loadFailure && query.data && (
+        <>
+          {staleFailure && (
+            <ErrorCard
+              inline
+              className="mb-3"
+              message={localize('com_ui_item_error')}
+              manualRetryFailed={staleFailure.manualRetryFailed}
+              action={retryAction(staleFailure, localize('com_ui_retry'))}
+            />
+          )}
+          <Details data={query.data} period={period} />
+        </>
+      )}
     </Card>
   );
 }

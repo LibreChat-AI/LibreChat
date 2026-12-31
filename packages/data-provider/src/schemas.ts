@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
 import type { StoredContentPart } from './types/content';
 import type { SearchResultData } from './types/web';
+import type { AgentPlugin } from './types/agents';
 import type { A2ADroppedFileReason } from './a2a';
 import type { FunctionTool } from './types/tools';
 import type { PlacedFile } from './placeholders';
@@ -521,8 +522,10 @@ export const defaultAgentFormValues = {
   text_only: undefined as boolean | undefined,
   allow_parameter_overrides: undefined as boolean | null | undefined,
   allow_caller_instructions: undefined as boolean | null | undefined,
+  visuals: undefined as boolean | null | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
+  plugins: undefined as AgentPlugin[] | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
   subagents: undefined as
     | {
@@ -556,7 +559,7 @@ export const isImageVisionTool = (tool: { type?: string; function?: { name?: str
 
 export const openAISettings = {
   model: {
-    default: 'gpt-4o-mini' as const,
+    default: 'gpt-6-luna' as const,
   },
   temperature: {
     min: 0 as const,
@@ -613,7 +616,7 @@ const getGoogleDefaultOutputTokens = (modelName: string): number => {
   }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {
-      return GOOGLE_IMAGE_MAX_OUTPUT;
+      return /gemini-3\.1-flash-lite-image/i.test(modelName) ? 4096 : GOOGLE_IMAGE_MAX_OUTPUT;
     }
     return GEMINI_STANDARD_MAX_OUTPUT_TOKENS;
   }
@@ -665,7 +668,7 @@ export const getGoogleThinkingBudgetBounds = (
 
 export const googleSettings = {
   model: {
-    default: 'gemini-1.5-flash-latest' as const,
+    default: 'gemini-3.5-flash-lite' as const,
   },
   maxContextTokens: {
     min: 10 as const,
@@ -751,7 +754,7 @@ export function isMythosClassModel(model: string): boolean {
 
 export const anthropicSettings = {
   model: {
-    default: 'claude-3-5-sonnet-latest' as const,
+    default: 'claude-sonnet-5-6' as const,
   },
   temperature: {
     min: 0 as const,
@@ -1365,6 +1368,8 @@ export type TAttachmentMetadata = {
   stepId?: string;
   /** Why a remote agent's returned file was not stored. */
   droppedReason?: A2ADroppedFileReason;
+  /** The copy of a picture that an agent looked at, shown small beside its steps. */
+  viewed?: true;
   workspaceChange?: WorkspaceChange;
   [Tools.memory]?: MemoryArtifact;
   [Tools.ui_resources]?: UIResource[];

@@ -305,6 +305,8 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'gemini-3-pro-image': { prompt: 2, completion: 120 },
     'gemini-3.1': { prompt: 2, completion: 12 },
     'gemini-3.1-flash-lite': { prompt: 0.25, completion: 1.5 },
+    // The image tool books candidate tokens together. https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite-image
+    'gemini-3.1-flash-lite-image': { prompt: 0.25, completion: 30 },
     'gemini-3.5-flash': { prompt: 1.5, completion: 9 },
     'gemini-3.5-flash-lite': { prompt: 0.3, completion: 2.5 },
     'gemini-3.6-flash': geminiFlashValues,

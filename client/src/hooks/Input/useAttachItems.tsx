@@ -11,14 +11,14 @@ import {
 import {
   Providers,
   Permissions,
+  bedrockAccept,
   PermissionTypes,
   EToolResources,
   EModelEndpoint,
+  bedrockMimeTypes,
   getConfiguredMimeAccept,
   isExplicitMimeConfig,
-  bedrockDocumentMimeTypes,
   defaultAgentCapabilities,
-  bedrockDocumentExtensions,
   isDocumentSupportedProvider,
 } from 'librechat-data-provider';
 import type {
@@ -56,7 +56,7 @@ const fileTypeCapabilities: Record<FileUploadType, MimeUploadCapability> = {
   image_document: { categories: ['image', 'document'] },
   image_document_extended: {
     categories: ['image', 'document'],
-    documentMimeTypes: bedrockDocumentMimeTypes,
+    documentMimeTypes: bedrockMimeTypes,
   },
   /** Google/Vertex/OpenRouter media path: documents are limited to PDF (see isProviderAttachType). */
   image_document_video_audio: {
@@ -202,7 +202,7 @@ export default function useAttachItems({
       } else if (fileType === 'image_document') {
         inputRef.current.accept = 'image/*,.heif,.heic,.pdf,application/pdf';
       } else if (fileType === 'image_document_extended') {
-        inputRef.current.accept = `image/*,.heif,.heic,${bedrockDocumentExtensions}`;
+        inputRef.current.accept = `image/*,.heif,.heic,${bedrockAccept}`;
       } else if (fileType === 'image_document_video_audio') {
         inputRef.current.accept = 'image/*,.heif,.heic,.pdf,application/pdf,video/*,audio/*';
       } else {

@@ -1,9 +1,12 @@
+import { useParams } from 'react-router-dom';
 import { TooltipAnchor, Button, Sidebar } from '@librechat/client';
 import type { MouseEvent } from 'react';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import { useOtherWaitingCount } from '~/data-provider';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 export const CLOSE_SIDEBAR_ID = 'close-sidebar-button';
 export const OPEN_SIDEBAR_ID = 'open-sidebar-button';
@@ -23,6 +26,9 @@ export default function OpenSidebar({
   const localize = useLocalize();
   const { setSidebarOpen } = useSidebarToggle();
   const tooltipDescription = useShortcutHint('toggleSidebar', localize('com_nav_open_sidebar'));
+  /** Another chat that waits is out of sight while the list is closed. */
+  const { conversationId } = useParams();
+  const waiting = useOtherWaitingCount(conversationId);
   const ariaKey = useShortcutAriaKey('toggleSidebar');
 
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
@@ -51,13 +57,23 @@ export default function OpenSidebar({
           variant="header-action"
           data-testid={testId}
           data-icon-motion-scope="sidebar"
-          aria-label={localize('com_nav_open_sidebar')}
+          aria-label={
+            waiting > 0
+              ? `${localize('com_nav_open_sidebar')}, ${localize('com_a11y_chats_waiting_section', { count: waiting })}`
+              : localize('com_nav_open_sidebar')
+          }
           aria-expanded={false}
           aria-controls="chat-history-nav"
           aria-keyshortcuts={ariaKey}
-          className={className}
+          className={cn('relative', className)}
           onClick={handleClick}
         >
+          {waiting > 0 && (
+            <span
+              aria-hidden="true"
+              className="ring-presentation bg-status-warning absolute -end-0.5 -top-0.5 size-2 rounded-full ring-2"
+            />
+          )}
           <SidebarIcon
             icon={Sidebar}
             animation="panel-left-open"

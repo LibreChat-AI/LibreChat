@@ -4,6 +4,7 @@ const {
   logAxiosError,
   resolveConfigSecret,
   prepareOpenAITTSRequest,
+  selectTTSVoice,
   getSpeechTransport,
   applySpeechTransport,
   abortOnClose,
@@ -80,15 +81,11 @@ class TTSService {
    * @async
    * @param {Object} providerSchema - The schema for the selected provider.
    * @param {string} requestVoice - The requested voice.
-   * @returns {Promise<string>} The selected voice.
+   * @param {string} provider - The selected provider.
+   * @returns {Promise<string | undefined>} The selected voice or the provider default.
    */
-  async getVoice(providerSchema, requestVoice) {
-    const voices = providerSchema.voices.filter((voice) => voice && voice.toUpperCase() !== 'ALL');
-    let voice = requestVoice;
-    if (!voice || !voices.includes(voice) || (voice.toUpperCase() === 'ALL' && voices.length > 1)) {
-      voice = getRandomVoiceId(voices);
-    }
-    return voice;
+  async getVoice(providerSchema, requestVoice, provider) {
+    return selectTTSVoice(providerSchema.voices, requestVoice, provider, getRandomVoiceId);
   }
 
   /**
@@ -303,7 +300,7 @@ class TTSService {
       const provider = this.getProvider(appConfig);
       const ttsSchema = appConfig?.speech?.tts?.[provider];
       const transport = getSpeechTransport(appConfig, 'tts', provider);
-      const voice = await this.getVoice(ttsSchema, requestVoice);
+      const voice = await this.getVoice(ttsSchema, requestVoice, provider);
       const signal = abortOnClose(res);
       const nextBudget = createSpeechBudget(appConfig, signal);
 
@@ -362,7 +359,7 @@ class TTSService {
     const provider = this.getProvider(appConfig);
     const ttsSchema = appConfig?.speech?.tts?.[provider];
     const transport = getSpeechTransport(appConfig, 'tts', provider);
-    const voice = await this.getVoice(ttsSchema, req.body.voice);
+    const voice = await this.getVoice(ttsSchema, req.body.voice, provider);
     const signal = abortOnClose(res);
     const nextBudget = createSpeechBudget(appConfig, signal);
     const poll = createChunkProcessor(

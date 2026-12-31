@@ -61,15 +61,23 @@ them.
 > `radius3xl` appearance roles, or the properties behind them, to reshape the scale.
 
 Three primitives keep corners of their own outside that scale: the menu panel (`.popover-ui`) reads
-`menuRadius` (0.7rem), the tooltip reads `tooltipRadius` (0.275rem) and the tab trigger reads
-`tabRadius` (0.185rem, through `rounded-theme-tab`). The defaults are the corners they always drew.
+`menuRadius` (1rem), the tooltip reads `tooltipRadius` (0.275rem) and the tab trigger reads
+`tabRadius` (0.185rem, through `rounded-theme-tab`). A menu
+keeps the same gap on all sides of its rows, so a row's corner follows the panel's.
 
 The composer's popovers read `popoverRadius` (1rem, `rounded-theme-popover`), the model selector's
-panel and the form-control pickers `menuPanelRadius` (0.75rem, `rounded-theme-menu-panel`), the
+panel and the form-control pickers `menuPanelRadius` (`rounded-theme-menu-panel`, which follows
+`menuRadius`), the hover cards `hoverCardRadius` (0.75rem, `rounded-theme-hover-card`), the
 date range picker `compactPanelRadius` (0.5rem, `rounded-theme-compact-panel`) and the send and
 stop buttons `composerActionRadius` (a full circle, `rounded-theme-composer-action`), so a theme can bring them
 onto `menuRadius` or a square corner without moving the control or surface radii. An inline code
 chip in Markdown takes its weight from `inlineCodeWeight` (600).
+
+The message box reads `composerRadius` (1.75rem, `rounded-theme-composer`), which follows
+`largeSurfaceRadius` when a theme names that and not this. The box of a tool call reads `callRadius`
+(1rem, `rounded-theme-call`), which follows `radiusLg` the same way. The list a text field opens
+reads `comboboxRadius` (1rem, `rounded-theme-combobox`) and its rows `comboboxItemRadius` (0.5rem,
+`rounded-theme-combobox-item`), which follow `radiusMd` and `radiusSm`.
 
 The checkbox reads `checkboxRadius` (`rounded-theme-checkbox`), which follows `radiusSm`, the
 `rounded-sm` it drew before, when a theme names that and not this.

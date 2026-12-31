@@ -51,10 +51,18 @@ export type AskCardMode = {
 };
 
 /**
- * Submission lifecycle shared by composer and message-content surfaces. `error` and `balance`
- * (refused because the user's balance is empty) leave the action open to another try.
+ * Submission lifecycle shared by composer and message-content surfaces. `error`, `balance`
+ * (refused because the user's balance is empty) and `unavailable` (nothing could run the agent)
+ * leave the action open to another try.
  */
-export type AskAnswerStatus = 'idle' | 'submitting' | 'submitted' | 'expired' | 'error' | 'balance';
+export type AskAnswerStatus =
+  | 'idle'
+  | 'submitting'
+  | 'submitted'
+  | 'expired'
+  | 'error'
+  | 'balance'
+  | 'unavailable';
 
 /** What a card says once its submission failed, where `error` is the card's own text for it. */
 export function getSubmitFailure(
@@ -63,6 +71,7 @@ export function getSubmitFailure(
 ): TranslationKeys | undefined {
   if (status === 'expired') return 'com_ui_approval_expired';
   if (status === 'balance') return 'com_error_token_balance_hidden';
+  if (status === 'unavailable') return 'com_ui_approval_not_sent';
   return status === 'error' ? error : undefined;
 }
 export const askSubmitStatusAtom: PrimitiveAtom<Record<string, AskAnswerStatus>> = atom<

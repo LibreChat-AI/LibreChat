@@ -535,7 +535,7 @@ export default function Artifacts() {
       <div
         ref={artifactContainerRef}
         className={cn(
-          'flex h-full w-full flex-col',
+          'relative flex h-full w-full flex-col',
           (!isMobile || isFullscreen) && 'bg-surface-primary',
         )}
       >
@@ -545,7 +545,7 @@ export default function Artifacts() {
             data-artifact-backdrop=""
             className={cn(
               DIALOG_SCRIM_CLASS,
-              'fixed inset-0 z-[99] motion-reduce:transition-none',
+              'absolute inset-0 z-[99] motion-reduce:transition-none',
               isVisible && !isClosing
                 ? 'opacity-(--backdrop-opacity) duration-200'
                 : 'pointer-events-none opacity-0 duration-150',
@@ -572,7 +572,7 @@ export default function Artifacts() {
             'bg-surface-primary text-text-primary flex w-full flex-col text-xl motion-reduce:transition-none',
             isMobile
               ? cn(
-                  'group fixed z-[100] overflow-hidden',
+                  'group absolute z-[100] overflow-hidden',
                   isFullscreen
                     ? 'inset-0 rounded-none'
                     : cn(

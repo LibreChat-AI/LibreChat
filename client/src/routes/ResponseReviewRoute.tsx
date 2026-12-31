@@ -1,6 +1,7 @@
-import { Button, Spinner } from '@librechat/client';
+import { ErrorCard, Spinner } from '@librechat/client';
 import { buildLoginRedirectUrl } from 'librechat-data-provider';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
+import { canRetryError, joinFailures, retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
 import { useResponseReview } from '~/data-provider/Responses';
 import { AuthContextProvider } from '~/hooks/AuthContext';
@@ -22,24 +23,34 @@ function OwnedReview({
   const policy = useOwnerActionPolicy();
   const { config, terms, requiresTerms, termsReady, policyError } = policy;
   const query = useResponseReview(responseId, userId, tenantId);
+  const scope = JSON.stringify([userId, tenantId ?? '', responseId]);
+  const configFailure = useQueryFailure(config, scope);
+  const termsFailure = useQueryFailure(terms, scope);
+  const queryFailure = useQueryFailure(query, scope);
+  const loadFailure = joinFailures(
+    configFailure,
+    requiresTerms ? termsFailure : null,
+    queryFailure,
+  );
   const review = query.data;
-  const readError = query.isError || (!query.isLoading && !review);
-  const enabled = termsReady && !policyError && !readError;
-  const loadingReview = !review && query.isLoading;
-  const awaitingTerms = !policyError && requiresTerms && terms.data?.termsAccepted === false;
-  const policyPending = !policyError && !termsReady && !awaitingTerms;
+  const emptyRead = !query.isLoading && !query.isFetching && !review && queryFailure == null;
+  const readError = queryFailure != null || emptyRead;
+  const hasPolicyError =
+    policyError || configFailure != null || (requiresTerms && termsFailure != null);
+  const enabled = termsReady && !hasPolicyError && !readError;
+  const loadingReview = !review && query.isLoading && queryFailure == null;
+  const awaitingTerms = !hasPolicyError && requiresTerms && terms.data?.termsAccepted === false;
+  const policyPending = !hasPolicyError && !termsReady && !awaitingTerms;
   const showInlineLoading =
-    !review && !readError && !policyError && (loadingReview || policyPending);
+    !review && !readError && !hasPolicyError && (loadingReview || policyPending);
   const showHeaderSpinner = !showInlineLoading && policyPending;
-  const retry = () => {
-    if (config.isError) void config.refetch();
-    else if (requiresTerms && terms.isError) void terms.refetch();
-    else void query.refetch();
-  };
+  const showHint = !review || (loadFailure != null && !canRetryError(loadFailure.error));
   const running = review?.status === 'queued' || review?.status === 'in_progress';
   let statusLabel: Parameters<typeof localize>[0] = 'com_ui_response_review_stopped';
   if (review?.status === 'completed') statusLabel = 'com_ui_response_review_complete';
   if (running) statusLabel = 'com_ui_response_review_running';
+  if (running && review.pendingAction && review.canSubmitDecision && !review.pendingDecision)
+    statusLabel = 'com_ui_response_review_waiting';
   if (running && review.oauth.length) statusLabel = 'com_ui_response_review_sign_in';
   if (review?.recovery) statusLabel = 'com_ui_response_review_recovery';
   return (
@@ -55,15 +66,30 @@ function OwnedReview({
           {showHeaderSpinner && <Spinner className="size-4" />}
         </span>
       </div>
-      {(readError || policyError) && (
-        <div className="space-y-3" role="alert">
-          <p>{localize('com_ui_response_review_unavailable')}</p>
-          <Button
-            onClick={retry}
-            disabled={query.isFetching || config.isFetching || (requiresTerms && terms.isFetching)}
-          >
-            {localize('com_ui_retry')}
-          </Button>
+      {(readError || hasPolicyError) && (
+        <div className="space-y-1.5">
+          <ErrorCard
+            message={localize('com_ui_response_review_unavailable')}
+            manualRetryFailed={loadFailure?.manualRetryFailed}
+            action={
+              loadFailure != null
+                ? retryAction(
+                    loadFailure,
+                    localize('com_ui_retry'),
+                    policyPending ? { disabled: true } : undefined,
+                  )
+                : {
+                    label: localize('com_ui_retry'),
+                    disabled: policyPending || query.isFetching,
+                    onClick: () => void query.refetch({ cancelRefetch: false }),
+                  }
+            }
+          />
+          {showHint && (
+            <p className="text-text-secondary text-xs">
+              {localize('com_ui_response_review_unavailable_hint')}
+            </p>
+          )}
         </div>
       )}
       {awaitingTerms && <p role="status">{localize('com_ui_response_review_terms')}</p>}

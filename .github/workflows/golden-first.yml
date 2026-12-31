@@ -20,7 +20,7 @@ on:
         required: true
         default: '1000'
       scenes:
-        description: Scenes, separated by commas (plain, setup, long)
+        description: Scenes, separated by commas (plain, setup, long, completions, responses)
         required: true
         default: plain,setup,long
       delays:

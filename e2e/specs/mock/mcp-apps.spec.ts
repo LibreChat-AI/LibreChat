@@ -8,6 +8,7 @@ import {
   NEW_CHAT_PATH,
   getAccessToken,
   messagesView,
+  readRunStatus,
   requestJson,
   selectMockEndpoint,
   sendMessage,
@@ -147,7 +148,8 @@ function fingerprintUI(messages: StoredMessage[]) {
 }
 
 /** The history once its last answer is saved as finished and holds `text`. The text is on screen
- *  while it streams, before that final save, so a single read can catch an earlier version. */
+ *  while it streams, before that final save, so a single read can catch an earlier version. The
+ *  server saves a finished answer once more before it ends the run, so the run has to be over too. */
 async function getFinishedMessages(
   page: Page,
   token: string,
@@ -158,6 +160,10 @@ async function getFinishedMessages(
   await expect
     .poll(
       async () => {
+        const run = await readRunStatus(page, conversationId, token);
+        if (run?.active !== false) {
+          return false;
+        }
         messages = await getMessages(page, token, conversationId);
         const last = messages.at(-1);
         return (
@@ -425,7 +431,7 @@ test.describe('MCP Apps full integration', () => {
   test('runs an official SDK View, reloads its snapshot, and omits UI from a public share', async ({
     page,
   }, testInfo) => {
-    test.skip(!['standalone', 'true'].includes(PHASE));
+    test.skip(!['standalone', 'previous', 'true'].includes(PHASE));
     test.setTimeout(180_000);
     const label = randomLabel();
     const appRequests: string[] = [];
@@ -497,6 +503,10 @@ test.describe('MCP Apps full integration', () => {
     expect(viewCsp).not.toContain(MCP_APP_ORIGIN);
 
     const app = await expectConnectedApp(page, label);
+    await expect(app.locator('meta[name="mcp-app-sdk-version"]')).toHaveAttribute(
+      'content',
+      PHASE === 'previous' ? /^1\./ : /^2\./,
+    );
     // App code can dispatch events without a user gesture. It must still be denied by default.
     await app.getByTestId('call-tool').evaluate((button) => (button as HTMLElement).click());
     const toolDialog = page.getByRole('alertdialog');
@@ -522,6 +532,16 @@ test.describe('MCP Apps full integration', () => {
     await expect(appView.getByRole('button', { name: 'Open app' })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(appView.getByRole('button', { name: 'Close app' })).toBeFocused();
+    await expectConnectedApp(page, label);
+    // An App may take its request back. The question then goes away, and nothing runs.
+    await app.getByTestId('withdraw-tool').click();
+    await expect(toolDialog).toContainText('"label":"withdrawn"');
+    await expect(toolDialog).toHaveCount(0);
+    await expect(app.getByTestId('operation')).toHaveText(/^error:/);
+    expect(
+      (await readEvents(page)).filter((event) => event.method === 'tools/call:follow_up'),
+    ).toHaveLength(0);
+    await appView.getByRole('button', { name: 'Close app' }).click();
     await expectConnectedApp(page, label);
     const approvedTool = page.waitForResponse(
       (response) => new URL(response.url()).pathname === '/api/mcp/app-tool-call',
@@ -660,7 +680,7 @@ test.describe('MCP Apps full integration', () => {
     });
     const retryContainer = retryOuterFrame.locator('..');
     const retryAlert = retryContainer.getByRole('alert');
-    await expect(retryAlert).toContainText('Interactive view failed to load', {
+    await expect(retryAlert).toContainText("Couldn't load this interactive view in time", {
       timeout: 30_000,
     });
     expect(retrySandboxRequests).toHaveLength(1);
@@ -830,6 +850,17 @@ test.describe('MCP Apps full integration', () => {
     expect(
       (await readEvents(page)).filter((event) => event.method.startsWith('resources/read:show_')),
     ).toEqual([]);
+
+    // Most Apps report the width of their own window. It must not hold the frame narrow.
+    const viewport = page.viewportSize()!;
+    await app.getByTestId('report-size').evaluate((button) => (button as HTMLElement).click());
+    await expect(app.getByTestId('operation')).toHaveText('reports-size');
+    await page.setViewportSize({ width: 420, height: viewport.height });
+    await expect
+      .poll(() => app.locator('html').evaluate(() => window.innerWidth))
+      .toBeLessThan(420);
+    await page.setViewportSize(viewport);
+    await expect(outerFrame).toHaveCSS('width', '640px');
 
     const target = page.locator('iframe[data-e2e-navigation-target]');
     const tagTarget = () =>

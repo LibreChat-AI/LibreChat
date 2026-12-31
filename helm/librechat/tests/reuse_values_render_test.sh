@@ -38,5 +38,8 @@ if grep -q 'port: 443$' "$fixture/reused"; then
   exit 1
 fi
 
+compare "${web[@]}" --set mcpPrograms.enabled=true,mcpPrograms.tokenSecret.name=token
+grep -q 'name: fixture-librechat-mcp-programs$' "$fixture/reused"
+
 compare librechat-rag-api --set postgresql.enabled=false,global.librechat.existingSecretName=dummy
 compare librechat-rag-api --set postgresql.enabled=false,global.librechat.existingSecretName=dummy,serviceAccount.create=true

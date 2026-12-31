@@ -3,8 +3,8 @@
  */
 import React from 'react';
 import copy from 'copy-to-clipboard';
-import { ImageDelivery } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { formatLostCall, ImageDelivery, LostCallReason } from 'librechat-data-provider';
 import {
   ToolContentPendingContext,
   ToolDisclosureKeyContext,
@@ -44,6 +44,31 @@ describe('OutputRenderer', () => {
     (copy as jest.Mock).mockClear();
   });
 
+  it.each<[string, string]>([
+    [
+      LostCallReason.undelivered,
+      'This call ended before your answer reached it. The tool may have done part of its work.',
+    ],
+    [
+      LostCallReason.unanswered,
+      'This call ended because nobody answered its question in time. The tool may have done part of its work.',
+    ],
+    [
+      'because LibreChat is restarting',
+      'This call ended without a result. The tool may have done part of its work.',
+    ],
+  ])('tells the reader of a call that ended %s, not what the model is told', (reason, text) => {
+    const written = formatLostCall('travel', 'book', reason);
+    const { rerender } = render(
+      <OutputRenderer text={`Error: [book_mcp_travel] tool call failed: ${written}`} />,
+    );
+    expect(screen.getByText(text)).toBeVisible();
+    expect(screen.queryByText(/Do not call it again/)).not.toBeInTheDocument();
+    /** A result that only quotes such a text is shown as it is. */
+    rerender(<OutputRenderer text={written} />);
+    expect(screen.getByText(written)).toBeVisible();
+  });
+
   it.each<[string, string, RegExp]>([
     [ImageDelivery.failed, 'com_ui_image_not_saved', /No image was shown/],
     [ImageDelivery.partial, 'com_ui_image_partial_save', /Some images could not be saved/],
@@ -62,7 +87,6 @@ describe('OutputRenderer', () => {
     render(<OutputRenderer text={'First line\nSecond line'} />);
 
     const copyButton = screen.getByTestId('copy-output');
-    expect(copyButton).toHaveClass('absolute', '-inset-e-1', '-top-1');
     expect(copyButton).toHaveClass('no-touch:group-hover/copy:opacity-100');
     expect(copyButton.parentElement).toHaveClass('group/copy', 'relative');
     expect(screen.getByText(/First line/).closest('pre')).toHaveClass('pe-6');

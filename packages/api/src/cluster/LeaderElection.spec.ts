@@ -92,8 +92,6 @@ describe('LeaderElection centralized shutdown integration', () => {
   });
 
   it('registers resignation with the shutdown coordinator instead of process signal handlers and awaits resign before exit', async () => {
-    const beforeSigterm = process.listenerCount('SIGTERM');
-    const beforeSigint = process.listenerCount('SIGINT');
     const exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const server = http.createServer();
     Object.defineProperty(server, 'listening', { value: true, configurable: true });
@@ -132,8 +130,6 @@ describe('LeaderElection centralized shutdown integration', () => {
 
       expect(process.listenerCount('SIGTERM')).toBe(0);
       expect(process.listenerCount('SIGINT')).toBe(0);
-      expect(beforeSigterm).toBeGreaterThanOrEqual(0);
-      expect(beforeSigint).toBeGreaterThanOrEqual(0);
 
       isolatedShutdown.setupGracefulShutdown(server);
       for (const listener of process.listeners('SIGTERM') as NodeJS.SignalsListener[]) {

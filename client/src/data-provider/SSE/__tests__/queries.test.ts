@@ -15,12 +15,17 @@ jest.mock('~/utils', () => {
   return { isNotFoundError, updateConvoInAllQueries: jest.fn() };
 });
 
-jest.mock('librechat-data-provider', () => ({
-  apiBaseUrl: () => '',
-  QueryKeys: { conversation: 'conversation', activeJobs: 'activeJobs' },
-  request: { get: jest.fn() },
-  dataService: { genTitle: jest.fn(), getActiveJobs: jest.fn() },
-}));
+jest.mock('librechat-data-provider', () => {
+  const { encodePathSegment } =
+    jest.requireActual<typeof import('librechat-data-provider')>('librechat-data-provider');
+  return {
+    apiBaseUrl: () => '',
+    encodePathSegment,
+    QueryKeys: { conversation: 'conversation', activeJobs: 'activeJobs' },
+    request: { get: jest.fn() },
+    dataService: { genTitle: jest.fn(), getActiveJobs: jest.fn() },
+  };
+});
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: jest.fn(() => ({ data: undefined })),
@@ -74,7 +79,7 @@ describe('fetchStreamStatus generation protocol advertisement', () => {
     });
   });
 
-  it('sends v2 in both the query and header', async () => {
+  it('sends v2 in both the query and header and encodes special conversation ids once', async () => {
     (request.get as jest.Mock).mockResolvedValueOnce({ active: false });
 
     await expect(fetchStreamStatus('conversation-1')).resolves.toEqual({
@@ -85,6 +90,14 @@ describe('fetchStreamStatus generation protocol advertisement', () => {
       '/api/agents/chat/status/conversation-1?generationProtocolVersion=2',
       { headers: { 'X-LibreChat-Generation-Protocol': '2' } },
     );
+
+    (request.get as jest.Mock).mockResolvedValueOnce({ active: false });
+    await fetchStreamStatus('conv/1?a=b#c');
+    expect(request.get).toHaveBeenLastCalledWith(
+      '/api/agents/chat/status/conv%2F1%3Fa%3Db%23c?generationProtocolVersion=2',
+      { headers: { 'X-LibreChat-Generation-Protocol': '2' } },
+    );
+    await expect(fetchStreamStatus('..')).rejects.toThrow('Invalid path segment');
   });
 });
 
@@ -142,6 +155,14 @@ describe('useActiveJobs successor grace', () => {
   });
 
   it('does not poll for an empty list it has never seen fill', () => {
+    expect(getActiveJobsRefetchInterval({ activeJobIds: [] })).toBe(false);
+  });
+
+  it('tracks a helper past the answer and stops after the quiet period', () => {
+    expect(getActiveJobsRefetchInterval({ activeJobIds: [], besideJobIds: ['chat'] })).toBe(
+      ACTIVE_JOBS_POLL_MS,
+    );
+    now += ACTIVE_JOBS_SUCCESSOR_GRACE_MS + 1;
     expect(getActiveJobsRefetchInterval({ activeJobIds: [] })).toBe(false);
   });
 

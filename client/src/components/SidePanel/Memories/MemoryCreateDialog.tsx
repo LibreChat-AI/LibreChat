@@ -54,7 +54,7 @@ export default function MemoryCreateDialog({
     },
     onError: (error: Error) => {
       showToast({
-        message: getMemoryApiErrorMessage(error, localize('com_ui_error')),
+        message: getMemoryApiErrorMessage(error, localize('com_ui_error'), localize),
         status: 'error',
       });
     },

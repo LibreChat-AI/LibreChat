@@ -85,20 +85,28 @@ export function ContractThread({
   followed,
   slots,
   userAuthor,
+  scope,
   own = false,
 }: {
   contract: ChatContract;
   /** The conversation as read so far: its rows, and whether older ones are still to be read. */
   followed: Pick<
     FollowedChat,
-    'messages' | 'hasEarlier' | 'isLoadingEarlier' | 'isEarlierError' | 'loadEarlier'
+    | 'messages'
+    | 'hasEarlier'
+    | 'isLoadingEarlier'
+    | 'isEarlierError'
+    | 'earlierError'
+    | 'loadEarlier'
   >;
   slots?: ChatScreenMessagesSlots;
   userAuthor?: TMessageAuthor;
+  scope?: string;
   /** Whether this is a conversation of the reader's own, whose replies they catch up with here. */
   own?: boolean;
 }): ReactElement {
-  const { messages, hasEarlier, isLoadingEarlier, isEarlierError, loadEarlier } = followed;
+  const { messages, hasEarlier, isLoadingEarlier, isEarlierError, earlierError, loadEarlier } =
+    followed;
   const messagesTree = useMemo(() => buildTree({ messages }), [messages]);
   /** The rows are the package's own, under whatever of the conversation is still to be read. */
   const listSlots = useMemo<ChatScreenMessagesSlots>(
@@ -107,14 +115,15 @@ export function ContractThread({
       renderThread: (props) => (
         <>
           <EarlierMessages
-            followed={{ hasEarlier, isLoadingEarlier, isEarlierError, loadEarlier }}
+            scope={scope}
+            followed={{ hasEarlier, isLoadingEarlier, isEarlierError, earlierError, loadEarlier }}
           />
           <Thread {...props} />
         </>
       ),
       ...slots,
     }),
-    [own, slots, hasEarlier, isLoadingEarlier, isEarlierError, loadEarlier],
+    [own, scope, slots, hasEarlier, isLoadingEarlier, isEarlierError, earlierError, loadEarlier],
   );
   const messagesHost = useFollowedMessagesHost(own);
   /** The questions open here; the host's are main chat's. */
@@ -150,6 +159,12 @@ export default function FollowedThread({
 }: FollowedThreadProps): ReactElement {
   const contract = useFollowedContract({ id, followed, index, conversation });
   return (
-    <ContractThread contract={contract} followed={followed} slots={slots} userAuthor={userAuthor} />
+    <ContractThread
+      contract={contract}
+      followed={followed}
+      slots={slots}
+      userAuthor={userAuthor}
+      scope={id}
+    />
   );
 }

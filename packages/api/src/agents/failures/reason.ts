@@ -11,9 +11,14 @@ import {
   getLangChainErrorCode,
   getModelStreamFailure,
 } from '../errors';
+import {
+  BACKGROUND_SIGN_IN_REQUIRED_CODE,
+  BackgroundSignInRequiredError,
+} from '~/auth/background/errors';
 import { preflightCode, mcpFailure, MCPRefusal } from '../authority/readiness';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { SubmissionRefusedError } from '../hooks/refusal';
+import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { isMCPInitializationError } from '~/mcp/errors';
 import { getProviderStatus } from '~/utils/errors';
 import { isProviderRateLimit } from './sentence';
@@ -25,9 +30,28 @@ const TOOL_FAILURES: Record<Exclude<ScheduleMCPStatus, 'ready'>, ChannelRunFailu
   mcp_unavailable: 'tool_unavailable',
 };
 
+/** A server that exchanges the person's company sign-in, in a run that carries none. */
+const COMPANY_SIGN_IN = 'tool_company_sign_in';
+
+const lacksSignIn = ({ detail, reason }: ScheduleMCPOutcome): boolean =>
+  reason ? reason === 'provider_missing' : detail === 'unattended_auth_required';
+
 /** The reason the worst of the MCP servers a run went without, or would have, stands for. */
 export function getToolFailure(outcomes: ScheduleMCPOutcome[]): ChannelRunFailureCode {
-  return TOOL_FAILURES[preflightCode(outcomes)];
+  const status = preflightCode(outcomes);
+  const worst = outcomes.filter((outcome) => outcome.status === status);
+  if (worst.length > 0 && worst.every(({ signedOut }) => signedOut))
+    return BACKGROUND_SIGN_IN_REQUIRED_CODE;
+  return worst.length > 0 && worst.every(lacksSignIn) ? COMPANY_SIGN_IN : TOOL_FAILURES[status];
+}
+
+function getServerFailure(error: unknown): ChannelRunFailureCode {
+  if (error instanceof OboTokenResolutionError) {
+    if (error.reason === 'setup_required') return 'tool_denied';
+    if (error.reason === 'missing_upstream_token' || error.reason === 'missing_upstream_provider')
+      return COMPANY_SIGN_IN;
+  }
+  return TOOL_FAILURES[mcpFailure({ error }).status];
 }
 
 /** The errors LibreChat throws as `{"type": ...}` that a person can act on. */
@@ -78,7 +102,8 @@ export function getRunFailureReason(
 ): ChannelRunFailureCode | undefined {
   if (error instanceof MCPRefusal) return getToolFailure(error.outcomes);
   /** A run that is not strict ends with the server's own error; its state is judged the same. */
-  if (isMCPInitializationError(error)) return TOOL_FAILURES[mcpFailure({ error }).status];
+  if (error instanceof BackgroundSignInRequiredError) return error.code;
+  if (isMCPInitializationError(error)) return getServerFailure(error);
   if (error instanceof SubmissionRefusedError) return error.body.code;
   if (error instanceof AgentRunBalanceError) return 'insufficient_quota';
   if (error instanceof AgentModelPolicyError) return 'model_unavailable';

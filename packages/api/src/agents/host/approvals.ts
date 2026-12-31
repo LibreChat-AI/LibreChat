@@ -6,14 +6,15 @@ import type { Agents, ToolApprovalGrantBinding } from 'librechat-data-provider';
 import type { ResponseStorage } from '@librechat/data-schemas';
 import type { Router } from 'express';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
+import type { createFixedApprovalResolver } from '~/schedules/resume';
 import type { ReviewedToolApprovals } from '../hitl/modes';
 import type { WorkerClaims } from '../responses/worker';
 import type { RunAnswers, RunAsker } from './question';
 import type { RunHandoverRequest } from './handover';
 import type { RunApprovals } from './context';
+import { FIXED_APPROVAL_HEADER, readResumeJob } from '~/schedules/resume';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RunRefusal, runQuestion } from './question';
-import { readResumeJob } from '~/schedules/resume';
 
 /** Where the web process reads and stores what a person approved for later calls. */
 export const RUN_APPROVALS_PATH = '/api/agents/host/approvals';
@@ -133,13 +134,17 @@ export interface QueuedResponse {
  */
 export function createApprovalReader(
   jobs: ApprovalJobs,
+  readFixed?: ReturnType<typeof createFixedApprovalResolver>,
 ): (req: RunHandoverRequest, queued?: QueuedResponse) => Promise<string[] | undefined> {
   async function ofTurn(req: RunHandoverRequest): Promise<string[] | undefined> {
     const conversationId: unknown = req.body?.conversationId;
     if (req.path !== '/resume' || typeof conversationId !== 'string') return undefined;
     const decisions: unknown = req.body?.decisions;
     if (!Array.isArray(decisions)) return undefined;
-    const job = await readResumeJob(req, conversationId, jobs);
+    const job =
+      req.headers[FIXED_APPROVAL_HEADER] !== undefined
+        ? await readFixed?.(req)
+        : await readResumeJob(req, conversationId, jobs);
     if (!job || job.metadata.userId !== req.user?.id) return undefined;
     const bindings = job.metadata.pendingAction?.toolApprovalBindings;
     return digestApproved(conversationId, { bindings, decisions });

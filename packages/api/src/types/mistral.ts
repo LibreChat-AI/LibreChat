@@ -1,3 +1,5 @@
+import type { PdfGaps } from 'librechat-data-provider';
+
 /**
  * Mistral OCR API Types
  * Based on https://docs.mistral.ai/api/#tag/ocr/operation/ocr_v1_ocr_post
@@ -63,6 +65,7 @@ export interface MistralOCRError {
 }
 
 export interface MistralOCRUploadResult {
+  pdfGaps?: PdfGaps;
   filename: string;
   bytes: number;
   filepath: string;

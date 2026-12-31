@@ -347,4 +347,25 @@ describe('a question that names its files', () => {
     } as Partial<TMessage>;
     expect(formatMessageText({ message, format, localize })).toBe(exported);
   });
+
+  it('writes a visual of a reply in words and leaves the one a person typed', () => {
+    const text =
+      '```visual\n{"kind":"bar","title":"Costs","x":["Mail"],"series":[{"name":"2026","values":[3]}]}\n```';
+    const words = '**Costs**\n\n|  | 2026 |\n| --- | --- |\n| Mail | 3 |';
+    const content = [{ type: ContentTypes.TEXT, text }] as TMessage['content'];
+    expect(formatMessageText({ message: { sender: 'AI', content }, format: 'md', localize })).toBe(
+      `**AI**\n${words}`,
+    );
+    expect(formatMessageCSVText({ message: { sender: 'AI', content }, localize })).toBe(words);
+    expect(formatMessageCSVText({ message: { text, isCreatedByUser: false }, localize })).toBe(
+      words,
+    );
+    expect(formatMessageCSVText({ message: { text, isCreatedByUser: true }, localize })).toBe(text);
+    const delta = [{ type: ContentTypes.TEXT_DELTA, text_delta: text }];
+    for (const parts of [content, delta as unknown as TMessage['content']]) {
+      const message = { sender: 'User', content: parts, isCreatedByUser: true };
+      expect(formatMessageText({ message, format: 'md', localize })).toBe(`**User**\n${text}`);
+      expect(formatMessageCSVText({ message, localize })).toBe(text);
+    }
+  });
 });

@@ -1,4 +1,3 @@
-import sharp from 'sharp';
 import {
   Constants,
   hasVisibleWatermarkText,
@@ -12,8 +11,10 @@ import {
   IMAGE_EDIT_OAI_TOOL,
   GEMINI_IMAGE_GEN_TOOL,
 } from '~/tools/toolkits/mapping';
+import { changePicture, inspectPicture } from './pictures';
 import { resolveImageMimeType } from './mime';
 import { mcpToolPattern } from '~/mcp/utils';
+import { drawSvg } from './pictures/draw';
 
 export const FLUX_TOOL = 'flux';
 export const STABLE_DIFFUSION_TOOL = 'stable-diffusion';
@@ -32,9 +33,6 @@ const RESERVED_MCP_PREFIXES: readonly string[] = [
   `${Constants.mcp_server}${Constants.mcp_delimiter}`,
   `oauth${Constants.mcp_delimiter}`,
 ];
-
-/** Formats for which sharp supports preserving plain EXIF metadata on output. */
-const EXIF_SUPPORTED_OUTPUT_FORMATS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp']);
 
 const MIN_TEXT_CANVAS_WIDTH = 32;
 const MIN_TEXT_CANVAS_HEIGHT = 20;
@@ -63,11 +61,6 @@ export type WatermarkedImageBuffer = {
   type: string | undefined;
   label: WatermarkLabel;
 };
-
-/** Whether sharp can retain plain EXIF metadata when encoding `format`. */
-export function supportsExifOutputFormat(format?: string | null): boolean {
-  return Boolean(format && EXIF_SUPPORTED_OUTPUT_FORMATS.has(format.toLowerCase()));
-}
 
 /** Whether `toolName` identifies a real MCP tool invocation rather than a reserved internal token. */
 export function isMcpImageToolName(toolName: string): boolean {
@@ -319,37 +312,29 @@ export async function applyImageWatermark(
   inputBuffer: Buffer,
   watermark?: TImageWatermarkConfig,
 ): Promise<WatermarkedImageBuffer> {
-  const metadata = await sharp(inputBuffer).metadata();
-  const width = metadata.autoOrient?.width ?? metadata.width;
-  const height = metadata.autoOrient?.height ?? metadata.height;
+  const { width, height } = (await inspectPicture(inputBuffer)).upright;
   if (!width || !height) {
     throw new Error('Cannot apply watermark to image without valid dimensions');
   }
 
-  const overlay = buildWatermarkOverlay({
+  const { svg, left, top, text } = buildWatermarkOverlay({
     width,
     height,
     text: watermark?.text,
     position: watermark?.position,
   });
-
-  let pipeline = sharp(inputBuffer)
-    .rotate()
-    .composite([{ input: Buffer.from(overlay.svg), left: overlay.left, top: overlay.top }]);
-
-  if (supportsExifOutputFormat(metadata.format)) {
-    pipeline = pipeline.keepExif();
-  }
-
-  const outputBuffer = await pipeline.toBuffer();
-  const outputMetadata = await sharp(outputBuffer).metadata();
+  const { buffer, facts } = await changePicture(
+    inputBuffer,
+    [{ upright: true, keepExif: true, overlay: { left, top } }],
+    { overlay: await drawSvg(svg) },
+  );
 
   return {
-    buffer: outputBuffer,
-    bytes: outputBuffer.length,
-    width: outputMetadata.width ?? width,
-    height: outputMetadata.height ?? height,
-    type: resolveImageMimeType(outputMetadata),
-    label: overlay.text === null ? 'badge' : 'text',
+    buffer,
+    bytes: buffer.length,
+    width: facts.width,
+    height: facts.height,
+    type: resolveImageMimeType(facts),
+    label: text === null ? 'badge' : 'text',
   };
 }

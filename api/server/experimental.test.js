@@ -30,12 +30,13 @@ const workerScript = `
   };
 `;
 
-describe('clustered worker image route', () => {
+describe('clustered worker', () => {
   let root;
   let mongo;
   let worker;
   let exit;
   let port;
+  let early;
 
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'clustered-image-'));
@@ -107,6 +108,9 @@ describe('clustered worker image route', () => {
         throw new Error(`Clustered worker exited with ${code}:\n${output}`);
       }),
     ]);
+    early = await Promise.all(
+      ['/livez', '/readyz'].map((path) => request(`http://127.0.0.1:${port}`).get(path)),
+    );
   });
 
   afterAll(async () => {
@@ -116,6 +120,13 @@ describe('clustered worker image route', () => {
     if (root) {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('is alive as soon as it listens, before it is ready', () => {
+    expect(early.map(({ status, text }) => [status, text])).toEqual([
+      [200, 'OK'],
+      [503, expect.any(String)],
+    ]);
   });
 
   it('serves a protected image to its bearer owner without cookies', async () => {

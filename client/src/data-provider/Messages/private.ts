@@ -1,4 +1,4 @@
-import { createContext, useEffect, useMemo } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useRef } from 'react';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TMessage } from 'librechat-data-provider';
@@ -140,6 +140,11 @@ export function useOwnerMessageTexts({
     },
   });
   const { data, isFetching, refetch } = query;
+  const refetchRef = useRef(refetch);
+  refetchRef.current = refetch;
+  const retry = useCallback(() => {
+    void refetchRef.current();
+  }, []);
   useEffect(() => {
     if (!isSubmitting && data?.provisional && !isFetching) {
       void refetch();
@@ -149,5 +154,8 @@ export function useOwnerMessageTexts({
     () => new Map((data?.messages ?? []).map((message) => [message.messageId, message])),
     [data],
   );
-  return { messages: originals, loading: isFetching, retry: () => void refetch() };
+  return useMemo(
+    () => ({ messages: originals, loading: isFetching, retry }),
+    [originals, isFetching, retry],
+  );
 }

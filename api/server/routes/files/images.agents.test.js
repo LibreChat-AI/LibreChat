@@ -297,7 +297,7 @@ describe('POST /images - Agent Upload Permission Check (Integration)', () => {
       file_id: uuidv4(),
     });
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(415);
     expect(processImageFile).not.toHaveBeenCalled();
     expect(processAgentFileUpload).not.toHaveBeenCalled();
   });

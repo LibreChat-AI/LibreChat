@@ -39,23 +39,43 @@ const toSchemaObject = (schema: unknown): unknown => {
   return schema === false ? { not: {} } : schema;
 };
 
+// The SDK checks tool inputs before it passes the list to NEW_RESULTS.
+export function normalizeToolInputs(result: unknown): void {
+  if (!isRecord(result) || !Array.isArray(result.tools)) return;
+  for (const tool of result.tools) {
+    if (
+      isRecord(tool) &&
+      isRecord(tool.inputSchema) &&
+      Object.keys(tool.inputSchema).length === 0
+    ) {
+      tool.inputSchema.type = 'object';
+    }
+  }
+}
+
+function simplifySchema(schema: unknown): unknown {
+  if (!isRecord(schema)) return schema;
+  const { properties } = schema;
+  return {
+    ...schema,
+    ...(isRecord(properties) && {
+      properties: Object.fromEntries(
+        Object.entries(properties).map(([name, value]) => [name, toSchemaObject(value)]),
+      ),
+    }),
+  };
+}
+
 function simplifyTool(tool: unknown): unknown {
   if (!isRecord(tool)) return tool;
   const { inputSchema, outputSchema, ...rest } = tool;
-  const properties = isRecord(inputSchema) && inputSchema.properties;
   return {
     ...rest,
-    /** Nothing here reads what a tool says of its answers. */
-    ...(isRecord(outputSchema) && outputSchema.type === 'object' && { outputSchema }),
-    inputSchema:
-      isRecord(inputSchema) && isRecord(properties)
-        ? {
-            ...inputSchema,
-            properties: Object.fromEntries(
-              Object.entries(properties).map(([name, schema]) => [name, toSchemaObject(schema)]),
-            ),
-          }
-        : inputSchema,
+    ...(isRecord(outputSchema) &&
+      outputSchema.type === 'object' && {
+        outputSchema: simplifySchema(outputSchema),
+      }),
+    inputSchema: simplifySchema(inputSchema),
   };
 }
 

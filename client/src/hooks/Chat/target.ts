@@ -15,6 +15,7 @@ import {
 import type { TConversation } from 'librechat-data-provider';
 import type { Dispatch, SetStateAction } from 'react';
 import type { Preference } from '~/utils/buildDefaultConvo';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import {
   useGetStartupConfig,
   useGetEndpointsQuery,
@@ -24,6 +25,7 @@ import {
 import { updateConvoInAllQueries, conversationTarget, hasRetiredSavedSpec } from '~/utils/convos';
 import { pickModel, rememberedModel } from '~/utils/buildDefaultConvo';
 import { navigationGenerationAtom } from '~/store/navigation';
+import useLoadFailure from '~/hooks/useLoadFailure';
 import { getResponseStatus } from '~/utils/errors';
 import useHasAccess from '../Roles/useHasAccess';
 
@@ -103,15 +105,22 @@ export default function useTarget(
     (needsAgent && (agents.isError || !canUseAgents)) ||
     (needsModel && models.isError);
   const agentStatus = isSavedAgent && agent.isError ? getResponseStatus(agent.error) : undefined;
-  /** The server refused the selected agent rather than failing to load it. Retry still applies:
-   *  access can be granted while the chat stays open. */
+  /** The server refused the selected agent rather than failing to load it. */
   const denied = agentStatus === 403;
   /** The selected agent no longer exists, so the chat cannot reach it until another is picked. */
   const missing = agentStatus === 404;
   const ready = !readOnly && !!config && !!endpoints.data?.[endpoint] && targetReady;
-  const retryRef = useRef(() => {});
-  retryRef.current = () => {
-    if (readOnly) return;
+  const targetError =
+    (isSavedAgent && agent.isError ? agent.error : undefined) ??
+    (startup.isError ? startup.error : undefined) ??
+    (endpoints.isError ? endpoints.error : undefined) ??
+    (needsAgent && agents.isError ? agents.error : undefined) ??
+    (needsModel && models.isError ? models.error : undefined) ??
+    (readOnly ? { status: 404 } : null);
+  const retryRef = useRef<() => Promise<unknown>>(async () => undefined);
+  retryRef.current = async () => {
+    if (readOnly) return undefined;
+    const tasks: Array<Promise<unknown>> = [];
     const id = conversation?.conversationId;
     const recover = !!conversation && hasRetiredSavedSpec(conversation, endpoints.data);
     if (recover && id) {
@@ -123,11 +132,11 @@ export default function useTarget(
       const navigation = store.get(navigationGenerationAtom);
       const key = [QueryKeys.conversation, id];
       const cached = queryClient.getQueryData<TConversation>(key);
-      void Promise.all([
-        dataService.getConversationById(id, attempt.signal),
-        endpoints.refetch({ cancelRefetch: false }),
-      ])
-        .then(([record, refreshed]) => {
+      tasks.push(
+        Promise.all([
+          dataService.getConversationById(id, attempt.signal),
+          endpoints.refetch({ cancelRefetch: false }),
+        ]).then(([record, refreshed]) => {
           if (
             attempt.signal.aborted ||
             currentIdentity.current !== identity ||
@@ -142,7 +151,7 @@ export default function useTarget(
             !!refreshed.data[endpoint] ||
             !record.model
           )
-            return;
+            return { isError: true, error: targetError };
           const target = conversationTarget(record);
           setConversation((current) =>
             current && targetIdentity(current) === identity ? { ...current, ...target } : current,
@@ -151,31 +160,53 @@ export default function useTarget(
           updateConvoInAllQueries(queryClient, id, (row) =>
             targetIdentity(row) === identity ? { ...row, ...target } : row,
           );
-        })
-        .catch(() => {});
+          return refreshed;
+        }),
+      );
     }
-    if (startup.isError) void startup.refetch();
-    if (!recover && (endpoints.isError || missingEndpoint)) void endpoints.refetch();
-    if (isSavedAgent) void agent.refetch();
+    const opts = { cancelRefetch: false };
+    if (startup.isError) tasks.push(startup.refetch(opts));
+    if (!recover && (endpoints.isError || missingEndpoint)) tasks.push(endpoints.refetch(opts));
+    if (isSavedAgent) tasks.push(agent.refetch(opts));
     if (needsAgent) {
       /** A refetch runs even while the query is disabled, so a role without access re-reads
        *  its permissions instead: access can be granted while the chat stays open. */
-      if (canUseAgents) void agents.refetch();
-      else void queryClient.invalidateQueries([QueryKeys.roles]);
+      if (canUseAgents) tasks.push(agents.refetch());
+      else tasks.push(queryClient.invalidateQueries([QueryKeys.roles]));
     }
-    if (needsModel) void models.refetch();
+    if (needsModel) tasks.push(models.refetch(opts));
+    return Promise.allSettled(tasks);
   };
-  const retry = useCallback(() => retryRef.current(), []);
+  const isFetchingAny =
+    startup.isFetching ||
+    endpoints.isFetching ||
+    (isSavedAgent && agent.isFetching) ||
+    (needsAgent && agents.isFetching) ||
+    (needsModel && models.isFetching);
+  const failure: LoadFailure | null = useLoadFailure(
+    {
+      data: ready ? true : undefined,
+      isError: failed,
+      error: targetError,
+      isFetching: isFetchingAny,
+      refetch: () => retryRef.current(),
+    },
+    identity,
+  );
+  const retry = useCallback(() => {
+    void retryRef.current();
+  }, []);
   return useMemo(
     () => ({
       ready,
-      failed,
+      failed: failed || failure != null,
       denied,
       missing,
-      pending: !ready && !failed,
+      pending: !ready && !failed && failure == null,
       retry,
+      failure,
       agent: agent.data,
     }),
-    [ready, failed, denied, missing, retry, agent.data],
+    [ready, failed, failure, denied, missing, retry, agent.data],
   );
 }

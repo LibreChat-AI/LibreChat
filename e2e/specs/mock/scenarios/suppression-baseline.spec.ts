@@ -517,6 +517,10 @@ test.describe('the recorded design-rule backlog', () => {
     );
     copyFileSync(resolve(repoRoot, 'scripts/imports.mts'), join(emptyRoot, 'scripts/imports.mts'));
     copyFileSync(resolve(repoRoot, 'scripts/casing.mts'), join(emptyRoot, 'scripts/casing.mts'));
+    copyFileSync(
+      resolve(repoRoot, 'scripts/error-cards.mts'),
+      join(emptyRoot, 'scripts/error-cards.mts'),
+    );
     mkdirSync(join(emptyRoot, 'scripts/eslint'), { recursive: true });
     copyFileSync(
       resolve(repoRoot, 'scripts/eslint/design.mjs'),

@@ -1,3 +1,4 @@
+import { isBlockedToolOutput } from 'librechat-data-provider';
 import type {
   AgentEventActorDetachedAction,
   AgentTriggerDeliveryMethods,
@@ -14,7 +15,6 @@ import type { SerializableJobData } from '~/stream';
 import { matchesExpectedAction, parseAgentExpectedActionArguments } from './expectedAction';
 import { cancelAgentEventActor, createAgentEventActorActionAdmissionId } from './actor';
 import { parseAgentEventDetachedTerminalEvidence } from './detachedAction';
-import { isBlockedToolOutput } from '../hitl/blocked';
 import { getPlainErrorText } from '../failures/host';
 
 export type { AgentEventAppliedAction } from './types';

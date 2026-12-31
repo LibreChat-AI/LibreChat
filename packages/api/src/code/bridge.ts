@@ -10,7 +10,9 @@ import {
   isRepositoryInstructionDescriptor,
 } from 'librechat-data-provider';
 import type { CodeWorkspaceDescriptor, CodeWorkspaceOperation } from 'librechat-data-provider';
+import type { WorkspaceReadFileFeature } from './picture';
 import type { WorkspaceEditFileFeature } from './edits';
+import { WORKSPACE_READ_FILE_FEATURES } from './picture';
 import { WORKSPACE_EDIT_FILE_FEATURES } from './edits';
 
 const CODE_BRIDGE_REQUEST_TIMEOUT_MS = 10_000;
@@ -52,6 +54,8 @@ export type CodeBridgeWorkerStatus = {
   programmaticLanguages?: ['bash'];
   /** Negotiated edit features; unknown names are dropped. */
   editFileFeatures?: WorkspaceEditFileFeature[];
+  /** Negotiated read features; unknown names are dropped. */
+  readFileFeatures?: WorkspaceReadFileFeature[];
   /** Negotiated command features; unknown names are dropped. */
   commandFeatures?: WorkspaceCommandFeature[];
   /** The key of this start of the worker, to seal the secrets of a command with. */
@@ -310,6 +314,7 @@ function validWorkspaceCapabilities(value: unknown): value is {
   workspaces: Array<Omit<CodeWorkspaceDescriptor, 'operations'> & { operations?: string[] }>;
   programmaticLanguages?: unknown;
   editFileFeatures?: unknown;
+  readFileFeatures?: unknown;
   commandFeatures?: unknown;
   commandSecrets?: unknown;
 } {
@@ -522,6 +527,7 @@ export async function getCodeBridgeWorkerStatus({
       | 'workspaces'
       | 'programmaticLanguages'
       | 'editFileFeatures'
+      | 'readFileFeatures'
       | 'commandFeatures'
       | 'commandSecrets'
     > = {};
@@ -550,6 +556,13 @@ export async function getCodeBridgeWorkerStatus({
       );
       if (editFileFeatures.length > 0) {
         workspaceStatus.editFileFeatures = editFileFeatures;
+      }
+      const readFileFeatures = knownFeatures(
+        WORKSPACE_READ_FILE_FEATURES,
+        capabilities.workspaceTools.readFileFeatures,
+      );
+      if (readFileFeatures.length > 0) {
+        workspaceStatus.readFileFeatures = readFileFeatures;
       }
       const commandFeatures = knownFeatures(
         WORKSPACE_COMMAND_FEATURES,

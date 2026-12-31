@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { FileText } from 'lucide-react';
+import { FileText, Image } from 'lucide-react';
 import { cn, useLocalize } from '@librechat/client';
 import type { TAttachment, PartMetadata } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
@@ -55,6 +55,9 @@ const FILENAME_MAP: Record<string, string> = {
   makefile: 'makefile',
   dockerfile: 'dockerfile',
 };
+
+/** The line that stands for a picture in the output of `read_file`. */
+const PICTURE_LINE = /^Image: .+ \(\d+ bytes, image\//;
 
 export function langFromPath(filePath: string): string {
   const name = filePath.split('/').pop()?.toLowerCase() ?? '';
@@ -112,10 +115,13 @@ export default function ReadFileCall({
 
   const highlighted = useLazyHighlight(showCode && hasOutput ? output : undefined, lang);
 
+  const isPicture = PICTURE_LINE.test(output);
+  const Icon = isPicture ? Image : FileText;
   const finishedText =
     phase === 'cancelled'
       ? localize('com_ui_cancelled')
-      : (intent ?? localize('com_ui_read_file', { 0: fileName }));
+      : (intent ??
+        localize(isPicture ? 'com_ui_viewed_file' : 'com_ui_read_file', { 0: fileName }));
 
   return (
     <>
@@ -133,7 +139,7 @@ export default function ReadFileCall({
             inProgressText={intent ?? localize('com_ui_reading_file', { 0: fileName })}
             finishedText={finishedText}
             icon={
-              <FileText
+              <Icon
                 className={cn(
                   'text-text-secondary size-4 shrink-0',
                   phase === 'running' && 'animate-pulse',
@@ -162,7 +168,7 @@ export default function ReadFileCall({
             <div
               className={cn(
                 toolPanelSpacingClassName,
-                'border-border-light bg-surface-secondary overflow-hidden rounded-lg border',
+                'border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border',
               )}
             >
               <CodeWindowHeader language={fileName} label={filePath || undefined} code={output} />

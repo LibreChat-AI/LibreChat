@@ -1050,6 +1050,75 @@ describe('RedisEventTransport', () => {
     }
   });
 
+  it('keeps ordered delivery through repeated subscriber failures and a gap timeout', () => {
+    jest.useFakeTimers();
+    const subscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      createMockPublisher() as unknown as Redis,
+      subscriber as unknown as Redis,
+    );
+    const receive = getMessageHandler(subscriber);
+    const streamId = 'subscriber-failure';
+    const received: unknown[] = [];
+    const fail = () => {
+      throw new Error('viewer disconnected');
+    };
+    try {
+      transport.subscribe(streamId, { onChunk: fail, onDone: fail });
+      transport.subscribe(streamId, {
+        onChunk: (chunk) => received.push(chunk),
+        onDone: () => received.push('done'),
+      });
+      receive(
+        `stream:{${streamId}}:events`,
+        JSON.stringify({ type: 'chunk_batch', baseSeq: 0, events: [{ n: 0 }, { n: 1 }] }),
+      );
+      deliverSequencedMessage(receive, streamId, { type: 'chunk', seq: 1, data: { n: 1 } });
+      deliverSequencedMessage(receive, streamId, { type: 'chunk', seq: 3, data: { n: 3 } });
+      deliverSequencedMessage(receive, streamId, { type: 'done', seq: 4 });
+      jest.advanceTimersByTime(501);
+      expect(received).toEqual([{ n: 0 }, { n: 1 }, { n: 3 }, 'done']);
+    } finally {
+      transport.destroy();
+      jest.useRealTimers();
+    }
+  });
+
+  it('replays to every viewer although one of them fails', async () => {
+    const publisher = createMockPublisher();
+    const subscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      publisher as unknown as Redis,
+      subscriber as unknown as Redis,
+    );
+    const receive = getMessageHandler(subscriber);
+    const channel = 'stream:{failing-viewer}:events';
+    /** The script that reads the replay publishes a marker, which opens the live events. */
+    publisher.eval.mockImplementation(async (...args: unknown[]) => {
+      if (args[1] !== 2) return undefined;
+      receive(channel, args[args.length - 1] as string);
+      return ['0', []];
+    });
+    const received: unknown[] = [];
+    const fail = () => {
+      throw new Error('viewer gone');
+    };
+    const viewers = [fail, (chunk: unknown) => received.push(chunk)].map((onChunk) =>
+      transport.subscribe(
+        'failing-viewer',
+        { onChunk },
+        { replay: { items: 10, bytes: 4096, ttlMs: 1000 } },
+      ),
+    );
+    await Promise.all(viewers.map(({ ready }) => ready));
+
+    receive(channel, JSON.stringify({ type: 'chunk', seq: 0, data: 'text' }));
+
+    expect(received).toEqual(['text']);
+    viewers.forEach(({ unsubscribe }) => unsubscribe());
+    transport.destroy();
+  });
+
   it('defers ordered delivery until the replay frontier is synchronized', async () => {
     const mockPublisher = createMockPublisher();
     const mockSubscriber = createMockSubscriber();
@@ -2616,7 +2685,7 @@ describe('RedisEventTransport', () => {
     }
 
     expect(received).toHaveLength(3);
-    expect(received.map(readChunkEmission)).toEqual([undefined, undefined, undefined]);
+    expect(received.map(readChunkEmission)).toStrictEqual([undefined, undefined, undefined]);
     transport.destroy();
   });
 });

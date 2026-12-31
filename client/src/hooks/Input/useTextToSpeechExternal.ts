@@ -253,13 +253,14 @@ function useTextToSpeechExternal({
     () => isLast && globalIsFetching && !globalIsPlaying,
     [globalIsFetching, globalIsPlaying, isLast],
   );
-  const { data: voicesData = [] } = useVoicesQuery();
+  const voicesQuery = useVoicesQuery();
   return {
     generateSpeechExternal,
     cancelSpeech,
     isLoading: isFetching || isLoading,
     audioRef,
-    voices: voicesData,
+    voices: voicesQuery.data ?? [],
+    voicesQuery,
   };
 }
 

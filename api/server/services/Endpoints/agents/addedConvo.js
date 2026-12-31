@@ -17,7 +17,12 @@ const { filterFilesByAgentAccess } = require('~/server/services/Files/permission
 const { getMCPServerTools } = require('~/server/services/Config');
 const { getAccessibleMcpServerNames, getAccessibleMCPServers } = require('~/server/services/MCP');
 const { isFatalAgentInitializationError } = require('~/server/services/ToolService');
-const { getSkillDbMethods, canAuthorSkillFiles, getSkillToolDeps } = require('./skillDeps');
+const {
+  addAgentPlugins,
+  getSkillToolDeps,
+  getSkillDbMethods,
+  canAuthorSkillFiles,
+} = require('./skillDeps');
 const db = require('~/models');
 
 const loadAddedAgent = (params) =>
@@ -56,6 +61,7 @@ const loadAddedAgent = (params) =>
  * @param {string} params.primaryAgentId - The primary agent ID
  * @param {Object|undefined} params.userMCPAuthMap - User MCP auth map to merge into
  * @param {Array} [params.accessibleSkillIds] - Full VIEW-accessible skill IDs for the user
+ * @param {string[]} [params.pluginServers] - Servers of the user's plugins, by name
  * @param {Array} [params.editableSkillIds] - Full EDIT-accessible skill IDs for the user
  * @param {boolean} [params.skillsCapabilityEnabled] - Whether endpoint Skills are enabled
  * @param {boolean} [params.ephemeralSkillsToggle] - Per-request ephemeral Skills badge state
@@ -94,6 +100,7 @@ const processAddedConvo = async ({
   userMCPAuthMap,
   accessibleSkillIds = [],
   editableSkillIds = [],
+  pluginServers = [],
   skillsCapabilityEnabled = false,
   ephemeralSkillsToggle = false,
   skillCreateAllowed = false,
@@ -106,6 +113,7 @@ const processAddedConvo = async ({
   turnUsage,
   backgroundToolsAvailable,
   toolIntentsAvailable,
+  visualsAvailable,
   statefulSessionsAvailable,
   memoryAvailable,
   signal,
@@ -208,6 +216,12 @@ const processAddedConvo = async ({
         modelSpec: selectedModelSpec,
         allowedProviders,
         accessibleSkillIds: scopedSkillIds,
+        pluginServers: resolveAgentScopedSkillIds({
+          agent: addedAgent,
+          accessibleSkillIds: pluginServers,
+          skillsCapabilityEnabled,
+          ephemeralSkillsToggle,
+        }),
         skillAuthoringAvailable: canAuthorSkillFiles({
           agent: addedAgent,
           scopedEditableSkillIds,
@@ -221,6 +235,7 @@ const processAddedConvo = async ({
         recordLinkedPromptUsage,
         backgroundToolsAvailable,
         toolIntentsAvailable,
+        visualsAvailable,
         statefulSessionsAvailable,
         memoryAvailable,
         skillStates,
@@ -249,6 +264,7 @@ const processAddedConvo = async ({
         listSkillsByAccess: skillDbMethods.listSkillsByAccess,
         listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
         getSkillByName: skillDbMethods.getSkillByName,
+        addAgentPlugins,
         getRoleByName: db.getRoleByName,
       },
     );

@@ -1866,7 +1866,7 @@ describe('live artifacts', () => {
     const report = {
       renderId: 'one',
       status: 'errors',
-      errors: [{ message: 'balance-4711' }],
+      errors: [{ message: 'overdue-balance' }],
       failedRequests: [],
       violations: [],
     };
@@ -1874,7 +1874,7 @@ describe('live artifacts', () => {
     const key = { artifactId: artifact.artifactId, number: 1, user, ask: 'one' };
     const { report: kept } = await db.getArtifactAnswer(key);
     expect(kept).toMatchObject({ status: 'errors', errors: [{ message: expect.any(String) }] });
-    expect(JSON.stringify(kept)).not.toContain('4711');
+    expect(JSON.stringify(kept)).not.toContain('overdue');
   });
 
   it('lets the content filters read the calls', async () => {

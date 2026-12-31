@@ -755,6 +755,124 @@ describe('createToolExecuteHandler — background tool calls', () => {
     );
   });
 
+  it('reports a resolved tool error in both the background task and its receipt', async () => {
+    const tool = makeSearchTool({ calls: 0 });
+    jest.spyOn(tool, 'invoke').mockResolvedValue({ status: 'error', content: 'search failed' });
+    const persistResult = jest.fn(async () => true);
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [tool] }),
+      backgroundToolCompletion: {
+        preregister: async () => ({
+          renew: async () => true,
+          retire: async () => true,
+          persistResult,
+        }),
+        persist: async () => true,
+        claim: async () => ({ status: 'acquired', results: [] }),
+      },
+    });
+    const batch = {
+      agentId: 'agent_parent_1',
+      configurable: buildConfig([tool.name]),
+      metadata: { thread_id: 'exec_convo', run_id: 'response-error' },
+    };
+    const call = { id: 'search', name: tool.name, args: { q: 'docs' }, stepId: 'step-search' };
+    expect(await runBatch(handler, { ...batch, toolCalls: [call] })).toMatchObject([
+      { status: 'error' },
+    ]);
+    const [dispatch] = await runBatch(handler, {
+      ...batch,
+      toolCalls: [{ ...call, id: 'background', args: { ...call.args, run_in_background: true } }],
+    });
+    const taskId = JSON.parse(dispatch.content).background_task_id;
+    await flushMicrotasks();
+    const poll = await runCheckBackgroundTask({
+      userId: 'exec_user',
+      conversationId: 'exec_convo',
+      args: { background_task_id: taskId },
+    });
+    expect(JSON.parse(poll)).toMatchObject({ status: 'error', error: 'search failed' });
+    expect(persistResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'error',
+        output: expect.stringContaining('search failed'),
+      }),
+    );
+  });
+
+  it.each(['allowed', 'blocked'])(
+    'applies the dispatch policy to the error image on poll (%s)',
+    async (policy) => {
+      const artifact = {
+        content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,abc' } }],
+      };
+      const tool = makeSearchTool({ calls: 0 });
+      jest
+        .spyOn(tool, 'invoke')
+        .mockResolvedValue({ status: 'error', content: 'failed step', artifact });
+      const images: unknown[] = [];
+      let receipt: { status: string; output?: string } | undefined;
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({ loadedTools: [tool] }),
+        toolEndCallback: async ({ output }) => {
+          images.push(output.artifact);
+        },
+        backgroundToolCompletion: {
+          preregister: async () => ({ renew: async () => true, retire: async () => true }),
+          persist: async ({ output, backgroundTask }) => {
+            receipt = { output, ...backgroundTask };
+            return true;
+          },
+          claim: async () => ({ status: 'acquired', results: [] }),
+        },
+      });
+      const filters: FiltersConfig = {
+        toolArguments: {
+          pii: {
+            fields: ['output'],
+            starterPatterns: [],
+            customPatterns: [{ id: 'step', label: 'Step', regex: 'failed step' }],
+          },
+        },
+      };
+      const batch = {
+        agentId: 'parent',
+        configurable: buildConfig([tool.name], policy === 'blocked' ? filters : undefined),
+        metadata: { thread_id: 'error-image-' + policy, run_id: 'run' },
+      };
+      const [dispatch] = await runBatch(handler, {
+        ...batch,
+        toolCalls: [
+          {
+            id: 'draw',
+            stepId: 'step',
+            name: tool.name,
+            args: { q: 'draw', run_in_background: true },
+          },
+        ],
+      });
+      await flushMicrotasks();
+      expect(images).toEqual([]);
+      const { background_task_id } = JSON.parse(dispatch.content);
+      const [poll] = await runBatch(handler, {
+        ...batch,
+        configurable: buildConfig([tool.name]),
+        toolCalls: [{ id: 'poll', name: CHECK_BACKGROUND_TASK_NAME, args: { background_task_id } }],
+      });
+      expect(images).toEqual(policy === 'blocked' ? [] : [artifact]);
+      expect(receipt).toMatchObject({ status: 'error' });
+      if (policy === 'blocked') {
+        expect(JSON.stringify([poll, receipt])).not.toContain('failed step');
+        expect(poll.content).toContain('content_filter_block');
+      } else {
+        expect(JSON.parse(poll.content)).toMatchObject({ status: 'error', error: 'failed step' });
+        expect(receipt?.output).toContain('failed step');
+        expect(receipt?.output).toContain('Image delivery is unconfirmed');
+        expect(receipt).not.toHaveProperty('completionWakeup');
+      }
+    },
+  );
+
   it('persists ordinary background failures in the renderer-recognized error shape', async () => {
     const tool = {
       name: 'search_mcp_docs',
@@ -1727,6 +1845,54 @@ describe('createToolExecuteHandler — background tool calls', () => {
         expect(JSON.stringify(polled)).not.toContain(detectorLabel);
       }
       expect(state.calls).toBe(1);
+    },
+  );
+
+  it.each([true, false])(
+    'runs a command in the background where its run waits for it: %s',
+    async (backgroundEndsWithRun) => {
+      const bash = {
+        name: 'bash_tool',
+        schema: z.object({ command: z.string() }),
+        invoke: async () => ({ content: 'done' }),
+      } as unknown as StructuredToolInterface;
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({ loadedTools: [bash] }),
+        backgroundEndsWithRun,
+      });
+      const batch = {
+        agentId: 'agent_1',
+        configurable: buildConfig(['bash_tool']),
+        metadata: { thread_id: `exec_convo_bound_${backgroundEndsWithRun}`, run_id: 'run-1' },
+      };
+      const [started] = await runBatch(handler, {
+        ...batch,
+        toolCalls: [
+          {
+            id: 'call_bound',
+            name: 'bash_tool',
+            args: { command: 'date', run_in_background: true },
+          },
+        ],
+      });
+      if (!backgroundEndsWithRun) {
+        expect(started.content).toBe('done');
+        return;
+      }
+      const handle = JSON.parse(started.content);
+      expect(started.content).not.toMatch(/following turn|resume you/);
+      await flushMicrotasks();
+      const [polled] = await runBatch(handler, {
+        ...batch,
+        toolCalls: [
+          {
+            id: 'call_bound_poll',
+            name: CHECK_BACKGROUND_TASK_NAME,
+            args: { background_task_id: handle.background_task_id },
+          },
+        ],
+      });
+      expect(JSON.parse(polled.content)).toMatchObject({ status: 'completed', result: 'done' });
     },
   );
 

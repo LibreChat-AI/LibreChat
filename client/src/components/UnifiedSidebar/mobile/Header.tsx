@@ -28,6 +28,7 @@ function Header({
   switchToHistory,
   onLeaveInsights,
   routeActiveId,
+  currentPage,
 }: {
   links: NavLink[];
   expanded: boolean;
@@ -36,6 +37,7 @@ function Header({
   switchToHistory: boolean;
   onLeaveInsights?: () => void;
   routeActiveId?: string;
+  currentPage?: string;
 }) {
   const localize = useLocalize();
   const toggleSidebarAriaKey = useShortcutAriaKey('toggleSidebar');
@@ -83,6 +85,7 @@ function Header({
         links={links}
         onLeaveInsights={onLeaveInsights}
         onNavigate={onClose}
+        currentPage={currentPage}
         routeActiveId={routeActiveId}
       />
       <NewChat onNewChat={onNewChat} switchToHistory={switchToHistory} />

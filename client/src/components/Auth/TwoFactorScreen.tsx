@@ -1,10 +1,10 @@
 import React, { useState, useCallback } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { REGEXP_ONLY_DIGITS } from 'input-otp';
-import { useSearchParams } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
-import { ErrorTypes } from 'librechat-data-provider';
 import { useForm, Controller } from 'react-hook-form';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ErrorTypes, TWO_FACTOR_SIGN_IN_EXPIRED_CODE } from 'librechat-data-provider';
 import { Button, InputOTP, InputOTPSlot, FieldMessage, InputOTPGroup } from '@librechat/client';
 import { useVerifyTwoFactorTempMutation } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -27,7 +27,14 @@ type TwoFactorFormInputs = {
   backupCode?: string;
 };
 
-const TwoFactorScreen: React.FC = React.memo(() => {
+interface TwoFactorScreenProps {
+  /** Leaves the app for a whole page load. */
+  go?: (url: string) => void;
+}
+
+const leave = (url: string) => window.location.replace(url);
+
+const TwoFactorScreen: React.FC<TwoFactorScreenProps> = React.memo(({ go = leave }) => {
   const [searchParams] = useSearchParams();
   const tempTokenRaw = searchParams.get('tempToken');
   const tempToken = tempTokenRaw !== null && tempTokenRaw !== '' ? tempTokenRaw : '';
@@ -38,6 +45,7 @@ const TwoFactorScreen: React.FC = React.memo(() => {
     formState: { errors },
   } = useForm<TwoFactorFormInputs>();
   const localize = useLocalize();
+  const navigate = useNavigate();
   const { completeAuthentication } = useAuthContext();
   const { showToast } = useToastContext();
   const [useBackup, setUseBackup] = useState<boolean>(false);
@@ -45,6 +53,11 @@ const TwoFactorScreen: React.FC = React.memo(() => {
   const [rejected, setRejected] = useState<boolean>(false);
   const { mutate: verifyTempMutate } = useVerifyTwoFactorTempMutation({
     onSuccess: (result) => {
+      /** An outside sign-in goes on with a page load, as it does without a code. */
+      if (result.redirectTo) {
+        go(result.redirectTo);
+        return;
+      }
       if (result.token != null && result.token !== '' && result.user != null) {
         completeAuthentication(result.token, result.user);
       }
@@ -59,6 +72,11 @@ const TwoFactorScreen: React.FC = React.memo(() => {
         .response?.data;
       if (data?.code === ErrorTypes.AUTH_CROSS_ORIGIN) {
         showToast({ message: localize('com_auth_error_login_cross_origin'), status: 'error' });
+        return;
+      }
+      if (data?.code === TWO_FACTOR_SIGN_IN_EXPIRED_CODE) {
+        showToast({ message: localize('com_auth_two_factor_sign_in_expired'), status: 'warning' });
+        navigate('/login?redirect=false', { replace: true });
         return;
       }
       if (data?.message === REJECTED_CODE) {

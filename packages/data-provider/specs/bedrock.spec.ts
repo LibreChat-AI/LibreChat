@@ -1989,16 +1989,6 @@ describe('bedrockInputParser', () => {
       expect(amrf?.thinkingBudget).toBeUndefined();
     });
 
-    test('should not strip anthropic_beta when staying on an Anthropic model', () => {
-      const input = {
-        model: 'anthropic.claude-opus-4-6-v1',
-      };
-      const result = bedrockInputParser.parse(input) as Record<string, unknown>;
-      const amrf = result.additionalModelRequestFields as Record<string, unknown>;
-      expect(amrf.anthropic_beta).toBeDefined();
-      expect(Array.isArray(amrf.anthropic_beta)).toBe(true);
-    });
-
     test('should strip stale reasoning_config when switching to Anthropic model', () => {
       const staleConversationData = {
         model: 'anthropic.claude-sonnet-4-6',

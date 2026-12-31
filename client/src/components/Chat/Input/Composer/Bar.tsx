@@ -191,7 +191,7 @@ export function ChipModes({ modes }: ChipModesProps) {
         hideOnEscape={handleEscape}
         unmountOnHide
         onClick={(event) => event.stopPropagation()}
-        className="animate-composer-popover border-border-menu bg-surface-menu rounded-theme-menu-panel z-50 min-w-[10rem] border p-1 shadow-lg outline-hidden"
+        className="animate-composer-popover border-border-menu bg-surface-menu rounded-theme-menu-panel z-50 min-w-[10rem] border p-1.75 shadow-lg outline-hidden"
       >
         {modes.map((mode) => (
           <Ariakit.MenuItem
@@ -283,7 +283,11 @@ function Bar({
     setCatalogOpenRevision((revision) => revision + 1);
   }, []);
   const favorites = useToolFavorites();
-  const { entries: allEntries, retrySkills } = usePaletteEntries({
+  const {
+    entries: allEntries,
+    retrySkills,
+    skillsFailure,
+  } = usePaletteEntries({
     conversationId,
     agentId,
     enabled: showTools || agentId != null,
@@ -364,7 +368,9 @@ function Bar({
   const inline = chipsInline ? barEntries : EMPTY_ENTRIES;
 
   const rowClass = 'flex flex-wrap items-center gap-1.5';
-  const barClass = 'flex flex-col gap-1.5 px-2 pb-2';
+  /* 0.625rem from each button to the edge of the field, its 1px border included, so the round
+   * buttons share the field's corner. The 44px ones of a touchscreen reach 4px further out. */
+  const barClass = 'flex flex-col gap-1.5 px-2.25 pb-2.25 touch:px-1.25 touch:pb-1.25';
 
   const renderChip = (entry: PaletteEntry) => {
     if (entry.key === SERVERS_KEY) {
@@ -426,7 +432,7 @@ function Bar({
             aria-label={localize('com_ui_composer_tools')}
             className={cn(
               rowClass,
-              'duration-theme-normal pb-1.5 transition-transform ease-out motion-reduce:transition-none',
+              'duration-theme-normal touch:px-1 pb-1.5 transition-transform ease-out motion-reduce:transition-none',
               dictating ? 'translate-y-3' : 'translate-y-0',
             )}
           >
@@ -436,11 +442,12 @@ function Bar({
       </div>
       <div ref={rowRef} className={rowClass}>
         {/* The same control handles attachments and cancelling dictation. */}
-        <span ref={plusRef} className="shrink-0" data-icon-motion="off">
+        <span ref={plusRef} className="touch:ps-1 shrink-0" data-icon-motion="off">
           <Palette
             index={index}
             entries={entries}
             retrySkills={retrySkills}
+            skillsFailure={skillsFailure}
             disabled={disabled}
             dictating={dictating}
             onOpened={onPaletteOpen}

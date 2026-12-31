@@ -15,6 +15,7 @@ import type { SkillInstructionLocation, ResolvedSkillPrime } from './skills';
 import type { SkillCandidate, SkillUseCheck } from '~/skills/access';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
+import type { SkillScope } from './skills';
 import {
   createCodeApiRateLimitBudget,
   disposeCodeApiUploadSource,
@@ -789,6 +790,8 @@ export interface PrimeInvokedSkillsDeps {
   accessibleSkillIds: Types.ObjectId[];
   /** The same check a call to a skill asks. */
   checkSkillUse: SkillUseCheck;
+  /** The scopes of the agents whose plugins some of these skills come from. */
+  scopes?: readonly SkillScope[];
   /** `execute_code` capability flag for the run. When false, the batch-upload
    *  path is skipped entirely — skill bodies still reconstruct for history
    *  rebuilds, but no sandbox traffic is generated. */
@@ -815,7 +818,10 @@ export interface PrimeInvokedSkillsDeps {
   } | null>;
   /** The primary agent can author skill files; its history primes then carry the learning footer. */
   skillAuthoringAvailable?: boolean;
-  listSkillFiles: (skillId: Types.ObjectId | string) => Promise<SkillFileRecord[]>;
+  listSkillFiles: (
+    skillId: Types.ObjectId | string,
+    version?: number,
+  ) => Promise<SkillFileRecord[]>;
   getStrategyFunctions: PrimeSkillFilesParams['getStrategyFunctions'];
   batchUploadCodeEnvFiles: PrimeSkillFilesParams['batchUploadCodeEnvFiles'];
   getSessionInfo?: PrimeSkillFilesParams['getSessionInfo'];
@@ -878,7 +884,7 @@ export function createSkillFilePrimer(
       }
       const skillFiles = selectCodeEnvSkillFiles(
         skill,
-        await deps.listSkillFiles(skill._id),
+        await deps.listSkillFiles(skill._id, skill.version),
         deps.req.config,
       );
       if (skillFiles.length === 0) {
@@ -971,7 +977,7 @@ export async function primeInvokedSkills(
     }
   }
 
-  const use = deps.checkSkillUse({ req: deps.req, history: true });
+  const use = deps.checkSkillUse({ req: deps.req, scopes: deps.scopes, history: true });
   const lookup = (name: string) => {
     if (picked.has(name)) {
       return { preferUserInvocable: true, accept: use.accept };
@@ -1055,7 +1061,7 @@ export async function primeInvokedSkills(
         skill,
         files: selectCodeEnvSkillFiles(
           skill,
-          await deps.listSkillFiles(skill._id),
+          await deps.listSkillFiles(skill._id, skill.version),
           deps.req.config,
         ),
       })),

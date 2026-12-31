@@ -54,7 +54,7 @@ const mockLocalize = jest.fn((key: string, options?: any) => {
     com_agents_agent_card_label: `${options?.name} agent. ${options?.description}`,
     com_agents_grid_announcement: `Showing ${options?.count} agents in ${options?.category} category`,
     com_agents_load_more_label: `Load more agents from ${options?.category} category`,
-    com_agents_error_retry: 'Try Again',
+    com_ui_retry: 'Retry',
     com_agents_loading: 'Loading...',
     com_agents_empty_state_heading: 'No agents found',
     com_agents_search_empty_heading: 'No search results',
@@ -500,7 +500,7 @@ describe('Accessibility Improvements', () => {
       const onRetry = jest.fn();
       render(<ErrorDisplay error={mockError} onRetry={onRetry} />);
 
-      const retryButton = screen.getByRole('button', { name: 'Try Again' });
+      const retryButton = screen.getByRole('button', { name: 'Retry' });
       const describedBy = retryButton.getAttribute('aria-describedby');
       expect(describedBy).toBeTruthy();
       expect(document.getElementById(describedBy as string)).toHaveTextContent(

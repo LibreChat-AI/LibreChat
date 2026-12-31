@@ -122,21 +122,24 @@ it('asks for a new address when the old one ends', async () => {
   expect(open).toHaveBeenCalledTimes(2);
 });
 
-it('says that the link does not work, whatever the reason', async () => {
-  open.mockRejectedValue(failure(404));
-  visit();
-  expect(
-    await screen.findByRole('heading', { name: 'This link does not work any more.' }),
-  ).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-  expect(screen.queryByTestId('frame')).not.toBeInTheDocument();
+it('says that the link does not work for 403 and 404 without revealing why', async () => {
+  for (const status of [404, 403]) {
+    open.mockRejectedValueOnce(failure(status));
+    const { unmount } = visit();
+    expect(
+      await screen.findByRole('heading', { name: 'This link does not work any more.' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('frame')).not.toBeInTheDocument();
+    unmount();
+  }
 });
 
 it('offers to try again when the server failed', async () => {
   open.mockRejectedValueOnce(failure(500));
   visit();
   expect(
-    await screen.findByRole('heading', { name: 'The artifact could not be loaded' }),
+    await screen.findByRole('heading', { name: "Couldn't load this artifact" }),
   ).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await waitFor(() => expect(screen.getByTestId('frame')).toBeInTheDocument());

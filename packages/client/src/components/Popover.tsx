@@ -11,6 +11,10 @@ import { cn } from '~/utils';
  */
 const Popover: React.FC<PopoverPrimitive.PopoverProps> = PopoverPrimitive.Root;
 
+const PopoverAnchor: React.ForwardRefExoticComponent<
+  PopoverPrimitive.PopoverAnchorProps & React.RefAttributes<HTMLDivElement>
+> = PopoverPrimitive.Anchor;
+
 const PopoverTrigger: React.ForwardRefExoticComponent<
   PopoverPrimitive.PopoverTriggerProps & React.RefAttributes<HTMLButtonElement>
 > = PopoverPrimitive.Trigger;
@@ -42,4 +46,4 @@ const PopoverClose: React.ForwardRefExoticComponent<
   PopoverPrimitive.PopoverCloseProps & React.RefAttributes<HTMLButtonElement>
 > = PopoverPrimitive.Close;
 
-export { Popover, PopoverTrigger, PopoverPortal, PopoverContent, PopoverClose };
+export { Popover, PopoverAnchor, PopoverTrigger, PopoverPortal, PopoverContent, PopoverClose };

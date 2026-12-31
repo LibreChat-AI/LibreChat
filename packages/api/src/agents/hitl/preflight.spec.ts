@@ -91,6 +91,28 @@ function createInput(
   };
 }
 
+const agent = (id: string, subagents?: AgentSubagentsConfig): Agent =>
+  ({
+    id,
+    name: id,
+    description: null,
+    created_at: 0,
+    avatar: null,
+    provider: 'openAI',
+    model: 'test',
+    model_parameters: {
+      temperature: null,
+      maxContextTokens: null,
+      max_context_tokens: null,
+      max_output_tokens: null,
+      top_p: null,
+      frequency_penalty: null,
+      presence_penalty: null,
+    },
+    tools: [],
+    subagents,
+  }) as Agent;
+
 describe('preflightResumeContent', () => {
   it('stamps and attributes an ask answer to the exact tool call', async () => {
     const input = createInput();
@@ -301,6 +323,60 @@ describe('preflightResumeContent', () => {
     });
   });
 
+  const saved = createInput().resumeState;
+  describe.each([
+    ['holds the call', saved],
+    ['is still empty', undefined],
+  ])('when the saved reply %s', (_state, resumeState) => {
+    it.each([
+      ['answers', { filters: { messages: { pii: { fields: ['answer'] } } } }],
+      ['messages', { filters: { messages: { pii: { fields: ['text'] } } } }],
+      ['tool arguments', { filters: { toolArguments: { pii: { fields: ['arguments'] } } } }],
+      ['the older setting', { messageFilter: { pii: {} } }],
+    ])('refuses a protected answer to a tool under rules for %s', async (_name, rules) => {
+      const pii = {
+        starterPatterns: [],
+        customPatterns: [{ id: 'project', label: 'Project', regex: 'TOPSECRET' }],
+      };
+      const { filters, messageFilter } = rules as { filters?: object; messageFilter?: object };
+      const sources = Object.entries((filters ?? {}) as Record<string, { pii: object }>);
+      const appConfig = {
+        filters: Object.fromEntries(
+          sources.map(([source, rule]) => [source, { pii: { ...pii, ...rule.pii } }]),
+        ),
+        ...(messageFilter && { messageFilter: { pii } }),
+      } as unknown as PreflightResumeContentInput['appConfig'];
+      const form = {
+        server: 'calendar',
+        questions: [{ key: 'room', kind: 'form' as const, message: 'Which room?', fields: [] }],
+      };
+      const call = { tool_call_id: 'ask-2', name: 'book', arguments: {}, round: 1, request: form };
+      const pendingAction: Agents.PendingAction = {
+        ...createAskPendingAction(),
+        payload: { type: 'tool_input', id: 'batch', requests: [call] },
+      };
+      const send = (room: string) =>
+        preflightResumeContent(
+          createInput({
+            appConfig,
+            pendingAction,
+            resumeState,
+            endpointOption: { agent: Promise.resolve(agent('asking')) },
+            body: {},
+            isTemporary: true,
+            resumeValue: {
+              type: 'tool_input',
+              id: 'batch',
+              answers: { 'ask-2': { replies: { room: { action: 'accept', content: { room } } } } },
+            },
+          }),
+          createDependencies(),
+        );
+      await expect(send('TOPSECRET')).rejects.toMatchObject({ code: 'content_filter_block' });
+      await expect(send('Atlas')).resolves.toBeDefined();
+    });
+  });
+
   it('inspects user-attributed seed content when a legacy job has no response id', async () => {
     const pattern = [{ id: 'private', label: 'private', regex: 'PRIVATE-SEED' }];
     const input = createInput({
@@ -345,27 +421,6 @@ describe('preflightResumeContent', () => {
 });
 
 describe('graph-member preflight', () => {
-  const agent = (id: string, subagents?: AgentSubagentsConfig): Agent =>
-    ({
-      id,
-      name: id,
-      description: null,
-      created_at: 0,
-      avatar: null,
-      provider: 'openAI',
-      model: 'test',
-      model_parameters: {
-        temperature: null,
-        maxContextTokens: null,
-        max_context_tokens: null,
-        max_output_tokens: null,
-        top_p: null,
-        frequency_penalty: null,
-        presence_penalty: null,
-      },
-      tools: [],
-      subagents,
-    }) as Agent;
   const graph = (id: string) => ({
     type: 'team',
     name: 'Team',

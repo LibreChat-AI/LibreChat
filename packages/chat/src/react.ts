@@ -98,7 +98,12 @@ export {
   pendingQueuedTurnEnqueueIdsByConvoId,
 } from './react/steer/queue';
 export { recoveryDispositionsFamily } from './react/steer/recovery';
-export { heldSendFamily, returnedDraftFamily, clearHeldSends } from './react/held';
+export {
+  heldSendFamily,
+  clearHeldSends,
+  returnedDraftFamily,
+  parkInterruptedDraft,
+} from './react/held';
 export { ComposerRestoreProvider, useComposerRestoreHost } from './react/steer/restore';
 export type {
   RewakeDrain,
@@ -237,6 +242,7 @@ export {
   MessageIconSlot,
 } from './react/messages/host';
 export type {
+  LiveAnswer,
   ForkEvents,
   MessageCopy,
   MessagesHost,
@@ -313,6 +319,7 @@ export type {
 export type { MessageSurface } from './react/messages/surface';
 export {
   GeneratedToolLabelContext,
+  RecoveredContext,
   SoleToolContext,
   LoneGroupContext,
   useToolExpansion,
@@ -380,7 +387,7 @@ export {
   expandedAskActionsAtom,
   releasedComposerTextAtom,
 } from './react/parts/ask';
-export { approvalTextAtom, takePauseCardText } from './react/parts/unsent';
+export { approvalTextAtom, takePauseCardText, bindPauseCardText } from './react/parts/unsent';
 export type {
   LiveAskPauses,
   AskAnswerStatus,

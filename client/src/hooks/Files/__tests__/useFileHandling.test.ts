@@ -343,9 +343,25 @@ describe('useFileHandling', () => {
     ['com_error_files_unsupported_text_encoding', 400],
     ['com_error_files_no_readable_text', 400],
     ['com_error_files_code_not_configured', 500],
+    ['com_error_files_code_disabled', 403],
+    ['com_error_files_file_search_disabled', 403],
+    ['com_error_files_ocr_disabled', 403],
+    ['com_error_files_context_disabled', 403],
+    ['com_error_files_no_consumer', 415],
+    ['com_error_files_no_agent_resource', 415],
+    ['com_error_files_avatar_size_limit', 413],
+    ['com_error_files_endpoint_size_limit', 413],
+    ['com_error_files_extracted_text_limit', 413],
+    ['com_error_files_document_parser_limit', 413],
+    ['com_error_files_decompressed_size_limit', 413],
+    ['com_error_files_presentation_decompressed', 413],
+    ['com_error_files_presentation_decompressed_limit', 413],
+    ['com_error_files_presentation_slide_limit', 413],
     ['com_error_files_document_unreadable', 422],
     ['com_error_files_documents_busy', 503],
     ['com_error_files_documents_unavailable', 503],
+    ['com_error_files_invalid_image', 422],
+    ['com_error_files_pictures_unavailable', 503],
   ])('shows the localized instructions for the upload error %s', async (message, status) => {
     const useFileHandling = await loadHook();
     const { result } = renderHook(() => useFileHandling());
@@ -353,12 +369,23 @@ describe('useFileHandling', () => {
       await result.current.handleFiles([new File(['data'], 'menu.txt', { type: 'text/plain' })]);
     });
     const body = mockMutate.mock.calls[0][0] as FormData;
-    mockLocalize.mockImplementation((key) => (key === message ? 'What to do next' : key));
+    mockLocalize.mockImplementation((key: string, params?: Record<string, string | number>) =>
+      key === message ? `What to do next${params?.[0] != null ? ` (${params[0]})` : ''}` : key,
+    );
     try {
-      act(() => mockUploadOptions.onError?.({ response: { status, data: { message } } }, body));
+      const messageParams = status === 413 ? { 0: 15 } : undefined;
+      act(() =>
+        mockUploadOptions.onError?.(
+          { response: { status, data: { message, ...(messageParams && { messageParams }) } } },
+          body,
+        ),
+      );
       await waitFor(() =>
         expect(mockShowToast).toHaveBeenCalledWith(
-          expect.objectContaining({ message: 'What to do next', status: 'error' }),
+          expect.objectContaining({
+            message: `menu.txt: What to do next${messageParams ? ' (15)' : ''}`,
+            status: 'error',
+          }),
         ),
       );
     } finally {
@@ -3010,6 +3037,14 @@ describe('useFileHandling', () => {
       const addedFile = mockAddFile.mock.calls[0][0] as { file_id: string };
       expect(mockMutate).not.toHaveBeenCalled();
       expect(mockDeleteFileById).toHaveBeenCalledWith(addedFile.file_id, expect.any(Function));
+      await waitFor(() =>
+        expect(mockShowToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'photo.png: com_error_files_invalid_image',
+            status: 'error',
+          }),
+        ),
+      );
     });
 
     it('reports the failure through the upload lifecycle when a decode fails', async () => {

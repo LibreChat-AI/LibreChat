@@ -1,16 +1,22 @@
+import { Readable } from 'node:stream';
 import { logger } from '@librechat/data-schemas';
 import {
+  STTErrorCode,
   extractEnvVariable,
+  resolveOpenAISTTModel,
   STT_LANGUAGE_LOCALE_REGEX,
   STT_OPENAI_RESERVED_EXTRA_PARAMS,
 } from 'librechat-data-provider';
-import type { Readable } from 'node:stream';
 import type { Response } from 'express';
+import type { SafeErrorMetadata } from '~/utils';
 import type { RequestUser } from '~/types';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from '~/utils/oidc';
 import { getBlockedUninspectableFileField } from '~/protection/files';
 import { addConfiguredHeaders, getSafeErrorMetadata } from '~/utils';
+import { EmptyExtractedTextError } from './upload/errors';
+import { getOutboundTimeout } from '~/utils/timeouts';
 import { resolveConfigSecret } from '~/admin/secrets';
+import { hasUsableExtractedText } from './extract';
 
 const DEFAULT_OPENAI_STT_URL = 'https://api.openai.com/v1/audio/transcriptions';
 
@@ -20,7 +26,7 @@ export interface OpenAISTTSchema {
   url?: string;
   headers?: Record<string, string>;
   apiKey?: string;
-  model: string;
+  model?: string | null;
   language?: string;
   extraParams?: Record<string, STTExtraParamValue>;
 }
@@ -29,7 +35,8 @@ export interface OpenAISTTRequestData {
   file: Readable | Buffer;
   model: string;
   language?: string;
-  [key: string]: Readable | Buffer | STTExtraParamValue | undefined;
+  languages?: string[];
+  [key: string]: Readable | Buffer | string[] | STTExtraParamValue | undefined;
 }
 
 export interface OpenAISTTHeaders {
@@ -106,7 +113,7 @@ export function sanitizeSTTExtraParams(
 
   const safe: Record<string, STTExtraParamValue> = {};
   for (const [key, value] of Object.entries(extraParams)) {
-    if (!key || STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key)) {
+    if (!key || STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key.trim())) {
       continue;
     }
     if (!isValidExtraParamValue(value)) {
@@ -125,19 +132,28 @@ export function prepareOpenAISTTRequest(
   audio: Readable | Buffer,
   language?: unknown,
   user?: Partial<RequestUser>,
+  filename?: string,
 ): [string, OpenAISTTRequestData, OpenAISTTHeaders] {
+  const model = resolveOpenAISTTModel(schema);
+  if (model == null) {
+    throw new Error('Missing transcription model for custom OpenAI endpoint');
+  }
   const url = extractEnvVariable(schema?.url || '') || DEFAULT_OPENAI_STT_URL;
   const apiKey = schema?.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
 
   const data: OpenAISTTRequestData = {
-    file: audio,
-    model: schema.model,
+    file: filename ? Object.assign(Readable.from(audio), { path: filename }) : audio,
+    model,
   };
 
   const effectiveLanguage = resolveSTTLanguage(language, schema?.language);
   const validLanguage = getValidatedLanguageCode(effectiveLanguage);
   if (validLanguage) {
-    data.language = validLanguage;
+    if (/^gpt-transcribe(?:-\d{4}-\d{2}-\d{2})?$/.test(model.trim())) {
+      data.languages = [validLanguage];
+    } else {
+      data.language = validLanguage;
+    }
   }
 
   const safeParams = sanitizeSTTExtraParams(schema?.extraParams);
@@ -166,11 +182,154 @@ export function getBlockedUninspectableSTTErrorField(
   return getBlockedUninspectableFileField(filters, ['transcript']);
 }
 
-/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for STT failures. */
+/**
+ * Validates an STT HTTP response and returns the trimmed transcript text (which may be empty).
+ */
+export function extractSTTResponseText(response: {
+  status?: number;
+  data?: { text?: unknown } | null;
+}): string {
+  if (response.status !== 200) {
+    throw new Error('Invalid response from the STT API');
+  }
+  if (!response.data || typeof response.data.text !== 'string') {
+    throw new Error('Missing data in response from the STT API');
+  }
+  return response.data.text.trim();
+}
+
+/**
+ * Ensures an STT transcript contains usable text, throwing `EmptyExtractedTextError` (HTTP 400)
+ * when blank or missing.
+ */
+export function assertUsableSTTTranscript(text: unknown): string {
+  if (typeof text !== 'string' || !hasUsableExtractedText(text)) {
+    throw new EmptyExtractedTextError('STT service returned no readable text');
+  }
+  return text;
+}
+
+/** Refusal of an STT audio payload detected before calling the speech provider. */
+export class STTRefusalError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'STTRefusalError';
+    this.status = status;
+  }
+}
+
+const STT_REFUSAL_RESPONSES: ReadonlyMap<
+  number,
+  { readonly status: number; readonly code: STTErrorCode; readonly message: string }
+> = new Map([
+  [
+    400,
+    {
+      status: 400,
+      code: STTErrorCode.AUDIO_REJECTED,
+      message: 'com_ui_speech_transcription_failed',
+    },
+  ],
+  [
+    413,
+    {
+      status: 413,
+      code: STTErrorCode.AUDIO_TOO_LARGE,
+      message: 'com_ui_speech_audio_too_large',
+    },
+  ],
+  [
+    415,
+    {
+      status: 415,
+      code: STTErrorCode.UNSUPPORTED_AUDIO,
+      message: 'com_ui_speech_audio_unsupported',
+    },
+  ],
+  [
+    429,
+    {
+      status: 429,
+      code: STTErrorCode.RATE_LIMITED,
+      message: 'com_ui_speech_busy',
+    },
+  ],
+]);
+
+const STT_NETWORK_ERROR_REASONS: ReadonlyMap<string, 'timeout' | 'unreachable'> = new Map([
+  ['ECONNABORTED', 'timeout'],
+  ['ETIMEDOUT', 'timeout'],
+  ['ECONNREFUSED', 'unreachable'],
+  ['ENOTFOUND', 'unreachable'],
+  ['EHOSTUNREACH', 'unreachable'],
+  ['ENETUNREACH', 'unreachable'],
+  ['EAI_AGAIN', 'unreachable'],
+  ['ECONNRESET', 'unreachable'],
+  ['ERR_NETWORK', 'unreachable'],
+]);
+
+function getSafeSTTLogMetadata(
+  error: unknown,
+): SafeErrorMetadata & { readonly reason?: 'timeout' | 'unreachable' } {
+  const metadata = getSafeErrorMetadata(error);
+  if (metadata.status !== undefined) {
+    return metadata;
+  }
+  if (getOutboundTimeout(error) || (error instanceof Error && error.name === 'TimeoutError')) {
+    return { ...metadata, reason: 'timeout' };
+  }
+  const nestedErrors =
+    error instanceof Error ? (error as Error & { errors?: unknown }).errors : undefined;
+  const nested: unknown[] = Array.isArray(nestedErrors) ? nestedErrors : [];
+  const candidates = [error, error instanceof Error ? error.cause : undefined, ...nested];
+  for (const candidate of candidates) {
+    if (!(candidate instanceof Error)) {
+      continue;
+    }
+    const code = (candidate as Error & { code?: unknown }).code;
+    const reason = typeof code === 'string' ? STT_NETWORK_ERROR_REASONS.get(code) : undefined;
+    if (reason != null) {
+      return { ...metadata, reason };
+    }
+  }
+  return metadata;
+}
+
+function formatSTTErrorLogMessage(
+  metadata: SafeErrorMetadata & { readonly reason?: 'timeout' | 'unreachable' },
+): string {
+  if (metadata.status !== undefined) {
+    return `[STT] An error occurred while processing the audio (status ${metadata.status}):`;
+  }
+  if (metadata.reason !== undefined) {
+    return `[STT] An error occurred while processing the audio (${metadata.reason}):`;
+  }
+  return '[STT] An error occurred while processing the audio:';
+}
+
+/**
+ * Sends a 401 reauth response, 400 with a stable code for empty transcripts without error
+ * logging, mapped 4xx refusal responses without provider text, or 500 for unexpected failures.
+ */
 export function handleSTTServiceError(error: unknown, res: Response): void {
   if (sendOpenIDReauthResponse(error, res)) {
     return;
   }
-  logger.error('[STT] An error occurred while processing the audio:', getSafeErrorMetadata(error));
+  if (error instanceof EmptyExtractedTextError) {
+    res.status(error.userErrorStatusCode).json({
+      code: STTErrorCode.EMPTY_TRANSCRIPT,
+      message: error.message,
+    });
+    return;
+  }
+  const metadata = getSafeSTTLogMetadata(error);
+  logger.error(formatSTTErrorLogMessage(metadata), metadata);
+  const refusal = metadata.status != null ? STT_REFUSAL_RESPONSES.get(metadata.status) : undefined;
+  if (refusal) {
+    res.status(refusal.status).json({ code: refusal.code, message: refusal.message });
+    return;
+  }
   res.sendStatus(500);
 }

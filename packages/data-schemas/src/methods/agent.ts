@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   CacheKeys,
+  matchesAgentFields,
   Constants,
   FileSources,
   EToolResources,
@@ -21,7 +23,7 @@ import type {
   ProjectionType,
   Types,
 } from 'mongoose';
-import type { AgentSortOption, AgentToolResources } from 'librechat-data-provider';
+import type { AgentPlugin, AgentSortOption, AgentToolResources } from 'librechat-data-provider';
 import type { IAgent, IAclEntry, IMongoFile, IUser, ActionQuery, CacheStore } from '~/types';
 import type { AuthorOrderRecord, AuthorOversizeRecord } from '~/utils/authorOrder';
 import {
@@ -353,12 +355,14 @@ export const RESTORE_UNSET_FIELDS = [
   'skills_enabled',
   'skill_authoring_enabled',
   'skills_scope',
+  'plugins',
   'tool_kwargs',
   'hide_sequential_outputs',
   'end_after_tools',
   'text_only',
   'allow_parameter_overrides',
   'allow_caller_instructions',
+  'visuals',
   'stateful_code_sessions',
   'stateful_code_environment',
   'code_environment_id',
@@ -443,6 +447,8 @@ function isUnsetEquivalent(value: unknown): boolean {
 
 /** Options a caller passes after authorizing a restore against the agent it read. */
 export interface RevertAgentVersionOptions {
+  /** The version's picture was removed from storage before history retained files. */
+  keepAvatar?: boolean;
   /** Authorized tools; replace the snapshot's, which were never checked for this user. */
   tools?: string[];
   /** Authorized action refs; HTTP callers pass live, authorized actions from `authorizeAgentRestore`. */
@@ -1012,6 +1018,15 @@ export type AgentModelSummary = Pick<IAgent, '_id' | 'id' | 'name' | 'descriptio
   createdAt?: Date;
 };
 
+/** An agent as far as its plugins need it. */
+export interface AgentPluginSource {
+  id: string;
+  /** What access entries know the agent by. */
+  resourceId: string;
+  author: string;
+  plugins: AgentPlugin[];
+}
+
 export interface AgentGraphNode {
   id: string;
   provider: string;
@@ -1232,6 +1247,11 @@ function holdsState(
       continue;
     }
 
+    if (field === 'agent_ids') {
+      if (!isDeepStrictEqual(wouldBeValue ?? [], lastVersionValue ?? [])) return false;
+      continue;
+    }
+
     // Handle arrays
     if (Array.isArray(wouldBeValue) || Array.isArray(lastVersionValue)) {
       let wouldBeArr: unknown[];
@@ -1445,6 +1465,7 @@ type ExpectedMCPAccess = { names: string[]; updatedAt?: Date };
 type UpdateAgentOptions = {
   updatingUserId?: string | null;
   forceVersion?: boolean;
+  snapshotIfMissing?: boolean;
   skipVersioning?: boolean;
   /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
   preserveMCPAccess?: boolean;
@@ -1467,6 +1488,11 @@ export interface UpdateAgent {
     options?: UpdateAgentOptions,
   ): Promise<IAgent | null>;
 }
+
+type AgentPictures = Pick<IAgent, 'id' | 'tenantId' | 'avatar'> & {
+  versions?: Pick<IAgent, 'avatar'>[];
+};
+type CleanPictures = (agents: AgentPictures[]) => Promise<void>;
 
 export function createAgentMethods(
   mongoose: typeof import('mongoose'),
@@ -1501,6 +1527,10 @@ export function createAgentMethods(
   getAgentsWithMCPServerNames: () => Promise<
     Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>
   >;
+  /** Every agent with a plugin. */
+  getAgentsWithPlugins: () => Promise<AgentPluginSource[]>;
+  /** The version numbers that agents have of this plugin, each once. */
+  listAgentPluginNumbers: (pluginId: string) => Promise<number[]>;
   getAgentModelSummaries: (
     agentIds: Array<Types.ObjectId | string>,
   ) => Promise<AgentModelSummary[]>;
@@ -1513,7 +1543,7 @@ export function createAgentMethods(
     previousAvatar?: { filepath: string; source: string } | null;
   }) => Promise<boolean>;
   deleteAgent: (searchParameter: QueryFilter<IAgent>) => Promise<IAgent | null>;
-  deleteUserAgents: (userId: string) => Promise<void>;
+  deleteUserAgents: (userId: string, cleanPictures?: CleanPictures) => Promise<void>;
   revertAgentVersion: (
     searchParameter: QueryFilter<IAgent>,
     versionIndex: number,
@@ -1683,8 +1713,14 @@ export function createAgentMethods(
         agentData.skills_enabled = false;
       }
     }
-    /** Identity and the takedown flag are not part of an agent's history. */
-    const { author: _author, _id: _docId, marketplace: _marketplace, ...versionData } = agentData;
+    /** Identity, the takedown flag and live secret bindings stay outside version history. */
+    const {
+      author: _author,
+      _id: _docId,
+      marketplace: _marketplace,
+      secret_tools: _secretTools,
+      ...versionData
+    } = agentData;
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,
@@ -1962,6 +1998,31 @@ export function createAgentMethods(
     ).lean<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>>();
   }
 
+  async function getAgentsWithPlugins(): Promise<AgentPluginSource[]> {
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const agents = await Agent.find(
+      { 'plugins.id': { $exists: true } },
+      { id: 1, author: 1, plugins: 1 },
+    ).lean<Array<Pick<IAgent, '_id' | 'id' | 'author' | 'plugins'>>>();
+    return agents.map(({ _id, id, author, plugins = [] }) => ({
+      id,
+      plugins,
+      author: String(author),
+      resourceId: String(_id),
+    }));
+  }
+
+  async function listAgentPluginNumbers(pluginId: string): Promise<number[]> {
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const agents = await Agent.find({ 'plugins.id': pluginId }, { plugins: 1 }).lean<
+      Array<Pick<IAgent, 'plugins'>>
+    >();
+    const numbers = agents.flatMap(({ plugins = [] }) =>
+      plugins.flatMap(({ id, version }) => (id === pluginId ? [version] : [])),
+    );
+    return [...new Set(numbers)];
+  }
+
   /** The hash a version entry records for the metadata of the agent's actions, if it has any. */
   async function hashAgentActions(agentActions: string[] | undefined): Promise<string | null> {
     const actionIds = (agentActions ?? [])
@@ -2017,6 +2078,21 @@ export function createAgentMethods(
       const versions = currentObject.versions;
       const versionData = toVersionState(currentObject);
       const { $push, $pull, $addToSet, $unset, ...directUpdates } = updateData;
+      const snapshot = options.snapshotIfMissing && Object.keys(updateData).length === 0;
+      if (snapshot && Array.isArray(versions)) {
+        for (let i = versions.length - 1; i >= 0; i--) {
+          const version = versions[i];
+          if (
+            isDeepStrictEqual(
+              version.instructionsPrompt ?? null,
+              versionData.instructionsPrompt ?? null,
+            ) &&
+            matchesAgentFields(version, versionData, isDeepStrictEqual)
+          ) {
+            return currentAgent.toObject();
+          }
+        }
+      }
 
       /** Self-heal: drop allowlist ids whose skill no longer exists in the
        *  database or the external registry.
@@ -2082,7 +2158,8 @@ export function createAgentMethods(
 
       const shouldCreateVersion =
         !skipVersioning &&
-        (forceVersion ||
+        (snapshot ||
+          forceVersion ||
           Object.keys(directUpdates).length > 0 ||
           $push ||
           $pull ||
@@ -2519,7 +2596,7 @@ export function createAgentMethods(
   async function deleteAgent(searchParameter: QueryFilter<IAgent>): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const User = mongoose.models.User as Model<unknown>;
-    const agent = await Agent.findOne(searchParameter);
+    let agent = await Agent.findOne(searchParameter);
     if (agent) {
       await removeActionCredentials([agent.id], agent.tenantId ?? null);
       await removeAgentSecrets([agent.id], agent.tenantId ?? null);
@@ -2545,7 +2622,8 @@ export function createAgentMethods(
       } catch {
         throw new Error('Failed to remove marketplace references');
       }
-      await Agent.deleteOne({ _id: agent._id });
+      agent = await Agent.findOneAndDelete({ _id: agent._id });
+      if (!agent) return null;
       /** One can be saved up to here. A later save finds no agent and takes it back. */
       await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       const { id, tenantId } = agent;
@@ -2597,7 +2675,7 @@ export function createAgentMethods(
    * Also handles legacy (pre-ACL) agents that only have the author field set,
    * ensuring they are not orphaned if no permission migration has been run.
    */
-  async function deleteUserAgents(userId: string): Promise<void> {
+  async function deleteUserAgents(userId: string, cleanPictures?: CleanPictures): Promise<void> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const User = mongoose.models.User as Model<unknown>;
@@ -2682,7 +2760,14 @@ export function createAgentMethods(
       }
       await createListingMethods(mongoose).detachListingSources(ResourceType.AGENT, aclResourceIds);
       await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
-      await Agent.deleteMany({ _id: { $in: agentObjectIds } });
+      const targets = { _id: { $in: agentObjectIds } };
+      const pictures = cleanPictures
+        ? await Agent.find(targets)
+            .select('id tenantId avatar versions.avatar')
+            .lean<AgentPictures[]>()
+        : [];
+      await Agent.deleteMany(targets);
+      await cleanPictures?.(pictures);
       for (const [tenantId, agentIds] of idsByTenant) {
         await removeAgentSecrets(agentIds, tenantId);
         await endWaitingRuns(mongoose, { agentIds, tenantId }, 'START_DENIED');
@@ -3796,7 +3881,9 @@ export function createAgentMethods(
       revertToVersion.mcpServerGrants = grants;
     }
 
-    if (sameS3AvatarObject(revertToVersion.avatar, agent.avatar)) {
+    if (options.keepAvatar) {
+      delete revertToVersion.avatar;
+    } else if (sameS3AvatarObject(revertToVersion.avatar, agent.avatar)) {
       revertToVersion.avatar = agent.avatar;
     }
 
@@ -4068,6 +4155,8 @@ export function createAgentMethods(
     createAgent,
     getAgentsByMCPServerName,
     getAgentsWithMCPServerNames,
+    getAgentsWithPlugins,
+    listAgentPluginNumbers,
     getAgentModelSummaries,
     updateAgent,
     updateAgentAvatar,

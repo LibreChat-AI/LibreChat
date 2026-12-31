@@ -211,8 +211,6 @@ describe('createAgentTriggerEnvelope', () => {
     expect(getAgentTriggerIdempotencyKey(anotherSource)).not.toBe(firstKey);
     expect(getAgentTriggerIdempotencyKey(anotherEvent)).not.toBe(firstKey);
     expect(firstKey).toMatch(/^trigger_[a-f0-9]{64}$/);
-    expect(firstKey).toMatch(/^[A-Za-z0-9_-]+$/);
-    expect(firstKey.length).toBeLessThanOrEqual(128);
   });
 
   it.each([

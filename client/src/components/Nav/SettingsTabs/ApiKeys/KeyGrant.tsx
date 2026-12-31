@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { Bot } from 'lucide-react';
-import { EmptyState, Label, Button, Spinner, ControlCombobox } from '@librechat/client';
+import { EmptyState, ErrorCard, Label, Spinner, ControlCombobox } from '@librechat/client';
 import type { MutableRefObject } from 'react';
 import type { GrantCopy } from '~/components/MCP/GrantDialog';
 import {
@@ -8,6 +8,7 @@ import {
   useApiKeyMCPConsent,
   useApiKeyMCPConsentMutations,
 } from '~/data-provider/ApiKeys/consent';
+import useLoadFailure, { retryAction } from '~/hooks/useLoadFailure';
 import GrantDialog from '~/components/MCP/GrantDialog';
 import { useLocalize } from '~/hooks';
 
@@ -38,6 +39,7 @@ export default function KeyGrant({
   const [agentId, setAgentId] = useState('');
   /** The agents this key could run, which is not the catalog the owner browses in the app. */
   const list = useApiKeyAgents();
+  const agentsFailure = useLoadFailure(list);
   const agents = list.data;
   const agentItems = useMemo(
     () => (agents ?? []).map((agent) => ({ label: agent.name || agent.id, value: agent.id })),
@@ -58,7 +60,7 @@ export default function KeyGrant({
         <Label htmlFor={selectId} className="text-sm font-medium">
           {localize('com_ui_agent')}
         </Label>
-        {list.isLoading && (
+        {list.isLoading && agentsFailure == null && (
           <span
             role="status"
             className="text-text-secondary inline-flex items-center gap-2 text-xs"
@@ -69,15 +71,13 @@ export default function KeyGrant({
         )}
         {/* Nothing below can be asked for until an agent is picked, so a list that could not
             be read is said here, with a way to try again. A stale list stays usable. */}
-        {!list.isLoading && list.isError && agents == null && (
-          <div role="alert" className="space-y-2">
-            <p className="text-text-primary text-sm">
-              {localize('com_ui_api_key_grant_agents_error')}
-            </p>
-            <Button variant="outline" onClick={() => list.refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
-          </div>
+        {agentsFailure != null && (
+          <ErrorCard
+            inline
+            message={localize('com_ui_api_key_grant_agents_error')}
+            manualRetryFailed={agentsFailure.manualRetryFailed}
+            action={retryAction(agentsFailure, localize('com_ui_retry'))}
+          />
         )}
         {agents != null && agents.length === 0 && (
           <EmptyState icon={Bot} title={localize('com_ui_api_key_grant_no_agents')} />

@@ -57,4 +57,22 @@ describe('AgentClient.buildResponseMetadata', () => {
     ]);
     expect(build({ options: { req } })).toEqual({ mcpRefused: ['sales'] });
   });
+
+  it('includes the OpenAI PDF image page-limit note only on a finished answer, not while paused or aborted', () => {
+    mockBuildUsageRecord.mockReturnValue({});
+    const pdfImageLimit = [{ file_id: 'f1', filename: 'scan.pdf' }];
+    expect(build({ pdfImageLimitMetadata: { pdfImageLimit } })).toEqual({ pdfImageLimit });
+    expect(
+      build({
+        pendingApproval: { actionId: 'a1' },
+        pdfImageLimitMetadata: { pdfImageLimit },
+      }),
+    ).toBeUndefined();
+    expect(
+      build({
+        abortController: { signal: { aborted: true } },
+        pdfImageLimitMetadata: { pdfImageLimit },
+      }),
+    ).toBeUndefined();
+  });
 });

@@ -1,8 +1,9 @@
-import { cn, Button, useLocalize } from '@librechat/client';
+import { cn, Button, ErrorCard, useLocalize } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { FollowedChat } from '../../react/follow';
 import { useChatSurface } from '../../react/subagents/surface';
 import { getMessageRowWidthClass } from '../messages/width';
+import { useRetryLoad } from '../../react/retry';
 
 /**
  * The start of what a followed conversation has read so far, when older rows exist: a control
@@ -11,15 +12,25 @@ import { getMessageRowWidthClass } from '../messages/width';
  */
 export default function EarlierMessages({
   followed,
+  scope,
 }: {
   followed: Pick<
     FollowedChat,
-    'hasEarlier' | 'isLoadingEarlier' | 'isEarlierError' | 'loadEarlier'
+    'hasEarlier' | 'isLoadingEarlier' | 'isEarlierError' | 'earlierError' | 'loadEarlier'
   >;
+  scope?: string;
 }): ReactNode {
   const localize = useLocalize();
   const { maximizeChatSpace } = useChatSurface();
-  const { hasEarlier, isLoadingEarlier, isEarlierError, loadEarlier } = followed;
+  const { hasEarlier, isLoadingEarlier, isEarlierError, earlierError, loadEarlier } = followed;
+  const failure = useRetryLoad({
+    isError: isEarlierError,
+    error: earlierError,
+    isFetching: isLoadingEarlier,
+    active: hasEarlier,
+    scope,
+    retry: loadEarlier,
+  });
   if (!hasEarlier) {
     return null;
   }
@@ -31,23 +42,25 @@ export default function EarlierMessages({
         getMessageRowWidthClass({ fullWidth: maximizeChatSpace }),
       )}
     >
-      {isEarlierError && (
-        <p role="alert" className="text-text-secondary">
-          {localize('com_ui_earlier_messages_error')}
-        </p>
+      {failure.visible ? (
+        <ErrorCard
+          inline
+          message={localize('com_ui_earlier_messages_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={failure.action(localize('com_ui_retry'))}
+        />
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={isLoadingEarlier}
+          aria-busy={isLoadingEarlier || undefined}
+          onClick={loadEarlier}
+        >
+          {isLoadingEarlier ? localize('com_ui_loading') : localize('com_ui_earlier_messages_show')}
+        </Button>
       )}
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        disabled={isLoadingEarlier}
-        aria-busy={isLoadingEarlier || undefined}
-        onClick={loadEarlier}
-      >
-        {isLoadingEarlier && localize('com_ui_loading')}
-        {!isLoadingEarlier && isEarlierError && localize('com_ui_retry')}
-        {!isLoadingEarlier && !isEarlierError && localize('com_ui_earlier_messages_show')}
-      </Button>
     </div>
   );
 }

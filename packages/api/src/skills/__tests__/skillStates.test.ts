@@ -149,6 +149,7 @@ describe('validateSkillStatesPayload', () => {
 });
 
 describe('pruneOrphanSkillStates', () => {
+  const findPluginSkillIds = async () => [];
   const makeId = () => new Types.ObjectId().toString();
 
   it('drops entries for skills that do not exist', async () => {
@@ -159,6 +160,7 @@ describe('pruneOrphanSkillStates', () => {
       {
         findExistingSkillIds: async () => [kept],
         findAccessibleSkillIds: async () => [kept, orphan],
+        findPluginSkillIds,
       },
     );
     expect(pruned).toEqual({ [kept]: true });
@@ -172,6 +174,7 @@ describe('pruneOrphanSkillStates', () => {
       {
         findExistingSkillIds: async () => [kept, revoked],
         findAccessibleSkillIds: async () => [kept],
+        findPluginSkillIds,
       },
     );
     expect(pruned).toEqual({ [kept]: true });
@@ -183,7 +186,7 @@ describe('pruneOrphanSkillStates', () => {
     const findAccessibleSkillIds = jest.fn().mockResolvedValue([kept]);
     const pruned = await pruneOrphanSkillStates(
       { [kept]: true, 'not-an-objectid': false, '': true },
-      { findExistingSkillIds, findAccessibleSkillIds },
+      { findExistingSkillIds, findAccessibleSkillIds, findPluginSkillIds },
     );
     expect(pruned).toEqual({ [kept]: true });
     expect(findExistingSkillIds).toHaveBeenCalledWith([kept]);
@@ -194,7 +197,7 @@ describe('pruneOrphanSkillStates', () => {
     const findAccessibleSkillIds = jest.fn();
     const pruned = await pruneOrphanSkillStates(
       { 'bad-1': true, 'bad-2': false },
-      { findExistingSkillIds, findAccessibleSkillIds },
+      { findExistingSkillIds, findAccessibleSkillIds, findPluginSkillIds },
     );
     expect(pruned).toEqual({});
     expect(findExistingSkillIds).not.toHaveBeenCalled();
@@ -216,7 +219,7 @@ describe('pruneOrphanSkillStates', () => {
 
     const pending = pruneOrphanSkillStates(
       { [id]: true },
-      { findExistingSkillIds, findAccessibleSkillIds },
+      { findExistingSkillIds, findAccessibleSkillIds, findPluginSkillIds },
     );
 
     // Yield one microtask so any sequential-await implementation would have
@@ -237,6 +240,7 @@ describe('pruneOrphanSkillStates', () => {
       {
         findExistingSkillIds: async () => [id.toString()],
         findAccessibleSkillIds: async () => [id],
+        findPluginSkillIds,
       },
     );
     expect(pruned).toEqual({ [id.toString()]: true });

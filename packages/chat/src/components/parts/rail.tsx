@@ -94,7 +94,11 @@ const ROW_REACH = 6;
 function glyphsIn(panel: Element, scope: Element): Element[] {
   const glyphs: Element[] = [];
   for (const glyph of scope.querySelectorAll(FOLD_GLYPH_SELECTOR)) {
-    if (glyph.closest(FOLD_PANEL) === panel && scopeOf(panel, glyph) === scope) {
+    if (
+      glyph.closest('[hidden]') == null &&
+      glyph.closest(FOLD_PANEL) === panel &&
+      scopeOf(panel, glyph) === scope
+    ) {
       glyphs.push(glyph);
     }
   }

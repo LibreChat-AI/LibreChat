@@ -79,6 +79,12 @@ const chatProjectSchema: Schema<IChatProjectDocument> = new Schema<IChatProjectD
       type: String,
       index: true,
     },
+    /** The first write of a deletion, made while the owner it was asked by still owns the project.
+     *  A project that has it keeps its owner, so what the deletion clears is never somebody else's. */
+    deletionStartedAt: {
+      type: Date,
+      select: false,
+    },
     /** Claimed only while `projects.maxProjectsPerUser` is set; see the index below. */
     slot: {
       type: Number,

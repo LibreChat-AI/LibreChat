@@ -1,12 +1,14 @@
 import {
+  EToolResources,
   mergeFileConfig,
+  hasTurnFileConsumer,
   hasModelReadableText,
   getEndpointFileConfig,
   resolveUseResponsesApi,
-  getCustomEndpointProvider,
   isSpeechProviderConfigured,
   resolveTurnLLMDeliveryPath,
   hasInferredLLMDeliveryPath,
+  hasToolResourceProvisioning,
 } from 'librechat-data-provider';
 import type {
   TurnDeliveryRouting,
@@ -16,6 +18,8 @@ import type {
 import type { AppConfig } from '@librechat/data-schemas';
 import { collectModelBoundHistoricalFileIdState } from '~/middleware/modelBoundContent';
 import { registerRuntimeDeliveryRouting } from '~/protection/metadata';
+import { customFileRouting } from '~/endpoints/custom/providers';
+import { isGeneratedFileContext } from '~/files/upload/routing';
 
 /** The app config a turn's attachment routing reads. */
 export type TurnDeliveryConfig = Pick<AppConfig, 'fileConfig' | 'speech' | 'endpoints'>;
@@ -52,10 +56,43 @@ export function resolveTurnDeliveryRouting({
     fileConfig,
     endpointConfig: getEndpointFileConfig({ fileConfig, endpoint }),
     endpoint,
-    endpointProvider: getCustomEndpointProvider(config?.endpoints?.custom, endpoint),
+    ...customFileRouting(config?.endpoints?.custom, endpoint),
     useResponsesApi: resolveUseResponsesApi(agent.model_parameters?.useResponsesApi),
     sttConfigured: isSpeechProviderConfigured(config?.speech?.stt),
   });
+}
+
+export function resolveTurnFile<T extends TurnDeliveryFile>(
+  file: T,
+  routing?: TurnDeliveryRouting,
+  consumers?: TurnFileConsumers,
+): T {
+  if (!routing || !hasInferredLLMDeliveryPath(file)) {
+    return file;
+  }
+  const llmDeliveryPath = resolveTurnLLMDeliveryPath(routing, file, consumers);
+  /* Older native uploads have no extracted copy. Only the turn gets this notice,
+   * so switching back to a native endpoint still delivers the original PDF. */
+  if (
+    routing.pdfAsText &&
+    llmDeliveryPath === 'text' &&
+    (file.metadata?.routingMimeType ?? file.type) === 'application/pdf' &&
+    !hasModelReadableText(file)
+  ) {
+    if (
+      isGeneratedFileContext(file.context) ||
+      hasToolResourceProvisioning(file, EToolResources.file_search) ||
+      hasToolResourceProvisioning(file, EToolResources.execute_code) ||
+      (consumers && hasTurnFileConsumer('application/pdf', consumers, file))
+    ) {
+      return { ...file, llmDeliveryPath: 'none' };
+    }
+    const text = 'PDF contents unavailable. If needed, ask the user to upload a searchable copy.';
+    return { ...file, llmDeliveryPath, text, textFormat: 'text' };
+  }
+  return llmDeliveryPath == null || llmDeliveryPath === file.llmDeliveryPath
+    ? file
+    : { ...file, llmDeliveryPath };
 }
 
 /** Materialize the exact turn route before admission without mutating stored records. */
@@ -68,15 +105,9 @@ export function applyTurnDelivery<T extends TurnDeliveryFile>(
   }
   let changed = false;
   const result = files.map((file) => {
-    if (!hasInferredLLMDeliveryPath(file)) {
-      return file;
-    }
-    const llmDeliveryPath = resolveTurnLLMDeliveryPath(routing, file, consumers);
-    if (llmDeliveryPath == null || llmDeliveryPath === file.llmDeliveryPath) {
-      return file;
-    }
-    changed = true;
-    return { ...file, llmDeliveryPath };
+    const resolved = resolveTurnFile(file, routing, consumers);
+    changed ||= resolved !== file;
+    return resolved;
   });
   return changed ? result : files;
 }
@@ -158,9 +189,9 @@ export function resolveScopedTurnAttachments<T extends TurnDeliveryFile & { file
     const files = new Map(scoped.map((file) => [file.file_id, file]));
     for (const [fileId, file] of sharedAgents.has(agentId) ? candidates : []) {
       if (files.has(fileId)) continue;
-      const path = resolveTurnLLMDeliveryPath(agent.deliveryRouting, file, agent.fileConsumers);
-      if (path === 'text' && hasModelReadableText(file)) {
-        files.set(fileId, { ...file, llmDeliveryPath: path });
+      const resolved = resolveTurnFile(file, agent.deliveryRouting, agent.fileConsumers);
+      if (resolved.llmDeliveryPath === 'text' && hasModelReadableText(resolved)) {
+        files.set(fileId, resolved);
       }
     }
     result.set(agentId, [...files.values()]);

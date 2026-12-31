@@ -7,6 +7,7 @@ import {
   resolveEffectiveUseResponsesApi,
   prefersResponsesApiByModel,
   isAnthropicTextDocumentType,
+  isBedrockDocumentOrTextType,
   getConfiguredMimeAccept,
   getDocumentFileExtension,
   bedrockDocumentMimeTypes,
@@ -23,6 +24,8 @@ import {
   supportedMimeTypes,
   retrievalMimeTypes,
   mergeFileConfig,
+  bedrockMimeTypes,
+  bedrockAccept,
   inferMimeType,
   textMimeTypes,
   defaultTextMimeTypes,
@@ -571,6 +574,20 @@ describe('isAnthropicDocumentType', () => {
     expect(isAnthropicTextDocumentType('application/pdf')).toBe(false);
     expect(isAnthropicTextDocumentType('text/plain')).toBe(true);
   });
+});
+
+describe('isBedrockDocumentOrTextType', () => {
+  it.each([
+    'application/pdf',
+    'application/msword',
+    'text/plain',
+    'application/json',
+    'text/x-ruby',
+  ])('accepts %s', (mimeType) => expect(isBedrockDocumentOrTextType(mimeType)).toBe(true));
+
+  it.each(['application/zip', 'audio/mpeg', 'image/png', '', undefined])('rejects %s', (mimeType) =>
+    expect(isBedrockDocumentOrTextType(mimeType)).toBe(false),
+  );
 });
 
 describe('getEndpointFileConfig', () => {
@@ -2110,6 +2127,16 @@ describe('getConfiguredMimeAccept', () => {
     expect(bedrockAccept.has('.xlsm')).toBe(false);
   });
 
+  it('offers for Bedrock what the server sends it, and nothing else', () => {
+    expect(bedrockMimeTypes).toEqual(expect.arrayContaining([...bedrockDocumentMimeTypes]));
+    const tokens = bedrockAccept.split(',');
+    expect(tokens).toEqual(expect.arrayContaining(['text/*', '.json', '.py', '.sh', '.docx']));
+    const types = tokens.map((token) =>
+      token.startsWith('.') ? inferMimeType(`file${token}`, '') : token,
+    );
+    expect(types.filter((type) => !isBedrockDocumentOrTextType(type))).toEqual([]);
+  });
+
   it('translates finite epub and parquet document allowlists', () => {
     const accept = toSet(
       getConfiguredMimeAccept(
@@ -2733,13 +2760,13 @@ describe('mergeFileConfig memoization', () => {
   });
 });
 
-describe('retained file cleanup rollout', () => {
-  it('defaults to retaining embedded files until readers are upgraded', () => {
-    expect(mergeFileConfig(undefined).retainedFileCleanup).toBe(false);
-    expect(mergeFileConfig({}).retainedFileCleanup).toBe(false);
+describe('retained file cleanup', () => {
+  it('enables cleanup when the setting is omitted', () => {
+    expect(mergeFileConfig(undefined).retainedFileCleanup).toBe(true);
+    expect(mergeFileConfig({}).retainedFileCleanup).toBe(true);
   });
 
-  it('accepts an explicit activation only after marker-aware reader rollout', () => {
+  it('respects an explicit setting', () => {
     expect(mergeFileConfig({ retainedFileCleanup: true }).retainedFileCleanup).toBe(true);
     expect(mergeFileConfig({ retainedFileCleanup: false }).retainedFileCleanup).toBe(false);
   });

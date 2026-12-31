@@ -41,6 +41,7 @@ jest.mock('librechat-data-provider', () => {
     getArtifactFile: jest.fn(),
     getArtifactVersion: jest.fn(),
     getArtifactLink: jest.fn(),
+    getArtifactNotes: jest.fn(),
     reportArtifact: jest.fn(),
     publishArtifact: jest.fn(),
     getArtifactAddress: jest.fn(),
@@ -89,6 +90,10 @@ jest.mock('~/components/Sharing', () => ({
 }));
 let mockMayCreate: boolean;
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => mockMayCreate }));
+const mockSave = jest.fn();
+jest.mock('~/utils/downloadFile', () => ({
+  triggerDownload: (target: string, name: string) => mockSave(target, name),
+}));
 const mockToast = jest.fn();
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -98,9 +103,11 @@ jest.mock('@librechat/client', () => ({
 const ALL = PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.SHARE;
 let permissions: number;
 let newest: number;
+let isNoted: true | undefined;
 
 const artifact = (): TArtifact => ({
   permissions,
+  isNoted,
   _id: 'db-id',
   kind: 'html',
   revision: 1,
@@ -154,6 +161,7 @@ function Host({ first, drawn, canMark }: HostProps) {
       title="From the card"
       drawn={drawn}
       canMark={canMark}
+      canNote={canMark}
       onShow={(next, held) => {
         onHold(held);
         setShown(next);
@@ -188,6 +196,7 @@ const button = (name: string | RegExp) => screen.queryByRole('button', { name })
 beforeEach(() => {
   jest.clearAllMocks();
   permissions = ALL;
+  isNoted = undefined;
   mockMayCreate = false;
   newest = 3;
   view.mockImplementation(async (_id, number) => ({
@@ -828,7 +837,7 @@ describe('marking for the agent', () => {
     expect(button('Mark for the agent')).toBeNull();
     await userEvent.click(drawing);
     expect(button(/^Drawing on/)).toBeNull();
-    expect(button('Mark for the agent')).toBeInTheDocument();
+    expect(button('Mark for the agent')).toHaveFocus();
   });
 
   it('gives way to the code, where there is nothing to draw on', async () => {
@@ -869,11 +878,11 @@ describe('editing the text', () => {
     }));
   });
 
-  const start = (first: number) =>
+  const start = (first: number, canMark = false) =>
     render(
       <Provider store={store}>
         <QueryClientProvider client={new QueryClient()}>
-          <Host first={first} />
+          <Host first={first} canMark={canMark} />
         </QueryClientProvider>
       </Provider>,
     );
@@ -920,6 +929,106 @@ describe('editing the text', () => {
     expect(screen.queryByLabelText('Text of index.html')).not.toBeInTheDocument();
   });
 
+  it('goes on with the keyboard in the text, and at Edit once editing is over', async () => {
+    const field = () => screen.findByLabelText('Text of index.html');
+    const button = (name: string) => screen.findByRole('button', { name });
+    const press = async (name: string) => {
+      const target = await button(name);
+      act(() => target.focus());
+      await userEvent.keyboard('{Enter}');
+    };
+    start(3);
+    await frame(3);
+    await press('Show code');
+    await press('Edit index.html');
+    expect(await field()).toHaveFocus();
+    await press('Stop editing');
+    expect(await button('Edit index.html')).toHaveFocus();
+
+    await press('Edit index.html');
+    fireEvent.change(await field(), { target: { value: '<h1>Dropped</h1>' } });
+    await press('Discard changes');
+    expect(await button('Edit index.html')).toHaveFocus();
+
+    await press('Edit index.html');
+    fireEvent.change(await field(), { target: { value: '<h1>Mine</h1>' } });
+    await press('Save');
+    await frame(4);
+    await waitFor(async () => expect(await button('Edit index.html')).toHaveFocus());
+  });
+
+  describe('where a click leaves the focus on the area around the button, as in Safari', () => {
+    const field = () => screen.findByLabelText('Text of index.html');
+    const button = (name: string) => screen.findByRole('button', { name });
+    const area = () => {
+      const [around] = Array.from(document.body.children);
+      if (!(around instanceof HTMLElement)) {
+        throw new Error('nothing is rendered');
+      }
+      around.tabIndex = -1;
+      return around;
+    };
+    /** Unlike a click of `userEvent`, this one does not focus the button. */
+    const click = async (name: string) => {
+      const target = await button(name);
+      act(() => area().focus());
+      fireEvent.click(target);
+    };
+
+    it('goes on in the text and at Edit as well', async () => {
+      start(3);
+      await frame(3);
+      await click('Show code');
+      await click('Edit index.html');
+      expect(await field()).toHaveFocus();
+      await click('Stop editing');
+      expect(await button('Edit index.html')).toHaveFocus();
+
+      await click('Edit index.html');
+      fireEvent.change(await field(), { target: { value: '<h1>Dropped</h1>' } });
+      await click('Discard changes');
+      expect(await button('Edit index.html')).toHaveFocus();
+
+      await click('Edit index.html');
+      fireEvent.change(await field(), { target: { value: '<h1>Mine</h1>' } });
+      await click('Save');
+      await frame(4);
+      await waitFor(async () => expect(await button('Edit index.html')).toHaveFocus());
+    });
+
+    it('stays on that area for a person who went there while a save was running', async () => {
+      const saved = later<TArtifactDetail>();
+      publish.mockReturnValueOnce(saved.promise);
+      start(3);
+      await frame(3);
+      await edit('<h1>Mine</h1>');
+      await click('Save');
+      act(() => area().focus());
+      await act(async () => {
+        newest = 4;
+        saved.resolve({ artifact: artifact(), version: version(4) });
+      });
+      expect(await button('Edit index.html')).toBeInTheDocument();
+      expect(area()).toHaveFocus();
+    });
+  });
+
+  it('leaves the focus where the person has moved it while a save was running', async () => {
+    const saved = later<TArtifactDetail>();
+    publish.mockReturnValueOnce(saved.promise);
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    screen.getByRole('button', { name: 'Preview' }).focus();
+    await act(async () => {
+      newest = 4;
+      saved.resolve({ artifact: artifact(), version: version(4) });
+    });
+    expect(await screen.findByRole('button', { name: 'Edit index.html' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview' })).toHaveFocus();
+  });
+
   it('shows the saved version also where the newest one is followed', async () => {
     const onShow = jest.fn();
     render(
@@ -940,6 +1049,40 @@ describe('editing the text', () => {
     await edit('<h1>Mine</h1>');
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onShow).toHaveBeenCalledWith(4, false));
+  });
+
+  it('keeps notes on the edited version until a switch to another note is accepted', async () => {
+    isNoted = true;
+    jest.mocked(dataService.getArtifactNotes).mockResolvedValue({
+      notes: [
+        {
+          noteId: 'earlier',
+          version: 2,
+          type: 'pin',
+          size: [800, 600],
+          points: [[500, 500]],
+          scroll: 0,
+          note: 'Earlier note',
+          isOwn: false,
+          createdAt: '2026-12-01T09:00:00.000Z',
+        },
+      ],
+    });
+    start(3, true);
+    await frame(3);
+    await edit('Unsaved text');
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Notes' }));
+    const earlier = () => screen.getByRole('button', { name: /Earlier note/ });
+    await userEvent.click(await screen.findByRole('button', { name: /Earlier note/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByRole('button', { name: /Earlier note/, pressed: false })).toBeVisible();
+    await userEvent.click(earlier());
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    await frame(2);
+    expect(
+      await screen.findByRole('button', { name: /Earlier note/, pressed: true }),
+    ).toBeVisible();
   });
 
   it('keeps the edits while the page is shown, and asks before they are dropped', async () => {
@@ -1253,6 +1396,19 @@ describe('editing the text', () => {
     expect(mockCopy).toHaveBeenCalledWith('<h1>Mine</h1>');
   });
 
+  it('downloads the text as it is shown while editing, without asking the server', async () => {
+    const create = jest.fn((_file: Blob) => 'blob:file');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create });
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    const asked = read.mock.calls.length;
+    await userEvent.click(screen.getByRole('button', { name: 'Download index.html' }));
+    await waitFor(() => expect(mockSave).toHaveBeenCalledWith('blob:file', 'index.html'));
+    expect(create.mock.calls[0][0].size).toBe('<h1>Mine</h1>'.length);
+    expect(read).toHaveBeenCalledTimes(asked);
+  });
+
   it('says so before sending more than one request carries', async () => {
     start(3);
     await frame(3);
@@ -1260,6 +1416,23 @@ describe('editing the text', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText(/too large to send at once/)).toBeInTheDocument();
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('says so when the server refuses a save as too large', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Large</h1>');
+    const config = { headers: new AxiosHeaders() };
+    const response: AxiosResponse = {
+      status: 413,
+      data: { code: 'request_too_large', message: 'Request body is too large' },
+      config,
+      headers: {},
+      statusText: 'Payload Too Large',
+    };
+    publish.mockRejectedValueOnce(new AxiosError('failed', undefined, config, undefined, response));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/too large to send at once/)).toBeInTheDocument();
   });
 
   const refusal = (status: number, error: TArtifactError['error']): AxiosError => {

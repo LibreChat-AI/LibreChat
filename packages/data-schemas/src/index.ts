@@ -14,6 +14,7 @@ export * from './roles/changes';
 export { createModels } from './models';
 export { isArtifactCursor } from './methods/exhibit/read';
 export { deriveUsageKey } from './methods/usage';
+export { isFileDeleting } from './methods/fileHolds';
 export { getSettledSearchUploads } from './methods/fileStorage';
 export { hasLiveEmbed, isSafeArtifactPath, NO_ARTIFACT_CALLS } from './methods/exhibit/manifest';
 export { ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_BUNDLE_ENTRY } from './schema/exhibit';
@@ -126,6 +127,7 @@ export {
   withFixedScheduleWriter,
   FixedScheduleConflict,
 } from './methods/fixedSchedule';
+export { heldUntil } from './methods/schedule';
 export { createTriggerRuns, stoppedByPerson } from './methods/triggerRun';
 export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
@@ -267,6 +269,7 @@ export {
   AgentTriggerDeliveryConflictError,
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
   recordAgentEventActorReceiptMetric,
   setAgentEventActorReceiptMetricObserver,
@@ -422,6 +425,8 @@ export * from './postgres/favorite';
 export * from './postgres/import';
 export * from './postgres/mongo';
 
+export { prepareIndexes, buildMissingIndexes } from './migrations/indexes';
+export type { IndexBuildResult } from './migrations/indexes';
 export { migrateMCPReservationIndex } from './migrations/mcpReservations';
 export {
   LEGACY_SLACK_ACTIVE_APP_INDEX,

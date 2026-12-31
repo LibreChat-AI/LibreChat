@@ -1,3 +1,6 @@
+import type { FormLimits } from '~/files/form';
+import { formLimits } from '~/files/form';
+
 export type ImportLimits = {
   maxZipBytes: number;
   maxDecompressedBytes: number;
@@ -16,11 +19,11 @@ export const DEFAULT_SKILL_IMPORT_LIMITS: ImportLimits = {
 };
 
 /** Multipart import accepts exactly one file and no text metadata. */
-export function skillImportMultipartLimits(fileSize: number): { fileSize: number; fields: number } {
-  return { fileSize, fields: 0 };
+export function skillImportMultipartLimits(fileSize: number): FormLimits {
+  return formLimits({ fileSize, fields: 0 });
 }
 
 /** File editing accepts a path and an optional revision beside the file. */
-export function skillFileMultipartLimits(): { fileSize: number; fields: number } {
-  return { fileSize: DEFAULT_SKILL_IMPORT_LIMITS.maxSingleFileBytes, fields: 2 };
+export function skillFileMultipartLimits(): FormLimits {
+  return formLimits({ fileSize: DEFAULT_SKILL_IMPORT_LIMITS.maxSingleFileBytes, fields: 2 });
 }

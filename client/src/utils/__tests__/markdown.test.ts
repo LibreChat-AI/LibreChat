@@ -137,6 +137,33 @@ describe('markdown artifacts', () => {
       expect(files['index.html']).toContain('prefers-color-scheme: dark');
     });
 
+    /** Tailwind's reset removes these, so the sheet has to give them back. */
+    it('keeps gaps and heading weight after the Tailwind reset', () => {
+      const html = getMarkdownFiles('# Test')['index.html'];
+      const sheet = html.slice(
+        html.indexOf('<style>') + '<style>'.length,
+        html.indexOf('</style>'),
+      );
+      const style = document.createElement('style');
+      style.textContent = `h1, h2, h3, h4, h5, h6 { font-weight: inherit; } h1, h2, h3, h4, h5, h6, p { margin: 0; } ${sheet}`;
+      const page = document.createElement('div');
+      page.className = 'markdown-body';
+      page.innerHTML = '<h1>A</h1><h3>B</h3><p>C</p><table></table>';
+      document.head.append(style);
+      document.body.append(page);
+
+      const computed = (selector: string) =>
+        getComputedStyle(page.querySelector(selector) as HTMLElement);
+      expect(computed('h1').fontWeight).toBe('600');
+      expect(computed('h3').fontWeight).toBe('600');
+      expect(computed('h3').marginTop).toBe('24px');
+      expect(computed('p').marginBottom).toBe('16px');
+      expect(computed('table').marginBottom).toBe('16px');
+
+      page.remove();
+      style.remove();
+    });
+
     /** The base sheet picks its palette from the iframe's own
      *  `prefers-color-scheme`, so the contrast block is appended unconditionally
      *  and therefore also overrides that media query. */

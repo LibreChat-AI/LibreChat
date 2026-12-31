@@ -112,6 +112,16 @@ jest.mock('~/components/MCPUIResource', () => {
   };
 });
 
+/** Render the actual approval controls without a live submission transport. */
+jest.mock('../ApprovalContext', () => ({
+  useChatApprovalHost: () => ({
+    readFields: () => null,
+    submitApproval: () => undefined,
+    submitAsk: () => undefined,
+    submitInputs: () => undefined,
+  }),
+}));
+
 jest.mock('../ToolOutput', () => ({
   StackedToolIcons: () => <span data-testid="stacked-icons" />,
   getMCPServerName: () => '',
@@ -1366,25 +1376,22 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
       </RecoilRoot>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'First phase' }));
     fireEvent.click(screen.getByRole('button', { name: 'Second phase' }));
-    const toggles = screen.getAllByRole('button', { name: /Everything/ });
-    fireEvent.click(toggles[1]);
 
     rerender(
       <RecoilRoot>
         <ContentParts {...baseProps} content={shiftedContent} />
       </RecoilRoot>,
     );
-    for (const phase of ['First phase', 'Second phase']) {
-      const phaseToggle = screen.getByRole('button', { name: phase });
-      if (phaseToggle.getAttribute('aria-expanded') !== 'true') {
-        fireEvent.click(phaseToggle);
-      }
-    }
-    const shiftedToggles = screen.getAllByRole('button', { name: /Everything/ });
-    expect(shiftedToggles[0]).toHaveAttribute('aria-expanded', 'false');
-    expect(shiftedToggles[1]).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'First phase' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.getByRole('button', { name: 'Second phase' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.getAllByRole('button', { name: /com_ui_via_server/ })).toHaveLength(2);
   });
 
   it('keeps a running tool group open when an individual tool is expanded before completion', () => {
@@ -1400,10 +1407,8 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
       </RecoilRoot>,
     );
 
-    /** A live run is one collapsed row; the reader opens it to reach the group,
-     *  which still auto-expands around its running calls. */
-    fireEvent.click(screen.getByRole('button', { name: /com_ui_running_var/ }));
-    const toggle = screen.getByRole('button', { name: /^Running 2 actions/ });
+    const toggle = screen.getByRole('button', { name: /com_ui_running_var/ });
+    fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
     /** The first call's own row: the package's tool call card draws it. */
@@ -1511,9 +1516,7 @@ describe('ContentParts: synthesized activity folds', () => {
     makeChildLabel(TICKER),
   ];
 
-  /** The card's header and the last sub-group's header carry the same text by
-   *  design — the ticker IS that sub-group's line. The card is the outer one. */
-  const foldHeader = () => screen.getAllByRole('button', { name: TICKER })[0];
+  const foldHeader = () => screen.getByRole('button', { name: TICKER });
 
   it('folds a labeled run into one collapsed card headed by the newest label', () => {
     renderContentParts({ ...baseProps, content: labeledRun() });
@@ -1524,16 +1527,13 @@ describe('ContentParts: synthesized activity folds', () => {
     expect(screen.getAllByRole('button', { name: TICKER })).toHaveLength(1);
   });
 
-  it('reveals the sub-groups, each still collapsed, when the card is opened', () => {
+  it('reveals both calls directly under the newest label, with their details folded', () => {
     renderContentParts({ ...baseProps, content: labeledRun() });
-
     fireEvent.click(foldHeader());
-
-    expect(screen.getByRole('button', { name: FIRST })).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.getAllByRole('button', { name: TICKER })[1]).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
+    expect(screen.queryByRole('button', { name: FIRST })).not.toBeInTheDocument();
+    const calls = screen.getAllByRole('button', { name: /com_ui_via_server/ });
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('shows one failure pill when an expanded live phase contains a running tool group', () => {
@@ -1557,9 +1557,9 @@ describe('ContentParts: synthesized activity folds', () => {
     );
     fireEvent.click(within(phase).getAllByRole('button')[0]);
 
-    const group = screen.getByRole('button', { name: /Running 2 actions.*1\/2 failed/ });
+    const group = screen.getByRole('button', { name: /com_ui_running_var.*1\/2 failed/ });
     expect(group).toHaveAttribute('aria-expanded', 'true');
-    expect(group).not.toHaveTextContent('1/2 failed');
+    expect(screen.queryByRole('button', { name: /^Running 2 actions/ })).not.toBeInTheDocument();
     expect(screen.getAllByTestId('failed-reveal-pill')).toHaveLength(1);
 
     rerender(
@@ -1712,7 +1712,11 @@ describe('ContentParts: synthesized activity folds', () => {
         name: `getTinyImage${MCP_DELIMITER}Everything`,
         args: '{}',
         output: '',
-        approval: { state: 'pending' },
+        approval: {
+          state: 'pending',
+          actionId: 'pending',
+          allowed_decisions: ['approve', 'reject'],
+        },
       },
     } as unknown as TMessageContentParts;
 
@@ -1725,6 +1729,7 @@ describe('ContentParts: synthesized activity folds', () => {
      *  behind a disclosure they have to discover. */
     expect(screen.queryByTestId('activity-phase-panel')).toBeNull();
     expect(screen.getByRole('button', { name: FIRST })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_approve' })).toBeVisible();
   });
 
   it('never mounts a fold expanded while the run is live', () => {
@@ -2868,6 +2873,10 @@ describe('generated single-call hierarchy', () => {
       content: [makeMcpToolCall('first'), makeMcpToolCall('second'), makePhasePart(0, 2, title)],
     });
     fireEvent.click(screen.getByRole('button', { name: title }));
-    expect(screen.getByRole('button', { name: /Ran 2 actions/ })).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('activity-phase-panel')).getAllByRole('button', {
+        name: /com_ui_via_server/,
+      }),
+    ).toHaveLength(2);
   });
 });

@@ -22,6 +22,56 @@ describe('isActiveVersion', () => {
     ...overrides,
   });
 
+  test('matches empty editor defaults with a legacy version until a value is set', () => {
+    const version = createVersion({
+      description: undefined,
+      instructions: undefined,
+      tool_resources: {},
+    });
+    const current = createAgentState({
+      description: '',
+      instructions: '',
+      skills_scope: 'none',
+      skills_enabled: false,
+      skill_authoring_enabled: false,
+      memory_scope: 'user',
+      support_contact: { name: '', email: '' },
+      model_parameters: { temperature: undefined },
+      tool_resources: { context: { file_ids: [] } },
+    });
+    expect(findActiveVersion([version], current)).toBe(version);
+    expect(
+      findActiveVersion(
+        [version],
+        createAgentState({ ...current, support_contact: { name: 'Sam' } }),
+      ),
+    ).toBeNull();
+  });
+
+  test('matches legacy picks by the catalog available at runtime', () => {
+    const skills = ['garden'];
+    const selected = createVersion({ skills, skills_enabled: true, skills_scope: 'selected' });
+    const off = createVersion({ skills, skills_scope: 'none' });
+    for (const skills_enabled of [true, false, undefined]) {
+      const current = createAgentState({ skills, skills_enabled });
+      expect(findActiveVersion([selected, off], current)).toBe(skills_enabled ? selected : off);
+    }
+  });
+
+  test.each(['tools', 'capabilities', 'skills'])(
+    'prefers the saved shape of %s but recognizes an inherited empty list',
+    (key) => {
+      const absent = createVersion({ [key]: undefined });
+      const empty = createVersion({ [key]: [] });
+      const current = createAgentState({ [key]: [], edges: [] });
+      expect(findActiveVersion([absent, empty], current)).toBe(empty);
+      expect(findActiveVersion([absent], current)).toBe(absent);
+      expect(findActiveVersion([empty, absent], createAgentState({ [key]: undefined }))).toBe(
+        absent,
+      );
+    },
+  );
+
   test('returns true for the first version in versions array when currentAgent is null', () => {
     const versions = [
       createVersion({ name: 'First Version' }),
@@ -469,9 +519,7 @@ describe('isActiveVersion', () => {
     const larger = createVersion({ tool_resources: files('one', 'two', 'three') });
     expect(findActiveVersion([larger], current)).toBeNull();
 
-    /** A version that records no file lists leaves the current ones in place. */
-    const unlisted = createVersion();
-    expect(findActiveVersion([saved, unlisted], current)).toBe(unlisted);
+    expect(findActiveVersion([saved, createVersion()], current)).toBeNull();
   });
 
   describe('runtime, model, parameters, and restorable fields', () => {
@@ -589,7 +637,7 @@ describe('isActiveVersion', () => {
     });
 
     test('old versions without newer fields still match a current local agent', () => {
-      const legacy = createVersion();
+      const legacy = createVersion({ provider: 'openAI', model: 'gpt-4o' });
       const current = createAgentState({
         provider: 'openAI',
         model: 'gpt-4o',
@@ -691,6 +739,9 @@ describe('isActiveVersion', () => {
     });
 
     test.each([
+      ['provider', 'openAI'],
+      ['model', 'gpt-4o'],
+      ['avatar', { source: 'local', filepath: '/images/avatar.png' }],
       ['recursion_limit', 40],
       ['skills', ['skill-1']],
       ['skills_enabled', true],
@@ -700,6 +751,7 @@ describe('isActiveVersion', () => {
       ['stateful_code_sessions', true],
       ['stateful_code_environment', 'agent-user'],
       ['agent_ids', ['agent-child']],
+      ['plugins', [{ id: 'plugin-1', version: 1 }]],
       ['conversation_starters', ['Hi']],
       ['category', 'finance'],
       ['support_contact', { name: 'Help', email: 'help@example.com' }],
@@ -715,14 +767,10 @@ describe('isActiveVersion', () => {
       },
     );
 
-    test('still marks a minimal v0 without avatar as current when currentAgent has an uploaded avatar', () => {
-      const v0 = createVersion();
+    test('distinguishes omitted instructions from stored text', () => {
       expect(
-        findActiveVersion(
-          [v0],
-          createAgentState({ avatar: { source: 'local', filepath: '/images/avatar.png' } }),
-        ),
-      ).toBe(v0);
+        findActiveVersion([createVersion({ instructions: undefined })], createAgentState()),
+      ).toBeNull();
     });
   });
 });

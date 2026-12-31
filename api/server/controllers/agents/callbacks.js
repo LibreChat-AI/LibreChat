@@ -644,13 +644,6 @@ function getDefaultHandlers({
      * tool_call at message-save time so the child's reasoning / tool
      * calls / final text survive a page refresh — in-memory Recoil
      * atoms alone wouldn't persist that.
-     *
-     * Aggregation runs regardless of stream visibility (persistence +
-     * dialog depend on it), but the SSE forward respects
-     * `hide_sequential_outputs` the same way `ON_RUN_STEP`,
-     * `ON_MESSAGE_DELTA`, etc. do — so intermediate agents in a
-     * sequential chain don't leak their subagent activity when the
-     * chain is configured to suppress intermediates.
      */
     handle: async (event, data, metadata) => {
       const isLastAgent = checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node);
@@ -769,11 +762,7 @@ function getDefaultHandlers({
  */
 function writeAttachment(res, streamId, attachment, expectedCreatedAt) {
   if (streamId) {
-    GenerationJobManager.emitChunk(
-      streamId,
-      { event: 'attachment', data: attachment },
-      { expectedCreatedAt },
-    );
+    GenerationJobManager.emitAttachment(streamId, attachment, expectedCreatedAt);
   } else {
     writeGuarded(
       res,
@@ -981,6 +970,7 @@ function createToolEndCallback({
         data,
         req,
         metadata,
+        ownership: getAttachmentOwnership(metadata),
         artifactPromises,
         queueGeneratedFile,
         emit,
@@ -1341,6 +1331,7 @@ function createResponsesToolEndCallback({
         data,
         req,
         metadata,
+        ownership: getAttachmentOwnership(metadata),
         artifactPromises,
         queueGeneratedFile,
         emit,

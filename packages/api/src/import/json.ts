@@ -513,22 +513,13 @@ function parseMessageTree(
       continue;
     }
 
-    if (key === 'children') {
-      if ((flags & FLAG_HAS_CHILDREN) !== 0) {
-        nodes.length = msgIdx + 1;
-        isMessage.length = msgIdx + 1;
-        parentIndices.length = msgIdx + 1;
-        childrenOf.length = msgIdx + 1;
-        childrenOf[msgIdx] = [];
-        flags &= ~FLAG_HAS_CHILDREN;
-      }
-      const parsed = parseBoundedValue(text, pos, 3, maxDepth);
-      setOwnProperty(msg, key, parsed.value);
-      pos = parsed.nextPos;
-      flags |= FLAG_EXPECT_COMMA;
-      flags &= ~FLAG_AFTER_COMMA;
-      stackFlags[top] = flags;
-      continue;
+    if (key === 'children' && (flags & FLAG_HAS_CHILDREN) !== 0) {
+      nodes.length = msgIdx + 1;
+      isMessage.length = msgIdx + 1;
+      parentIndices.length = msgIdx + 1;
+      childrenOf.length = msgIdx + 1;
+      childrenOf[msgIdx] = [];
+      flags &= ~FLAG_HAS_CHILDREN;
     }
 
     const parsed = parseBoundedValue(text, pos, 3, maxDepth);

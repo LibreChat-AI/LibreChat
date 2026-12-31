@@ -20,6 +20,7 @@ import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { useTaskExpiry } from '../BackgroundTasks/clock';
 import { PanelTransition } from '~/components/ui';
 import { useForegroundRows } from './foreground';
+import { reviewAtom } from '../Work/state';
 import useSessionFiles from './useFiles';
 import { useLocalize } from '~/hooks';
 import SessionRail from './Rail';
@@ -70,7 +71,11 @@ function Session({
   const wanted = useAtomValue(sessionRailAutoOpen);
   const [dismissedIds, setDismissedIds] = useAtom(sessionRailDismissed);
   const dismissed = dismissedIds.includes(conversationId);
-  const open = sheet ? sheetOpen : docked || summoned;
+  const [review, setReview] = useAtom(reviewAtom);
+  const tight = useScaledMaxWidth(1280);
+  // Yield the column without overwriting a remembered width or open preference.
+  const behind = tight && review?.id === conversationId;
+  const open = !behind && (sheet ? sheetOpen : docked || summoned);
   /**
    * The layout makes the rail's column while a docked rail is open, and the rail is drawn once
    * the column is there. Told before paint, so the column and the rail arrive together, and
@@ -164,7 +169,10 @@ function Session({
             aria-expanded={open}
             aria-controls={open ? SESSION_RAIL_ID : undefined}
             data-testid="header-background-tasks-button"
-            onClick={() => setOpen(!open)}
+            onClick={() => {
+              if (behind) setReview(null);
+              setOpen(!open);
+            }}
             className="relative size-9 shrink-0"
           >
             <ListTodo className="size-4" aria-hidden="true" />
@@ -186,7 +194,7 @@ function Session({
         target != null &&
         createPortal(
           sheet ? (
-            <PanelTransition id="session" from="end" className="fixed inset-0 z-[100]">
+            <PanelTransition id="session" from="end" className="absolute inset-0 z-[100]">
               {rail}
             </PanelTransition>
           ) : (

@@ -1,17 +1,20 @@
-import type { ResponseOwner, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
+import { logger } from '@librechat/data-schemas';
+import type { ResponseOwner, StoredResponseRecord } from '@librechat/data-schemas';
+import type { ResponseCancellationDependencies, ResponseCompletionRecord } from './completion';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponseCheckpointIdentity } from './checkpoint';
-import type { ResponseCompletionRecord } from './completion';
 import type { A2APausedTask } from '../a2a/model';
 import type { ResponseError } from './types';
 import {
   createResponseCompletion,
   createResponseExecutionRelease,
+  requestResponseCancellation,
   createResponseExecutionConfirmation,
 } from './completion';
 import { buildPendingBackgroundResponse } from './background';
 import { isReviewExpired, REVIEW_EXPIRED } from './expiry';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { parseA2APausedTasks } from '../a2a/run';
 import { responseTenantId } from './scope';
 import { pausedOutput } from './segments';
@@ -26,12 +29,11 @@ export const RUN_LOST: ResponseError = {
 /** Why a run is ended for its caller, where its owner did not stop it. */
 type Ending = { error: ResponseError; lost?: boolean };
 
-export interface ResponseRetirementDependencies {
+export interface ResponseRetirementDependencies extends ResponseCancellationDependencies {
   getOwnerText?: OwnerTextFactory;
-  storage: ResponseStorage;
   jobs: Pick<
     GenerationJobManagerClass,
-    'getJob' | 'abortJob' | 'finishProviderTerminalPersistence'
+    'getJob' | 'abortJob' | 'endWatch' | 'finishProviderTerminalPersistence'
   >;
   /** Required before a durably paused response may publish cancellation. Must be idempotent. */
   cleanupCheckpoint?: (
@@ -325,7 +327,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     // Only a Stop records its intent. A refusal tried again must not read its own as the owner's.
     let record = refusal
       ? await deps.storage.read(owner, responseId)
-      : await deps.storage.requestCancellation(owner, responseId, (deps.now ?? Date.now)());
+      : await requestResponseCancellation(deps, owner, responseId, (deps.now ?? Date.now)());
     // A refusal is about the decision it was given for. By now another one may wait for its worker.
     const decided = refusal?.record ?? record;
     if (decided?.resume) await deps.releaseDecision?.(decided);
@@ -347,7 +349,10 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       cancelStopped(record);
       return 'stopped';
     }
-    if (record.pendingTerminal) {
+    if (
+      record.pendingTerminal ||
+      (!refusal && record.preparedTerminal && record.cancellationRequestedAt == null)
+    ) {
       const recovered = await recover(record);
       if (terminal(recovered)) {
         cancelStopped(recovered, record);
@@ -480,7 +485,33 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       }
       if (current.generationCreatedAt !== epoch)
         throw new Error('Response retirement journal changed');
-      if (terminal(current) || current.pendingTerminal || current.preparedTerminal) return;
+      if (terminal(current) || current.pendingTerminal) return;
+      if (current.preparedTerminal) {
+        // A lost-provider claim has fenced the worker. Stage its answer before the
+        // cleanup abort can be mistaken for a user Stop.
+        const prepared = current.preparedTerminal;
+        // A recorded Stop instead follows the ordinary cancellation path after drain.
+        if (
+          !refusal?.lost ||
+          stopped.status !== 'running' ||
+          current.cancellationRequestedAt != null
+        )
+          return;
+        if (
+          prepared.providerExecutionId !== providerExecutionId ||
+          prepared.ownerId !== providerExecutionOwnerId
+        )
+          throw new Error('Response retirement attempt changed');
+        const saved = await deps.storage.stageTerminal(
+          owner,
+          responseId,
+          { execution: current },
+          prepared,
+          { receipt: prepared },
+        );
+        if (!saved.ok) throw new Error('Response retirement receipt conflicted');
+        return;
+      }
       if (!refusal && current.cancellationRequestedAt == null)
         throw new Error('Response cancellation intent is unavailable');
       if (current.review && (!proof.checkpointNamespace || !deps.cleanupCheckpoint)) return;
@@ -525,6 +556,16 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     // The servers look for lost runs among the running jobs. With its end saved first, the response
     // is found again whenever this server dies too: by its job, or by the end that waits.
     if (refusal?.lost) await stageCancellation();
+    /** A run that waits has no process that would tell the pages which follow it. */
+    const tellPages = () => {
+      if (!job.metadata.writesChat) return;
+      void deps.jobs.endWatch(responseId, epoch, record.conversationId).catch((error) => {
+        logger.warn(
+          '[Responses API] Failed to tell an open chat that its run was stopped:',
+          getSafeErrorMetadata(error),
+        );
+      });
+    };
     const aborted = await deps.jobs.abortJob(responseId, {
       expectedCreatedAt: record.generationCreatedAt,
       // A Stop follows the run wherever it goes. A refusal only ends the attempt it looked at.
@@ -544,7 +585,10 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     // without attempting to publish into the now-closed canonical scope.
     const retiredAfterDrain = await finishRetired(owner, responseId, true);
     if (retiredAfterDrain) {
-      if (retiredAfterDrain === 'stopped') cancelPaused(record);
+      if (retiredAfterDrain === 'stopped') {
+        cancelPaused(record);
+        tellPages();
+      }
       return retiredAfterDrain;
     }
     // Runtime publication includes provider drain and trailing writes; a missing job alone is not proof.
@@ -552,12 +596,14 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     if (settled && terminal(settled)) {
       await recover(settled);
       cancelStopped(settled, record);
+      tellPages();
       return 'stopped';
     }
     if (settled?.pendingTerminal || settled?.preparedTerminal) {
       const recovered = await recover(settled);
       if (terminal(recovered)) {
         cancelStopped(recovered, record);
+        tellPages();
         return 'stopped';
       }
       return 'pending';
@@ -569,6 +615,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     if (settled?.pendingTerminal || settled?.preparedTerminal) settled = await recover(settled);
     if (settled && terminal(settled)) {
       cancelStopped(settled, record);
+      tellPages();
       return 'stopped';
     }
     return 'pending';

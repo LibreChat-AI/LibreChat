@@ -195,4 +195,34 @@ describe('Watching', () => {
     ).toBeInTheDocument();
     expect(service.getAgentEventWatches).toHaveBeenCalledTimes(2);
   });
+
+  it('omits Retry on HTTP 403 and clears a load error when switching conversations', async () => {
+    service.getAgentEventWatches
+      .mockRejectedValueOnce(axiosError(403))
+      .mockResolvedValueOnce({ watches: [watch()] });
+    const { rerenderWith } = renderWatching({ conversationId: 'convo-a' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_watches_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+
+    rerenderWith({ conversationId: 'convo-b' });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole('link', { name: 'com_ui_events_watching:acme/widgets#7' }),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps loaded watches visible when a turn-end refresh fails', async () => {
+    service.getAgentEventWatches
+      .mockResolvedValueOnce({ watches: [watch()] })
+      .mockRejectedValueOnce(axiosError(500));
+    const { rerenderWith } = renderWatching({ isSubmitting: true });
+    expect(
+      await screen.findByRole('link', { name: 'com_ui_events_watching:acme/widgets#7' }),
+    ).toBeInTheDocument();
+    rerenderWith({ isSubmitting: false });
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_watches_error');
+    expect(
+      screen.getByRole('link', { name: 'com_ui_events_watching:acme/widgets#7' }),
+    ).toBeInTheDocument();
+  });
 });

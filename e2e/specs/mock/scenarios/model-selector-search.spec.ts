@@ -23,6 +23,87 @@ test.describe('model selector search', () => {
   test.afterEach(async ({ page }) => {
     await resetPinnedState(page);
   });
+  test('a short agent submenu scrolls only its entries and reaches the last agent @scenario:model-selector-agent-scroll', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1100, height: 500 });
+    const data = Array.from({ length: 150 }, (_, index) => ({
+      id: `agent_invoice_${index}`,
+      name: `Invoice Guide ${index + 1}`,
+      isPublic: true,
+      provider: 'Mock Provider A',
+      model: 'mock-model-a',
+    }));
+    await page.route(/\/api\/agents\/?(\?.*)?$/, (route) =>
+      route.fulfill({ json: { object: 'list', data, has_more: false } }),
+    );
+    await page.goto(NEW_CHAT_PATH);
+    await modelTrigger(page).click();
+    await page.locator('#endpoint-agents-menu').click();
+    const list = page.getByRole('listbox').filter({ hasText: 'Invoice Guide' });
+    await expect(list).toBeVisible();
+    const menu = page.getByRole('dialog').filter({ has: list });
+    await expect
+      .poll(() =>
+        menu.evaluate(
+          (panel) =>
+            [panel, ...panel.querySelectorAll('*')].filter(
+              (node) =>
+                node.scrollHeight > node.clientHeight &&
+                /auto|scroll/.test(getComputedStyle(node).overflowY),
+            ).length,
+        ),
+      )
+      .toBe(1);
+
+    const search = menu.getByRole('combobox');
+    await search.press('End');
+    const last = list.getByRole('option', { name: /Invoice Guide 150/ });
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(search).toHaveAttribute(
+      'aria-activedescendant',
+      await last.evaluate((row) => row.id),
+    );
+    await expect(search).toBeInViewport({ ratio: 1 });
+
+    // Single-sided latched gutter keeps the start edge compact and prevents sideways jump on filter
+    const measureLayout = () =>
+      list.evaluate((node) => {
+        const panel = node.closest('[role="dialog"]')?.getBoundingClientRect();
+        const option = Array.from(node.querySelectorAll('[role="option"]')).find((el) =>
+          el.textContent?.includes('Invoice Guide 150'),
+        );
+        const row = option?.getBoundingClientRect();
+        if (!panel || !row) {
+          return null;
+        }
+        return {
+          gutter: getComputedStyle(node).scrollbarGutter,
+          overflows: node.scrollHeight > node.clientHeight + 1,
+          panelWidth: Math.round(panel.width),
+          rowLeft: Math.round(row.left),
+          rowRight: Math.round(row.right),
+          startInset: Math.round(row.left - panel.left),
+        };
+      });
+
+    const beforeFilter = await measureLayout();
+    expect(beforeFilter).toMatchObject({
+      gutter: 'stable',
+      overflows: true,
+      startInset: 5,
+    });
+    await search.fill('Invoice Guide 150');
+    await expect.poll(measureLayout).toEqual({
+      gutter: 'stable',
+      overflows: false,
+      panelWidth: beforeFilter!.panelWidth,
+      rowLeft: beforeFilter!.rowLeft,
+      rowRight: beforeFilter!.rowRight,
+      startInset: 5,
+    });
+  });
+
   test('keyboard navigation reaches every rendered search result @scenario:model-selector-search-keyboard-navigation-reaches-every-rendered-result', async ({
     page,
   }) => {
@@ -127,5 +208,107 @@ test.describe('model selector search', () => {
     expect(rowBox!.x).toBeGreaterThanOrEqual(menuBox!.x);
     expect(pinBox!.x + pinBox!.width).toBeLessThanOrEqual(menuBox!.x + menuBox!.width + 1);
     expect(pinBox!.x + pinBox!.width).toBeLessThanOrEqual(390);
+  });
+
+  test('provider submenu keeps its gap to the main menu in LTR, RTL, and when flipped @scenario:model-selector-submenu-gap', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('navVisible', 'true');
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+
+    const openSubmenu = async () => {
+      await modelTrigger(page).click();
+      const search = page.locator('#model-search');
+      await expect(search).toBeVisible();
+      const mainMenu = page.getByRole('dialog').filter({ has: search });
+      const row = page.locator('#endpoint-Mock\\ Provider\\ C-menu');
+      await row.scrollIntoViewIfNeeded();
+      await expect(row).toBeVisible();
+      await row.hover();
+      const subList = page.getByRole('listbox').filter({ hasText: 'mock-model-c' });
+      await expect(subList).toBeVisible();
+      const subMenu = page.getByRole('dialog').filter({ has: subList });
+      return { mainMenu, row, subList, subMenu };
+    };
+
+    const expectGap = async (
+      mainMenu: ReturnType<Page['locator']>,
+      subMenu: ReturnType<Page['locator']>,
+      expectedSide: 'left' | 'right',
+    ) => {
+      await expect
+        .poll(async () => {
+          const [main, sub] = await Promise.all([mainMenu.boundingBox(), subMenu.boundingBox()]);
+          if (!main || !sub) {
+            return null;
+          }
+          const side = sub.x + sub.width / 2 >= main.x + main.width / 2 ? 'right' : 'left';
+          const gap =
+            side === 'right' ? sub.x - (main.x + main.width) : main.x - (sub.x + sub.width);
+          return { side, gap: Math.round(gap) };
+        })
+        .toEqual({ side: expectedSide, gap: 5 });
+    };
+
+    try {
+      // Desktop LTR: submenu sits to the right of the main menu and stays open across pointer transit
+      const ltr = await openSubmenu();
+      await expectGap(ltr.mainMenu, ltr.subMenu, 'right');
+      await expect
+        .poll(() =>
+          ltr.subList.evaluate((list) => {
+            const panel = list.closest('[role="dialog"]')?.getBoundingClientRect();
+            const firstRow = list.querySelector('[role="option"]')?.getBoundingClientRect();
+            if (!panel || !firstRow) {
+              return null;
+            }
+            return {
+              gutter: getComputedStyle(list).scrollbarGutter,
+              reserved: list.offsetWidth - list.clientWidth,
+              relLeft: Math.round(firstRow.left - panel.left),
+              relRight: Math.round(panel.right - firstRow.right),
+            };
+          }),
+        )
+        .toEqual({ gutter: 'auto', reserved: 0, relLeft: 5, relRight: 5 });
+      const [rowBox, subBox] = await Promise.all([
+        ltr.row.boundingBox(),
+        ltr.subMenu.boundingBox(),
+      ]);
+      expect(rowBox).not.toBeNull();
+      expect(subBox).not.toBeNull();
+      const transitY = rowBox!.y + rowBox!.height / 2;
+      await page.mouse.move(rowBox!.x + rowBox!.width * 0.7, transitY);
+      await page.mouse.move(subBox!.x + 30, transitY, { steps: 12 });
+      await expect(ltr.subMenu).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(ltr.mainMenu).toBeHidden();
+
+      // Desktop RTL: submenu sits to the left of the main menu with the same gap
+      await page.evaluate(() => {
+        document.documentElement.dir = 'rtl';
+      });
+      const rtl = await openSubmenu();
+      await expectGap(rtl.mainMenu, rtl.subMenu, 'left');
+      await page.keyboard.press('Escape');
+      await expect(rtl.mainMenu).toBeHidden();
+
+      // Flipped side (LTR, narrow viewport with sidebar open): submenu flips left with the same gap
+      await page.evaluate(() => {
+        document.documentElement.dir = 'ltr';
+      });
+      await page.setViewportSize({ width: 860, height: 900 });
+      const flipped = await openSubmenu();
+      await expectGap(flipped.mainMenu, flipped.subMenu, 'left');
+      await page.keyboard.press('Escape');
+      await expect(flipped.mainMenu).toBeHidden();
+    } finally {
+      await page.evaluate(() => {
+        document.documentElement.dir = '';
+      });
+    }
   });
 });

@@ -11,9 +11,10 @@ import type { AddressInfo } from 'node:net';
 import type { ImageGenerationSetting } from '../resize';
 import type { ProviderImage } from './index';
 import {
-  encodeResizedImageBuffer,
   prepareGeneratedImage,
   saveDirectGeneratedImage,
+  resizeImageBuffer,
+  prepareUploadedImageBuffer,
   writeGeneratedImageFile,
 } from '../resize';
 import {
@@ -23,6 +24,7 @@ import {
   getProviderImage,
 } from './index';
 import { createTestIdentity, SERVER_AUTH } from './certificate.helper';
+import { setDocumentService } from '../documents/service';
 import { createImageSigner } from './signer';
 import { readRecord } from './record.helper';
 
@@ -103,7 +105,7 @@ describe('Content Credentials on generated images', () => {
       toolName,
       provider,
       resize: (buffer, _resolution, _endpoint, options) =>
-        encodeResizedImageBuffer(buffer, {}, options),
+        resizeImageBuffer(buffer, 'high', undefined, options),
     });
 
   beforeAll(async () => {
@@ -243,7 +245,7 @@ describe('Content Credentials on generated images', () => {
       configuredSetting: settings({}, false),
       toolName: 'image_edit_oai',
       parent: source,
-      resize: (buffer) => encodeResizedImageBuffer(buffer, {}),
+      resize: (buffer) => resizeImageBuffer(buffer, 'high'),
     });
 
     await expect(readRecord(image.buffer)).resolves.toMatchObject({
@@ -276,7 +278,7 @@ describe('Content Credentials on generated images', () => {
       configuredSetting: setting,
       toolName: 'image_edit_oai',
       parent: source,
-      resize: (buffer) => encodeResizedImageBuffer(buffer, {}),
+      resize: (buffer) => resizeImageBuffer(buffer, 'high'),
     });
 
     await expect(readRecord(image.buffer)).resolves.toMatchObject({
@@ -319,7 +321,7 @@ describe('Content Credentials on generated images', () => {
       toolName,
       parent: area ? imported : undefined,
       resize: (buffer, _resolution, _endpoint, options) =>
-        encodeResizedImageBuffer(buffer, { width: 100 }, options),
+        resizeImageBuffer(buffer, { px: 100 }, undefined, options),
     });
 
     const { state, created, gathered, records } = await readRecord(image.buffer);
@@ -438,6 +440,75 @@ describe('Content Credentials on generated images', () => {
       resize: false,
     });
     await expect(save(() => Promise.reject(new Error('too large')))).resolves.toBe('streamed');
+  });
+
+  it.each<
+    [
+      string,
+      { recorded?: boolean; label?: boolean; resized?: boolean; maxSizeMB?: number },
+      string[],
+      boolean,
+    ]
+  >([
+    ['opened and stored as it is', { recorded: true }, ['c2pa.opened'], true],
+    ['made by the service', {}, ['c2pa.created'], false],
+    ['labelled', { recorded: true, label: true }, ['c2pa.opened', 'c2pa.addedText'], false],
+    ['resized before', { recorded: true, resized: true }, ['c2pa.opened'], false],
+    ['stored without its record', { recorded: true, maxSizeMB: 0.001 }, ['c2pa.opened'], false],
+  ])(
+    'tells whether every action is listed for an image %s',
+    async (_case, { recorded, label = false, resized, maxSizeMB }, actions, complete) => {
+      const buffer = recorded ? await makeRecorded(original) : original;
+
+      const image = await prepareUploadedImageBuffer(
+        { buffer },
+        {
+          resized,
+          toolName: 'flux',
+          context: FileContext.image_generation,
+          setting: settings({ maxSizeMB }, label),
+        },
+      );
+
+      await expect(readRecord(image.buffer)).resolves.toMatchObject({
+        state: 'Valid',
+        actionLists: [{ created: true, complete, actions }],
+      });
+    },
+  );
+
+  it('does not call the list complete for an image that was only re-encoded', async () => {
+    const recorded = await makeRecorded(original);
+
+    const image = await prepare(recorded, 'flux', settings({}, false));
+
+    await expect(readRecord(image.buffer)).resolves.toMatchObject({
+      state: 'Valid',
+      actionLists: [{ created: true, complete: false, actions: ['c2pa.opened'] }],
+    });
+  });
+
+  it('signs images that are kept as they came because no picture can be processed', async () => {
+    const setting = settings({}, false);
+    const tokenFile = path.join(folder, 'private.key');
+    setDocumentService({ url: 'http://127.0.0.1:1', tokenFile, pictureWaitMs: 0 });
+    try {
+      const kept = await prepare(original, 'flux', setting);
+      const direct = await prepareUploadedImageBuffer(
+        { buffer: original },
+        { setting, toolName: 'flux', context: FileContext.image_generation },
+      );
+      for (const { buffer, bytes, type } of [kept, direct]) {
+        expect({ bytes, type }).toEqual({ bytes: buffer.length, type: 'image/png' });
+        await expect(readRecord(buffer)).resolves.toMatchObject({
+          state: 'Valid',
+          sourceType: AI,
+          actions: ['c2pa.created'],
+        });
+      }
+    } finally {
+      setDocumentService();
+    }
   });
 
   it('never tells clients how images are signed', () => {

@@ -886,6 +886,36 @@ function findRawIndexBuilds(sourceFile: ts.SourceFile): string[] {
   return offenses;
 }
 
+/** DocumentDB sends neither with a duplicate-key error, only the name of the index. Read directly,
+ * a clash the caller means to handle looks like an unknown failure. */
+const CLASHING_FIELDS = new Set(['keyPattern', 'keyValue']);
+/** The helper, the one caller that prefers `keyValue` and else asks it, and the test that hides both. */
+const CLASHING_FIELDS_READERS = new Set([
+  'packages/data-schemas/src/utils/duplicateKey.ts',
+  'packages/api/src/middleware/error.ts',
+  'packages/data-schemas/src/methods/test-helpers.ts',
+]);
+
+/** Reports every direct read of the clashing fields of a duplicate-key error. */
+function findClashingFieldReads(sourceFile: ts.SourceFile): string[] {
+  if (CLASHING_FIELDS_READERS.has(sourceFile.fileName)) {
+    return [];
+  }
+  const offenses: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const name =
+      (ts.isPropertyAccessExpression(node) && node.name.text) ||
+      (ts.isBindingElement(node) && (node.propertyName ?? node.name).getText(sourceFile)) ||
+      (ts.isStringLiteral(node) && node.text);
+    if (name && CLASHING_FIELDS.has(name)) {
+      offenses.push(offenseAt(sourceFile, node, name));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return offenses;
+}
+
 describe('Amazon DocumentDB compatibility', () => {
   /** Each file is read and parsed once; every detector walks the same tree. */
   const parsedSources = SCAN_ROOTS.flatMap((root) => collectSourceFiles(root)).map((file) =>
@@ -927,6 +957,10 @@ describe('Amazon DocumentDB compatibility', () => {
 
   it('builds every index through the retrying helpers', () => {
     expect(parsedSources.flatMap(findRawIndexBuilds)).toEqual([]);
+  });
+
+  it('reads the clashing fields of a duplicate-key error through the helper', () => {
+    expect(parsedSources.flatMap(findClashingFieldReads)).toEqual([]);
   });
 
   it('keeps marketplace author lookups in the DocumentDB-compatible form', () => {
@@ -1307,6 +1341,20 @@ describe('Amazon DocumentDB compatibility', () => {
       expect(
         findAccumulatorCounts(parse('fixture.ts', `Model.aggregate([{ $count: 'total' }]);`)),
       ).toEqual([]);
+    });
+
+    it.each([
+      `if (error.keyPattern?.slot === 1) retry();`,
+      `const { keyPattern } = error;`,
+      `const { keyValue: values } = error;`,
+      `if ('keyPattern' in error) retry();`,
+    ])('flags a direct read of the clashing fields: %s', (source) => {
+      expect(findClashingFieldReads(parse('fixture.ts', source))).not.toEqual([]);
+    });
+
+    it('accepts reading them through the helper', () => {
+      const source = `if (duplicateKeyFields(error)?.includes('slot')) retry();`;
+      expect(findClashingFieldReads(parse('fixture.ts', source))).toEqual([]);
     });
 
     it.each([

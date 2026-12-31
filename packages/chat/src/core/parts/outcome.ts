@@ -6,6 +6,7 @@ import {
   isMemoryTool,
   A2A_STEP_TOOL,
   parseCommandOutput,
+  isBlockedToolOutput,
   isMemoryFailureOutput,
   resolveDisplayToolCall,
 } from 'librechat-data-provider';
@@ -49,7 +50,7 @@ export interface ToolMeta {
   empty?: boolean;
   /** Set for a call whose result may not be what its label says. A failed call already says more. */
   doubtful?: boolean;
-  /** Set for a call the reviewer kept from running; see {@link isNotRun}. */
+  /** Set for a call that a reviewer or a rule kept from running; see {@link isNotRun}. */
   notRun?: boolean;
   /** Set for a remote agent's step that ended without a result, so nothing says that it ran. */
   unreported?: boolean;
@@ -73,17 +74,26 @@ export function settledStatus({
 }
 
 /**
- * True once a call ended without running because the reviewer rejected it, or answered in its
- * place. The run closes both as completed, with an output like any other: `Blocked: …`, or the
- * reviewer's own words. Only the decision tells them from a call that ran.
+ * True once a call ended without running: the reviewer rejected it or answered in its place, or a
+ * rule refused it without asking anybody. The run closes all of them as completed, with an output
+ * like any other: `Blocked: …`, or the reviewer's own words. The decision tells a reviewed call from
+ * one that ran. A rule leaves no decision, but its call was never handed to the tool, so a tool that
+ * prints the same words keeps its result.
  */
 export function isNotRun({
   approval,
   output,
   runStepStatus,
+  toolDispatchedAt,
+  toolExecutionDurationMs,
 }: Pick<Agents.ToolCall, 'approval'> &
-  Pick<PartMetadata, 'runStepStatus'> & { output?: string | null }): boolean {
-  if (approval?.decision !== 'reject' && approval?.decision !== 'respond') {
+  Pick<PartMetadata, 'runStepStatus' | 'toolDispatchedAt' | 'toolExecutionDurationMs'> & {
+    output?: string | null;
+  }): boolean {
+  const isReviewed = approval?.decision === 'reject' || approval?.decision === 'respond';
+  const isRefused =
+    isBlockedToolOutput(output) && toolDispatchedAt == null && toolExecutionDurationMs == null;
+  if (!isReviewed && !isRefused) {
     return false;
   }
   return runStepStatus == null ? !!output : runStepStatus === 'completed';
@@ -190,7 +200,7 @@ export function getToolMeta(
      *  agents" on completion even when the child returned no text. */
     const completed = !!tc.output || tc.progress === 1;
     const name = tc.name ?? '';
-    /** What it returned is the reviewer's, so none of it is read as the tool's own verdict. */
+    /** What it returned is a refusal or the reviewer's, never the tool's own verdict. */
     if (isNotRun(tc)) {
       return {
         name,
@@ -390,6 +400,7 @@ const toolCallIdentity = (part: ToolCallPart): { id: string; stepId?: string } =
 export function summarizeSpan(
   parts: ReadonlyArray<StoredContentPart | undefined>,
   attachmentsByToolCallId?: Record<string, TAttachment[] | undefined>,
+  recovered?: ReadonlySet<string>,
 ): SpanSummary {
   /** Step ownership only matters when there are attachments to route, which
    *  most runs never have — so the extra walk is paid on first need, once. */
@@ -425,11 +436,13 @@ export function summarizeSpan(
     const siblings = siblingSteps == null ? '' : Array.from(siblingSteps).join('|');
     const cached = metaCache.get(part);
     if (cached != null && cached.attachments === attachments && cached.siblings === siblings) {
-      return cached.meta;
+      return cached.meta?.failed && recovered?.has(id)
+        ? { ...cached.meta, failed: false }
+        : cached.meta;
     }
     const meta = getToolMeta(part, attachmentsByToolCallId, siblingSteps);
     metaCache.set(part, { attachments, siblings, meta });
-    return meta;
+    return meta?.failed && recovered?.has(id) ? { ...meta, failed: false } : meta;
   };
   let failed = 0;
   let cancelled = 0;

@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { useAtom, useStore } from 'jotai';
 import { ViolationTypes } from 'librechat-data-provider';
-import type { Agents } from 'librechat-data-provider';
+import type { Agents, ToolInputAnswer } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ApprovalResumeHost } from '../../react/approval';
 import type { AskAnswerStatus } from '../../react/parts/ask';
@@ -17,13 +17,15 @@ import {
   collectToolInputs,
   releaseToolInputs,
   keepSentToolInputs,
-  keepToolInputRefusal,
+  keepAnswerRefusal,
 } from '../../react/parts/inputs';
 import { pendingApprovalActionFamily, useApprovalResumeHost } from '../../react/approval';
 import { resolveAskUserQuestionPart } from '../../core/parts/questions';
+import { isServerNotReadyError } from '../../core/resumable/start';
 import { takePauseCardText } from '../../react/parts/unsent';
 import { askSubmitStatusAtom } from '../../react/parts/ask';
 import { markApproval } from '../../core/pending';
+import { own } from '../../core/parts/inputs';
 
 export interface ResumeSubmitTransport {
   submitToolApproval: (
@@ -31,6 +33,11 @@ export interface ResumeSubmitTransport {
     decisions: Agents.ToolApprovalResolution[],
   ) => Promise<void>;
   submitAskAnswer: (actionId: string, resolution: string | Record<string, string>) => Promise<void>;
+  /** The questions of tools that wait, and where their answers go. Without it they are only shown. */
+  toolInputs?: {
+    payload: Agents.ToolInputInterruptPayload;
+    submit: (actionId: string, inputs: Record<string, ToolInputAnswer>) => Promise<void>;
+  };
 }
 
 /** Host-owned I/O; the shared hook owns selected payloads, submission locks and status. */
@@ -44,7 +51,7 @@ export function useAskSubmitStatus(): {
 } {
   const [statusMap, setStatusMap] = useAtom(askSubmitStatusAtom);
   const getAskStatus = useCallback(
-    (actionId: string): AskAnswerStatus => statusMap[actionId] ?? 'idle',
+    (actionId: string): AskAnswerStatus => own(statusMap, actionId) ?? 'idle',
     [statusMap],
   );
   const setAskStatus = useCallback(
@@ -147,7 +154,8 @@ const FALLBACK: ApprovalContextValue = {
 
 /** Where a failed submission leaves its action. The review of a background response names its
  *  code `error`, the chat's resume route `code`. */
-const getFailedStatus = (error: unknown): 'expired' | 'balance' | 'error' => {
+const getFailedStatus = (error: unknown): 'expired' | 'balance' | 'unavailable' | 'error' => {
+  if (isServerNotReadyError(error)) return 'unavailable';
   const response = (
     error as
       | { response?: { status?: number; data?: { code?: string; error?: string } } }
@@ -488,6 +496,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       if ((!transport && !fields) || decisions.length === 0 || !isReady(actionId)) return;
       if (!beginToolSubmission(actionId)) return;
       setStatus(actionId, 'submitting');
+      keepAnswerRefusal(jotaiStore, actionId);
       const callbacks = {
         onSuccess: () => {
           setStatus(actionId, 'submitted');
@@ -504,6 +513,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
         onError: (error: unknown) => {
           const failed = getFailedStatus(error);
           if (failed !== 'expired') endToolSubmission(actionId);
+          keepAnswerRefusal(jotaiStore, actionId, error);
           setStatus(actionId, failed);
         },
       };
@@ -537,12 +547,14 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       if ((!transport && !fields) || !hasAnswer) return;
       // Read the shared Jotai store synchronously: two rendered surfaces must
       // not both enter before React publishes their next render.
-      const status = jotaiStore.get(askSubmitStatusAtom)[actionId];
+      const status = own(jotaiStore.get(askSubmitStatusAtom), actionId);
       if (status === 'submitting' || status === 'submitted' || status === 'expired') return;
       setAskStatus(actionId, 'submitting');
+      keepAnswerRefusal(jotaiStore, actionId);
       const callbacks = {
         onSuccess: () => {
           setAskStatus(actionId, 'submitted');
+          takePauseCardText(jotaiStore, actionId);
           if (!transport && resumeHost) {
             // Only the ordinary chat transport owns synthetic timeline question parts.
             const thread = resumeHost.readMessages();
@@ -560,6 +572,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
           opts?.onSuccess?.();
         },
         onError: (error: unknown) => {
+          keepAnswerRefusal(jotaiStore, actionId, error);
           setAskStatus(actionId, getFailedStatus(error));
         },
       };
@@ -575,50 +588,51 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
     [jotaiStore, resumeHost, setAskStatus, transport],
   );
 
+  const hosted = transport?.toolInputs;
   const sendToolInputs = transport ? undefined : resumeHost?.submitToolInputs;
   const submitToolInputs = useCallback(
     (actionId: string) => {
-      const fields = resumeHost?.readFields();
-      if (!sendToolInputs || !fields) return;
-      const status = jotaiStore.get(askSubmitStatusAtom)[actionId];
+      const fields = hosted ? null : (resumeHost?.readFields() ?? null);
+      if (!hosted && (!sendToolInputs || !fields)) return;
+      const status = own(jotaiStore.get(askSubmitStatusAtom), actionId);
       if (status === 'submitting' || status === 'submitted' || status === 'expired') return;
-      const pendingAtom = pendingApprovalActionFamily(fields.conversationId);
-      const pending = jotaiStore.get(pendingAtom);
-      if (pending?.actionId !== actionId || pending.payload.type !== 'tool_input') {
+      const pendingAtom = fields && pendingApprovalActionFamily(fields.conversationId);
+      const pending = pendingAtom && jotaiStore.get(pendingAtom);
+      const payload = pending?.actionId === actionId ? pending.payload : hosted?.payload;
+      if (payload?.type !== 'tool_input') {
         setAskStatus(actionId, 'expired');
         return;
       }
-      const inputs = collectToolInputs(jotaiStore, actionId, pending.payload);
+      const inputs = collectToolInputs(jotaiStore, actionId, payload);
       if (!inputs) return;
       setAskStatus(actionId, 'submitting');
-      keepToolInputRefusal(jotaiStore, actionId);
-      sendToolInputs(
-        { ...fields, actionId, inputs },
-        {
-          onSuccess: () => {
-            setAskStatus(actionId, 'submitted');
-            keepSentToolInputs(jotaiStore, actionId, inputs);
-            releaseToolInputs(jotaiStore, actionId);
-            if (jotaiStore.get(pendingAtom)?.actionId === actionId) {
-              jotaiStore.set(pendingAtom, null);
-            }
-          },
-          onError: (error: unknown) => {
-            releaseToolInputs(jotaiStore, actionId, true);
-            keepToolInputRefusal(jotaiStore, actionId, error);
-            setAskStatus(actionId, getFailedStatus(error));
-          },
+      keepAnswerRefusal(jotaiStore, actionId);
+      const callbacks = {
+        onSuccess: () => {
+          setAskStatus(actionId, 'submitted');
+          keepSentToolInputs(jotaiStore, actionId, payload, inputs, pending?.responseMessageId);
+          releaseToolInputs(jotaiStore, actionId);
+          if (pendingAtom && jotaiStore.get(pendingAtom)?.actionId === actionId) {
+            jotaiStore.set(pendingAtom, null);
+          }
         },
-      );
+        onError: (error: unknown) => {
+          releaseToolInputs(jotaiStore, actionId, true);
+          keepAnswerRefusal(jotaiStore, actionId, error);
+          setAskStatus(actionId, getFailedStatus(error));
+        },
+      };
+      if (hosted) submitHost(() => hosted.submit(actionId, inputs), callbacks);
+      else if (fields) sendToolInputs?.({ ...fields, actionId, inputs }, callbacks);
     },
-    [jotaiStore, resumeHost, sendToolInputs, setAskStatus],
+    [hosted, jotaiStore, resumeHost, sendToolInputs, setAskStatus],
   );
 
   return {
     available: transport != null || resumeHost != null,
     submitToolApproval,
     submitAskAnswer,
-    canAnswerTools: sendToolInputs != null,
+    canAnswerTools: hosted != null || sendToolInputs != null,
     submitToolInputs,
   };
 }

@@ -201,12 +201,17 @@ module.exports = {
          *  concentric with it, clamped at 0px for sharp themes. */
         'theme-popover-inset':
           'max(0px, calc(var(--theme-popover-radius, 1rem) - var(--theme-popover-inset, calc(0.5rem + 1px))))',
-        'theme-menu-panel': 'var(--theme-menu-panel-radius, 0.75rem)',
+        'theme-menu-panel': 'var(--theme-menu-panel-radius, 1rem)',
+        'theme-hover-card': 'var(--theme-hover-card-radius, 0.75rem)',
+        'theme-combobox': 'var(--theme-combobox-radius, 1rem)',
+        'theme-combobox-item': 'var(--theme-combobox-item-radius, 0.5rem)',
         'theme-compact-panel': 'var(--theme-compact-panel-radius, 0.5rem)',
         'theme-composer-action': 'var(--theme-composer-action-radius, 9999px)',
         'theme-auth-control': 'var(--theme-auth-control-radius, 0.75rem)',
         'theme-auth-action': 'var(--theme-auth-action-radius, 0.5rem)',
         'theme-surface-lg': 'var(--theme-large-surface-radius, 1.5rem)',
+        'theme-composer': 'var(--theme-composer-radius, 1.75rem)',
+        'theme-call': 'var(--theme-call-radius, 1rem)',
         'theme-tab': 'var(--theme-tab-radius, 0.185rem)',
         'theme-checkbox': 'var(--theme-checkbox-radius, calc(0.5rem - 4px))',
       },

@@ -1,7 +1,8 @@
 import { read, utils, SSF } from 'xlsx';
 import { readFile, stat } from 'node:fs/promises';
 import { workbookToText, SPREADSHEET_LIMITS, SpreadsheetLimitError } from './workbook';
-import { assertSafeZipSize } from './zipSafety';
+import { assertSafeZipSize, ZipBombError } from './zipSafety';
+import { DocumentReadError } from '../upload/errors';
 
 /**
  * Reads a spreadsheet as CSV text on the calling thread, within `SPREADSHEET_LIMITS`. Only for a
@@ -13,6 +14,16 @@ export async function readSpreadsheet(filePath: string): Promise<string> {
   }
   const data = await readFile(filePath);
   if (data.length > SPREADSHEET_LIMITS.inputBytes) throw new SpreadsheetLimitError();
+  return parseSpreadsheetBuffer(data).catch((error) => {
+    if (error instanceof SpreadsheetLimitError || error instanceof ZipBombError) {
+      throw error;
+    }
+    const encrypted = error instanceof Error && /password|encrypt/i.test(error.message);
+    throw new DocumentReadError(encrypted ? 'ENCRYPTED_DOCUMENT' : 'INVALID_DOCUMENT');
+  });
+}
+
+async function parseSpreadsheetBuffer(data: Buffer): Promise<string> {
   let preserveDisplayText = false;
   if (data.length >= 4 && data[0] === 0x50 && data[1] === 0x4b) {
     await assertSafeZipSize(data, {

@@ -1,3 +1,4 @@
+import { isFileDeleting } from '@librechat/data-schemas';
 import type { FileMethods } from '@librechat/data-schemas';
 import type { ScheduleWriteDeps } from './write';
 import { SCHEDULE_FILE_HOLD } from './types';
@@ -11,8 +12,11 @@ export function createScheduleFiles({
   'filterOwnedFileIds' | 'markFilesUsed'
 > {
   const owned = async (fileIds: string[], userId: string): Promise<string[]> => {
-    const files = await getFiles({ file_id: { $in: fileIds }, user: userId }, null, { file_id: 1 });
-    return (files ?? []).map((file) => file.file_id);
+    const files = await getFiles({ file_id: { $in: fileIds }, user: userId }, null, {
+      file_id: 1,
+      storageOperations: 1,
+    });
+    return (files ?? []).filter((file) => !isFileDeleting(file)).map((file) => file.file_id);
   };
 
   /**

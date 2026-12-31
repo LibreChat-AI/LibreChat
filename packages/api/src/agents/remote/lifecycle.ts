@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
+import { ApprovalEvents } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPauseOptions } from '~/stream/ApprovalLifecycle';
 import type { GenerationJobManagerClass } from '~/stream';
 import type { TurnContextPin } from '../turnContext/pin';
 import type { GenerationJob } from '~/types/stream';
+import type { LiveAnswer } from './live';
 import { GenerationJobManager, GenerationAdmissionDeniedError } from '~/stream';
+import { toClientPendingAction } from '../hitl/policy';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunTicketId } from '../host/context';
+import { createLiveAnswer } from './live';
 
 const ACCOUNT_DELETION_ERROR = 'Account deletion is in progress';
 const REMOTE_EXECUTION_ERROR = 'Remote agent execution failed';
@@ -36,8 +40,6 @@ export interface AgentExecutionEnrollmentParams {
   retainTerminalPersistence?: true;
   /** Request a rendering outcome captured before transient generation cleanup. */
   captureTerminalOutcome?: true;
-  /** Whether the answer is stored in the conversation. */
-  writesChat?: boolean;
 }
 
 export interface AgentExecutionEnrollmentDeps {
@@ -63,9 +65,18 @@ export class AgentExecutionEnrollment {
   readonly signal: AbortSignal;
   /** What the pause of this run kept of its context, for the run that goes on after it. */
   readonly turnContextPin?: TurnContextPin;
+  /** The answer for a page that has the chat of this run open. */
+  readonly live: LiveAnswer;
 
   private readonly manager: GenerationJobManagerClass;
   private readonly providerExecutionId: string;
+  private readonly conversationId: string;
+  private watched: boolean;
+  /** Whether it goes on after a pause, with an answer that is partly in its chat. */
+  private readonly goesOn: boolean;
+  private stopWatching?: Promise<(() => void) | undefined>;
+  private continuing?: Promise<void>;
+  private pausedFor?: Agents.PendingAction;
   private readonly abortController: AbortController;
   private readonly attemptController?: AbortController;
   private readonly ownerId?: string;
@@ -125,12 +136,38 @@ export class AgentExecutionEnrollment {
     this.createdAt = job.createdAt;
     this.turnContextPin = job.metadata.turnContextPin;
     this.providerExecutionId = providerExecutionId;
+    this.conversationId = job.metadata.conversationId ?? job.streamId;
+    this.live = createLiveAnswer({ manager, runId: this.runId, createdAt: this.createdAt });
     this.abortController = job.abortController;
     this.attemptController = this.ownerId == null ? undefined : new AbortController();
     this.signal =
       this.attemptController == null
         ? job.abortController.signal
         : AbortSignal.any([job.abortController.signal, this.attemptController.signal]);
+    /** This one goes on after a pause. Whether a page that follows it now is told of its end does
+     *  not depend on what is known here of the time before. */
+    this.watched = job.metadata.writesChat === true;
+    this.goesOn = this.watched;
+  }
+
+  private listen(): Promise<unknown> {
+    return (this.stopWatching ??= this.manager
+      .onWatched(this.runId, this.createdAt, () => {
+        this.watched = true;
+        this.live.release();
+      })
+      .catch((error) => {
+        logger.warn(
+          '[AgentExecutionEnrollment] The answer cannot be followed:',
+          getSafeErrorMetadata(error),
+        );
+        return undefined;
+      }));
+  }
+
+  private unwatch(): void {
+    this.live.close();
+    void this.stopWatching?.then((stop) => stop?.());
   }
 
   abort(reason?: unknown): void {
@@ -151,9 +188,52 @@ export class AgentExecutionEnrollment {
     return write;
   }
 
+  /** Whether the response has ended, in whatever process. A pause is not an end. */
+  async isOver(): Promise<boolean> {
+    const job = await this.manager.getJob(this.runId);
+    return (
+      job?.createdAt !== this.createdAt || ['complete', 'error', 'aborted'].includes(job.status)
+    );
+  }
+
+  /** Keeps the answer for a page that opens the chat. Call before the model answers. */
+  openAnswer(): void {
+    this.live.open();
+    void this.listen();
+  }
+
+  /** After a pause: goes on with the answer where the pause left it, for the pages that have the
+   *  chat open and those that come. Does nothing for another run. Call before the run goes on,
+   *  which does not wait for it. */
+  continueAnswer(): void {
+    if (!this.goesOn || this.continuing) return;
+    this.live.open();
+    this.continuing = this.readBefore().catch((error) => {
+      this.live.close();
+      logger.warn(
+        '[AgentExecutionEnrollment] The answer after a pause cannot be followed:',
+        getSafeErrorMetadata(error),
+      );
+    });
+  }
+
+  private async readBefore(): Promise<void> {
+    const before = await this.manager.getResumeState(this.runId, this.createdAt, {
+      keepSlots: true,
+    });
+    this.live.seed({ content: before?.aggregatedContent ?? [], steps: before?.runSteps ?? [] });
+    /** Pages that came before the pause or in it do not come again. */
+    await this.listen();
+    if (await this.manager.hasActiveSubscriber(this.runId, this.createdAt)) this.live.release();
+  }
+
   /** Tells open pages that this run writes into its chat, once the chat can show its question. */
-  async announceChat(): Promise<void> {
-    await this.manager.updateMetadata(this.runId, { writesChat: true }, this.createdAt);
+  async announceChat(questionId?: string): Promise<void> {
+    await this.manager.updateMetadata(
+      this.runId,
+      { writesChat: true, ...(questionId && { questionId }) },
+      this.createdAt,
+    );
   }
 
   async beginProviderExecution(): Promise<void> {
@@ -259,6 +339,7 @@ export class AgentExecutionEnrollment {
     }
     if (!published) return false;
     this.pendingPause = action.actionId;
+    this.pausedFor = action;
     this.stopHeartbeat();
     try {
       if (
@@ -284,9 +365,14 @@ export class AgentExecutionEnrollment {
     return true;
   }
 
+  beginTerminalPublication(): (() => void) | undefined {
+    if (this.retainTerminalPersistence && this.ownsSettlement)
+      return this.manager.beginTerminalPublication(this.runId);
+  }
+
   settle(error?: unknown): Promise<AgentExecutionSettlement> {
     this.stopHeartbeat();
-    this.settlement ??= this.settleInternal(error);
+    this.settlement ??= this.settleInternal(error).finally(() => this.unwatch());
     return this.settlement;
   }
 
@@ -404,7 +490,15 @@ export class AgentExecutionEnrollment {
       error == null ? undefined : this.failureMessage,
       this.createdAt,
     ] as const;
-    const beforeTerminalCleanup = error == null ? this.completionWrite : undefined;
+    let beforeTerminalCleanup = error == null ? this.completionWrite : undefined;
+    if (error == null && !this.retainTerminalPersistence && (this.watched || this.stopWatching)) {
+      const write = this.completionWrite;
+      beforeTerminalCleanup = async () => {
+        await write?.();
+        /** Asked only now: a page may have come while the run was ending. */
+        if (this.watched) this.tellEnd();
+      };
+    }
     if (this.manager.getJobStore().providerGuardedStatusTransitions !== true)
       return beforeTerminalCleanup
         ? this.manager.completeJob(...args, { beforeTerminalCleanup })
@@ -417,6 +511,7 @@ export class AgentExecutionEnrollment {
   }
 
   private async settleInternal(error?: unknown): Promise<AgentExecutionSettlement> {
+    if (!this.ownsSettlement || !this.pendingPause || error != null) this.live.close();
     if (!this.ownsSettlement) {
       await waitForAgentExecutionWrites(this.trailingWrites);
       return {};
@@ -537,9 +632,48 @@ export class AgentExecutionEnrollment {
     return persistenceError == null ? {} : { persistenceError };
   }
 
+  /** For a background response, whose answer reaches its chat only after the run has settled, and
+   *  whose stream says nothing of its end by itself. */
+  endAnswer(): void {
+    if (this.watched && this.retainTerminalPersistence && !this.paused) this.tellEnd();
+  }
+
+  /** The pages that follow the run read its chat again. */
+  private tellEnd(): void {
+    void this.manager.endWatch(this.runId, this.createdAt, this.conversationId).catch((error) => {
+      logger.warn(
+        '[AgentExecutionEnrollment] Failed to tell an open chat that its answer is stored:',
+        getSafeErrorMetadata(error),
+      );
+    });
+  }
+
+  /** As in web chat, the pages that follow the run learn what it waits for. */
+  private showPause(): void {
+    if (!this.watched || !this.pausedFor) return;
+    void this.manager
+      .emitChunk(
+        this.runId,
+        {
+          event: ApprovalEvents.ON_PENDING_ACTION,
+          data: { ...toClientPendingAction(this.pausedFor) },
+        },
+        { expectedCreatedAt: this.createdAt, optional: true },
+      )
+      .catch((error) => {
+        logger.warn(
+          '[AgentExecutionEnrollment] Failed to tell an open chat that its run waits:',
+          getSafeErrorMetadata(error),
+        );
+      });
+  }
+
   private async settlePause(actionId: string): Promise<AgentExecutionSettlement> {
     try {
       await waitForAgentExecutionWrites(this.trailingWrites);
+      /** Before the pause can be answered: the run that goes on reads it from the stream. */
+      await this.continuing;
+      await this.live.flush();
       const job = await this.manager.getJob(this.runId);
       if (
         job?.createdAt !== this.createdAt ||
@@ -587,6 +721,7 @@ export class AgentExecutionEnrollment {
           throw releaseError ?? new Error('Agent approval persistence could not be confirmed');
       }
       this.paused = true;
+      this.showPause();
       return {};
     } catch (error) {
       try {
@@ -660,7 +795,6 @@ export async function enrollAgentExecution(
         responseMessageId: runId,
         ...(params.retainTerminalPersistence && { terminalPersistenceOwner: 'external' as const }),
         ...(runTicketId && { runTicketId }),
-        ...(params.writesChat && { writesChat: true as const }),
       },
     });
   } catch (error) {

@@ -15,7 +15,9 @@ jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
+    getAIEndpoints: () => Promise.resolve({}),
     getOwnerMessageTexts: jest.fn(),
+    getStartupConfig: () => Promise.resolve({}),
   },
 }));
 

@@ -28,6 +28,7 @@ import type {
 } from './transactions';
 import type { CollectedMetadataEntry } from './activityLabels/host';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { BalanceHold } from '~/middleware/checkBalance';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import {
   getTokenConfigKey,
@@ -39,6 +40,7 @@ import {
   bulkWriteTransactions,
   prepareTokenSpend,
 } from './transactions';
+import { getCacheCreationTokens, resolveCompletionTokens } from './completion';
 import { collectDetachedSubagentUsage } from './subagentTaskContext';
 import { mapCollectedMetadataToUsage } from './activityLabels/host';
 import Tokenizer, { type EncodingName } from '~/utils/tokenizer';
@@ -52,22 +54,6 @@ type SpendStructuredTokensFn = (
   txData: TxMetadata,
   tokenUsage: StructuredTokenUsage,
 ) => Promise<unknown>;
-
-/**
- * Cache-creation (write) tokens across provider shapes: langchain's
- * `input_token_details.cache_creation`, Anthropic's `cache_creation_input_tokens`,
- * and OpenAI GPT-5.6+'s `cache_write_tokens` (nested or top-level). Kept in one
- * place so the completion-token and billing splits never diverge.
- */
-function getCacheCreationTokens(usage: UsageMetadata): number {
-  return (
-    Number(usage.input_token_details?.cache_creation) ||
-    Number(usage.input_token_details?.cache_write_tokens) ||
-    Number(usage.cache_creation_input_tokens) ||
-    Number(usage.cache_write_tokens) ||
-    0
-  );
-}
 
 /** The 1-hour share of the cache writes, never more than the writes themselves */
 function getCacheCreation1hTokens(usage: UsageMetadata, cacheCreation: number): number {
@@ -285,52 +271,6 @@ export function createUsageCollector(provider?: string): {
     }
   };
   return { collected, handleLLMEnd };
-}
-
-/**
- * Resolves `completionTokens` for billing, repairing providers whose
- * `usage_metadata.output_tokens` undercounts.
- *
- * The documented `UsageMetadata` contract (`@langchain/core`) is
- * `total_tokens === input_tokens + output_tokens`. Compliant providers
- * (OpenAI, Anthropic, Google API via agents' `CustomChatGoogleGenerativeAI`)
- * include any reasoning/thinking tokens inside `output_tokens` already,
- * so the invariant holds and this function is a no-op for them.
- *
- * **Vertex AI undercount (issue #13006):** `@langchain/google-common`'s streaming
- * path emits `output_tokens = candidatesTokenCount` and drops `thoughtsTokenCount`,
- * so `total - input > output`. The gap is recovered as `total - input`.
- *
- * **Bedrock cache inflation:** additive providers keep cache tokens
- * separate from `input_tokens`, making
- * `total = input + output + cache_read + cache_creation`. Without adjustment
- * the Vertex recovery fires on every cached step and returns
- * `output + cache_read + cache_creation` instead of `output`, inflating
- * completion counts by orders of magnitude. The fix subtracts the cache
- * adjustment before the gap test — but only for additive providers; subset
- * providers (Anthropic, Google, OpenAI, …) already include cache inside
- * `input_tokens` so their `cacheAdjustment` is zero and the Vertex recovery
- * is unaffected.
- */
-function resolveCompletionTokens(usage: UsageMetadata): number {
-  const output = Number(usage.output_tokens) || 0;
-  const total = Number(usage.total_tokens) || 0;
-  const input = Number(usage.input_tokens) || 0;
-
-  // For additive providers (Bedrock), cache tokens are separate
-  // from input_tokens and are included in total_tokens, widening the gap
-  // independently of any missing thinking tokens. Subtract them so the gap
-  // check only fires when output_tokens genuinely undercounts (Vertex case).
-  // Subset providers fold cache into input_tokens, so their adjustment is 0.
-  const cacheRead =
-    Number(usage.input_token_details?.cache_read) || Number(usage.cache_read_input_tokens) || 0;
-  const cacheCreation = getCacheCreationTokens(usage);
-  const cacheAdjustment = inputTokensIncludesCache(usage.provider) ? 0 : cacheRead + cacheCreation;
-
-  if (total > input + output + cacheAdjustment) {
-    return total - input - cacheAdjustment;
-  }
-  return output;
 }
 
 /** Gemini leaves `cachedContentTokenCount` out on a miss, so its usage reports zero reads by omission. */
@@ -1383,11 +1323,30 @@ export interface RecordUsageParams {
    * callers (responses.js / openai.js) omit it and use `endpointTokenConfig`.
    */
   resolveEndpointTokenConfig?: (usage: UsageMetadata) => EndpointTokenConfig | undefined;
+  /** The reservation of the run that this usage belongs to, which its cost is taken from first. */
+  hold?: BalanceHold;
 }
 
 export interface RecordUsageResult {
   input_tokens: number;
   output_tokens: number;
+}
+
+/** Charged, but no part of the answer that the message shows. */
+const HIDDEN_USAGE_TYPES: ReadonlySet<string> = new Set(['subagent', 'sequential']);
+
+/** What a message says its answer took: the prompt of its first call, and all its visible output. */
+export function getCollectedTotals(
+  collectedUsage: ReadonlyArray<UsageMetadata | null | undefined>,
+): RecordUsageResult {
+  const own = collectedUsage.filter(
+    (usage) => usage != null && !HIDDEN_USAGE_TYPES.has(usage.usage_type ?? ''),
+  );
+  const first = own.find((usage) => usage?.usage_type !== 'summarization');
+  return {
+    input_tokens: first ? splitUsage(first).totalInput : 0,
+    output_tokens: own.reduce((sum, usage) => sum + (usage ? splitUsage(usage).completion : 0), 0),
+  };
 }
 
 export interface DetachedSubagentUsageRecorderParams {
@@ -1422,6 +1381,7 @@ export async function recordCollectedUsage(
     collectedUsage,
     endpointTokenConfig,
     resolveEndpointTokenConfig,
+    hold,
     context = 'message',
   } = params;
 
@@ -1450,11 +1410,6 @@ export async function recordCollectedUsage(
     }
   }
 
-  const firstUsage = messageUsages[0];
-  const input_tokens = firstUsage == null ? 0 : splitUsage(firstUsage).totalInput;
-
-  let total_output_tokens = 0;
-
   const { pricing, bulkWriteOps } = deps;
   const useBulk = pricing && bulkWriteOps;
 
@@ -1462,7 +1417,6 @@ export async function recordCollectedUsage(
     usages: UsageMetadata[],
     usageContext: string,
     docs: PreparedEntry[],
-    options?: { excludeFromOutputTotal?: boolean },
   ): void => {
     for (const usage of usages) {
       if (!usage) {
@@ -1478,10 +1432,6 @@ export async function recordCollectedUsage(
         cacheReported,
         completion,
       } = splitUsage(usage);
-
-      if (options?.excludeFromOutputTotal !== true) {
-        total_output_tokens += completion;
-      }
 
       const txMetadata: TxMetadata = {
         user,
@@ -1572,20 +1522,20 @@ export async function recordCollectedUsage(
    * `getStreamUsage` consumer), and child output the parent never saw would
    * distort next-turn context accounting by orders of magnitude.
    */
-  processUsageGroup(subagentUsages, 'subagent', allDocs, { excludeFromOutputTotal: true });
-  processUsageGroup(sequentialUsages, 'sequential', allDocs, { excludeFromOutputTotal: true });
+  processUsageGroup(subagentUsages, 'subagent', allDocs);
+  processUsageGroup(sequentialUsages, 'sequential', allDocs);
   if (useBulk && allDocs.length > 0) {
     try {
-      await bulkWriteTransactions({ user, docs: allDocs }, bulkWriteOps);
+      await bulkWriteTransactions({ user, docs: allDocs, hold }, bulkWriteOps);
     } catch (err) {
-      logger.error('[packages/api #recordCollectedUsage] Error in bulk write', err);
+      logger.error(
+        '[packages/api #recordCollectedUsage] Error in bulk write',
+        getSafeErrorMetadata(err),
+      );
     }
   }
 
-  return {
-    input_tokens,
-    output_tokens: total_output_tokens,
-  };
+  return getCollectedTotals(collectedUsage);
 }
 
 /**

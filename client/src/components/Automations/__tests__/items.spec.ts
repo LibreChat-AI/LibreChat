@@ -384,3 +384,38 @@ describe('a schedule whose run waits for a server, or was skipped for one', () =
     expect(item({ lastRun }).attention).toBeUndefined();
   });
 });
+
+describe('a schedule with a first day or a number of runs', () => {
+  const item = (over: Partial<TSchedule>) =>
+    scheduleItem({ ...baseSchedule, ...over }, localize, 'en-US', false, 0);
+  const startsAt = '2099-01-15T00:00:00.000Z';
+  const nextRunAt = '2099-01-15T08:00:00.000Z';
+
+  it('says when it starts in place of its next run, and only there', () => {
+    const waits = item({ startsAt, nextRunAt });
+    expect(waits.next).toBe('com_ui_schedule_starts_on:{"date":"Jan 15, 2099"}');
+    const soon = item({ startsAt: new Date(Date.now() + 40 * 24 * 36e5).toISOString() });
+    expect(soon.next).toMatch(/"date":"[A-Z][a-z]{2} \d{1,2}"/);
+    expect(waits.when).not.toContain('com_ui_schedule_from');
+    /** Turned off, its place says so, and the line under the name keeps the day. */
+    const off = item({ startsAt, enabled: false });
+    expect(off.next).toBeUndefined();
+    expect(off.when).toContain('com_ui_schedule_from');
+  });
+
+  it('no longer mentions a first day that has come', () => {
+    const runs = item({ startsAt: '2026-01-15T00:00:00.000Z', nextRunAt });
+    expect(runs.next).not.toContain('com_ui_schedule_starts_on');
+    expect(runs.when).not.toContain('com_ui_schedule_from');
+  });
+
+  it('counts its runs, also once it has finished', () => {
+    const count = 'com_ui_schedule_runs_used:{"count":5,"used":5}';
+    const over = { enabled: false, finishedAt: nextRunAt, maxRuns: 5, runsUsed: 5 };
+    const finished = item(over);
+    expect(finished).toMatchObject({ finished: true, next: 'com_ui_schedule_finished' });
+    // First, as a narrow list cuts the rest off.
+    expect(finished.when.startsWith(`${count} · `)).toBe(true);
+    expect(item({}).when).not.toContain('com_ui_schedule_runs_used');
+  });
+});

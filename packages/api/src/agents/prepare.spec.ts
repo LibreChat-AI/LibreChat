@@ -33,6 +33,7 @@ function setup({
       getUserById: step('skill states', null),
       canCreateSkill: step('skill create', false),
       findAccessibleResources: step('skills', []),
+      findPluginSkillIds: step('plugin skills', []),
       withDeploymentSkillIds: (ids) => ids,
     },
     loadTools: jest.fn(),
@@ -58,7 +59,8 @@ function setup({
     signal: new AbortController().signal,
     requestFiles: [],
     agentChain: true,
-    backgroundTools: true,
+    backgroundEndsWithRun: false,
+    drawsVisuals: true,
     ...overrides,
   };
   return { run, host, calls };
@@ -82,6 +84,7 @@ describe('prepareAgentRun', () => {
     expect([...calls].sort()).toEqual([
       'admit',
       'memory',
+      'plugin skills',
       'role',
       'skill create',
       'skills',
@@ -90,13 +93,35 @@ describe('prepareAgentRun', () => {
 
     release();
     await prepared;
-    expect(calls.slice(6)).toEqual(['settle', 'agent', 'tool context', 'handoffs']);
+    expect(calls.slice(7)).toEqual(['settle', 'agent', 'tool context', 'handoffs']);
   });
 
   it('gives code and file search only to a role that has them', async () => {
     const { run, host } = setup();
     const { access } = await prepareAgentRun(run, host);
     expect(access).toMatchObject({ codeEnvAvailable: true, fileSearchAvailable: false });
+  });
+
+  it.each<[string, Partial<Agent>, boolean, string[]]>([
+    ['a chat with skills on', { id: 'ephemeral' }, true, ['kit-docs']],
+    ['a chat with skills off', { id: 'ephemeral' }, false, []],
+    ['an agent with all skills', { skills_enabled: true }, false, ['kit-docs']],
+    ['an agent with chosen skills', { skills_enabled: true, skills: ['one'] }, true, []],
+    ['an agent without skills', {}, true, []],
+  ])('gives the servers of the plugins a person has to %s as it should', async (...row) => {
+    const [, fields, skillsToggle, expected] = row;
+    const { run, host } = setup({ skillsToggle });
+    const agent = { id: 'agent_saved', provider: 'openAI', ...fields } as Agent;
+    host.admit.mockResolvedValue(agent);
+    const findPluginServers = async () => ['kit-docs'];
+    await prepareAgentRun(run, { ...host, skills: { ...host.skills, findPluginServers } });
+    expect(host.initializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginServers: expected }),
+    );
+    const [[connected]] = host.discoverConnectedAgents.mock.calls as unknown as [
+      [{ computePluginServers: (agent: Agent) => string[] }],
+    ];
+    expect(connected.computePluginServers(agent)).toEqual(expected);
   });
 
   it('does not read the role while code, file search and skills are off', async () => {
@@ -107,14 +132,18 @@ describe('prepareAgentRun', () => {
   });
 
   it.each([
-    { entry: 'web chat', agentChain: true, backgroundTools: true, agent_ids: ['chained'] },
-    { entry: 'an API', agentChain: false, backgroundTools: false, agent_ids: undefined },
+    { entry: 'web chat', agentChain: true, backgroundEndsWithRun: false, agent_ids: ['chained'] },
+    { entry: 'an API', agentChain: false, backgroundEndsWithRun: true, agent_ids: undefined },
   ])(
     'sets up the main agent and its handoffs alike for $entry',
-    async ({ agentChain, backgroundTools, agent_ids }) => {
-      const { run, host } = setup({ agentChain, backgroundTools });
+    async ({ agentChain, backgroundEndsWithRun, agent_ids }) => {
+      const { run, host } = setup({ agentChain, backgroundEndsWithRun });
       await prepareAgentRun(run, host);
-      const alike = { backgroundToolsAvailable: backgroundTools, memoryAvailable: true };
+      const alike = {
+        backgroundToolsAvailable: true,
+        backgroundEndsWithRun,
+        memoryAvailable: true,
+      };
       expect(host.initializeAgent).toHaveBeenCalledWith(expect.objectContaining(alike));
       expect(host.discoverConnectedAgents).toHaveBeenCalledWith(
         expect.objectContaining({ ...alike, agent_ids }),
@@ -122,6 +151,25 @@ describe('prepareAgentRun', () => {
       );
     },
   );
+});
+
+describe('visuals', () => {
+  it.each<[string, AgentCapabilities[], boolean, boolean]>([
+    [
+      'the capability is on and the answer is shown with drawings',
+      [AgentCapabilities.visuals],
+      true,
+      true,
+    ],
+    ['the capability is off', [], true, false],
+    ['whoever shows the answer cannot draw', [AgentCapabilities.visuals], false, false],
+  ])('are offered or not when %s', async (_, capabilities, drawsVisuals, visualsAvailable) => {
+    const { run, host } = setup({ capabilities, drawsVisuals });
+    await prepareAgentRun(run, host);
+    const alike = expect.objectContaining({ visualsAvailable });
+    expect(host.initializeAgent).toHaveBeenCalledWith(alike);
+    expect(host.discoverConnectedAgents).toHaveBeenCalledWith(alike, expect.any(Function));
+  });
 });
 
 describe('createToolLoader and initializeAgent action propagation', () => {

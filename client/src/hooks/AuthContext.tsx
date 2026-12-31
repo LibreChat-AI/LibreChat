@@ -49,6 +49,7 @@ import {
   persistRedirectToSession,
   openFileDeletionRetention,
   isRequiredTwoFactorSetupRoute,
+  isTwoFactorCodeRoute,
   isLocalStorageOwnedByAnotherUser,
 } from '~/utils';
 import {
@@ -457,6 +458,11 @@ const AuthContextProvider = ({
       if (authConfig?.optional !== true && !isLoginRoute()) {
         navigate(buildLoginRedirectUrl());
       }
+      return;
+    }
+    if (isTwoFactorCodeRoute()) {
+      endSession({ preserveAccountSettings: true });
+      setIsAuthReady(true);
       return;
     }
     const refreshGeneration = request.getAuthGeneration();

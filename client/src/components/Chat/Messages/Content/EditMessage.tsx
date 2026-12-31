@@ -5,7 +5,7 @@ import { Alert, Button } from '@librechat/client';
 import { findRerunParent, readPluginRefusalError } from '@librechat/chat';
 import { getReasoningStateKey, heldSendFamily } from '@librechat/chat/react';
 import { useUpdateMessageMutation } from 'librechat-data-provider/react-query';
-import { Container, PluginNotice, EditorSurface } from '@librechat/chat/components';
+import { Container, HeldNotice, PluginNotice, EditorSurface } from '@librechat/chat/components';
 import type { PluginRefusal } from '@librechat/chat';
 import type { TEditProps } from '~/common';
 import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
@@ -37,14 +37,10 @@ const EditMessage = ({
   const { conversationId, parentMessageId, messageId } = message;
   /** Only a saved chat has a message to edit, so its id alone is the key. */
   const [heldSend, setHeldSend] = useAtom(heldSendFamily(getReasoningStateKey(conversationId, 0)));
-  /** What was written here and kept back by a plugin; this editor opened again for it. */
+  /** What was written here and refused before it started; this editor opened again for it. */
   const held =
-    heldSend?.refusal != null &&
-    heldSend.retry.kind === 'edit' &&
-    heldSend.retry.messageId === messageId
-      ? { refusal: heldSend.refusal, draft: heldSend.retry.draft }
-      : null;
-  const [returned] = useState(held?.draft);
+    heldSend?.retry.kind === 'edit' && heldSend.retry.messageId === messageId ? heldSend : null;
+  const [returned] = useState(held?.retry.kind === 'edit' ? held.retry.draft : undefined);
   /** Only a user turn's draft becomes the submission; an assistant turn's is discarded
    *  by the rerun (see `resubmitMessage`), so it must not be labelled as an update. */
   const isUserTurn = message.isCreatedByUser === true;
@@ -306,8 +302,8 @@ const EditMessage = ({
               />
             )}
             {saveRefusal == null && held != null && (
-              <PluginNotice
-                refusal={held.refusal}
+              <HeldNotice
+                held={held}
                 disabled={busy}
                 outcome={localize('com_ui_plugin_edit_here')}
                 onRetry={handleSubmit((data) => resubmitMessage(data))}

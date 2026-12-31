@@ -9,7 +9,17 @@ import type {
 import type { RunMissedReason, RunRefusedReason } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, JobState } from './types';
 import type { Waiting } from '~/agents/limits/turn';
-import { hasEnd, onceAt, isPastEnd, computeNextRunAt, SCHEDULE_JITTER_WINDOW_MS } from './cadence';
+import {
+  hasEnd,
+  onceAt,
+  withRun,
+  isUsedUp,
+  isCounted,
+  isPastEnd,
+  nextRunOf,
+  isBeforeStart,
+  SCHEDULE_JITTER_WINDOW_MS,
+} from './cadence';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
@@ -189,6 +199,20 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                     ]
                   : [],
               );
+              if (
+                status === 'requires_action' &&
+                projection.status === 'error' &&
+                !(await deps.abortScheduledJob(
+                  run.conversationId as string,
+                  {
+                    scheduleId: run.scheduleId,
+                    scheduledFor: run.scheduledFor,
+                    createdAt: jobState?.createdAt,
+                  },
+                  { preserve: true },
+                ))
+              )
+                return;
               await deps.methods.recordRunOutcome({
                 scheduleId: run.scheduleId,
                 scheduledFor: run.scheduledFor,
@@ -264,26 +288,8 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
               if (run.status === 'started' && hasResumeHandoffInFlight(run, Date.now())) {
                 continue;
               }
-              const denied =
-                projectScheduleMCPReceipt(
-                  { status: 'requires_action', mcp: run.mcp },
-                  readScheduleMCPReceipts(jobState?.scheduleOutcomeError),
-                ).status === 'error';
-              if (
-                denied &&
-                !(await deps.abortScheduledJob(
-                  run.conversationId as string,
-                  {
-                    scheduleId: run.scheduleId,
-                    scheduledFor: run.scheduledFor,
-                    createdAt: jobState?.createdAt,
-                  },
-                  { preserve: true },
-                ))
-              )
-                continue;
               const projection = await finalize('requires_action');
-              if (projection.status === 'error') await clearRetainedJob();
+              if (projection?.status === 'error') await clearRetainedJob();
               continue;
             }
             // A retained terminal job whose inline outcome hook failed transiently —
@@ -389,6 +395,10 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                   const reason: RunRefusedReason = 'no_access';
                   await finalize('error', reason, unstarted);
                 } else {
+                  // An ambiguous one may have begun, and counts.
+                  if (failure?.certainty === 'definite') {
+                    await deps.methods.returnRun(run.scheduleId, run.scheduledFor);
+                  }
                   await finalize(
                     'error',
                     failure?.message ?? 'Scheduled delivery failed before running',
@@ -538,11 +548,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       await runAsSystem(async () => {
         const unarmed = await deps.methods.getUnarmedSchedules(RECONCILE_BATCH);
         for (const schedule of unarmed) {
-          const nextRunAt = computeNextRunAt({
-            cadence: schedule.cadence,
-            timezone: schedule.timezone,
-            scheduleId: schedule.id,
-          });
+          const nextRunAt = nextRunOf(schedule);
           if (nextRunAt == null) {
             // Uncomputable cadence is NOT transient (same policy as the claim path):
             // skipping left the row enabled-but-unarmed forever — holding the owner's
@@ -582,13 +588,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     const passed: PassedOccurrence[] = [];
     let after = scheduledFor;
     for (;;) {
-      const next = computeNextRunAt({
-        cadence: schedule.cadence,
-        timezone: schedule.timezone,
-        scheduleId: schedule.id,
-        endsAt: schedule.endsAt,
-        after,
-      });
+      const next = nextRunOf(schedule, after);
       if (next == null || next.getTime() > until) break;
       passed.push({ scheduledFor: next, reason: passedReason(schedule, scheduledFor, next) });
       after = next;
@@ -665,14 +665,16 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       }
       // Next year's run, armed by a replica that reads one run as a yearly cadence. Such a
       // replica also adds its jitter to this year's, which is still the run that was meant.
-      // The same goes for a run past the end of a repeating schedule.
+      // The same goes for a run outside the start, end or number of runs of a repeating schedule.
       const over =
         isPastEnd(schedule, scheduledFor) ||
+        isBeforeStart(schedule, scheduledFor) ||
+        (isUsedUp(schedule) && !isCounted(schedule, scheduledFor)) ||
         (once != null && scheduledFor.getTime() - once.getTime() > SCHEDULE_JITTER_WINDOW_MS);
       // An occurrence past its latest start (the engine was down or paused, or no place freed
       // in time) is given up without firing, so a restart doesn't launch stale chats.
       if (over || lateMs > windowMs) {
-        /** Moves on, and puts on record what is given up; a run past the end was never meant. */
+        /** Moves on, and puts on record what is given up; one outside those bounds was never meant. */
         const giveUp = async (next: Date | null): Promise<void> => {
           const missed = over
             ? undefined
@@ -689,21 +691,18 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
               logger.warn(`[schedules] missed run not yet recorded for ${schedule.id}:`, error),
             );
         };
-        const next = computeNextRunAt({
-          cadence: schedule.cadence,
-          timezone: schedule.timezone,
-          scheduleId: schedule.id,
-          endsAt: schedule.endsAt,
+        const next = nextRunOf(
+          schedule,
           // The first one that may still start, so a newer occurrence that fell due meanwhile
           // keeps its turn, and never one before the occurrence given up here. By the claim's own
           // clock (see dbNow above): a clock-behind worker would otherwise compute another
           // occurrence that is too late and reclaim the row.
-          after: new Date(Math.max(scheduledFor.getTime(), dbNow - windowMs)),
-        });
+          new Date(Math.max(scheduledFor.getTime(), dbNow - windowMs)),
+        );
         if (once != null || (next == null && hasEnd(schedule))) {
           await giveUp(null);
           await deps.methods
-            .finishSchedule(schedule.id, endReason(schedule))
+            .finishSchedule(schedule.id, endReason(schedule), schedule.runsUsed)
             .catch((err) => logger.warn(`[schedules] failed to finish ${schedule.id}:`, err));
           logger.info(`[schedules] ${schedule.id} ended with no run left`);
           return 'ended';
@@ -745,7 +744,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           },
         );
         if (result.fired) {
-          await recordPassedOver(schedule, scheduledFor, dbNow);
+          await recordPassedOver(withRun(schedule, scheduledFor), scheduledFor, dbNow);
           return 'started';
         }
         if (result.skipped === 'capacity') {
@@ -766,15 +765,9 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
         // advancing on a failed disable would leave `enabled: true` with no nextRunAt
         // and no disabledReason (permanently unclaimable and invisible). Everything
         // else falls through untouched: nextRunAt and the lease both stand.
-        const next = computeNextRunAt({
-          cadence: schedule.cadence,
-          timezone: schedule.timezone,
-          scheduleId: schedule.id,
-          endsAt: schedule.endsAt,
-          // The claim's clock (see the misfire branch) so a skewed worker doesn't
-          // reschedule to an already-due occurrence and reclaim the same row.
-          after: new Date(dbNow),
-        });
+        // The claim's clock (see the misfire branch) so a skewed worker doesn't
+        // reschedule to an already-due occurrence and reclaim the same row.
+        const next = nextRunOf(schedule, new Date(dbNow));
         // A schedule's last run stays due, as any other retry does.
         if (next == null && !hasEnd(schedule)) {
           const disabled = await deps.methods
@@ -800,7 +793,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
   const sweepEnded = async (limits: ScheduleLimits): Promise<void> => {
     for (const schedule of await deps.methods.getEndedSchedules(RECONCILE_BATCH)) {
       try {
-        const next = computeNextRunAt({ ...schedule, scheduleId: schedule.id });
+        const next = nextRunOf(schedule);
         const at = onceAt(schedule.cadence);
         if (schedule.nextRunAt == null && next != null) {
           // Inserted and never armed: a run is still ahead, so it only needs arming.
@@ -813,7 +806,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           await deps.methods.armSchedule(schedule.id, at, undefined, true);
           continue;
         }
-        await deps.methods.finishSchedule(schedule.id, endReason(schedule));
+        await deps.methods.finishSchedule(schedule.id, endReason(schedule), schedule.runsUsed);
       } catch (error) {
         logger.warn(`[schedules] failed to finish ${schedule.id}:`, error);
       }

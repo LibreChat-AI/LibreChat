@@ -1,4 +1,5 @@
-import { memo, useMemo, useState, useEffect } from 'react';
+import { useCallback, useRef, memo, useMemo, useState, useEffect } from 'react';
+import { useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
 import { handoffId } from 'librechat-data-provider';
@@ -15,12 +16,14 @@ import { OpenSidebar, PresetsMenu, NewChat, HeaderMenu } from './Menus';
 import { TemporaryChat, TemporaryChatIndicator } from './TemporaryChat';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import ModelSelector from './Menus/Endpoints/ModelSelector';
+import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { BackgroundTasksButton } from './BackgroundTasks';
 import { isCodeConversation } from './PullRequest/code';
 import { TraceButton, useTraceControl } from './Trace';
 import { useGetStartupConfig } from '~/data-provider';
 import ExportAndShareMenu from './ExportAndShareMenu';
 import SubagentThreadLink from './SubagentThreadLink';
+import { headerWorkspaceSlot } from './Session/state';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useHandoffAction } from './Handoff/action';
 import { UpdateButton } from '~/components/Update';
@@ -29,6 +32,7 @@ import { PullRequestChip } from './PullRequest';
 import BookmarkMenu from './Menus/BookmarkMenu';
 import { useChatContext } from '~/Providers';
 import AddMultiConvo from './AddMultiConvo';
+import { ShowChanges } from './Work/Entry';
 import { useHasAccess } from '~/hooks';
 import { Session } from './Session';
 import { cn } from '~/utils';
@@ -76,6 +80,24 @@ function Header({
       ? acknowledgedId
       : undefined;
   const sessionConversationId = isNewChat ? firstReplyConversationId : routeConversationId;
+  const [occupied, setOccupied] = useState<string | null>(null);
+  // At large text sizes the workspace slot may disappear while a question is open.
+  // Keep the overflow menu in that space even between two occupied states.
+  const narrow = useScaledMaxWidth(288);
+  const crowded =
+    isSmallScreen && !!sessionConversationId && (narrow || occupied === sessionConversationId);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const anchor = useRef<HTMLDivElement>(null);
+  const setPlace = useSetAtom(headerWorkspaceSlot);
+  const place = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (!sessionConversationId) return;
+      if (element)
+        setPlace({ element, id: sessionConversationId, small: isSmallScreen, setOccupied });
+      else setPlace((current) => (current?.id === sessionConversationId ? null : current));
+    },
+    [setPlace, sessionConversationId, isSmallScreen],
+  );
   const showPullRequest =
     !isNewChat &&
     parentConversationId == null &&
@@ -112,6 +134,8 @@ function Header({
     [startupConfig],
   );
 
+  const presets =
+    !readOnly && interfaceConfig.presets === true && interfaceConfig.modelSelect === true;
   const hasAccessToBookmarks = useHasAccess({
     permissionType: PermissionTypes.BOOKMARKS,
     permission: Permissions.USE,
@@ -154,8 +178,16 @@ function Header({
 
   return (
     /* The composer review is in a z-10 stacking context. Keep header controls
-       above it when a tall review reaches the top of a short viewport. */
-    <div className="from-surface-canvas via-surface-canvas/70 text-text-primary md:from-surface-canvas/80 md:via-surface-canvas/50 2xl:from-surface-canvas/0 theme-chrome-quiet:bg-surface-canvas theme-chrome-quiet:bg-none absolute top-0 z-20 flex h-[3.25rem] w-full items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold 2xl:via-transparent">
+       above it when a tall review reaches the top of a short viewport.
+       On a phone the buttons fill the row, so the row stays solid behind them and only its
+       lower edge fades: scrolled text would otherwise show in the gaps between them. */
+    <div
+      data-chat-header=""
+      className={cn(
+        'has-[[data-agent-work]]:bg-surface-canvas has-[[data-workspace-header]]:bg-surface-canvas from-surface-canvas text-text-primary md:from-surface-canvas/80 md:via-surface-canvas/50 2xl:from-surface-canvas/0 theme-chrome-quiet:bg-surface-canvas theme-chrome-quiet:bg-none absolute top-0 z-20 flex h-[3.25rem] w-full items-center gap-2 bg-gradient-to-b from-85% to-transparent p-2 font-semibold has-[[data-agent-work]]:bg-none has-[[data-workspace-header]]:bg-none md:from-0% 2xl:via-transparent',
+        crowded && 'max-[24rem]:gap-1 max-[22.5rem]:px-1',
+      )}
+    >
       <div className={cn('flex-shrink-0 items-center', isSmallScreen ? 'flex' : 'hidden')}>
         <OpenSidebar testId="header-open-sidebar-button" />
       </div>
@@ -164,6 +196,7 @@ function Header({
         className={cn(
           'flex min-w-0 flex-1 items-center gap-2',
           !isSmallScreen && 'ps-3',
+          crowded && 'max-[24rem]:gap-1',
           hiddenBehindNav,
         )}
       >
@@ -171,8 +204,12 @@ function Header({
           <SubagentThreadLink threadId={parentConversationId} labelClassName="hidden lg:inline" />
         )}
         {!readOnly && <ModelSelector startupConfig={startupConfig} />}
-        {!readOnly && interfaceConfig.presets === true && interfaceConfig.modelSelect === true && (
-          <PresetsMenu />
+        {presets && (
+          <PresetsMenu
+            open={presetsOpen}
+            setOpen={setPresetsOpen}
+            overflow={crowded ? anchor : undefined}
+          />
         )}
         {hasAccessToBookmarks === true && (
           <div className={cn('items-center empty:hidden', isSmallScreen ? 'hidden' : 'flex')}>
@@ -184,6 +221,12 @@ function Header({
             <AddMultiConvo />
           </div>
         )}
+        {!readOnly && parentConversationId == null && sessionConversationId && (
+          <div
+            ref={place}
+            className="flex min-w-10.5 shrink-[100] items-center empty:hidden max-md:shrink-[9999] md:has-[[data-workspace-retry]]:min-w-[5.375rem] md:has-[[data-workspace-retry]]:gap-2"
+          />
+        )}
         {/* Desktop only: its details open to the right, into the room this cluster leaves free.
             Small screens reach the same card from the overflow menu. */}
         {!isSmallScreen && showPullRequest && (
@@ -192,11 +235,20 @@ function Header({
         {!isSmallScreen && slack && <SlackChip channel={slack} />}
       </div>
 
-      <div className={cn('flex shrink-0 items-center gap-2', hiddenBehindNav)}>
+      <div
+        className={cn(
+          'flex shrink-0 items-center gap-2',
+          crowded && 'max-[24rem]:gap-1',
+          hiddenBehindNav,
+        )}
+      >
         {isSmallScreen && <UpdateButton header />}
         {slack && <OpenInSlack channel={slack} compact={isSmallScreen} />}
         {showTemporaryChat && <TemporaryChatIndicator />}
-        {!isNewChat && <NewChat className={isSmallScreen ? undefined : 'hidden'} />}
+        {!isNewChat && !crowded && <NewChat className={isSmallScreen ? undefined : 'hidden'} />}
+        {sessionConversationId && !readOnly && parentConversationId == null && (
+          <ShowChanges id={sessionConversationId} />
+        )}
         {sessionRail && sessionConversationId != null && parentConversationId == null && (
           <Session
             key={sessionConversationId}
@@ -219,6 +271,10 @@ function Header({
             so resizing does not discard dialogs opened from the mobile menu. */}
         {(isSmallScreen || hasShownMobileMenu) && (
           <HeaderMenu
+            newChat={crowded && !isNewChat}
+            anchor={anchor}
+            presetsOpen={crowded && presetsOpen}
+            openPresets={crowded && presets ? () => setPresetsOpen(true) : undefined}
             handoffItem={isSmallScreen ? handoff?.item : undefined}
             startupConfig={startupConfig}
             trace={trace}

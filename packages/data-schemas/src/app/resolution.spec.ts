@@ -90,6 +90,20 @@ describe('mergeConfigOverrides', () => {
     expect(layer.overrides).toEqual({ interface: { schedules: { projectId: ' project ' } } });
   });
 
+  it('keeps a transcription URL whose model comes from a later override', () => {
+    const base = { speech: { stt: { openai: { apiKey: 'test' } } } };
+    const url = 'http://localhost:8000/v1/audio/transcriptions';
+    const layers = [
+      fakeConfig({ speech: { stt: { openai: { url } } } }, 1),
+      fakeConfig({ speech: { stt: { openai: { model: 'local-model' } } } }, 2),
+    ];
+    expect(resolveRawConfig(base, layers).speech?.stt?.openai).toEqual({
+      apiKey: 'test',
+      url,
+      model: 'local-model',
+    });
+  });
+
   it('returns base config when configs array is empty', () => {
     expect(mergeConfigOverrides(baseConfig, [])).toBe(baseConfig);
   });
@@ -4852,6 +4866,7 @@ describe('getIgnoredConfigOverrides', () => {
           agents: {
             pullRequests: { provider: 'gitlab' },
             eventDriven: { deadLetterRetentionDays: 30 },
+            host: { url: 'https://runs.example.test' },
           },
         },
         rateLimits: { fileUploads: { ipMax: 1 } },
@@ -4875,6 +4890,7 @@ describe('getIgnoredConfigOverrides', () => {
         'tombstone:mcpServers.local:process_mcp_server',
         'override:endpoints.agents.pullRequests.provider:base_only_path',
         'override:endpoints.agents.eventDriven:deployment_only_path',
+        'override:endpoints.agents.host:deployment_only_path',
         'override:rateLimits:deployment_only_path',
         'tombstone:cloudfront:deployment_only_path',
         'override:githubCompare.timeoutMs:invalid',

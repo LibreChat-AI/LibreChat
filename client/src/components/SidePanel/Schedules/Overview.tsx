@@ -12,6 +12,7 @@ import { activityHref } from '~/components/Workspace/paths';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import ScheduleMCPWait from './ScheduleMCPWait';
 import useScheduleActions from './actions';
+import { describeRuns } from './cadence';
 import { useLocalize } from '~/hooks';
 
 /** Where a stored schedule stands: whether it runs, when it runs next and how the last run
@@ -44,6 +45,7 @@ export default function Overview({
   const { outcomes, disabledLabel, toggle, toggling, toggleError } = actions;
   const { lastRun } = schedule;
   const conversationId = lastRun?.conversationId;
+  const runs = describeRuns(schedule, localize);
   const why = lastRun != null ? passedReason(lastRun) : undefined;
   return (
     <Section title={localize('com_ui_schedule_state')}>
@@ -76,6 +78,11 @@ export default function Overview({
         {nextRun != null && (
           <RowHead label={localize('com_ui_schedule_next_runs')}>
             <span className="text-text-secondary text-sm">{nextRun.relative}</span>
+          </RowHead>
+        )}
+        {runs != null && (
+          <RowHead label={localize('com_ui_schedule_max_runs')}>
+            <span className="text-text-secondary text-sm tabular-nums">{runs}</span>
           </RowHead>
         )}
         {lastRun != null && (

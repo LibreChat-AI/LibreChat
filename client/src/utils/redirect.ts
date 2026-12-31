@@ -92,6 +92,16 @@ export function isRequiredTwoFactorSetupRoute(): boolean {
   return pathname.endsWith(SETUP_PATH_SUFFIX) && !!readTwoFactorSetupToken();
 }
 
+/**
+ * Whether the page asks for the code of a sign-in that is under way. An outside sign-in arrives here
+ * with a page load, and a session check would take the person off it: to the login page, or into
+ * the session of whoever used this browser before.
+ */
+export function isTwoFactorCodeRoute(): boolean {
+  const { pathname, search } = window.location;
+  return /\/login\/2fa\/*$/i.test(pathname) && !!new URLSearchParams(search).get('tempToken');
+}
+
 /** Whether the current page is a login route, so its `redirect_to` param is already in place. */
 export function isLoginRoute(): boolean {
   return LOGIN_PATH_RE.test(window.location.pathname);

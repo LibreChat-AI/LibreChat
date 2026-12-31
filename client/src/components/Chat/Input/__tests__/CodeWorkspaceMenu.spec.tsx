@@ -22,19 +22,24 @@ jest.mock('librechat-data-provider', () => {
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, unknown>) => {
-    if (key === 'com_ui_code_workspace_required_for')
-      return `Choose a workspace for ${values?.[0]} on ${values?.[1]}.`;
-    if (key === 'com_ui_code_workspace_graph_requirement')
-      return 'Every coding agent in this chat needs a workspace, including subagents.';
-    if (key === 'com_ui_code_workspace_used_by') return `Used by ${values?.[0]}`;
-    if (key === 'com_ui_code_workspace_agent_status')
-      return `${values?.[0]} needs ${values?.[1]}: ${values?.[2]}`;
+    if (
+      key === 'com_ui_code_workspace_required_for' ||
+      key === 'com_ui_code_workspace_graph_requirement' ||
+      key === 'com_ui_code_workspace_agent_status' ||
+      key === 'com_ui_code_workspace_used_by'
+    ) {
+      const i18n = jest.requireActual<typeof import('~/locales/i18n')>('~/locales/i18n').default;
+      return i18n.t(key, values);
+    }
     return key;
   },
 }));
 
 jest.mock('@librechat/client', () => {
   const {
+    Button,
+    IconButton,
+    InfoHoverCard,
     CheckboxGlyph,
     TooltipAnchor,
     usePopoverZIndex,
@@ -50,6 +55,9 @@ jest.mock('@librechat/client', () => {
   } = jest.requireActual('@librechat/client');
   return {
     cn,
+    Button,
+    IconButton,
+    InfoHoverCard,
     CheckboxGlyph,
     mergeComposerClasses,
     disabledFillClasses,
@@ -140,14 +148,13 @@ describe('CodeWorkspaceMenu', () => {
     };
     const setter = jest.fn();
     renderMenu(<CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />);
-    expect(screen.getByTestId('code-machine')).toHaveTextContent('Personal VM');
+    await userEvent.click(screen.getByTestId('code-workspace'));
+    expect(screen.getByRole('group', { name: 'Personal VM' })).toBeVisible();
     expect(screen.getByTestId('code-workspace')).toHaveTextContent('Project A');
-    expect(screen.getByTestId('code-workspace')).not.toHaveTextContent('Personal VM');
+    expect(screen.getByTestId('code-workspace')).toHaveAccessibleName(/Personal VM/);
     expect(screen.getByTestId('code-branch')).toHaveTextContent('dev');
     expect(screen.getByTestId('code-branch').closest('button')).toBeNull();
-    await userEvent.click(screen.getByTestId('code-machine'));
-    expect(screen.queryByRole('menuitemradio', { name: /Project A/ })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Personal VM' }));
+
     expect(await screen.findByRole('menuitemradio', { name: /Project A/ })).toBeVisible();
     expect(setter).not.toHaveBeenCalled();
   });
@@ -157,7 +164,7 @@ describe('CodeWorkspaceMenu', () => {
     renderMenu(
       <CodeWorkspaceMenu setConversation={setter} workspace={workspace()} disabled={false} />,
     );
-    const machineButton = screen.getByTestId('code-machine');
+    const machineButton = screen.getByTestId('code-workspace');
     machineButton.focus();
     await userEvent.keyboard('{ArrowDown}');
     await waitFor(() =>
@@ -169,6 +176,33 @@ describe('CodeWorkspaceMenu', () => {
     );
     expect(machineButton).toBeEnabled();
     expect(setter).not.toHaveBeenCalled();
+  });
+
+  test('stops reading an alternative when the menu closes', async () => {
+    const alternate = { ...environment, id: 'alternate', name: 'Another machine' };
+    let pending: AbortSignal | undefined;
+    const read = jest
+      .spyOn(dataService, 'getCodeEnvironmentStatus')
+      .mockImplementation((_id, signal) => {
+        pending = signal;
+        return new Promise(() => {});
+      });
+    try {
+      renderMenu(
+        <CodeWorkspaceMenu
+          workspace={workspace({ machineOptions: [environment, alternate] })}
+          setConversation={jest.fn()}
+          disabled={false}
+        />,
+      );
+      expect(pending).toBeUndefined();
+      await userEvent.click(screen.getByTestId('code-workspace'));
+      await waitFor(() => expect(pending?.aborted).toBe(false));
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() => expect(pending?.aborted).toBe(true));
+    } finally {
+      read.mockRestore();
+    }
   });
 
   test('opens the workspace menu with keyboard focus and cancels without committing', async () => {
@@ -187,24 +221,17 @@ describe('CodeWorkspaceMenu', () => {
         disabled={false}
       />,
     );
-    const machineButton = screen.getByTestId('code-machine');
+    const machineButton = screen.getByTestId('code-workspace');
     machineButton.focus();
     await userEvent.keyboard('{ArrowDown}');
-    const candidate = await screen.findByRole('menuitem', { name: alternate.name });
+    const candidate = await screen.findByRole('menuitemradio', { name: /Runtime Project/ });
     await waitFor(() =>
       expect(candidate.closest('[role="menu"]')).toContainElement(
         document.activeElement as HTMLElement,
       ),
     );
-    await userEvent.keyboard('{End}');
+    await userEvent.keyboard('{Home}{ArrowDown}');
     await waitFor(() => expect(candidate).toHaveFocus());
-    await userEvent.keyboard('{Enter}');
-    const folder = await screen.findByRole('menuitemradio', { name: /Runtime Project/ });
-    await waitFor(() =>
-      expect(folder.closest('[role="menu"]')).toContainElement(
-        document.activeElement as HTMLElement,
-      ),
-    );
     await userEvent.keyboard('{Escape}');
     await waitFor(() =>
       expect(screen.queryByRole('menu', { hidden: true })).not.toBeInTheDocument(),
@@ -238,8 +265,7 @@ describe('CodeWorkspaceMenu', () => {
       graph.environments[0].selected = selected;
       const setter = jest.fn();
       renderMenu(<CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />);
-      await userEvent.click(screen.getByTestId('code-machine'));
-      await userEvent.click(screen.getByRole('menuitem', { name: alternate.name }));
+      await userEvent.click(screen.getByTestId('code-workspace'));
       const alternateFolder = await screen.findByRole('menuitemradio', { name: /Runtime Project/ });
       await waitFor(() =>
         expect(alternateFolder.closest('[role="menu"]')).toContainElement(
@@ -258,11 +284,12 @@ describe('CodeWorkspaceMenu', () => {
         'true',
       );
       expect(
-        screen.queryByRole('menuitemradio', { name: /com_ui_code_checkout_source/ }),
-      ).not.toBeInTheDocument();
+        screen.getByRole('menuitemradio', { name: /com_ui_code_checkout_source/ }),
+      ).toHaveAttribute('aria-checked', 'true');
+
       expect(
-        screen.queryByRole('menuitemradio', { name: /Runtime Project/ }),
-      ).not.toBeInTheDocument();
+        await screen.findByRole('menuitemradio', { name: /Runtime Project/ }),
+      ).not.toBeChecked();
       expect(screen.getByTestId('code-checkout')).toHaveAttribute(
         'aria-label',
         checkoutLabel('source'),
@@ -292,6 +319,7 @@ describe('CodeWorkspaceMenu', () => {
       graph.environments[0].selected = selected;
       const setter = jest.fn();
       renderMenu(<CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />);
+      await userEvent.click(screen.getByTestId('code-workspace'));
       const control = screen.getByTestId('code-checkout');
       expect(control).toHaveAttribute('aria-label', checkoutLabel(checkout));
       expect(control).not.toHaveAttribute('aria-disabled', 'true');
@@ -328,7 +356,7 @@ describe('CodeWorkspaceMenu', () => {
     };
     const setter = jest.fn();
     renderMenu(<CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />);
-    await userEvent.click(screen.getByTestId('code-checkout'));
+    await userEvent.click(screen.getByTestId('code-workspace'));
     await userEvent.click(
       await screen.findByRole('menuitemradio', { name: /com_ui_code_checkout_automatic/ }),
     );
@@ -341,7 +369,7 @@ describe('CodeWorkspaceMenu', () => {
     expect(selection).not.toHaveProperty('checkout');
   });
 
-  test('reports machine, branch, and worktree mode on a restored sealed chat', () => {
+  test('reports machine, branch, and worktree mode on a restored sealed chat', async () => {
     const graph = workspace({ locked: true, transition: undefined });
     graph.environments[0].workspaces[0].environment = {
       fingerprint: 'a'.repeat(64),
@@ -357,6 +385,7 @@ describe('CodeWorkspaceMenu', () => {
     renderMenu(
       <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
     );
+    await userEvent.click(screen.getByTestId('code-workspace-locked-status'));
     expect(screen.getByTestId('code-machine-status')).toHaveTextContent('Personal VM');
     expect(screen.getByTestId('code-branch')).toHaveTextContent('dev');
     expect(screen.getByTestId('code-checkout')).toHaveAttribute(
@@ -388,6 +417,7 @@ describe('CodeWorkspaceMenu', () => {
       rerenderMenu(
         <CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />,
       );
+      await userEvent.click(screen.getByTestId('code-workspace-locked-status'));
       const control = screen.getByTestId('code-checkout');
       expect(control).toHaveAttribute('aria-label', checkoutLabel(checkout));
       expect(control).toHaveAttribute('aria-disabled', 'true');
@@ -420,6 +450,7 @@ describe('CodeWorkspaceMenu', () => {
       };
       const setter = jest.fn();
       renderMenu(<CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />);
+      await userEvent.click(screen.getByTestId('code-workspace'));
       const control = screen.getByTestId('code-checkout');
       expect(control).toHaveAttribute('aria-label', checkoutLabel('isolated'));
       await userEvent.click(control);
@@ -434,18 +465,21 @@ describe('CodeWorkspaceMenu', () => {
         ).toBeInTheDocument();
       } else {
         expect(control).toHaveAttribute('aria-disabled', 'true');
-        expect(screen.queryByRole('menuitemradio')).not.toBeInTheDocument();
+        expect(
+          screen.queryByRole('menuitemradio', { name: /com_ui_code_checkout/ }),
+        ).not.toBeInTheDocument();
       }
       expect(setter).not.toHaveBeenCalled();
       expect(graph.rememberSelection).not.toHaveBeenCalled();
     },
   );
 
-  test('keeps automatic worktree policy visible but read-only when overrides are disabled', () => {
+  test('keeps automatic worktree policy visible but read-only when overrides are disabled', async () => {
     const graph = workspace();
     graph.environments[0].workspaces[0].workspaceInstances = ['git_worktree'];
     const setter = jest.fn();
     renderMenu(<CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />);
+    await userEvent.click(screen.getByTestId('code-workspace'));
     const chip = screen.getByTestId('code-checkout');
     expect(chip).toHaveAttribute('aria-disabled', 'true');
     expect(chip).toHaveAttribute('aria-label', checkoutLabel());
@@ -455,7 +489,7 @@ describe('CodeWorkspaceMenu', () => {
 
   test.each([true, false])(
     'shows linked-worktree capability only when policy allows it: %s',
-    (enabled) => {
+    async (enabled) => {
       const graph = workspace();
       graph.environments[0].environment = {
         ...environment,
@@ -465,6 +499,7 @@ describe('CodeWorkspaceMenu', () => {
       renderMenu(
         <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
       );
+      await userEvent.click(screen.getByTestId('code-workspace'));
       expect(screen.queryByText('com_ui_code_linked_worktrees') != null).toBe(enabled);
       expect(screen.queryByTestId('code-checkout')).not.toBeInTheDocument();
     },
@@ -487,7 +522,7 @@ describe('CodeWorkspaceMenu', () => {
       { checkout: 'isolated', capable: false, linked: true, allowed: true, expected: false },
     ] as const)(
       'reports available linked lanes without changing the checkout: %j',
-      ({ checkout, capable, linked, allowed, expected }) => {
+      async ({ checkout, capable, linked, allowed, expected }) => {
         const graph = workspace({ locked });
         graph.environments[0].environment = {
           ...environment,
@@ -509,6 +544,9 @@ describe('CodeWorkspaceMenu', () => {
         const setter = jest.fn();
         renderMenu(
           <CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />,
+        );
+        await userEvent.click(
+          screen.getByTestId(locked ? 'code-workspace-locked-status' : 'code-workspace'),
         );
         expect(screen.queryByText('com_ui_code_linked_worktrees') != null).toBe(expected);
         const control = screen.queryByTestId('code-checkout');
@@ -535,7 +573,7 @@ describe('CodeWorkspaceMenu', () => {
     const { rerenderMenu } = renderMenu(
       <CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />,
     );
-    await userEvent.click(screen.getByTestId('code-checkout'));
+    await userEvent.click(screen.getByTestId('code-workspace'));
     rerenderMenu(<CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={true} />);
     const source = screen.queryByRole('menuitemradio', { name: /com_ui_code_checkout_source/ });
     if (source != null) fireEvent.click(source);
@@ -612,11 +650,12 @@ describe('CodeWorkspaceMenu', () => {
     renderMenu(
       <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
     );
-    await userEvent.click(screen.getByTestId('code-machine'));
-    expect(screen.getByRole('menuitem', { name: /^Laptop\s*vm-a$/ })).toBeInTheDocument();
-    expect(screen.getByRole('menuitem', { name: /^Laptop\s*vm-b$/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('code-workspace'));
+    expect(screen.getByRole('group', { name: /Laptop.*vm-a/ })).toBeVisible();
+    expect(screen.getByRole('group', { name: /Laptop.*vm-b/ })).toBeVisible();
+
     /** A unique name stays bare. */
-    expect(screen.getByRole('menuitem', { name: 'Personal VM' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: /Personal VM/ })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
 
     await userEvent.click(screen.getByTestId('code-workspace'));
@@ -651,10 +690,10 @@ describe('CodeWorkspaceMenu', () => {
     graph.environments[0].workspaces[0].workspaceInstances = ['git_worktree'];
     const setter = jest.fn();
     renderMenu(<CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={true} />);
-    expect(screen.getByTestId('code-machine')).toBeDisabled();
+
     expect(screen.getByTestId('code-workspace')).toHaveAttribute('aria-disabled', 'true');
-    expect(screen.getByTestId('code-checkout')).toHaveAttribute('aria-disabled', 'true');
-    await userEvent.click(screen.getByTestId('code-checkout'));
+    await userEvent.click(screen.getByTestId('code-workspace'));
+
     expect(screen.queryByRole('menuitemradio', { name: /com_ui_code_checkout/ })).toBeNull();
     expect(setter).not.toHaveBeenCalled();
   });
@@ -742,10 +781,10 @@ describe('CodeWorkspaceMenu', () => {
       <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
     );
     expect(
-      screen.getByText('Machine 0 · Repository 0 · com_ui_code_checkout_source'),
+      screen.getByText('Machine 0, Repository 0, com_ui_code_checkout_source'),
     ).toBeInTheDocument();
     expect(
-      screen.getByText('Machine 1 · Repository 1 · com_ui_code_checkout_isolated'),
+      screen.getByText('Machine 1, Repository 1, com_ui_code_checkout_isolated'),
     ).toBeInTheDocument();
   });
 
@@ -770,7 +809,7 @@ describe('CodeWorkspaceMenu', () => {
       renderMenu(
         <CodeWorkspaceMenu setConversation={setConversation} workspace={graph} disabled={false} />,
       );
-      await userEvent.click(screen.getByTestId('code-checkout'));
+      await userEvent.click(screen.getByTestId('code-workspace'));
       const auto = await screen.findByRole('menuitemradio', {
         name: /com_ui_code_checkout_automatic/,
       });
@@ -809,7 +848,7 @@ describe('CodeWorkspaceMenu', () => {
       renderMenu(
         <CodeWorkspaceMenu setConversation={setConversation} workspace={graph} disabled={false} />,
       );
-      await userEvent.click(screen.getByTestId('code-checkout'));
+      await userEvent.click(screen.getByTestId('code-workspace'));
       await userEvent.click(
         await screen.findByRole('menuitemradio', {
           name: new RegExp(
@@ -844,12 +883,9 @@ describe('CodeWorkspaceMenu', () => {
       <CodeWorkspaceMenu setConversation={setConversation} workspace={graph} disabled={false} />,
     );
     await userEvent.click(screen.getByTestId('code-workspace'));
-    expect(screen.queryByText('com_ui_code_checkout_mode')).not.toBeInTheDocument();
-    expect(screen.queryByRole('menuitemradio', { name: /com_ui_code_checkout/ })).toBeNull();
-    await userEvent.keyboard('{Escape}');
     if (!capable) {
       /** Without worktrees the registered checkout is still a valid override of Auto. */
-      await userEvent.click(screen.getByTestId('code-checkout'));
+
       expect(
         screen.queryByRole('menuitemradio', { name: /com_ui_code_checkout_isolated/ }),
       ).toBeNull();
@@ -859,6 +895,7 @@ describe('CodeWorkspaceMenu', () => {
       expect(setConversation).toHaveBeenCalled();
       return;
     }
+    expect(screen.queryByRole('menuitemradio', { name: /com_ui_code_checkout/ })).toBeNull();
     const chip = screen.getByTestId('code-checkout');
     expect(chip).toHaveAttribute('aria-disabled', 'true');
     await userEvent.click(chip);
@@ -902,7 +939,7 @@ describe('CodeWorkspaceMenu', () => {
       rerenderMenu(
         <CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />,
       );
-      expect(screen.queryByText(/Every coding agent/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Coding agents, including subagents/)).not.toBeInTheDocument();
       expect(setter).not.toHaveBeenCalled();
     },
   );
@@ -953,7 +990,7 @@ describe('CodeWorkspaceMenu', () => {
     await userEvent.tab();
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip).toHaveTextContent('com_ui_code_workspace_locked_recovery');
-    expect(tooltip).toHaveTextContent('Personal VM · Project A · com_ui_code_checkout_isolated');
+    expect(tooltip).toHaveTextContent('Personal VM, Project A, com_ui_code_checkout_isolated');
   });
 
   test('keeps requirements in a disabled transition tooltip', async () => {
@@ -974,7 +1011,7 @@ describe('CodeWorkspaceMenu', () => {
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip).toHaveTextContent('com_ui_code_workspace_detach_info');
     expect(tooltip).toHaveTextContent(
-      'PR Reviewer needs Personal VM: com_ui_code_workspace_unavailable',
+      'PR Reviewer on Personal VM (com_ui_code_workspace_unavailable)',
     );
   });
 
@@ -987,6 +1024,7 @@ describe('CodeWorkspaceMenu', () => {
       requiredBy: [
         { id: 'lia', name: 'Lia' },
         { id: 'reviewer', name: 'PR Reviewer' },
+        { id: 'tester', name: 'Developer Experience Tester' },
       ],
     };
     renderMenu(
@@ -994,7 +1032,10 @@ describe('CodeWorkspaceMenu', () => {
     );
     await userEvent.click(screen.getByTestId('code-workspace'));
     const detail = within(screen.getByRole('menu')).getByText(
-      'Every coding agent in this chat needs a workspace, including subagents.',
+      'Coding agents, including subagents, need a workspace to use files or run commands on an attached machine.',
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Lia, PR Reviewer, Developer Experience Tester on Personal VM (com_ui_code_workspace_loading)',
     );
     expect(detail).toBeVisible();
     expect(detail.parentElement).not.toHaveClass('sr-only');
@@ -1014,7 +1055,7 @@ describe('CodeWorkspaceMenu', () => {
     renderMenu(
       <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
     );
-    const summary = 'Reviewer VM · Review · com_ui_code_checkout_isolated';
+    const summary = 'Reviewer VM, Review, com_ui_code_checkout_isolated';
     expect(screen.getByText(summary).parentElement).toHaveClass('sr-only');
     await userEvent.click(screen.getByTestId('code-workspace'));
     const detail = within(screen.getByRole('menu')).getByText(summary);
@@ -1039,12 +1080,12 @@ describe('CodeWorkspaceMenu', () => {
       'Choose a workspace for PR Reviewer on Danny Skynet Trusted VM.',
     );
     expect(screen.getByRole('status')).toHaveTextContent(
-      'Every coding agent in this chat needs a workspace, including subagents.',
+      'Coding agents, including subagents, need a workspace to use files or run commands on an attached machine.',
     );
     expect(screen.getByRole('status')).not.toHaveTextContent('for Lia');
     await userEvent.click(screen.getByTestId('code-workspace'));
-    expect(screen.getByText('Used by Lia')).toBeVisible();
-    expect(screen.getByText('Used by PR Reviewer')).toBeVisible();
+    expect(screen.getByText('Lia')).toBeVisible();
+    expect(screen.getByText('PR Reviewer')).toBeVisible();
   });
 
   test('does not call an unavailable reviewer machine an unselected workspace', () => {
@@ -1059,7 +1100,7 @@ describe('CodeWorkspaceMenu', () => {
       <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
     );
     expect(screen.getByRole('status')).toHaveTextContent(
-      'PR Reviewer needs Personal VM: com_ui_code_workspace_unavailable',
+      'PR Reviewer on Personal VM (com_ui_code_workspace_unavailable)',
     );
     expect(screen.getByRole('status')).not.toHaveTextContent('Choose a workspace');
   });
@@ -1085,7 +1126,7 @@ describe('CodeWorkspaceMenu', () => {
       setter.mock.calls[0][0]({ ...conversation, codeWorkspaces: [selection] }).codeWorkspaces,
     ).toEqual([{ environmentId: environment.id, workspaceId: 'project-a' }, selection]);
   });
-  test('loads only a chosen allowed machine and replaces the draft selection', async () => {
+  test('loads allowed alternatives only when opened and replaces the draft selection', async () => {
     const alternate = { ...environment, id: 'runtime-vm', name: 'Runtime VM' };
     const read = jest.spyOn(dataService, 'getCodeEnvironmentStatus').mockResolvedValue({
       environmentId: alternate.id,
@@ -1105,12 +1146,9 @@ describe('CodeWorkspaceMenu', () => {
       />,
     );
     expect(read).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByTestId('code-machine'));
-    expect(read).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Runtime VM' }));
+    await userEvent.click(screen.getByTestId('code-workspace'));
     await userEvent.click(await screen.findByRole('menuitemradio', { name: /Runtime Project/ }));
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(read).toHaveBeenCalledWith(alternate.id);
+    expect(read).toHaveBeenCalledWith(alternate.id, expect.any(AbortSignal));
     const next = setter.mock.calls[0][0]({
       ...conversation,
       codeWorkspaces: [{ environmentId: environment.id, workspaceId: 'project-a' }],
@@ -1140,8 +1178,7 @@ describe('CodeWorkspaceMenu', () => {
         disabled={false}
       />,
     );
-    await userEvent.click(screen.getByTestId('code-machine'));
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Runtime VM' }));
+    await userEvent.click(screen.getByTestId('code-workspace'));
     await userEvent.click(await screen.findByRole('menuitemradio', { name: /Runtime Project/ }));
     expect(
       setter.mock.calls[0][0]({
@@ -1203,8 +1240,8 @@ describe('CodeWorkspaceMenu', () => {
         disabled={false}
       />,
     );
-    await userEvent.click(screen.getByTestId('code-machine'));
-    expect(screen.getByRole('menuitem', { name: 'Runtime VM' })).toBeVisible();
+    await userEvent.click(screen.getByTestId('code-workspace'));
+    expect(screen.getByRole('group', { name: /Runtime VM/ })).toBeVisible();
   });
 
   test('offers retry for an offline alternative without losing the current workspace', async () => {
@@ -1226,15 +1263,32 @@ describe('CodeWorkspaceMenu', () => {
         disabled={false}
       />,
     );
-    await userEvent.click(screen.getByTestId('code-machine'));
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Runtime VM' }));
+    await userEvent.click(screen.getByTestId('code-workspace'));
     const retry = await screen.findByRole('menuitem', {
       name: 'com_ui_code_workspace_unavailable',
     });
     expect(setter).not.toHaveBeenCalled();
     await userEvent.click(retry);
     expect(await screen.findByRole('menuitemradio', { name: /Runtime Project/ })).toBeVisible();
-    expect(read).toHaveBeenCalledTimes(2);
+    read.mockRestore();
+  });
+  test('offers no retry for an alternative this person may not use', async () => {
+    const alternate = { ...environment, id: 'runtime-vm', name: 'Runtime VM' };
+    const read = jest
+      .spyOn(dataService, 'getCodeEnvironmentStatus')
+      .mockRejectedValue(Object.assign(new Error('Forbidden'), { response: { status: 403 } }));
+    renderMenu(
+      <CodeWorkspaceMenu
+        setConversation={jest.fn()}
+        workspace={workspace({ machineOptions: [environment, alternate] })}
+        disabled={false}
+      />,
+    );
+    await userEvent.click(screen.getByTestId('code-workspace'));
+    expect(await screen.findByText('com_ui_code_workspace_unavailable')).toBeVisible();
+    expect(
+      screen.queryByRole('menuitem', { name: 'com_ui_code_workspace_unavailable' }),
+    ).not.toBeInTheDocument();
     read.mockRestore();
   });
   test('explains a failed reconciliation and retries without permitting workspace changes', async () => {
@@ -1319,13 +1373,15 @@ describe('CodeWorkspaceMenu', () => {
         disabled={false}
       />,
     );
-    await userEvent.click(screen.getByRole('button', { name: /com_ui_retry/ }));
+    await userEvent.click(screen.getByTestId('code-workspace-locked-status'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'com_ui_retry' }));
     expect(invalidate).toHaveBeenCalled();
+
     expect(setConversation).not.toHaveBeenCalled();
   });
 
   test.each([
-    ['example/app', 'example/app · dev'],
+    ['example/app', 'example/app dev'],
     [undefined, 'dev'],
   ])('shows project metadata without changing selection (%s)', async (repo, label) => {
     const state = workspace();
@@ -1340,7 +1396,7 @@ describe('CodeWorkspaceMenu', () => {
       <CodeWorkspaceMenu setConversation={setConversation} workspace={state} disabled={false} />,
     );
     await userEvent.click(screen.getByTestId('code-workspace'));
-    expect((await screen.findAllByText(label!)).length).toBeGreaterThan(0);
+    expect(await screen.findByRole('menuitemradio', { name: new RegExp(label!) })).toBeVisible();
     expect(setConversation).not.toHaveBeenCalled();
   });
   test('shows a suggested workspace without committing the conversation decision', () => {
@@ -2282,5 +2338,65 @@ describe('CodeWorkspaceMenu', () => {
         }
       },
     );
+  });
+
+  test('discovers machines when opened with ArrowDown from the keyboard', async () => {
+    const invalidate = jest.spyOn(QueryClient.prototype, 'invalidateQueries');
+    renderMenu(
+      <CodeWorkspaceMenu setConversation={jest.fn()} workspace={workspace()} disabled={false} />,
+    );
+    const trigger = screen.getByTestId('code-workspace');
+    trigger.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    await waitFor(() => expect(screen.getByRole('menu')).toBeVisible());
+    expect(invalidate).toHaveBeenCalled();
+  });
+
+  test('holds the header retry button disabled for a full turn and disables it while running', () => {
+    jest.useFakeTimers();
+    try {
+      const offlineGraph = workspace({ state: 'unavailable', canSubmit: false });
+      offlineGraph.environments[0].state = 'unavailable';
+      const { rerenderMenu } = renderMenu(
+        <CodeWorkspaceMenu
+          header
+          setConversation={jest.fn()}
+          workspace={offlineGraph}
+          disabled={false}
+        />,
+      );
+      const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+      expect(retry).toBeEnabled();
+      fireEvent.click(retry);
+      expect(retry).toBeDisabled();
+      expect(retry).toHaveAttribute('aria-busy', 'true');
+
+      act(() => {
+        jest.advanceTimersByTime(500);
+      });
+      expect(retry).toBeDisabled();
+
+      act(() => {
+        jest.advanceTimersByTime(500);
+      });
+      expect(retry).toBeEnabled();
+      expect(retry).toHaveAttribute('aria-busy', 'false');
+
+      rerenderMenu(
+        <CodeWorkspaceMenu
+          header
+          setConversation={jest.fn()}
+          workspace={offlineGraph}
+          disabled={true}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute(
+        'aria-busy',
+        'false',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

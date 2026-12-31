@@ -7,7 +7,6 @@ import { isStopConfirmed } from '../../stream/interfaces/IJobStore';
 const EVENT_CHILD_LEASE_TTL_MS = 30_000;
 const EVENT_CHILD_LEASE_HEARTBEAT_MS = 10_000;
 const EVENT_CHILD_ABORT_RETRY_MS = 250;
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 type EventChildLeaseMethods = Pick<
   ConversationMethods,
@@ -130,6 +129,8 @@ export function createEventChildGenerationLeaseAcquirer({
         return abortInFlight;
       }
       leaseLost = true;
+      clearTimeout(deadlineTimer);
+      clearInterval(heartbeat);
       logger.warn(message, error == null ? undefined : { error });
       /** Retain the durable fence until the exact generation is confirmed stopped.
        * An abort reply can be ambiguous (`job_still_active`, `job_not_found`) and a
@@ -172,10 +173,8 @@ export function createEventChildGenerationLeaseAcquirer({
           renewalTime + EVENT_CHILD_LEASE_TTL_MS,
           retentionDeadline ?? Number.POSITIVE_INFINITY,
         );
-        if (renewedUntil <= renewalTime) {
-          await abortForLostLease(
-            '[EventChildLease] Generation reached its inherited retention deadline',
-          );
+        if (renewalTime >= previousDeadline) {
+          await abortForLostLease('[EventChildLease] Generation reached its lease deadline');
           return;
         }
         const held = await methods.renewSubagentThreadLease({
@@ -198,21 +197,19 @@ export function createEventChildGenerationLeaseAcquirer({
           renewalInFlight = undefined;
         });
     };
-    const armRetentionDeadline = (): void => {
-      if (retentionDeadline == null || stopped || leaseLost) {
-        return;
-      }
-      const remaining = retentionDeadline - Date.now();
+    // A pending renewal cannot extend ownership. Recheck the last confirmed grant
+    // even when the heartbeat is still waiting for the store.
+    const checkDeadline = (): void => {
+      if (stopped || leaseLost) return;
+      const remaining = heldUntil - Date.now();
       if (remaining <= 0) {
-        void abortForLostLease(
-          '[EventChildLease] Generation reached its inherited retention deadline',
-        );
+        void abortForLostLease('[EventChildLease] Generation reached its lease deadline');
         return;
       }
-      deadlineTimer = setTimeout(armRetentionDeadline, Math.min(remaining, MAX_TIMER_DELAY_MS));
+      deadlineTimer = setTimeout(checkDeadline, remaining);
     };
     const heartbeat = setInterval(renew, EVENT_CHILD_LEASE_HEARTBEAT_MS);
-    armRetentionDeadline();
+    checkDeadline();
 
     return async () => {
       if (stopped) {
@@ -221,7 +218,8 @@ export function createEventChildGenerationLeaseAcquirer({
       stopped = true;
       clearInterval(heartbeat);
       clearTimeout(deadlineTimer);
-      await renewalInFlight;
+      // Both writes require our token. A pending renewal cannot recreate a released
+      // lease or update its successor, so it must not block cleanup after drain.
       await abortInFlight;
       await methods.releaseSubagentThreadLease(leaseIdentity).catch((error) => {
         logger.warn('[EventChildLease] Release failed', { error });

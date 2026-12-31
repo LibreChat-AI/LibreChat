@@ -5,6 +5,8 @@ import type { FileSources, TFile, TMessage, TAttachment } from 'librechat-data-p
 export interface ExtendedFile {
   file?: File;
   file_id: string;
+  /** An agent attachment whose bytes are unavailable to the builder. */
+  availability?: 'trashed' | 'unavailable' | 'loading' | 'failed';
   temp_file_id?: string;
   type?: string;
   filepath?: string;
@@ -21,6 +23,7 @@ export interface ExtendedFile {
   text?: string;
   /** Bounded display-only text, never an editable source. */
   textPreview?: string;
+  pdfGaps?: TFile['pdfGaps'];
   progress: number;
   source?: FileSources;
   attached?: boolean;

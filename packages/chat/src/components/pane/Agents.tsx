@@ -1,9 +1,9 @@
 import { createContext, useContext, useId, useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Feather } from 'lucide-react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { DropdownPopup, TooltipAnchor, useLocalize } from '@librechat/client';
+import { DropdownPopup, TooltipAnchor, useImageLoad, useLocalize } from '@librechat/client';
 import type { Agent, AgentListResponse } from 'librechat-data-provider';
 import type { UseInfiniteQueryResult } from '@tanstack/react-query';
 import type { Context, ReactElement, ReactNode } from 'react';
@@ -13,6 +13,7 @@ import type { ChatTarget } from './target';
 import { ProtectedImageContext, useMediaBase } from '../../react/parts/media';
 import { isLocalImagePath, toAbsoluteFilePath } from '../../core/media';
 import { agentTarget, sameTarget } from './target';
+import { isDeniedError } from '../../react/retry';
 import { useSpecLabel } from './config';
 import { backendId } from './backend';
 
@@ -41,7 +42,8 @@ export type ChatTargetOption = {
   icon?: ReactNode;
 };
 
-/** Describes one of the reader's agents in the picker. */
+/** Describes one of the reader's agents in the picker. Without an `icon`, an agent that has a
+ *  picture shows it. */
 export type ChatPanelDescribe = (
   agent: Agent,
 ) => Pick<ChatTargetOption, 'description' | 'icon'> | undefined;
@@ -163,6 +165,24 @@ export function useListedAgent(id: string | null | undefined): Agent | undefined
   );
 }
 
+/** An agent's own picture, as its replies show it, and their feather when it cannot be read. */
+function AgentPicture({ filepath }: { filepath: string }): ReactElement {
+  const { src, showImage, imgRef, onLoad, onError } = useImageLoad(useAvatar(filepath));
+  if (!showImage || src == null) {
+    return <Feather className="text-text-tertiary" aria-hidden="true" />;
+  }
+  return (
+    <img
+      ref={imgRef}
+      src={src}
+      alt=""
+      className="avatar-stroke size-full rounded-full object-cover"
+      onLoad={onLoad}
+      onError={onError}
+    />
+  );
+}
+
 /**
  * The agent a turn runs as, picked from the reader's agents in a menu shaped like LibreChat's
  * model selector. The menu carries the list's own states: loading, empty, a failure with retry,
@@ -180,7 +200,13 @@ export function AgentPicker({
   const localize = useLocalize();
   const menuId = useId();
   const [open, setOpen] = useState(false);
+  const [pageError, setPageError] = useState<unknown>();
   const agents = useAgentList({ backend, sessionKey });
+  const pageFailed = agents.isError && pageError !== undefined && pageError === agents.error;
+  const loadMore = async () => {
+    const result = await agents.fetchNextPage({ cancelRefetch: false });
+    setPageError(result.isError ? result.error : undefined);
+  };
   const options = useMemo(() => {
     const byId = new Map<string, Agent>();
     for (const page of agents.data?.pages ?? []) {
@@ -213,9 +239,15 @@ export function AgentPicker({
     items.push({ separate: true });
   }
   for (const agent of options) {
-    const { id, name } = agent;
+    const { id, name, avatar } = agent;
+    const shown = describe?.(agent);
+    const picture = avatar?.filepath ? <AgentPicture filepath={avatar.filepath} /> : undefined;
     items.push({
-      ...describedRow({ label: name || id, ...describe?.(agent) }),
+      ...describedRow({
+        label: name || id,
+        description: shown?.description,
+        icon: shown?.icon === undefined ? picture : shown.icon,
+      }),
       id,
       ariaChecked: id === value?.agentId && !picked,
       ariaRole: 'menuitemradio',
@@ -223,22 +255,38 @@ export function AgentPicker({
     });
   }
   if (agents.isFetching) {
-    items.push({ label: localize('com_ui_loading'), disabled: true });
+    items.push({
+      label: localize('com_ui_loading'),
+      disabled: true,
+      className: 'aria-disabled:opacity-100',
+    });
   } else if (agents.isError) {
-    items.push(
-      { label: localize('com_agents_error_title'), disabled: true },
-      { label: localize('com_ui_retry'), hideOnClick: false, onClick: () => void agents.refetch() },
-    );
+    items.push({
+      label: localize('com_ui_agents_load_error'),
+      disabled: true,
+      className: 'aria-disabled:opacity-100',
+    });
+    if (!isDeniedError(agents.error)) {
+      items.push({
+        label: localize('com_ui_retry'),
+        hideOnClick: false,
+        onClick: () => void (pageFailed ? loadMore() : agents.refetch({ cancelRefetch: false })),
+      });
+    }
   } else if (options.length === 0) {
-    items.push({ label: localize('com_agents_empty_state_heading'), disabled: true });
+    items.push({
+      label: localize('com_agents_empty_state_heading'),
+      disabled: true,
+      className: 'aria-disabled:opacity-100',
+    });
   }
-  if (agents.hasNextPage && !agents.isFetching) {
+  if (agents.hasNextPage && !agents.isFetching && !agents.isError) {
     /* `DropdownPopup` draws an item marked `separate` as the divider alone. */
     if (options.length > 0) items.push({ separate: true });
     items.push({
       label: localize('com_ui_load_more'),
       hideOnClick: false,
-      onClick: () => void agents.fetchNextPage(),
+      onClick: () => void loadMore(),
     });
   }
 

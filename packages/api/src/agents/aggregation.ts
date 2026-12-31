@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
-import { Constants, ContentTypes } from 'librechat-data-provider';
 import { GraphEvents, createContentAggregator } from '@librechat/agents';
+import { Constants, ContentTypes, isFailedToolOutput } from 'librechat-data-provider';
 import type {
   Agents,
   TSkillLearningStamp,
@@ -29,12 +29,14 @@ export type SubagentBuffers = Map<string, SubagentAggregator & SubagentBuffer>;
 type SubagentCall = {
   id?: string;
   name?: string;
+  args?: string | object;
+  output?: unknown;
   subagentIdentity?: SubagentIdentity;
   subagent_content?: TMessageContentParts[];
 };
 
 /** A part of an answer, as far as finding the calls among them needs it. */
-type AnswerPart = { type?: string; [ContentTypes.TOOL_CALL]?: SubagentCall };
+type AnswerPart = { type?: string; text?: unknown; [ContentTypes.TOOL_CALL]?: SubagentCall };
 
 const callOf = (part: AnswerPart): SubagentCall | undefined =>
   part.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
@@ -158,6 +160,50 @@ export function copySubagentBuffers(
   return copies;
 }
 
+/** A finished call of an answer. For a subagent's, with who ran and what they did. */
+export type FinishedCall = Pick<SubagentCall, 'subagentIdentity' | 'subagent_content'> & {
+  id: string;
+  name: string;
+  args: string;
+  output: string;
+  /** Without it, a chat shows a call that is no longer streamed as cancelled. */
+  runStepStatus: 'completed' | 'failed';
+};
+
+/** What an answer wrote and which calls it finished, in the order it did so. */
+export type FinishedPart =
+  | { type: 'text'; text: string }
+  | { type: 'tool_call'; tool_call: FinishedCall };
+
+/** The text and the finished calls of an answer, those of subagents with their activity. Changes
+ *  neither input. A call without a result has not run here: its caller runs it, or the run ended. */
+export function collectFinished(
+  content: readonly (AnswerPart | undefined)[],
+  buffers: ReadonlyMap<string, SubagentBuffer>,
+): FinishedPart[] {
+  const parts: FinishedPart[] = [];
+  for (const part of content) {
+    if (part?.type === ContentTypes.TEXT && typeof part.text === 'string' && part.text) {
+      parts.push({ type: 'text', text: part.text });
+    }
+    const call = part && callOf(part);
+    if (!call?.id || !call.name || typeof call.output !== 'string') continue;
+    const { id, name, args = '', output } = call;
+    parts.push({
+      type: 'tool_call',
+      tool_call: {
+        id,
+        name,
+        args: typeof args === 'string' ? args : JSON.stringify(args),
+        output,
+        runStepStatus: isFailedToolOutput(output) ? 'failed' : 'completed',
+      },
+    });
+  }
+  attachSubagentContent(parts, copySubagentBuffers(buffers));
+  return parts;
+}
+
 /** Adds what the children did after a pause to what they had done before it. */
 export function joinSubagentBuffers(
   before: ReadonlyMap<string, SubagentBuffer>,
@@ -175,6 +221,60 @@ export function joinSubagentBuffers(
     });
   }
   return joined;
+}
+
+/** The calls from the first of `parts` down to `id`, whose activity is saved on each of them. */
+function traceCall(
+  parts: readonly (AnswerPart | undefined)[] | undefined,
+  id: string,
+): string[] | undefined {
+  for (const part of parts ?? []) {
+    const call = part && callOf(part);
+    if (!call?.id) continue;
+    if (call.id === id) return [id];
+    const below = traceCall(call.subagent_content, id);
+    if (below) return [call.id, ...below];
+  }
+}
+
+/**
+ * The calls from the reply down to `id`, through however many subagents. A call that is found
+ * nowhere is one of the reply itself.
+ */
+function findCallPath(
+  id: string,
+  content: readonly (AnswerPart | undefined)[] = [],
+  buffers: ReadonlyMap<string, SubagentBuffer> = new Map(),
+): string[] {
+  const open = new Map(buffers);
+  let path = [id];
+  for (;;) {
+    const [first, ...rest] = path;
+    const own = traceCall(content, first);
+    if (own) return [...own, ...rest];
+    open.delete(first);
+    let above: string[] | undefined;
+    for (const [key, buffer] of open) {
+      const held = traceCall(bufferedParts(buffer), first);
+      if (!held) continue;
+      above = [key, ...held];
+      break;
+    }
+    if (!above) return path;
+    path = [...above, ...rest];
+  }
+}
+
+/** Adds the calls that led to a subagent's question, from the reply on. Leaves other pauses alone. */
+export function locateToolInputs(
+  payload: Agents.HumanInterruptPayload,
+  content: TMessageContentParts[],
+  buffers?: ReadonlyMap<string, SubagentBuffer>,
+): Agents.HumanInterruptPayload {
+  const id = payload.type === 'tool_input' && payload.subagent?.parent_tool_call_id;
+  if (!id) return payload;
+  const path = findCallPath(id, content, buffers);
+  return { ...payload, subagent: { ...payload.subagent, path } };
 }
 
 type PausedContent = { aggregatedContent?: (TMessageContentParts | undefined)[] };

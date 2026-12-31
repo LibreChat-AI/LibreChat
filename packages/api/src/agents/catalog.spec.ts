@@ -109,6 +109,7 @@ const skillCheck = () =>
     getUserById: methods.getUserById,
     getUserPrincipals: methods.getUserPrincipals,
     hasPermission: methods.hasPermission,
+    findPluginSkillIds: async () => [],
     getRoleByName: async (role) => ({ permissions: { SKILLS: { USE: role !== 'RESTRICTED' } } }),
   });
 

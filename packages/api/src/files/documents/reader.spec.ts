@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
+import { extractionServiceSchema } from 'librechat-data-provider';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { IncomingHttpHeaders, Server } from 'node:http';
 import type { FiltersConfig } from 'librechat-data-provider';
@@ -14,8 +15,12 @@ import {
   countPdfPages,
   extractInspectableFileText,
 } from '~/files';
+import {
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+} from '~/utils/files';
 import { checkDocumentService, getDocumentService, setDocumentService } from './service';
-import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
 import { parseDocument, renderOfficePreview } from './reader';
 import { getClientFileConfig } from '~/files/credentials';
 
@@ -117,6 +122,18 @@ afterEach(() => {
 });
 
 describe('documents read by the extraction service', () => {
+  it('keeps PDF page gaps separate from text and leaves legacy answers alone', async () => {
+    const file = await upload('sample.docx', PDF);
+    answer = textOf('发票', ' ', 'last');
+    const result = await parseDocument({ file });
+    expect(result.text).toBe('发票\n \nlast\n');
+    expect(result.pdfGaps).toEqual({ total: 3, missing: 1, ranges: [[2, 2]] });
+    answer = accept('document.extract-text', { text: result.text });
+    const legacy = await parseDocument({ file });
+    expect(legacy.text).toBe(result.text);
+    expect(legacy.pdfGaps).toBeUndefined();
+  });
+
   it('returns the text as the parser of the server does', async () => {
     answer = textOf('first page', 'second page');
     const file = await upload('sample.docx', PDF);
@@ -169,7 +186,10 @@ describe('documents read by the extraction service', () => {
     );
     expect(seen).toEqual([]);
     answer = refuse(422, 'EMPTY_OUTPUT');
-    await expect(parseDocument({ file })).rejects.toThrow('No text found in document');
+    await expect(parseDocument({ file })).rejects.toMatchObject({
+      message: 'com_error_files_no_readable_text',
+      userErrorStatusCode: 400,
+    });
   });
 
   it.each([
@@ -201,6 +221,42 @@ describe('documents read by the extraction service', () => {
       });
     }
   });
+
+  it.each([
+    [
+      'sample.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'STRUCTURE_LIMIT',
+      'com_error_files_presentation_slide_limit',
+      { 0: 500 },
+    ],
+    [
+      'sample.odt',
+      'application/vnd.oasis.opendocument.text',
+      'DECOMPRESSION_LIMIT',
+      'com_error_files_decompressed_size_limit',
+      { 0: 50 },
+    ],
+    [
+      'sample.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'DECOMPRESSION_LIMIT',
+      'com_error_files_presentation_decompressed',
+      undefined,
+    ],
+  ])(
+    'preserves 413 limit refusals for %s (%s) across the document service',
+    async (name, mimetype, code, expectedKey, expectedParams) => {
+      answer = refuse(413, code);
+      const error = await parseDocument({ file: await upload(name, mimetype) }).catch(
+        (reason) => reason,
+      );
+      expect(resolveUploadErrorStatus(error)).toBe(413);
+      expect(resolveUploadErrorMessage(error, undefined, false)).toBe(expectedKey);
+      expect(resolveUploadErrorMessage(error, undefined, true)).toBe(expectedKey);
+      expect(resolveUploadErrorParams(error)).toEqual(expectedParams);
+    },
+  );
 
   it('takes no answer that is not about this document', async () => {
     const log = jest.spyOn(logger, 'error').mockImplementation(() => logger);
@@ -422,7 +478,7 @@ describe('the choice of the service', () => {
   it('is not told to browsers', () => {
     const fileConfig = {
       serverFileSizeLimit: 5,
-      extractionService: { url, tokenFile, deadlineMs: 95_000 },
+      extractionService: extractionServiceSchema.parse({ url, tokenFile }),
     };
     expect(getClientFileConfig(fileConfig)).toEqual({ serverFileSizeLimit: 5 });
   });

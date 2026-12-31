@@ -5,10 +5,11 @@ LibreChat: a View calls LibreChat's authenticated HTTP routes, and LibreChat for
 through the MCP connection that owns that server. Browser Views never receive MCP credentials.
 
 This integration targets the
-[stable `2026-01-26` MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/v1.7.5/specification/2026-01-26/apps.mdx),
+[stable `2026-01-26` MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/v2.2.0/specification/2026-01-26/apps.mdx),
 implemented by
-[`@modelcontextprotocol/ext-apps` 1.7.5](https://github.com/modelcontextprotocol/ext-apps/tree/v1.7.5).
-The lockfile is the executable version boundary.
+[`@modelcontextprotocol/ext-apps` 2.2.0](https://github.com/modelcontextprotocol/ext-apps/tree/v2.2.0).
+The lockfile is the executable version boundary. An App carries its own copy of the library, so Apps
+made with version 1.x, also those saved in older chats, keep working.
 
 ## Support profile
 
@@ -23,8 +24,9 @@ The lockfile is the executable version boundary.
 | Search and public share         | Search results do not load Apps; public shares omit UI resources and retain ordinary transcript and tool text                              |
 | Unsupported connection profiles | OBO, Graph-token placeholders, and request-body credential placeholders do not offer an interactive App View                               |
 
-Optional draft features such as sampling, downloads, App-provided tools, state restoration, external
-View URLs, and partial tool input are outside this profile.
+Optional draft features such as sampling, downloads, App-provided tools, state restoration,
+entrypoints, display modes other than inline, external View URLs, and partial tool input are outside
+this profile.
 
 ## Interactive View authority
 
@@ -293,6 +295,9 @@ root, run the profile with one command:
 node --test e2e/mcp-apps/server.test.mjs
 node e2e/mcp-apps/run.mjs
 ```
+
+The runner's first phase, `previous`, uses a server and an App made with version 1.x of the libraries.
+The others use version 2.x and `protocol: auto`.
 
 The Playwright E2E workflow runs these checks on eligible pull requests (including same-repository bot branches, but not untrusted external forks), the nightly schedule, and manual dispatch. Its required `e2e` gate fails if this dedicated job fails. The runner verifies that enabled, disabled, omitted-policy, and quota phases each executed passing browser tests; a successful Playwright exit with only skipped tests does not pass. CI uploads separate reports for each phase and preserves failing traces and screenshots.
 

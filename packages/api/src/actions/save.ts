@@ -1,6 +1,11 @@
 import { getProxyForUrl } from 'proxy-from-env';
 import { logger } from '@librechat/data-schemas';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ToolCause, ToolFault } from 'librechat-data-provider';
 import { findActionRefusal, getAddressRule, isActionDomainListed } from '~/auth/domain';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { getOutboundTimeout } from '~/utils/timeouts';
+import { readFault } from '~/insights/faults';
 import { logAxiosError } from '~/utils/axios';
 
 type ActionPolicy = { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
@@ -50,9 +55,79 @@ export async function refuseSavedOrigin(
 }
 
 const ADDRESS_ERRORS = new Set(['ESSRF', 'ENOTFOUND', 'ENODATA', 'EAI_AGAIN', 'EAI_FAIL']);
+const NETWORK_ERRORS = new Set([
+  'ENOTFOUND',
+  'ENODATA',
+  'EAI_AGAIN',
+  'EAI_FAIL',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ERR_NETWORK',
+]);
+const TIMEOUT_ERRORS = new Set(['ETIMEDOUT', 'ECONNABORTED']);
+const TIMED_OUT =
+  /\btimed out\b|\b(?:due to|request) timeout\b|\btimeout of \d+ ?ms exceeded\b|\b(?:ETIMEDOUT|ECONNABORTED)\b/i;
 
-const read = (error: unknown, key: 'code' | 'cause' | 'address'): unknown =>
-  error != null && typeof error === 'object' ? Reflect.get(error, key) : undefined;
+/** The classified failure of an Action call, carried out-of-band so the model text stays intact. */
+export interface ActionFailure {
+  cause: ToolCause;
+  fault?: ToolFault;
+}
+
+const actionFailureStorage = new AsyncLocalStorage<{ failure?: ActionFailure }>();
+
+/** Observes whether an Action tool invocation reported a failure through {@link describeActionFailure}. */
+export async function observeActionFailure<T>(
+  run: () => Promise<T>,
+  onFailure?: (failure: ActionFailure) => void,
+): Promise<T> {
+  const box: { failure?: ActionFailure } = {};
+  const value = await actionFailureStorage.run(box, run);
+  if (box.failure) onFailure?.(box.failure);
+  return value;
+}
+
+/** Isolates nested tool calls (such as PTC inner calls) from an enclosing Action observer. */
+export function withoutActionFailureObservation<T>(run: () => Promise<T>): Promise<T> {
+  return actionFailureStorage.run({}, run);
+}
+
+const read = (error: unknown, key: 'code' | 'cause' | 'address' | 'name'): unknown => {
+  if (error == null || typeof error !== 'object') return undefined;
+  try {
+    return Reflect.get(error, key);
+  } catch {
+    return undefined;
+  }
+};
+
+function classifyActionFailure(error: unknown, text: string): ActionFailure {
+  const errors = [error, read(error, 'cause')];
+  if (
+    getOutboundTimeout(error) != null ||
+    errors.some(
+      (entry) =>
+        TIMEOUT_ERRORS.has(String(read(entry, 'code'))) || read(entry, 'name') === 'TimeoutError',
+    ) ||
+    TIMED_OUT.test(text.slice(0, 2_000))
+  ) {
+    return { cause: 'timeout' };
+  }
+  if (errors.some((entry) => read(entry, 'code') === 'ESSRF')) {
+    return { cause: 'failed', fault: 'denied' };
+  }
+  if (errors.some((entry) => NETWORK_ERRORS.has(String(read(entry, 'code'))))) {
+    return { cause: 'failed', fault: 'network' };
+  }
+  const { status } = getSafeErrorMetadata(error);
+  if (status === 401) return { cause: 'failed', fault: 'auth' };
+  if (status === 403) return { cause: 'failed', fault: 'denied' };
+  if (status === 429) return { cause: 'failed', fault: 'rate' };
+  return { cause: 'failed', fault: readFault('failed', text) };
+}
 
 /** Logs a failed Action request and returns the text of the tool result. */
 export function describeActionFailure(message: string, error: unknown): string {
@@ -61,6 +136,10 @@ export function describeActionFailure(message: string, error: unknown): string {
   const address = errors.map((entry) => read(entry, 'address')).find(Boolean);
   if (address && errors.some((entry) => read(entry, 'code') === 'ESSRF')) {
     logger.warn(`[Actions] ${message} The host resolved to the blocked address ${address}`);
+  }
+  const store = actionFailureStorage.getStore();
+  if (store) {
+    store.failure = classifyActionFailure(error, text);
   }
   return errors.some((entry) => ADDRESS_ERRORS.has(String(read(entry, 'code'))))
     ? `${message} ${ADDRESS_RULE}`

@@ -1,8 +1,8 @@
 import { useRef } from 'react';
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
-import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
+import { Button, ToastProvider } from '@librechat/client';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -21,8 +21,14 @@ import {
   useRegisterLeaveGuard,
   useSaveShortcut,
 } from '~/components/Workspace/Page/guard';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
+import List from '~/components/SidePanel/Agents/Tools/List';
 import SchedulePanelEditor from '../SchedulePanelEditor';
+import Back from '~/components/Workspace/Page/Back';
+import { useAgentEditor } from '../useAgentEditor';
 import { AuthContext } from '~/hooks/AuthContext';
+import AgentEditor from '../AgentEditor';
+import CreateMenu from '../CreateMenu';
 
 const mockNavigate = jest.fn();
 
@@ -241,6 +247,159 @@ describe('SchedulePanelEditor', () => {
     service.deleteSchedule.mockResolvedValue(undefined as never);
   });
 
+  it('keeps focus on a surviving row or Add when the agent list refreshes after deletion', async () => {
+    function Page({ names }: { names: string[] }) {
+      const editor = useAgentEditor('agent-1', {
+        canSchedules: true,
+        canCreateSchedules: true,
+        canEvents: false,
+        canCreateEvents: false,
+      });
+      return (
+        <WorkspaceContext.Provider value={true}>
+          <section ref={editor.section}>
+            <CreateMenu
+              triggerRef={editor.add}
+              compact
+              addLabel="Add automation"
+              canSchedule
+              atScheduleLimit={names.length > 0}
+              canEvents={false}
+              canSetup={false}
+              connections={[]}
+              onPick={() => {}}
+              onConnect={() => {}}
+            />
+            <List
+              items={names}
+              minRows={1}
+              getKey={(name) => name}
+              renderItem={(name) => (
+                <Button
+                  onClick={(event) =>
+                    editor.open(
+                      { kind: 'schedule', schedule: { ...sampleSchedule, name } },
+                      event.currentTarget,
+                    )
+                  }
+                >
+                  {name}
+                </Button>
+              )}
+            />
+          </section>
+          {editor.selection && (
+            <AgentEditor selection={editor.selection} columns={null} onClose={editor.close} />
+          )}
+        </WorkspaceContext.Provider>
+      );
+    }
+    const { rerender } = renderEditor();
+    let names = ['Morning', 'Noon', 'Evening'];
+    rerender(<Page names={names} />);
+    for (const [name, next] of [
+      ['Morning', 'Noon'],
+      ['Evening', 'Noon'],
+      ['Noon', 'Add automation'],
+    ]) {
+      fireEvent.click(screen.getByText(name));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      const dialog = await screen.findByRole('alertdialog');
+      names = names.filter((item) => item !== name);
+      // The last row disappears before focus returns. The other refreshes arrive later.
+      if (name === 'Evening') rerender(<Page names={names} />);
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: next })).toHaveFocus());
+      rerender(<Page names={names} />);
+      await waitFor(() => expect(screen.getByRole('button', { name: next })).toHaveFocus());
+    }
+  });
+
+  it('creates a schedule on the agent page without submitting the agent draft', async () => {
+    service.createSchedule.mockResolvedValueOnce(sampleSchedule);
+    const { rerender } = renderEditor();
+    let savedAgent = false;
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            savedAgent = true;
+          }}
+        />
+        <AgentEditor
+          selection={{
+            target: { kind: 'schedule' },
+            agentId: 'agent-1',
+            key: 1,
+            trigger: null,
+          }}
+          columns={null}
+          onClose={() => {}}
+        />
+      </WorkspaceContext.Provider>,
+    );
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Briefing' } });
+    fireEvent.change(screen.getByLabelText(/^Prompt/), { target: { value: 'Review tasks' } });
+    const create = screen.getByRole('button', { name: 'Create' });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(service.createSchedule).toHaveBeenCalledWith(
+        expect.objectContaining({ agent_id: 'agent-1', name: 'Briefing' }),
+      ),
+    );
+    expect(savedAgent).toBe(false);
+  });
+
+  it('keeps the automation draft when the next question on the way back is cancelled', async () => {
+    const { rerender } = renderEditor();
+    const leave = jest.fn();
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <Back
+          parent="Agents"
+          name="Helper"
+          backLabel="Back to agents"
+          unsaved
+          onLeave={leave}
+          onSaveAndLeave={leave}
+        />
+        <SchedulePanelEditor
+          schedule={sampleSchedule}
+          consentEnabled={false}
+          onBack={leave}
+          onDeleted={leave}
+        />
+      </WorkspaceContext.Provider>,
+    );
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Keep this draft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to agents' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    expect(leave).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/^Name/)).toHaveValue('Keep this draft');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it('takes the Save shortcut without submitting when the automation is read-only', () => {
+    const { rerender } = renderEditor({}, { canWrite: false });
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <SchedulePanelEditor
+          schedule={sampleSchedule}
+          consentEnabled={false}
+          onBack={() => {}}
+          onDeleted={() => {}}
+        />
+      </WorkspaceContext.Provider>,
+    );
+    screen.getByRole('button', { name: 'Back to automations' }).focus();
+    expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true })).toBe(false);
+    expect(fireEvent.keyDown(window, { key: 's', metaKey: true })).toBe(false);
+    expect(service.updateSchedule).not.toHaveBeenCalled();
+  });
+
   it('lets the owner opt into an eligible existing chat only on create', async () => {
     const targetConversationId = '32c4f299-95af-45be-83ed-564370b6c036';
     service.getSchedules.mockResolvedValue({
@@ -283,34 +442,150 @@ describe('SchedulePanelEditor', () => {
     expect(screen.getByText('com_ui_schedule_target_locked')).toBeInTheDocument();
   });
 
-  it('gives a repeating schedule a last day, and refuses one with no run left', async () => {
-    service.getSchedules.mockResolvedValue({
-      schedules: [],
-      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, ends: true },
+  describe('what a repeating schedule is bound by', () => {
+    const limits = { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false };
+    const serve = (known: { ends?: boolean; starts?: boolean }) =>
+      service.getSchedules.mockResolvedValue({ schedules: [], limits: { ...limits, ...known } });
+    const endBy = async (option: 'never' | 'date' | 'count') => {
+      fireEvent.click(await screen.findByRole('combobox', { name: /^com_ui_schedule_ends_when/ }));
+      fireEvent.click(
+        await screen.findByRole('option', { name: `com_ui_schedule_ends_${option}` }),
+      );
+    };
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const saved = async (): Promise<object> => {
+      await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(1));
+      return service.updateSchedule.mock.calls[0][1];
+    };
+
+    it('is a last day, refused while it is empty or leaves no run', async () => {
+      serve({ ends: true });
+      renderEditor();
+      await endBy('date');
+      const end = await screen.findByLabelText('com_ui_schedule_ends');
+      expect(end).toHaveAccessibleDescription('com_ui_schedule_date_required');
+      fireEvent.change(end, { target: { value: '2020-01-01' } });
+      expect(await screen.findByText('com_ui_schedule_no_run_left')).toHaveAttribute(
+        'role',
+        'alert',
+      );
+      expect(end).toBeInvalid();
+      expect(end).toHaveAccessibleDescription('com_ui_schedule_no_run_left');
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+      fireEvent.change(end, { target: { value: '2099-07-01' } });
+      await waitFor(() => expect(end).toBeValid());
+      save();
+      expect(await saved()).toMatchObject({ endsAt: '2099-07-01T23:59:00.000Z' });
     });
-    renderEditor();
-    const end = await screen.findByLabelText('com_ui_schedule_ends');
-    fireEvent.change(end, { target: { value: '2020-01-01' } });
-    expect(await screen.findByText('com_ui_schedule_no_run_left')).toHaveAttribute('role', 'alert');
-    expect(end).toBeInvalid();
-    expect(end).toHaveAccessibleDescription('com_ui_schedule_no_run_left');
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 
-    fireEvent.change(end, { target: { value: '2099-07-01' } });
-    await waitFor(() => expect(end).toBeValid());
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() =>
-      expect(service.updateSchedule).toHaveBeenCalledWith(
-        'sched-1',
-        expect.objectContaining({ endsAt: expect.stringMatching(/^2099-07-0[12]T/) }),
-      ),
-    );
-  });
+    it('is a first day and a number of runs, sent without the end that was not chosen', async () => {
+      serve({ ends: true, starts: true });
+      renderEditor();
+      const start = await screen.findByLabelText('com_ui_schedule_starts');
+      fireEvent.change(start, { target: { value: '2099-01-15' } });
+      await endBy('count');
+      const runs = await screen.findByRole('spinbutton', { name: 'com_ui_schedule_max_runs' });
+      expect(runs).toHaveValue('10');
+      fireEvent.change(runs, { target: { value: '' } });
+      expect(await screen.findByText('com_ui_schedule_runs_required')).toBeInTheDocument();
+      expect(runs).toHaveAccessibleDescription('com_ui_schedule_runs_required');
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 
-  it('offers no last day where the server would drop it', async () => {
-    renderEditor();
-    expect(await screen.findByTestId('schedule-summary')).toBeInTheDocument();
-    expect(screen.queryByLabelText('com_ui_schedule_ends')).not.toBeInTheDocument();
+      fireEvent.change(runs, { target: { value: '4' } });
+      save();
+      const payload = await saved();
+      expect(payload).toMatchObject({ startsAt: '2099-01-15T00:00:00.000Z', maxRuns: 4 });
+      expect(payload).not.toHaveProperty('endsAt');
+      expect(payload).not.toHaveProperty('cadence');
+    });
+
+    it('refuses a first day after the last one', async () => {
+      serve({ ends: true, starts: true });
+      renderEditor({ schedule: { ...sampleSchedule, endsAt: '2099-07-01T23:59:00.000Z' } });
+      const start = await screen.findByLabelText('com_ui_schedule_starts');
+      fireEvent.change(start, { target: { value: '2099-07-02' } });
+      expect(await screen.findByText('com_ui_schedule_start_after_end')).toBeInTheDocument();
+      expect(start).toBeInvalid();
+      expect(screen.getByLabelText('com_ui_schedule_ends')).toBeValid();
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    });
+
+    it('runs again once a finished schedule is given a higher number', async () => {
+      serve({ ends: true, starts: true });
+      renderEditor({
+        schedule: {
+          ...sampleSchedule,
+          enabled: false,
+          finishedAt: '2026-12-20T08:00:00.000Z',
+          maxRuns: 5,
+          runsUsed: 5,
+        },
+      });
+      const runs = await screen.findByRole('spinbutton', { name: 'com_ui_schedule_max_runs' });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      fireEvent.change(runs, { target: { value: '4' } });
+      expect(await screen.findByText('com_ui_schedule_runs_used_up')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+      fireEvent.change(runs, { target: { value: '8' } });
+      save();
+      expect(await saved()).toMatchObject({ maxRuns: 8, enabled: true });
+    });
+
+    it('keeps out of a rename, also when the number was changed elsewhere meanwhile', async () => {
+      serve({ ends: true, starts: true });
+      const bound = { ...sampleSchedule, startsAt: '2099-01-15T00:00:00.000Z', maxRuns: 5 };
+      const { rerender, onBack, onDeleted } = renderEditor({ schedule: bound });
+      expect(await screen.findByLabelText('com_ui_schedule_starts')).toHaveValue('2099-01-15');
+      rerender(
+        <SchedulePanelEditor
+          schedule={{ ...bound, maxRuns: 8 }}
+          consentEnabled={false}
+          onBack={onBack}
+          onDeleted={onDeleted}
+        />,
+      );
+      fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Renamed' } });
+      save();
+      const payload = await saved();
+      expect(payload).toMatchObject({ name: 'Renamed' });
+      for (const field of ['startsAt', 'endsAt', 'maxRuns', 'enabled']) {
+        expect(payload).not.toHaveProperty(field);
+      }
+    });
+
+    it('is cleared as a whole by an end that never comes', async () => {
+      serve({ ends: true, starts: true });
+      const endsAt = '2099-07-01T23:59:00.000Z';
+      renderEditor({ schedule: { ...sampleSchedule, endsAt, maxRuns: 5, runsUsed: 1 } });
+      expect(await screen.findByLabelText('com_ui_schedule_ends')).toHaveValue('2099-07-01');
+      expect(screen.getByRole('spinbutton', { name: 'com_ui_schedule_max_runs' })).toHaveValue('5');
+      await endBy('never');
+      save();
+      expect(await saved()).toMatchObject({ endsAt: null, maxRuns: null });
+    });
+
+    it('is not offered where the server would drop it', async () => {
+      renderEditor();
+      expect(await screen.findByTestId('schedule-summary')).toBeInTheDocument();
+      expect(screen.queryByLabelText('com_ui_schedule_starts')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('combobox', { name: /^com_ui_schedule_ends_when/ }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('offers only a last day where the server knows no more', async () => {
+      serve({ ends: true });
+      renderEditor();
+      fireEvent.click(await screen.findByRole('combobox', { name: /^com_ui_schedule_ends_when/ }));
+      const options = await screen.findAllByRole('option');
+      expect(options.map((option) => option.textContent)).toEqual([
+        'com_ui_schedule_ends_never',
+        'com_ui_schedule_ends_date',
+      ]);
+      expect(screen.queryByLabelText('com_ui_schedule_starts')).not.toBeInTheDocument();
+    });
   });
 
   it('creates a schedule that runs once, and refuses a time that has passed', async () => {
@@ -471,27 +746,47 @@ describe('SchedulePanelEditor', () => {
   });
 
   it('scopes Ctrl/Cmd+S to the focused editor and composes stacked leave guards without clobbering', () => {
-    const pageSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
-    const panelSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
-    const pageAsked = jest.fn((go: () => void) => go());
-    const panelAsked = jest.fn((go: () => void) => go());
+    const saved: FormDataEntryValue[] = [];
+    function save(event: React.FormEvent<HTMLFormElement>) {
+      event.preventDefault();
+      saved.push(...new FormData(event.currentTarget).getAll('name'));
+    }
+    const route: string[] = [];
+    const askPage = (go: () => void) => {
+      route.push('page');
+      go();
+    };
+    const askPanel = (go: () => void) => {
+      route.push('panel');
+      go();
+    };
 
-    function DualEditors({ showPanel }: { showPanel: boolean }) {
+    function DualEditors({
+      showPanel,
+      covered = false,
+    }: {
+      showPanel: boolean;
+      covered?: boolean;
+    }) {
+      const section = useRef<HTMLElement>(null);
       const pageFormRef = useRef<HTMLFormElement>(null);
       const panelFormRef = useRef<HTMLFormElement>(null);
-      useSaveShortcut(pageFormRef, true, false);
-      useSaveShortcut(panelFormRef, showPanel, false);
-      useRegisterLeaveGuard(true, pageAsked);
-      useRegisterLeaveGuard(showPanel, panelAsked);
+      useSaveShortcut(panelFormRef, showPanel, false, true, section);
+      useSaveShortcut(pageFormRef, !covered, false);
+      useRegisterLeaveGuard(true, askPage);
+      useRegisterLeaveGuard(showPanel, askPanel);
       return (
         <>
-          <form ref={pageFormRef} onSubmit={pageSubmit}>
-            <input aria-label="Page field" />
+          <form ref={pageFormRef} onSubmit={save}>
+            <input aria-label="Page field" name="name" defaultValue="Agent draft" />
           </form>
           {showPanel && (
-            <form ref={panelFormRef} onSubmit={panelSubmit}>
-              <input aria-label="Panel field" />
-            </form>
+            <section ref={section}>
+              <h2 tabIndex={-1}>{'Schedule'}</h2>
+              <form ref={panelFormRef} onSubmit={save}>
+                <input aria-label="Panel field" name="name" defaultValue="Schedule draft" />
+              </form>
+            </section>
           )}
         </>
       );
@@ -506,26 +801,46 @@ describe('SchedulePanelEditor', () => {
 
     screen.getByLabelText('Panel field').focus();
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-    expect(panelSubmit).toHaveBeenCalledTimes(1);
-    expect(pageSubmit).not.toHaveBeenCalled();
+    expect(saved).toEqual(['Schedule draft']);
 
     screen.getByLabelText('Page field').focus();
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-    expect(pageSubmit).toHaveBeenCalledTimes(1);
-    expect(panelSubmit).toHaveBeenCalledTimes(1);
+    expect(saved).toEqual(['Schedule draft', 'Agent draft']);
 
-    const finalMove = jest.fn();
-    jotaiStore.get(leaveGuardAtom)?.(finalMove);
-    expect(panelAsked).toHaveBeenCalledTimes(1);
-    expect(pageAsked).toHaveBeenCalledTimes(1);
-    expect(finalMove).toHaveBeenCalledTimes(1);
+    screen.getByLabelText('Page field').blur();
+    fireEvent.keyDown(window, { key: 's', metaKey: true });
+    expect(saved).toEqual(['Schedule draft', 'Agent draft', 'Agent draft']);
+    const dialog = document.createElement('dialog');
+    dialog.open = true;
+    document.body.append(dialog);
+    const inside = dialog.appendChild(document.createElement('input'));
+    inside.focus();
+    expect(fireEvent.keyDown(inside, { key: 's', ctrlKey: true })).toBe(false);
+    expect(saved).toEqual(['Schedule draft', 'Agent draft', 'Agent draft']);
+    dialog.remove();
+    screen.getByText('Schedule').focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(saved.pop()).toBe('Schedule draft');
+    screen.getByText('Schedule').blur();
+    rerender(
+      <JotaiProvider store={jotaiStore}>
+        <DualEditors showPanel covered />
+      </JotaiProvider>,
+    );
+    fireEvent.keyDown(window, { key: 's', metaKey: true });
+    expect(saved.pop()).toBe('Schedule draft');
+
+    jotaiStore.get(leaveGuardAtom)?.(() => route.push('left'));
+    expect(route).toEqual(['panel', 'page', 'left']);
 
     rerender(
       <JotaiProvider store={jotaiStore}>
         <DualEditors showPanel={false} />
       </JotaiProvider>,
     );
-    expect(jotaiStore.get(leaveGuardAtom)).toBe(pageAsked);
+    route.length = 0;
+    jotaiStore.get(leaveGuardAtom)?.(() => route.push('left'));
+    expect(route).toEqual(['page', 'left']);
   });
 
   it('asks a dirty sibling editor before navigating via Expand, View all, or recent run links', async () => {

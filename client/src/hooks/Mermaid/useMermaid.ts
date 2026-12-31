@@ -161,7 +161,6 @@ export const useMermaid = ({
 
       const sanitizedSvg = sanitizeMermaidSvg(svg);
 
-      // Store as last valid content
       setValidContent(sanitizedSvg);
 
       return sanitizedSvg;

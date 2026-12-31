@@ -3,9 +3,9 @@ import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
   SectionIcons,
   EmptyState,
+  ErrorCard,
   BarList,
   InfoHoverCard,
-  RetryableError,
   Skeleton,
 } from '@librechat/client';
 import type {
@@ -16,7 +16,10 @@ import type {
 } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import type { TranslationKeys } from '~/hooks';
+import useLoadFailure, { retryAction, useStaleFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { getResponseStatus } from '~/utils/errors';
+import LoadError from '~/components/ui/LoadError';
 import { definitions, Metric } from './Item';
 import Daily, { chartPeriod } from './Daily';
 import { useUsagePeriod } from './period';
@@ -44,27 +47,24 @@ export default function Sections({ range, period, locale, fallback }: Props) {
   const { user } = useAuthContext();
   const { selection, expired } = useUsagePeriod(range, period);
   const chart = chartPeriod(selection);
+  const queryScope = JSON.stringify([user?.tenantId, user?.id, user?.role, selection, range.to]);
   const query = useQuery<UsageSection[], { response?: { status?: number } }>(
     [QueryKeys.usageSections, user?.tenantId, user?.id, user?.role, selection, range.to],
     () => dataService.getUsageSections(selection),
     { enabled: !!user?.id && !expired, retry: false, cacheTime: 0, refetchOnMount: 'always' },
   );
-  const status = query.error?.response?.status;
+  const loadFailure = useLoadFailure(query, queryScope);
+  const staleFailure = useStaleFailure(query, queryScope);
+  const error = loadFailure?.error ?? staleFailure?.error ?? query.error;
+  const status =
+    (error as { response?: { status?: number } } | null)?.response?.status ??
+    getResponseStatus(error);
   if (!user?.id || status === 401 || status === 403 || status === 404) return fallback;
   if (expired)
     return <EmptyState icon={SectionIcons.insights} title={localize('com_ui_usage_expired')} />;
-  if (query.isError || (query.isLoading && query.errorUpdatedAt > 0)) {
+  if (loadFailure) {
     return (
-      <RetryableError
-        title={localize('com_ui_item_error')}
-        onRetry={() => void query.refetch()}
-        isRetrying={query.isFetching}
-        labels={{
-          retry: localize('com_agents_error_retry'),
-          retrying: localize('com_agents_error_retrying'),
-          countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
-        }}
-      />
+      <LoadError key={queryScope} title={localize('com_ui_item_error')} failure={loadFailure} />
     );
   }
   if (!query.data) return <Skeleton className="h-72 rounded-xl" />;
@@ -72,6 +72,13 @@ export default function Sections({ range, period, locale, fallback }: Props) {
   return (
     <section className="flex flex-col gap-3" aria-label={localize('com_ui_usage')}>
       <h2 className="text-text-primary mt-2 text-base font-semibold">{localize('com_ui_usage')}</h2>
+      {staleFailure && (
+        <ErrorCard
+          message={localize('com_ui_item_error')}
+          manualRetryFailed={staleFailure.manualRetryFailed}
+          action={retryAction(staleFailure, localize('com_ui_retry'))}
+        />
+      )}
       <div className="grid gap-3 @4xl/insights:grid-cols-2">
         {query.data.map(({ kind, uses, users, items, daily }) => (
           <Card

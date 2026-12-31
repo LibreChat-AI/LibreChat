@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { parseDraft } from '@librechat/chat/react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
@@ -32,6 +32,7 @@ import useLinked from './public/useLinked';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
+import { hasLostFocus } from './focus';
 import { artifactUrl } from './links';
 import Leaving from './edit/Leaving';
 import useEdit from './edit/useEdit';
@@ -159,10 +160,11 @@ export default function Panel({
    * ones were saved or dropped by the question first.
    */
   const onShow = useCallback(
-    (next: number, held: boolean) =>
+    (next: number, held: boolean, selectNote?: () => void) =>
       guard(() => {
         drop();
-        setMarked(null);
+        selectNote?.();
+        setMarked(selectNote ? { shown: next, number: next } : null);
         display(next, held);
       }),
     [guard, display, drop],
@@ -175,6 +177,15 @@ export default function Panel({
         hide();
       }));
   const isMarking = marked !== null && canMark;
+  const marker = useRef<HTMLButtonElement>(null);
+  const wasMarking = useRef(false);
+  /** Closing the notes takes the focus away with them. It goes to the button that opened them. */
+  useEffect(() => {
+    if (wasMarking.current && !isMarking && hasLostFocus()) {
+      marker.current?.focus({ preventScroll: true });
+    }
+    wasMarking.current = isMarking;
+  }, [isMarking]);
   /**
    * The version being edited stays on screen, even when another one is published meanwhile. So does
    * the one that is drawn on.
@@ -269,8 +280,8 @@ export default function Panel({
     }
   }, [isOvertaken]);
   /** The list of versions may have been loaded since, and know of a newer one. */
-  const show = (next: number, listed = next) =>
-    onShow(next, next < Math.max(newest ?? next, listed));
+  const show = (next: number, listed = next, selectNote?: () => void) =>
+    onShow(next, next < Math.max(newest ?? next, listed), selectNote);
   /**
    * Only names the artifact. What the page says about its errors stays out of the person's own
    * words: the agent reads it with its tool, where it is marked as coming from the page.
@@ -320,10 +331,7 @@ export default function Panel({
                     isNoted={isNoted}
                     hidesNames={known?.hidesNames}
                     onAsk={onAsk}
-                    onVersion={(next) => {
-                      show(next);
-                      setMarked({ shown: next, number: next });
-                    }}
+                    onVersion={(next, select) => show(next, next, select)}
                     onClose={() => setMarked(null)}
                   />
                 </Suspense>
@@ -408,6 +416,7 @@ export default function Panel({
                     description={markLabel}
                     render={
                       <Button
+                        ref={marker}
                         size="icon"
                         type="button"
                         variant="ghost"

@@ -781,6 +781,89 @@ describe('standard content compatibility', () => {
   });
 });
 
+describe('what tools of a subagent asked', () => {
+  const form = { server: 'Calendar', questions: [] };
+  const answered = { actionId: 'one', form, answer: { replies: {} } };
+  const open = { actionId: 'two', form };
+  const show = (inputs: object[], approvalVisibility: 'visible' | 'hidden') => {
+    const asks = { type: ContentTypes.TOOL_CALL, tool_call: { id: 'deep', name: 'book', inputs } };
+    const content = [
+      asks,
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id: 'inner', name: 'subagent', subagent_content: [asks] },
+      },
+    ] as unknown as TMessageContentParts[];
+    const activity = adaptLivePersistedActivity({
+      title: 'Child',
+      progress: null,
+      persistedContent: content,
+      initialProgress: 0,
+      isSubmitting: true,
+      approvalVisibility,
+    });
+    const [own, below] = (activity.content ?? []).map(
+      (part) => (part as { tool_call: FullToolCall }).tool_call,
+    );
+    const [nested] = (below.subagent_content ?? []) as { tool_call: FullToolCall }[];
+    return {
+      content,
+      activity,
+      inputs: [
+        own.inputs,
+        nested.tool_call.inputs,
+        (activity.items[0] as { inputs?: object[] }).inputs,
+      ],
+    };
+  };
+
+  it('is kept once it was answered, and never shows the question that is still open', () => {
+    const { inputs, activity } = show([answered, open], 'visible');
+    expect(inputs).toEqual([[answered], [answered], [answered]]);
+    expect(activity.items[0]).toMatchObject({ status: 'running' });
+    expect(show([open], 'visible').inputs).toEqual([undefined, undefined, undefined]);
+    const complete = show([answered], 'visible');
+    expect(complete.activity.content).toBe(complete.content);
+  });
+
+  it('stays out of shared chats', () => {
+    expect(show([answered], 'hidden').inputs).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+it.each(['reject', 'respond'] as const)(
+  'keeps only the decision of a hidden approval that ended in %s',
+  (decision) => {
+    const approval = {
+      actionId: 'private-action',
+      allowed_decisions: ['approve' as const, 'reject' as const],
+      description: 'private request',
+      reason: 'private reason',
+    };
+    const call = (id: string, extra: object = {}) => ({
+      type: ContentTypes.TOOL_CALL as const,
+      tool_call: { id, name: 'bash', args: '{}', output: 'Blocked: no', progress: 1, ...extra },
+    });
+    const inner = call('inner', { approval: { ...approval, decision } });
+    const activity = adaptLivePersistedActivity({
+      title: 'Child',
+      progress: null,
+      persistedContent: [
+        call('outer', { approval: { ...approval, decision }, subagent_content: [inner] }),
+      ],
+      initialProgress: 1,
+      isSubmitting: false,
+      approvalVisibility: 'hidden',
+    });
+    const kept = { actionId: '', allowed_decisions: [], decision };
+    expect(activity.items[0]).toMatchObject({ approval: kept });
+    expect(activity.content?.[0]).toMatchObject({
+      tool_call: { approval: kept, subagent_content: [{ tool_call: { approval: kept } }] },
+    });
+    expect(JSON.stringify(activity)).not.toContain('private');
+  },
+);
+
 it('keeps sparse public content positions while removing nested approval data', () => {
   const sparse = new Array<TMessageContentParts>(2);
   sparse[1] = { type: ContentTypes.TEXT, text: 'Retained text' };

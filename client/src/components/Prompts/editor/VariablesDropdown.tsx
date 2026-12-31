@@ -63,12 +63,6 @@ export default function VariablesDropdown({
         const labelKey = `com_ui_special_var_${key}` as TSpecialVarLabel;
         const descKey = `com_ui_special_var_desc_${key}` as TSpecialVarLabel;
 
-        const iconClass = isUsed
-          ? 'bg-surface-tertiary text-text-tertiary'
-          : 'bg-surface-tertiary text-text-secondary';
-
-        const labelClass = isUsed ? 'text-text-secondary' : 'text-text-primary';
-
         return {
           label: localize(labelKey),
           onClick: () => handleAddVariable(key),
@@ -76,9 +70,7 @@ export default function VariablesDropdown({
           icon: <Icon className="size-4" />,
           render: (
             <div className="flex w-full items-start gap-2.5 py-0.5">
-              <div
-                className={`flex size-7 shrink-0 items-center justify-center rounded-md ${iconClass}`}
-              >
+              <div className="bg-surface-tertiary text-text-secondary flex size-7 shrink-0 items-center justify-center rounded-md">
                 {isUsed ? (
                   <Check className="size-3.5" aria-hidden="true" />
                 ) : (
@@ -86,7 +78,7 @@ export default function VariablesDropdown({
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <span className={`text-sm font-medium ${labelClass}`}>{localize(labelKey)}</span>
+                <span className="text-text-primary text-sm font-medium">{localize(labelKey)}</span>
                 <p className="text-text-secondary mt-0.5 text-xs">{localize(descKey)}</p>
               </div>
             </div>

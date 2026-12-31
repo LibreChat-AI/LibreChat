@@ -85,7 +85,7 @@ export function projectsAccessFor(
   };
 }
 
-export type ProjectOperation = 'metadata' | 'content' | 'edit' | 'share' | 'delete';
+export type ProjectOperation = 'metadata' | 'content' | 'edit' | 'share' | 'handover' | 'delete';
 
 interface ProjectRule {
   bit: PermissionBits;
@@ -102,6 +102,7 @@ const projectRules: Record<ProjectOperation, ProjectRule> = {
   content: { bit: PermissionBits.VIEW, managed: false },
   edit: { bit: PermissionBits.EDIT, managed: false },
   share: { bit: PermissionBits.SHARE, managed: false },
+  handover: { bit: PermissionBits.SHARE, managed: true },
   delete: { bit: PermissionBits.DELETE, managed: true },
 };
 

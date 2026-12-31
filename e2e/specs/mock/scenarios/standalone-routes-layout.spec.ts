@@ -292,9 +292,9 @@ test('response review keeps rendered content stationary while slow startup polic
     const status = main.getByRole('status');
     const stopButton = main.getByRole('button', { name: 'Stop', exact: true });
     const decisionFieldset = main.locator('section fieldset');
-    const returnNote = main.getByText('After authorizing, you can return to the app');
+    const returnNote = main.getByText('When you are done, you can return to the app');
 
-    await expect(status).toContainText('The Agent is running');
+    await expect(status).toContainText('The Agent is waiting for you');
     await expect(main).toHaveAttribute('aria-busy', 'true');
     await expect(stopButton).toBeDisabled();
     await expect(decisionFieldset).toBeDisabled();
@@ -554,7 +554,10 @@ test('share header keeps Settings inline beside Continue without overlap across 
     const unavailablePage = await signedOut.newPage();
     await mockShareRoutes(unavailablePage, { missing: true });
     await unavailablePage.goto(appURL(baseURL, `share/${SHARE_ID}`));
-    await expect(unavailablePage.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+    await expect(unavailablePage.getByText('Shared link not found')).toBeVisible();
+    await expect(unavailablePage.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(
+      0,
+    );
     await expect(unavailablePage.getByRole('button', { name: 'Settings' })).toHaveCount(0);
     await expect(unavailablePage.getByRole('button', { name: 'Continue this chat' })).toHaveCount(
       0,

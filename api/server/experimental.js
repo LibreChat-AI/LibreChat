@@ -41,6 +41,7 @@ const {
   QUERY_DEVTOOLS_HEADER,
   createSecurityHeaders,
   performStartupChecks,
+  placePrograms,
   handleJsonParseError,
   loadConfiguredToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
@@ -85,7 +86,7 @@ const {
   getAgentCheckpointer,
   configureProxyTrust,
   publicPageHeaders,
-  createAzureReplacer,
+  createImageReplacer,
   installSocksProxySupport,
   createExpiryReasonWriter,
 } = require('@librechat/api');
@@ -131,6 +132,7 @@ const {
   getPartitionRole,
   updateAccessPermissions,
   markRoleMigration,
+  pingDatabase,
   seedDatabase,
   initializeFavorites,
   startPlaygroundRecovery,
@@ -521,7 +523,7 @@ if (cluster.isMaster) {
 
     app.disable('x-powered-by');
     configureProxyTrust(app, { trustProxy: TRUST_PROXY, logger });
-    app.set('json replacer', createAzureReplacer(process.env));
+    app.set('json replacer', createImageReplacer(process.env));
 
     /* Registered ahead of every route so health checks carry the headers too. */
     const securityHeaders = createSecurityHeaders();
@@ -565,25 +567,26 @@ if (cluster.isMaster) {
       appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
       GenerationJobManager.isRedis,
     );
-    const { checks: readinessChecks, openIdReadiness } = createServerReadinessSettings(
-      appConfig?.config,
-      {
-        socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
-        clientId: process.env.OPENID_CLIENT_ID,
-        clientSecret: process.env.OPENID_CLIENT_SECRET,
-        issuer: process.env.OPENID_ISSUER,
-        scope: process.env.OPENID_SCOPE,
-        sessionSecret: process.env.OPENID_SESSION_SECRET,
-        usePkce: isEnabled(process.env.OPENID_USE_PKCE),
-      },
-    );
+    const {
+      checks: readinessChecks,
+      silentMs,
+      openIdReadiness,
+    } = createServerReadinessSettings(appConfig?.config, {
+      socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
+      clientId: process.env.OPENID_CLIENT_ID,
+      clientSecret: process.env.OPENID_CLIENT_SECRET,
+      issuer: process.env.OPENID_ISSUER,
+      scope: process.env.OPENID_SCOPE,
+      sessionSecret: process.env.OPENID_SESSION_SECRET,
+      usePkce: isEnabled(process.env.OPENID_USE_PKCE),
+    });
     const readiness = createStartupReadiness(
       {
         useRedis: cacheConfig.USE_REDIS,
         ioredis: ioredisClient,
         keyv: keyvRedisClient,
       },
-      { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
+      { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady, pingDatabase, silentMs },
     );
     registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
     await mountArtifactOrigin(app, appConfig);
@@ -737,6 +740,7 @@ if (cluster.isMaster) {
     app.use(['/health', '/api'], appRevision.mark, rumWithhold.mark);
     /** Health check endpoint */
     app.get('/health', (_req, res) => res.status(200).send('OK'));
+    app.get('/livez', (_req, res) => res.status(200).send('OK'));
     app.get('/readyz', readiness.handler);
     app.use('/api', readiness.gate);
 
@@ -805,6 +809,7 @@ if (cluster.isMaster) {
     app.use('/api/auth', preAuthTenantMiddleware, routes.auth);
     app.use('/api/insights', routes.insights);
     app.use('/api/admin', routes.adminAuth);
+    app.use('/api/admin/projects', routes.adminProjects);
     app.use('/api/admin/skills', routes.adminSkills);
     app.use('/api/admin/code-environments', routes.adminCodeEnvironments);
     app.use('/api/code-environments', routes.codeEnvironments);
@@ -823,6 +828,7 @@ if (cluster.isMaster) {
     app.use('/api/prompts', routes.prompts);
     app.use('/api/skills', routes.skills);
     app.use('/api/artifacts', routes.exhibits);
+    app.use('/api/agent-plugins', routes.agentPlugins);
     app.use('/api/categories', routes.categories);
     app.use('/api/endpoints', routes.endpoints);
     app.use('/api/balance', routes.balance);
@@ -896,7 +902,7 @@ if (cluster.isMaster) {
        */
       try {
         /** Initialize MCP servers and OAuth reconnection for this worker */
-        await initializeMCPs();
+        await initializeMCPs({ programs: placePrograms(appConfig?.mcpSettings?.programs) });
         await initializeOAuthReconnectManager();
         await checkMigrations();
         initializeBackgroundResponses(server.address());

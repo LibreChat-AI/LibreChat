@@ -38,6 +38,8 @@ export interface PluginDiagnostic {
   message: string;
   /** Plugin-relative location the diagnostic refers to, when one applies. */
   location?: string;
+  /** Name of the loaded plugin the diagnostic is about; the others name theirs in the message. */
+  plugin?: string;
 }
 
 /** Contents of one client extension namespace; JSON that this client does not validate (§8.1). */

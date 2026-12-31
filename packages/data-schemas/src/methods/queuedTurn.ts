@@ -21,8 +21,12 @@ import type {
   IAgentQueuedTurnSequence,
   IAgentQueuedTurnSequenceDocument,
 } from '~/types/queuedTurn';
+import type { IConversation, IMongoFile } from '~/types';
+import { holdFiles, NOT_DELETING_FILTER, RECHECK_MS } from './fileHolds';
 import { keepMarkup, mentionedMarkup } from './exhibit/markup';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { fileUsageUpdate } from './file';
+import logger from '~/config/winston';
 
 const DUPLICATE_KEY = 11000;
 const MAX_FILES = 20;
@@ -90,6 +94,17 @@ export class AgentQueuedTurnLaneRetiredError extends Error {
   }
 }
 
+export class AgentQueuedTurnFilesUnavailableError extends Error {
+  constructor(readonly retryable = false) {
+    super(
+      retryable
+        ? 'Could not retain attachments'
+        : 'One or more attached files are no longer available',
+    );
+    this.name = 'AgentQueuedTurnFilesUnavailableError';
+  }
+}
+
 class AgentQueuedTurnLaneMissingError extends Error {
   constructor() {
     super('Agent queued turn lane is missing');
@@ -154,6 +169,8 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   steerSource?: Omit<AgentQueuedTurnSteerSource, 'handoffAt'>;
   /** The model-only run this row replays; it requires a versioned reservation. */
   ephemeralRun?: AgentQueuedTurnEphemeralRun;
+  /** When true, require every attached file to still exist and not be deleting right before write. */
+  requireLiveFiles?: boolean;
 }
 
 /** A queue lineage's root: every turn queued behind one run shares this pair.
@@ -336,8 +353,10 @@ export interface AgentQueuedTurnMethods {
       queuedTurnId: string;
       conversationId?: string;
       settledAt?: Date;
+      resend?: boolean;
     },
   ) => Promise<CancelAgentQueuedTurnResult>;
+  getAgentQueuedTurnResentAt: (input: AgentQueuedTurnConversationScope) => Promise<Date | null>;
   claimNextAgentQueuedTurn: (
     input: AgentQueuedTurnConversationScope & {
       queuedTurnId: string;
@@ -1315,9 +1334,6 @@ export function createAgentQueuedTurnMethods(
         return { turn: toRecord(existing), replayed: true };
       }
     }
-    const { user, conversationId } = scope;
-    const ids = mentionedMarkup(normalized);
-    await keepMarkup(mongoose, [{ user, conversationId, ids }]);
 
     return serializeLocalLane(input, async () => {
       const writer = await acquireLaneWriter(input);
@@ -1347,6 +1363,75 @@ export function createAgentQueuedTurnMethods(
             activeSlot: { $exists: true },
           })) as number[],
         );
+        if (usedSlots.size >= MAX_ACTIVE_AGENT_QUEUED_TURNS) {
+          throw new AgentQueuedTurnCapacityError();
+        }
+
+        const ids = [...new Set(normalized.files?.map((file) => file.file_id))];
+        const owner = { user: String(input.user), tenantId: input.tenantId ?? null };
+        const File = mongoose.models.File as Model<IMongoFile> | undefined;
+        const live = { ...owner, file_id: { $in: ids }, trashedAt: null, ...NOT_DELETING_FILTER };
+        const uploads = input.requireLiveFiles && ids.length > 0;
+        const use = uploads
+          ? createHash('sha256')
+              .update(laneKey(input))
+              .update(normalized.clientRequestId)
+              .digest('base64url')
+          : undefined;
+        if (ids.length > 0) {
+          const Conversation = mongoose.models.Conversation as Model<IConversation> | undefined;
+          try {
+            const conversation = await Conversation?.findOne({
+              ...owner,
+              conversationId: input.conversationId,
+            })
+              .select('expiredAt')
+              .lean<Pick<IConversation, 'expiredAt'>>();
+            await holdFiles(mongoose, ids, owner, { expiredAt: conversation?.expiredAt });
+            if (uploads && File) {
+              if ((await File.countDocuments(live)) !== ids.length) {
+                throw new AgentQueuedTurnFilesUnavailableError();
+              }
+              // Replace the upload TTL with a provisional hold. If only part of the batch
+              // succeeds or insertion fails, releaseHeldFiles rechecks every real reference
+              // before dating the unused uploads. Never restore a TTL on a concurrent send.
+              const hold = new Date(Date.now() + RECHECK_MS);
+              await File.updateMany(
+                { ...live, expiresAt: { $ne: null }, expiredAt: null, retentionHold: null },
+                { $unset: { expiresAt: 1 }, $set: { retentionHold: hold, queuedUploadHold: hold } },
+                { timestamps: false },
+              );
+              // A batch can stop between two files. Keep each increment with the receipt
+              // key until the durable turn itself can answer every replay.
+              const used = await File.updateMany(
+                { ...live, queuedUses: { $ne: use } },
+                { ...fileUsageUpdate(1), $addToSet: { queuedUses: use } },
+                { timestamps: false },
+              );
+              if (
+                used.matchedCount !== ids.length &&
+                (await File.countDocuments({ ...live, queuedUses: use })) !== ids.length
+              ) {
+                throw new AgentQueuedTurnFilesUnavailableError();
+              }
+            }
+          } catch (error) {
+            if (error instanceof AgentQueuedTurnFilesUnavailableError) {
+              throw error;
+            }
+            throw new AgentQueuedTurnFilesUnavailableError(true);
+          }
+          if (uploads && File == null) {
+            throw new AgentQueuedTurnFilesUnavailableError();
+          }
+        }
+        await keepMarkup(mongoose, [
+          {
+            user: input.user,
+            conversationId: input.conversationId,
+            ids: mentionedMarkup(normalized),
+          },
+        ]);
         for (let offset = 0; offset < MAX_ACTIVE_AGENT_QUEUED_TURNS; offset++) {
           const activeSlot = (firstSlot + offset) % MAX_ACTIVE_AGENT_QUEUED_TURNS;
           if (usedSlots.has(activeSlot)) {
@@ -1374,6 +1459,39 @@ export function createAgentQueuedTurnMethods(
               }),
               reservationWriterId: writer.writerId,
             });
+            if (uploads && File) {
+              if ((await File.countDocuments(live)) !== ids.length) {
+                const refused = await Turn().deleteOne({
+                  _id: created._id,
+                  status: 'reserving',
+                  reservationWriterId: writer.writerId,
+                });
+                if (refused.deletedCount === 1) {
+                  throw new AgentQueuedTurnFilesUnavailableError();
+                }
+              }
+              await File.updateMany(
+                { ...live, queuedUses: use },
+                { $pull: { queuedUses: use } },
+                { timestamps: false },
+              ).catch(() => {
+                logger.warn('[queuedTurns] Deferred file usage receipt cleanup');
+              });
+              // Preserve any hold that a dated chat or another writer has placed.
+              await File.updateMany(
+                {
+                  ...live,
+                  queuedUploadHold: { $ne: null },
+                  expiredAt: null,
+                  $expr: { $eq: ['$retentionHold', '$queuedUploadHold'] },
+                },
+                { $unset: { retentionHold: 1, queuedUploadHold: 1 } },
+                { timestamps: false },
+              ).catch(() => {
+                // The reservation itself keeps this hold alive until settlement.
+                logger.warn('[queuedTurns] Deferred provisional file hold cleanup');
+              });
+            }
             return {
               turn: await finalizeVisibleReservation(created.toObject(), writer),
               replayed: false,
@@ -1547,13 +1665,29 @@ export function createAgentQueuedTurnMethods(
   async function getAgentQueuedTurnByClientRequestId(
     input: AgentQueuedTurnConversationScope & { clientRequestId: string },
   ): Promise<AgentQueuedTurnRecord | null> {
-    const turn = await Turn()
-      .findOne({
-        ...conversationScope(input),
-        clientRequestId: requireBoundedString(input.clientRequestId, 128),
-      })
-      .lean<IAgentQueuedTurn>();
-    return turn == null ? null : toRecord(await ensureEffectiveAdmissionBoundary(turn));
+    const filter = {
+      ...conversationScope(input),
+      clientRequestId: requireBoundedString(input.clientRequestId, 128),
+    };
+    const turn = await Turn().findOne(filter).lean<IAgentQueuedTurn>();
+    if (turn?.status !== 'reserving') {
+      return turn == null ? null : toRecord(await ensureEffectiveAdmissionBoundary(turn));
+    }
+    // Wait for the original writer, then recover an interrupted reservation just as enqueue does.
+    return serializeLocalLane(input, async () => {
+      const writer = await acquireLaneWriter(input, false);
+      try {
+        const current = await Turn().findOne(filter).lean<IAgentQueuedTurn>();
+        if (current == null) {
+          return null;
+        }
+        return current.status === 'reserving'
+          ? await finalizeVisibleReservation(current, writer)
+          : toRecord(await ensureEffectiveAdmissionBoundary(current));
+      } finally {
+        await releaseLaneWriter(input, writer.writerId);
+      }
+    });
   }
 
   async function cancelAgentQueuedTurn(
@@ -1561,6 +1695,8 @@ export function createAgentQueuedTurnMethods(
       queuedTurnId: string;
       conversationId?: string;
       settledAt?: Date;
+      /** The sender takes the turn out of the queue to send it at once. */
+      resend?: boolean;
     },
   ): Promise<CancelAgentQueuedTurnResult> {
     const settledAt = input.settledAt ?? new Date();
@@ -1581,7 +1717,11 @@ export function createAgentQueuedTurnMethods(
         {
           $set: {
             status: 'cancelled',
-            terminalReceipt: { outcome: 'cancelled', settledAt },
+            terminalReceipt: {
+              outcome: 'cancelled',
+              settledAt,
+              ...(input.resend === true && { resend: true }),
+            },
           },
           $unset: {
             activeSlot: 1,
@@ -1595,16 +1735,18 @@ export function createAgentQueuedTurnMethods(
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
-      const deliveryState =
-        turn.deliveryKey == null ? 'retired' : (turn.deliveryState ?? 'published');
+      // A publisher or retirement worker can advance a keyed receipt after cancellation.
+      if (turn.deliveryKey != null) {
+        return { outcome: 'cancelled', turn: toRecord(turn) };
+      }
       const state = await Turn()
         .findOneAndUpdate(
           {
             _id: turn._id,
             status: 'cancelled',
-            ...(turn.deliveryKey == null && { deliveryKey: { $exists: false } }),
+            deliveryKey: { $exists: false },
           },
-          { $set: { deliveryState } },
+          { $set: { deliveryState: 'retired' } },
           { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
@@ -1620,6 +1762,20 @@ export function createAgentQueuedTurnMethods(
       return { outcome: 'already_cancelled', turn: toRecord(current) };
     }
     return { outcome: 'not_cancellable', turn: toRecord(current) };
+  }
+
+  /** When a sender last took a turn of this conversation out of the queue to send it at once. */
+  async function getAgentQueuedTurnResentAt(
+    input: AgentQueuedTurnConversationScope,
+  ): Promise<Date | null> {
+    const turn = await Turn()
+      .findOne(
+        { ...conversationScope(input), status: 'cancelled', 'terminalReceipt.resend': true },
+        { terminalReceipt: 1 },
+      )
+      .sort({ 'terminalReceipt.settledAt': -1 })
+      .lean<Pick<IAgentQueuedTurn, 'terminalReceipt'>>();
+    return turn?.terminalReceipt?.settledAt ?? null;
   }
 
   async function findQueuedTurnsNeedingDelivery(
@@ -1927,11 +2083,11 @@ export function createAgentQueuedTurnMethods(
     },
   ): Promise<ScheduleAgentQueuedTurnResult> {
     const deliveryKey = requireBoundedString(input.deliveryKey, 128);
+    const scope = { ...conversationScope(input), _id: input.queuedTurnId };
     const turn = await Turn()
       .findOneAndUpdate(
         {
-          ...conversationScope(input),
-          _id: input.queuedTurnId,
+          ...scope,
           deliveryKey,
           $or: [{ deliveryState: 'publishing' }, { deliveryState: { $exists: false } }],
           scheduledAt: { $exists: false },
@@ -1948,9 +2104,28 @@ export function createAgentQueuedTurnMethods(
     if (turn != null) {
       return { outcome: 'scheduled', turn: toRecord(turn) };
     }
-    const current = await Turn()
-      .findOne({ ...conversationScope(input), _id: input.queuedTurnId })
-      .lean<IAgentQueuedTurn>();
+    let current = await Turn().findOne(scope).lean<IAgentQueuedTurn>();
+    // Older cancellations could restore 'publishing' over a committed receipt.
+    // Legacy receipts can also carry a date without an explicit state.
+    // Keep its original date and never undo a concurrent retirement.
+    if (
+      current?.status === 'cancelled' &&
+      current.deliveryKey === deliveryKey &&
+      (current.deliveryState === 'publishing' || current.deliveryState == null) &&
+      current.scheduledAt != null
+    ) {
+      await Turn().updateOne(
+        {
+          ...scope,
+          status: 'cancelled',
+          deliveryKey,
+          deliveryState: current.deliveryState ?? null,
+          scheduledAt: current.scheduledAt,
+        },
+        { $set: { deliveryState: 'published' } },
+      );
+      current = await Turn().findOne(scope).lean<IAgentQueuedTurn>();
+    }
     if (
       current?.scheduledAt != null &&
       current.deliveryKey === deliveryKey &&
@@ -3503,6 +3678,7 @@ export function createAgentQueuedTurnMethods(
     confirmAgentQueuedTurnSourceHandoff,
     getAgentQueuedTurnGenerationLineage,
     cancelAgentQueuedTurn,
+    getAgentQueuedTurnResentAt,
     claimNextAgentQueuedTurn,
     hasPendingAgentQueuedTurn,
     beginAgentQueuedTurnAdmission,

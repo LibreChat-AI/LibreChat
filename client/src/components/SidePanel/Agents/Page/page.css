@@ -1,133 +1,304 @@
-/* What the agent editor adds to the shared page layout in Workspace/Page/page.css: the
- * history pane beside the form, where the page is wide enough for it, and the bar's reach
- * over that pane. */
+/* What the agent editor adds to the shared page layout in Workspace/Page/page.css: its two
+ * columns of cards.
+ *
+ * It is plain CSS because the columns follow the width the form has rather than the window's,
+ * end on one line, and give the height that is left to one card each. */
 
-[data-workspace]:has([data-agent-page]) {
-  /* The history pane's width where it sits beside the editor, and what the bar reserves
-     for it: nothing below 64rem or for a new agent, where it is not shown. */
-  --agent-preview-width: 18rem;
-  --agent-preview: 0rem;
-  --workspace-aside: var(--agent-preview);
+/* The space at both sides of the page is equal, so what the scrollbar takes at the end is
+   taken off the padding there. */
+[data-agent-page] [data-page-panes] {
+  --agent-gutter: min(var(--page-gutter), calc(1.5rem / var(--ui-scale, 1)));
+  --agent-edge: calc(var(--agent-gutter) - var(--agent-scrollbar, 0rem));
+  /* Keep the visually hidden card headings inside this scroller. */
+  position: relative;
+  scrollbar-gutter: stable;
 }
 
-[data-agent-preview] {
-  display: none;
+/* The workspace search slot holds the breadcrumb here. Allow the agent name to
+   shorten when Start chat changes to Save and start chat, keeping the bar level. */
+[data-workspace]:has([data-agent-page]) [data-workspace-search] {
+  flex-basis: 0;
   min-width: 0;
-  /* Clips the pane when its track is 0rem so its full-width child never leaks or rewraps. */
-  overflow: hidden;
 }
 
-[data-agent-preview] > * {
-  /* Holds the pane's full width so the rows never rewrap when the column opens or closes.
-     The form's columns already end in a gutter, so the pane adds none at its start: the
-     gap before it matches the gap between the form's own columns. */
-  width: var(--agent-preview-width);
+[data-workspace]:has([data-agent-page]) [data-workspace-actions] {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+/* One column: the parts follow each other, and the page scrolls. */
+[data-agent-columns] {
+  --agent-instructions-min: 14rem;
+  display: grid;
   box-sizing: border-box;
-  padding-block: 1.5rem;
-  padding-inline: 0 var(--page-gutter);
-  transition:
-    opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
-    transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1rem;
+  padding-block: var(--agent-gutter);
+  padding-inline: var(--agent-gutter) var(--agent-edge);
 }
 
-/* The history pane sits beside the form from 64rem. */
-@media (min-width: 64rem) {
-  [data-workspace]:has([data-agent-page][data-preview='open']) {
-    --agent-preview: var(--agent-preview-width);
+/* An agent the viewer may use but not edit: what they may set up themselves, in the middle. */
+[data-agent-locked] {
+  padding-block: var(--agent-gutter);
+  padding-inline: var(--agent-gutter) var(--agent-edge);
+}
+
+[data-agent-column] {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+/* Workspace panes reset empty states to zero. Match the file drop target here. */
+[data-agent-page] [data-agent-columns] :is([data-empty-state], [data-agent-drop]) {
+  min-height: 3.5rem;
+}
+
+[data-agent-details] input[readonly] {
+  height: 2.5rem;
+}
+
+[data-agent-details] input[readonly]:not(:focus) {
+  text-overflow: ellipsis;
+}
+
+/* The avatar and both captions share a track even when the other cards stack
+   their labels. The name, category and description then start on the same line. */
+[data-agent-column] > :has(> [data-agent-avatar]) {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
+
+[data-agent-column] > :has(> [data-agent-avatar]) > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+[data-agent-column] [data-agent-field]:has(#description) {
+  align-items: start;
+}
+
+/* Two columns once the form can fit the profile beside a full row of actions. Both end on
+   one line: with height to spare that is the end of the screen, and otherwise the end of the
+   longer one, with the page scrolling as a whole. */
+@container page-build (min-width: 47rem) {
+  [data-agent-columns] {
+    --agent-instructions-min: 6rem;
+    min-height: 100cqh;
+    grid-template-columns: clamp(21.75rem, 39cqi, 23.5rem) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-content: stretch;
+    gap: 0.625rem;
   }
 
-  [data-agent-page][data-preview='open'] [data-page-panes] {
-    grid-template-columns: minmax(0, 1fr) var(--agent-preview);
+  [data-agent-column] {
+    grid-column: 1;
+    gap: 0.625rem;
   }
 
-  [data-agent-page][data-preview='open'] [data-agent-preview] {
-    display: block;
+  [data-agent-column='main'] {
+    grid-row: 1 / span 2;
+    grid-column: 2;
   }
 
-  [data-agent-page][data-preview='closed'] [data-agent-preview] {
-    display: none;
+  /* An agent that runs elsewhere has no instructions here, so the last card takes the height. */
+  [data-agent-column='main']:not(:has(> [data-agent-grow])) > :last-child {
+    flex: 1;
   }
 
-  /* The history has its own pane here, so the form drops its copy. */
-  [data-agent-page][data-preview='open'] [data-agent-version-inline] {
-    display: none;
+  [data-agent-details] :is(input, [data-agent-field] > button, [data-agent-control]) {
+    height: 2.25rem;
+  }
+
+  @container page-panes (height < 62.75rem) {
+    [data-agent-column] > :has(> [data-agent-avatar]),
+    [data-agent-field],
+    [data-agent-details] > section > .grid {
+      grid-template-columns: max(3.5rem, var(--agent-label, 5.5rem)) minmax(0, 1fr);
+    }
+
+    /* Measure the translated captions independently of the shared track. */
+    form[data-page-form] [data-agent-field] > :is(span, h3):first-child,
+    form[data-page-form] [data-agent-field] > div:first-child > label,
+    [data-agent-details] .grid > label {
+      width: max-content;
+      max-width: 9rem;
+      flex-shrink: 0;
+      overflow-wrap: normal;
+    }
+
+    /* Keep a validation message under the caption instead of over the input. */
+    form[data-page-form] [data-agent-field] > div:first-child {
+      flex-wrap: wrap;
+      row-gap: 0;
+    }
+
+    /* Align with the selector, excluding the remote agent summary below it. */
+    [data-agent-field='remote'] > :first-child {
+      display: flex;
+      min-height: 2.5rem;
+      align-self: start;
+      align-items: center;
+    }
+  }
+
+  [data-agent-field] {
+    display: grid;
+    align-items: center;
+    overflow-wrap: normal;
+  }
+
+  @container page-panes (height < 58rem) {
+    [data-agent-column] {
+      --agent-list-rows: 3;
+    }
+  }
+
+  @container page-panes (min-height: 62.75rem) {
+    [data-agent-field] {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: stretch;
+    }
   }
 }
 
-@media (min-width: 80rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 20rem;
+@container page-build (width < 56rem) {
+  [data-agent-field='identifier'] {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
   }
 }
 
-@media (min-width: 99.75rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 22rem;
-  }
-
-  [data-workspace]:has([data-agent-page][data-preview='open']) {
-    --agent-preview: var(--agent-preview-width);
-  }
-
-  [data-agent-page][data-preview='open'] [data-page-panes] {
-    grid-template-columns: minmax(0, 1fr) var(--agent-preview);
-  }
-
-  [data-agent-page][data-preview='open'] [data-agent-preview] {
-    display: block;
+@container page-build (min-width: 64rem) {
+  [data-agent-columns] {
+    grid-template-columns: clamp(24rem, 27cqi, 33rem) minmax(0, 1fr);
   }
 }
 
-@media (min-width: 120rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 24rem;
+/* Keep room beside the translated step label on short, wide screens. */
+@container page-build (min-width: 64rem) {
+  @container page-panes (height < 51rem) {
+    [data-agent-columns] {
+      grid-template-columns: clamp(min(40cqi, 27rem), 27cqi, 33rem) minmax(0, 1fr);
+    }
+
+    [data-agent-column='main'],
+    [data-agent-column='rest'] {
+      --agent-list-rows: 2;
+    }
+
+    [data-agent-column='lead'] [data-agent-limit] {
+      flex-wrap: nowrap;
+      column-gap: 0.25rem;
+    }
+
+    [data-agent-steps] {
+      min-width: 7rem;
+    }
   }
 }
 
-@media (min-width: 140rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 26rem;
+/* Keep three attachments on one line in short windows. */
+@container page-build (min-width: 64rem) {
+  @container page-panes (height < 46rem) {
+    [data-agent-files] > div {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    [data-agent-libraries] {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    }
   }
 }
 
-/* The history can be put away wherever it has a pane of its own beside the editor. */
-[data-agent-preview-toggle] {
+[data-agent-column] [data-return-focus] {
+  margin-inline-start: auto;
+}
+
+/* A native placeholder cannot wrap. Reserve its translated width independently of
+   the value so the buttons stay put even when the translation needs a second line. */
+[data-agent-steps]:has(input:placeholder-shown) > span {
+  visibility: visible;
+}
+
+[data-agent-steps] input::placeholder {
+  color: transparent;
+}
+
+/* Keep the hover card's full touch target while shrinking the glyph. */
+[data-agent-page] button.cursor-help > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* A transition can reverse halfway. Radix waits for the visibility animation before unmounting. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-agent-parameters] {
+    animation: none;
+    transition:
+      opacity var(--resize-dur) var(--resize-ease),
+      transform var(--resize-dur) var(--resize-ease);
+  }
+
+  @starting-style {
+    [data-agent-parameters][data-state='open'] {
+      opacity: 0;
+      transform: scale(0.95);
+    }
+  }
+
+  [data-agent-parameters][data-state='closed'] {
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(0.95);
+    animation: agent-parameters-exit var(--resize-dur);
+  }
+}
+
+@keyframes agent-parameters-exit {
+  to {
+    visibility: hidden;
+  }
+}
+
+/* Measure both pieces at their natural width so a long translation shortens
+   the action before it pushes the heading onto another line. */
+[data-agent-page] [data-agent-actions] > div {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+[data-agent-page] [data-agent-actions] > div > * {
+  flex-shrink: 0;
+}
+
+[data-agent-actions='full'] [data-add-short],
+[data-agent-actions]:not([data-agent-actions='full']) [data-add-full],
+[data-agent-actions='icons'] [data-add-short] {
   display: none;
 }
 
-@media (min-width: 64rem) {
-  [data-agent-preview-toggle] {
-    display: inline-flex;
-  }
-
-  /* Put away: the pane's column snaps closed immediately while its content resets for the
-     next open slide. Listed after the width rules so it wins at every breakpoint. */
-  [data-workspace]:has([data-agent-page][data-preview='open'][data-history='closed']) {
-    --agent-preview: 0rem;
-  }
-
-  [data-agent-page][data-history='closed'] [data-agent-preview] > * {
-    opacity: 0;
-    transform: translateX(2rem);
-    /* The grid column snaps to 0rem immediately, so skip any clipped off-screen exit tween. */
-    transition: none;
-  }
-
-  [dir='rtl'] [data-agent-page][data-history='closed'] [data-agent-preview] > * {
-    transform: translateX(-2rem);
-  }
+/* Preserve the full heading and touch targets even when a translated title
+   takes the whole line. The controls stay together on the next line. */
+[data-agent-page] :is([data-agent-actions='stack'], [data-agent-actions='icons']) > div {
+  flex-direction: column;
+  align-items: start;
+  row-gap: 0.25rem;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  [data-agent-preview] > * {
-    transition: none;
-  }
+[data-agent-actions='compact'] > div {
+  column-gap: 0.25rem;
 }
 
-/* The bar spans the build pane, with the history pane's width as padding on its header, so
-   the actions reach back over that width to end where the history pane ends. */
-@media (min-width: 64rem) {
-  [data-workspace]:has([data-agent-page][data-preview='open']) [data-workspace-actions] {
-    margin-inline-end: calc(-1 * var(--agent-preview));
-  }
+[data-agent-actions='stack'] > div > :first-child {
+  gap: 0.25rem;
+}
+
+:is([data-agent-actions='compact'], [data-agent-actions='stack']) [data-add-icon] {
+  display: none;
 }

@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
-import { useCombobox } from '@librechat/client';
+import { ErrorCard, useCombobox, useLocalize } from '@librechat/client';
 import type { KeyboardEvent, MutableRefObject } from 'react';
 import type { CommandOption, CommandDismissReason } from './Command';
 import useInitPopoverInput from '../../../react/popover';
+import { useRetryLoad } from '../../../react/retry';
 import CommandPopover from './Command';
 
 const COMMAND_CHAR = '$';
@@ -25,6 +26,10 @@ export interface SkillsPopoverProps {
   /** True while any page of the catalog is still loading. */
   isLoading: boolean;
   isError: boolean;
+  error?: unknown;
+  isFetching?: boolean;
+  scope?: string;
+  onRetry?: () => unknown;
   notices: SkillsPopoverNotices;
   /** A skill was picked; the popover has already closed and the draft keeps its text. */
   onSelectSkill: (skill: CommandOption) => void;
@@ -40,12 +45,18 @@ export default function SkillsPopover({
   skills,
   isLoading,
   isError,
+  error,
+  isFetching,
+  scope,
+  onRetry,
   notices,
   onSelectSkill,
   onClose,
 }: SkillsPopoverProps): React.JSX.Element {
+  const localize = useLocalize();
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const wasError = useRef(false);
 
   const { open, setOpen, searchValue, setSearchValue, matches } = useCombobox({
     value: '',
@@ -61,11 +72,27 @@ export default function SkillsPopover({
     setOpen,
   });
 
+  const failure = useRetryLoad({
+    isError,
+    error,
+    isFetching: isFetching ?? isLoading,
+    active: open,
+    scope,
+    retry: onRetry,
+  });
+
   useEffect(() => {
     if (!open) {
       setActiveIndex(0);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (wasError.current && !failure.visible && open && document.activeElement === document.body) {
+      inputRef.current?.focus();
+    }
+    wasError.current = failure.visible;
+  }, [failure.visible, open]);
 
   const handleSelect = (skill: CommandOption, e?: KeyboardEvent<HTMLInputElement>) => {
     e?.preventDefault();
@@ -88,14 +115,20 @@ export default function SkillsPopover({
   };
 
   const notice = (() => {
-    if (isError) {
-      return notices.error;
-    }
-    if (isLoading || matches.length > 0) {
+    if (failure.visible || isLoading || matches.length > 0) {
       return undefined;
     }
     return searchValue ? notices.noMatch : notices.empty;
   })();
+
+  const errorNotice = failure.visible ? (
+    <ErrorCard
+      inline
+      message={notices.error}
+      manualRetryFailed={failure.manualRetryFailed}
+      action={failure.action(localize('com_ui_retry'))}
+    />
+  ) : undefined;
 
   return (
     <CommandPopover
@@ -109,8 +142,9 @@ export default function SkillsPopover({
       matches={matches as CommandOption[]}
       activeIndex={activeIndex}
       onActiveIndexChange={setActiveIndex}
-      isLoading={isLoading}
+      isLoading={isLoading && !failure.visible}
       notice={notice}
+      errorNotice={errorNotice}
       onSelect={handleSelect}
       onDismiss={handleDismiss}
     />

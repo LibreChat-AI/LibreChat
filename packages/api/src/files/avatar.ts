@@ -1,6 +1,10 @@
 import fetch from 'node-fetch';
+import { logger } from '@librechat/data-schemas';
+import { EImageOutputType } from 'librechat-data-provider';
 import { createSSRFSafeAgents, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
+import { sniffImageMimeType } from './mime';
+import { changePicture } from './pictures';
 
 const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
 
@@ -63,5 +67,65 @@ export async function fetchAvatarBuffer(
     return buffer;
   } finally {
     agent.destroy();
+  }
+}
+
+/**
+ * Turns an avatar upright, cuts it to a square and makes it small. A GIF keeps its frames and its
+ * format.
+ *
+ * @param input - The image, or the address to fetch it from.
+ * @param resolveProxy - The proxy that an address is fetched through, if any.
+ * @param fetchOptions - Headers for a trusted avatar address.
+ * @param wait - With `false` it does not wait for a service that is away, for example at sign-in.
+ */
+export async function resizeAvatar({
+  userId,
+  input,
+  resolveProxy,
+  desiredFormat = EImageOutputType.PNG,
+  fetchOptions,
+  wait,
+}: {
+  userId: string;
+  input: string | Buffer;
+  resolveProxy: AvatarDownloadOptions['resolveProxy'];
+  desiredFormat?: `${EImageOutputType}`;
+  fetchOptions?: { headers?: Record<string, string> };
+  wait?: boolean;
+}): Promise<Buffer> {
+  try {
+    if (userId === undefined) {
+      throw new Error('User ID is undefined');
+    }
+    if (typeof input !== 'string' && !Buffer.isBuffer(input)) {
+      throw new Error('Invalid input type. Expected URL or Buffer.');
+    }
+    const image =
+      typeof input === 'string'
+        ? await fetchAvatarBuffer(input, { headers: fetchOptions?.headers, resolveProxy })
+        : input;
+    const isGif = sniffImageMimeType(image) === 'image/gif';
+    const { buffer } = await changePicture(
+      image,
+      isGif
+        ? [
+            {
+              animated: true,
+              square: true,
+              fit: { to: 'exactly', width: 250, height: 250 },
+              format: 'gif',
+            },
+          ]
+        : [
+            { upright: true, square: true },
+            { fit: { to: 'exactly', width: 150 }, format: desiredFormat },
+          ],
+      { wait },
+    );
+    return buffer;
+  } catch (error) {
+    logger.error('Error uploading the avatar:', error);
+    throw error;
   }
 }

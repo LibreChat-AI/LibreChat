@@ -1,6 +1,8 @@
 import { useRef, useEffect, useMemo, useCallback } from 'react';
 import { useAtomValue, useStore } from 'jotai';
-import { Constants, DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
+import { Constants, QueryKeys, DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
 import type {
   QueueSendLock,
   QueuedTurnAsk,
@@ -22,11 +24,13 @@ import {
   isStopPassed,
   holdBeforeStop,
   isBoundaryAdmitted,
+  isQueuedTurnBlocked,
   insertQueuedOrigin,
   matchesInterruptArm,
   collectQueuedFileIds,
   selectQueuedTurnReveal,
   consumeAdmittedBoundary,
+  pruneConfirmedQueuedMessages,
   QUEUE_USAGE_RENEW_INTERVAL_MS,
 } from '../../core';
 import {
@@ -67,6 +71,7 @@ export default function useQueueDrain(
   revealQueuedTurn?: (item: QueuedMessage, end: RunEnd) => void,
 ): void {
   const jotaiStore = useStore();
+  const queryClient = useQueryClient();
   const runEnd = useAtomValue(runEndByIndex(index));
   const parkedRunEnd = useAtomValue(
     pendingRunEndByConvoId(activeConversationId ?? Constants.NEW_CONVO),
@@ -76,6 +81,7 @@ export default function useQueueDrain(
    * slot: the rail's "Send now" reaches the same `ask` through the composer. */
   const sendLockKey = String(index);
   const sendLockRef = useRef<QueueSendLock | null>(null);
+  const blockedByEditRef = useRef<{ id: string; end: RunEnd } | null>(null);
   const revealLockRef = useRef(false);
   const host = useSteerHost();
   const markFilesUsage = host.useMarkFilesUsage();
@@ -96,8 +102,11 @@ export default function useQueueDrain(
     settledQueuedTurnReceiptsByConvoId(activeConversationId ?? Constants.NEW_CONVO),
   );
   const hasServerOwnedQueue = [...ownQueue, ...newConvoQueue].some((item) => item.server != null);
+  const hasUncertainQueue = ownQueue.some((item) => item.deliveryUncertain === true);
   // A held head can leave the queue without changing the terminal signal.
   // Observe its identity so that dismissal wakes the parked boundary.
+  // Finishing an edit wakes the same terminal boundary even when the id did not change.
+  const editing = [...ownQueue, ...newConvoQueue].filter((row) => row.draft != null).length;
   const ownHeadId = ownQueue[0]?.id ?? null;
   const newConvoHeadId = newConvoQueue[0]?.id ?? null;
   /** The row the reveal would pick, and whether one is already revealed: a
@@ -150,6 +159,27 @@ export default function useQueueDrain(
     const timer = setInterval(renew, QUEUE_USAGE_RENEW_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [queuedFileIds, markFilesUsage]);
+
+  /** Drop a delivery-uncertain row once server history confirms its sent turn landed. */
+  useEffect(() => {
+    if (!hasUncertainQueue || !activeConversationId || activeConversationId === Constants.NEW_CONVO)
+      return;
+    const prune = () => {
+      const messages = queryClient.getQueryData<TMessage[]>([
+        QueryKeys.messages,
+        activeConversationId,
+      ]);
+      if (messages != null) {
+        jotaiStore.set(queuedMessagesByConvoId(activeConversationId), (prev) =>
+          pruneConfirmedQueuedMessages(prev, { messages }),
+        );
+      }
+    };
+    prune();
+    return queryClient.getQueryCache().subscribe(({ query: { queryKey } }) => {
+      if (queryKey[0] === QueryKeys.messages && queryKey[1] === activeConversationId) prune();
+    });
+  }, [activeConversationId, hasUncertainQueue, jotaiStore, queryClient]);
 
   /** Move a foreign pane signal to its conversation before the submission
    * gate. A different conversation can already be submitting on this pane;
@@ -232,8 +262,10 @@ export default function useQueueDrain(
     const allNewRows = shouldMigrate
       ? jotaiStore.get(queuedMessagesByConvoId(Constants.NEW_CONVO))
       : [];
-    const newConvoQueue = allNewRows.filter((row) => row.heldFirstTurn == null);
-    const recoveredRows = allNewRows.filter((row) => row.heldFirstTurn != null);
+    const staysInNewChat = (row: QueuedMessage) =>
+      row.heldFirstTurn != null || row.deliveryUncertain === true;
+    const newConvoQueue = allNewRows.filter((row) => !staysInNewChat(row));
+    const recoveredRows = allNewRows.filter(staysInNewChat);
     const ownQueue = jotaiStore.get(queuedMessagesByConvoId(conversationId));
     /** Both queues are ordered independently, but migration crosses the
      * key boundary: an interrupt queued under the resolved conversation
@@ -244,6 +276,7 @@ export default function useQueueDrain(
     const pendingEnqueueIds = jotaiStore.get(pendingQueuedTurnEnqueueIdsByConvoId(conversationId));
     const consumedByServerAdmission = isBoundaryAdmitted(settledReceipts, end.generationCreatedAt);
     const consumeEnd = () => {
+      blockedByEditRef.current = null;
       if (fromParked && activeConversationId) {
         jotaiStore.set(pendingRunEndByConvoId(activeConversationId), null);
       } else {
@@ -312,6 +345,29 @@ export default function useQueueDrain(
       }
       return null;
     }
+    // Cancelling or holding offline an edit that paused this run end must not
+    // let a later queued row send itself on Escape or Save.
+    const blockedByEdit = blockedByEditRef.current;
+    if (blockedByEdit != null) {
+      if (blockedByEdit.end !== end) {
+        blockedByEditRef.current = null;
+      } else {
+        const editedRow = merged.find((item) => item.id === blockedByEdit.id);
+        if (editedRow == null) {
+          blockedByEditRef.current = null;
+        } else if (editedRow.draft == null) {
+          blockedByEditRef.current = null;
+          if (editedRow.needsExplicitSend === true) {
+            consumeEnd();
+            if (shouldMigrate && newConvoQueue.length > 0) {
+              jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
+              jotaiStore.set(queuedMessagesByConvoId(conversationId), merged);
+            }
+            return null;
+          }
+        }
+      }
+    }
     /** A row the rail is mid-edit or mid-remove on is spoken for: its words
      * are already on their way to the composer, and sending them from here
      * would deliver the message the user is in the middle of taking back.
@@ -327,11 +383,23 @@ export default function useQueueDrain(
             (!drainsAll && !isSentAfterStop(item, end)) ||
             hasQueuedIntent(item.id) ||
             item.needsExplicitSend === true ||
+            item.deliveryUncertain === true ||
+            isQueuedTurnBlocked(merged, item) ||
             recoveryDisposition(jotaiStore.get(recoveryDispositionsFamily(conversationId)), item) !=
               null,
         )
       : { next: null, remainder: merged, origin: undefined };
 
+    // Unlike a handoff, the row is keeping its place. Don't spend this run end
+    // or let the next row pass it. A first turn may have just acquired its id.
+    if (next?.draft != null) {
+      blockedByEditRef.current = { id: next.id, end };
+      if (shouldMigrate && newConvoQueue.length > 0) {
+        jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
+        jotaiStore.set(queuedMessagesByConvoId(conversationId), merged);
+      }
+      return null;
+    }
     // The receipt can leave the queue before the reveal releases `ask`.
     // Read the live guard: reveal settlement may already have run in this commit.
     if (next != null && jotaiStore.get(revealedQueuedTurnFamily(conversationId)) != null) {
@@ -474,6 +542,7 @@ export default function useQueueDrain(
   }, [
     runEnd,
     parkedRunEnd,
+    editing,
     ownHeadId,
     newConvoHeadId,
     isSubmitting,

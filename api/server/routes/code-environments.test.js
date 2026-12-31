@@ -102,14 +102,10 @@ describe('code environment routes', () => {
     jest.clearAllMocks();
   });
 
-  it('defers registry initialization until the route is requested', () => {
-    createApp();
-
-    expect(mockGetCodeEnvironmentRegistry).not.toHaveBeenCalled();
-  });
-
   it('mounts machine setup before the browser JWT boundary without initializing the registry', async () => {
-    await request(createApp()).get('/api/code-environments/setup/capabilities').expect(200, {
+    const app = createApp();
+    expect(mockGetCodeEnvironmentRegistry).not.toHaveBeenCalled();
+    await request(app).get('/api/code-environments/setup/capabilities').expect(200, {
       browserEnrollmentVersion: 1,
     });
     expect(mockRequireJwtAuth).not.toHaveBeenCalled();

@@ -1,26 +1,9 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
 import ChatList from './ChatList';
 
 let mockActiveJobIds: string[] = [];
-
-jest.mock('@librechat/client', () => ({
-  Alert: jest.requireActual('@librechat/client').Alert,
-  Button: jest.requireActual('@librechat/client').Button,
-  RetryableError: jest.requireActual('@librechat/client').RetryableError,
-  EmptyState: ({ title, description, action }) => (
-    <div>
-      {title != null && <p>{title}</p>}
-      {description != null && <p>{description}</p>}
-      {action}
-    </div>
-  ),
-  Spinner: () => <div data-testid="spinner" />,
-  Skeleton: () => <div data-testid="skeleton" />,
-  Shimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  SectionIcons: { chats: () => null },
-}));
+let mockWaitingJobIds: string[] | undefined = undefined;
 
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
@@ -32,13 +15,22 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  useActiveJobs: () => ({ data: { activeJobIds: mockActiveJobIds } }),
+  useActiveJobs: () => ({
+    data: {
+      activeJobIds: mockActiveJobIds,
+      ...(mockWaitingJobIds !== undefined && { waitingJobIds: mockWaitingJobIds }),
+    },
+  }),
 }));
 
 jest.mock('~/components/Conversations/Convo', () => ({
   __esModule: true,
-  default: ({ conversation, isGenerating, date }) => (
-    <div data-testid="convo" data-generating={String(isGenerating === true)}>
+  default: ({ conversation, isGenerating, isWaiting, date }) => (
+    <div
+      data-testid="convo"
+      data-generating={String(isGenerating === true)}
+      data-waiting={String(isWaiting === true)}
+    >
       {conversation.title}
       {date != null && <time dateTime={date.raw}>{date.label}</time>}
     </div>
@@ -90,6 +82,7 @@ describe('workspace chat list', () => {
 
   beforeEach(() => {
     mockActiveJobIds = [];
+    mockWaitingJobIds = undefined;
     height = jest
       .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
       .mockImplementation(function mockHeight(this: HTMLElement) {
@@ -143,12 +136,19 @@ describe('workspace chat list', () => {
     expect(times).toEqual([archivedAt, '2025-01-01T00:00:00.000Z']);
   });
 
-  it('marks a running chat', () => {
-    mockActiveJobIds = ['id-1'];
-    renderList({ conversations: [convo('id-0', 'Idle'), convo('id-1', 'Running')] });
+  it('marks a running chat and a waiting chat separately', () => {
+    mockActiveJobIds = ['id-1', 'id-2'];
+    mockWaitingJobIds = ['id-2'];
+    renderList({
+      conversations: [convo('id-0', 'Idle'), convo('id-1', 'Running'), convo('id-2', 'Waiting')],
+    });
     const rows = screen.getAllByTestId('convo');
     expect(rows[0]).toHaveAttribute('data-generating', 'false');
+    expect(rows[0]).toHaveAttribute('data-waiting', 'false');
     expect(rows[1]).toHaveAttribute('data-generating', 'true');
+    expect(rows[1]).toHaveAttribute('data-waiting', 'false');
+    expect(rows[2]).toHaveAttribute('data-generating', 'true');
+    expect(rows[2]).toHaveAttribute('data-waiting', 'true');
   });
 
   it('fetches the next page when the end of the loaded chats is in reach', () => {

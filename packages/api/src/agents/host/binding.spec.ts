@@ -57,10 +57,11 @@ beforeAll(async () => {
     '/api/agents/host',
     createRunQueueRouter({
       settings: () => settings,
-      service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn() },
+      service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn(), fillPlace: jest.fn() },
       signingSecret: () => signing,
       tickets: { read: jest.fn(), end: jest.fn(), follow: jest.fn(), claimRenewal: jest.fn() },
       signIn: {
+        isBanned: async () => false,
         issue: jest.fn(),
         exchange: jest.fn(),
         limited: jest.fn(),

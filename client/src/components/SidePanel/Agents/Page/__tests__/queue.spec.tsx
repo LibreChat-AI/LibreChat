@@ -18,6 +18,65 @@ const typeInto = (methods: ReturnType<typeof useForm<Values>>, value: string) =>
 };
 
 describe('useQueuedSave', () => {
+  it('releases the history blocker after failure so another back can ask', () => {
+    const { result } = setup();
+    let state = 'blocked';
+    const guard = result.current.queued;
+    guard.queue(
+      () => {
+        state = 'left';
+      },
+      () => {
+        state = 'editing';
+      },
+    );
+    guard.drop();
+    expect(state).toBe('editing');
+    guard.queue(() => {
+      state = 'left';
+    });
+    guard.run('agent_1');
+    expect(state).toBe('left');
+  });
+
+  it('drops a late action when switching agents or closing the editor', () => {
+    const { result, rerender, unmount } = renderHook(
+      (id) => {
+        const form = useForm<Values>();
+        return useQueuedSave(form.watch, id);
+      },
+      { initialProps: 'first' },
+    );
+    const moves: string[] = [];
+    result.current.queue((id) => moves.push(id));
+    const abandoned = result.current.acquire();
+    const request = { agent_id: 'first' };
+    result.current.begin(request);
+    rerender('second');
+    const next = result.current.acquire();
+    expect(next?.active()).toBe(true);
+    abandoned?.release();
+    expect(result.current.acquire()).toBeUndefined();
+    expect(result.current.current(request)).toBe(false);
+    rerender('first');
+    expect(result.current.current(request)).toBe(false);
+    result.current.run('first');
+    result.current.queue((id) => moves.push(id));
+    unmount();
+    result.current.run('second');
+    expect(moves).toEqual([]);
+  });
+
+  it('drops the queued action when the save ends without landing', () => {
+    const { result } = setup();
+    const action = jest.fn();
+    const attempt = result.current.queued.acquire();
+    act(() => result.current.queued.queue(action));
+    act(() => attempt?.release());
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).not.toHaveBeenCalled();
+  });
+
   it('runs the queued action once the save lands', () => {
     const { result } = setup();
     const action = jest.fn();

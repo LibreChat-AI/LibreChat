@@ -1884,6 +1884,24 @@ describe('an agent that has the marker', () => {
     expect(JSON.stringify(errors.mock.calls)).not.toContain('secret');
   });
 
+  it('is told in the fields themselves that entry is a path and files have the content', async () => {
+    for (const enabled of [false, true]) {
+      settings = { ...settings, react: { enabled } };
+      const { toolRegistry } = await offer(member());
+      for (const name of ['create_artifact', 'update_artifact']) {
+        expect(toolRegistry.get(name)?.parameters).toMatchObject({
+          properties: {
+            entry: { type: 'string', description: expect.stringContaining('never the content') },
+            files: {
+              type: 'array',
+              description: expect.stringContaining('its path and its whole content'),
+            },
+          },
+        });
+      }
+    }
+  });
+
   it('is told of React only where it can be built', async () => {
     const kindsIn = ({ toolDefinitions }: { toolDefinitions: LCTool[] }) =>
       JSON.stringify(toolDefinitions).match(/"enum":\["html"[^\]]*\]/g);
@@ -1993,6 +2011,7 @@ describe('an agent that has the marker', () => {
       const [session, declared] = review.mock.calls[0];
       expect(session.person).toBe(user);
       expect(declared.agent).toMatchObject({ serverNames: ['warehouse'] });
+      expect(declared.origin).toMatchObject({ agentId: 'agent_1', conversationId: 'chat' });
       expect(declared.agent?.keys).toContain(REPORT.name);
       /** Saved on the agent, and not allowed in this run. */
       expect(declared.agent?.keys).not.toContain('drop_mcp_warehouse');

@@ -13,6 +13,7 @@ import {
   Alert,
   Button,
   ControlCombobox,
+  ErrorCard,
   Label,
   Spinner,
   Switch,
@@ -46,8 +47,10 @@ import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useAllEventSubscriptions } from '~/data-provider/Events';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { Required } from '~/components/Workspace/Page/Field';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { activityHref } from '~/components/Workspace/paths';
 import EventAccess, { NewEventAccess } from './EventAccess';
@@ -55,10 +58,10 @@ import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Leave from '~/components/Workspace/Page/Leave';
-import { PanelFooter } from '~/components/ui';
 import { subscriptionTitle } from './items';
 import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
+import EditorFooter from './EditorFooter';
 import DeleteDialog from './DeleteDialog';
 import RunNow from './RunNow';
 import { cn } from '~/utils';
@@ -193,6 +196,7 @@ function EventPanelBody({
   onSaved: (subscription: Subscription, focus: boolean) => void;
 }) {
   const localize = useLocalize();
+  const page = useWorkspace();
   const navigate = useNavigate();
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
@@ -205,6 +209,7 @@ function EventPanelBody({
   const runsHeadingId = `${id}-runs`;
 
   const formRef = useRef<HTMLFormElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -217,6 +222,7 @@ function EventPanelBody({
   const [pendingLeave, setPendingLeave] = useState<{
     go: (saved?: Subscription) => void;
     cancel?: () => void;
+    reason?: 'restore';
   } | null>(null);
   const [conditionsOpen, setConditionsOpen] = useState(false);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
@@ -312,11 +318,11 @@ function EventPanelBody({
   }, [f.hasDeliveryError]);
 
   const unsaved = f.isDirty && !readOnly;
-  useSaveShortcut(formRef, !readOnly, f.isSaving || removed);
+  useSaveShortcut(formRef, page || !readOnly, readOnly || f.isSaving || removed, page, sectionRef);
   useUnloadGuard(unsaved);
 
-  const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
-    setPendingLeave({ go: () => go(), cancel: onCancel });
+  const registerGuard = useCallback((go: () => void, onCancel?: () => void, reason?: 'restore') => {
+    setPendingLeave({ go: () => go(), cancel: onCancel, reason });
   }, []);
   const guardId = useRegisterLeaveGuard(unsaved, registerGuard, { panel: true });
   const askOtherLeaveGuards = useAskOtherLeaveGuards(guardId);
@@ -406,6 +412,7 @@ function EventPanelBody({
 
   return (
     <section
+      ref={sectionRef}
       aria-labelledby={titleId}
       data-testid="automations-event-panel-editor"
       className="flex h-full w-full flex-col overflow-hidden pt-2"
@@ -422,7 +429,7 @@ function EventPanelBody({
           tabIndex={-1}
           className="text-text-primary min-w-0 flex-1 truncate text-sm font-semibold outline-hidden"
         >
-          {headerTitle}
+          {page && isNew ? heading : headerTitle}
         </h2>
         <TooltipAnchor
           description={localize('com_ui_automations_open_full_page')}
@@ -458,24 +465,10 @@ function EventPanelBody({
       >
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-4">
           {f.saveError != null && (
-            <Alert variant="error">
-              <div className="flex items-center justify-between gap-2">
-                <span>{f.saveError}</span>
-                <Button type="button" variant="ghost" size="xs" onClick={f.dismissSaveError}>
-                  {localize('com_ui_close')}
-                </Button>
-              </div>
-            </Alert>
+            <ErrorCard message={f.saveError} onDismiss={f.dismissSaveError} />
           )}
           {f.toggleError != null && (
-            <Alert variant="error">
-              <div className="flex items-center justify-between gap-2">
-                <span>{f.toggleError}</span>
-                <Button type="button" variant="ghost" size="xs" onClick={f.clearToggleError}>
-                  {localize('com_ui_close')}
-                </Button>
-              </div>
-            </Alert>
+            <ErrorCard message={f.toggleError} onDismiss={f.clearToggleError} />
           )}
           {removed && (
             <Alert variant="warning">
@@ -509,25 +502,37 @@ function EventPanelBody({
 
           {current?.madeBy === 'agent' && <EventFollowed subscription={current} />}
 
-          <section aria-labelledby={triggerHeadingId} className="flex flex-col gap-2.5">
-            <Label id={triggerHeadingId} variant="section">
+          <section
+            aria-labelledby={triggerHeadingId}
+            data-agent-event-trigger={page ? '' : undefined}
+            className="flex flex-col gap-2.5"
+          >
+            <Label id={triggerHeadingId} variant={page ? 'field' : 'section'}>
               {localize('com_ui_automations_trigger')}
             </Label>
             <fieldset disabled={readOnly || f.isSaving} className="contents">
-              <EventConnectionField id={id} f={f} portal={true} />
-              <EventTypeField f={f} disabled={readOnly || f.isSaving} />
+              <EventConnectionField id={id} f={f} portal={true} agentField={page} />
+              <EventTypeField f={f} disabled={readOnly || f.isSaving} agentField={page} />
             </fieldset>
             <div className="flex flex-col gap-2">
               <Button
                 type="button"
                 variant="disclosure-line"
+                data-agent-field={page ? 'conditions' : undefined}
                 aria-expanded={conditionsOpen}
                 aria-controls={conditionsPanelId}
                 onClick={() => setConditionsOpen((open) => !open)}
                 className="w-full justify-between"
               >
-                <span className="shrink-0">{localize('com_ui_events_conditions')}</span>
-                <span className="text-text-secondary ms-2 flex min-w-0 items-center gap-1 text-xs font-normal">
+                <span className={page ? 'text-start whitespace-normal' : 'shrink-0'}>
+                  {localize('com_ui_events_conditions')}
+                </span>
+                <span
+                  className={cn(
+                    'text-text-secondary flex min-w-0 items-center gap-1 text-xs font-normal',
+                    page ? 'justify-between' : 'ms-2',
+                  )}
+                >
                   <span className="truncate">{f.conditionsSummaryText}</span>
                   <ChevronDown
                     className={cn(
@@ -549,11 +554,12 @@ function EventPanelBody({
           </section>
 
           <fieldset disabled={readOnly || f.isSaving} className="contents">
-            <div className="flex min-w-0 flex-col gap-1.5">
+            <div data-agent-field={page ? '' : undefined} className="flex min-w-0 flex-col gap-1.5">
               {isNew ? (
                 <>
-                  <Label htmlFor={`${id}-agent`} variant="section">
+                  <Label htmlFor={`${id}-agent`} variant={page ? 'field' : 'section'}>
                     {localize('com_ui_agent')}
+                    {page && <Required />}
                   </Label>
                   <ControlCombobox
                     selectedValue={f.agentId}
@@ -574,7 +580,7 @@ function EventPanelBody({
                 </>
               ) : (
                 <>
-                  <Label id={`${id}-agent-label`} variant="section">
+                  <Label id={`${id}-agent-label`} variant={page ? 'field' : 'section'}>
                     {localize('com_ui_agent')}
                   </Label>
                   <div
@@ -588,15 +594,19 @@ function EventPanelBody({
               )}
             </div>
 
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${id}-prompt`} variant="section">
+            <div
+              data-agent-field={page ? 'prompt' : undefined}
+              className="flex min-w-0 flex-col gap-1.5"
+            >
+              <Label htmlFor={`${id}-prompt`} variant={page ? 'field' : 'section'}>
                 {localize('com_ui_events_prompt')}
+                {page && <Required />}
               </Label>
               <Textarea
                 ref={promptRef}
                 id={`${id}-prompt`}
                 value={f.prompt}
-                rows={4}
+                rows={page ? 3 : 4}
                 onChange={(event) => f.setPrompt(event.target.value)}
                 aria-required={true}
                 aria-describedby={`${id}-prompt-note`}
@@ -622,8 +632,13 @@ function EventPanelBody({
           </fieldset>
 
           {(f.offersProject || f.hasDeliveryExtras) && (
-            <div className="flex min-w-0 flex-col gap-2.5">
-              <Label variant="section">{localize('com_ui_automations_delivery')}</Label>
+            <div
+              data-agent-field={page ? 'delivery' : undefined}
+              className="flex min-w-0 flex-col gap-2.5"
+            >
+              <Label variant={page ? 'field' : 'section'}>
+                {localize('com_ui_automations_delivery')}
+              </Label>
               {f.offersProject && (
                 <fieldset disabled={readOnly || f.isSaving} className="contents">
                   <Project
@@ -646,7 +661,7 @@ function EventPanelBody({
                     onClick={() => setDeliveryOpen((open) => !open)}
                     className="w-full justify-between"
                   >
-                    <span className="shrink-0">
+                    <span className={page ? 'text-start whitespace-normal' : 'shrink-0'}>
                       {localize('com_ui_automations_delivery_options')}
                     </span>
                     <span className="text-text-secondary ms-2 flex min-w-0 items-center gap-1 text-xs font-normal">
@@ -675,8 +690,12 @@ function EventPanelBody({
           )}
 
           {f.picksTools && (
-            <section aria-labelledby={`${id}-access`} className="flex min-w-0 flex-col gap-2">
-              <Label id={`${id}-access`} variant="section">
+            <section
+              aria-labelledby={`${id}-access`}
+              data-agent-field={page ? 'access' : undefined}
+              className="flex min-w-0 flex-col gap-2"
+            >
+              <Label id={`${id}-access`} variant={page ? 'field' : 'section'}>
                 {localize('com_ui_events_grant_title')}
               </Label>
               <NewEventAccess f={f} />
@@ -742,7 +761,7 @@ function EventPanelBody({
           )}
         </div>
 
-        <PanelFooter>
+        <EditorFooter>
           {readOnly ? (
             <div className="flex w-full items-center justify-between gap-2">
               {current != null && (
@@ -802,7 +821,7 @@ function EventPanelBody({
               </Button>
             </div>
           )}
-        </PanelFooter>
+        </EditorFooter>
       </form>
 
       {!isNew && current != null && (
@@ -841,7 +860,9 @@ function EventPanelBody({
       <LeaveHistoryGuard guardId={guardId} />
 
       <Leave
+        isSaving={f.isSaving}
         open={pendingLeave != null}
+        restoring={pendingLeave?.reason === 'restore'}
         onOpenChange={(open) => {
           if (!open) {
             pendingLeave?.cancel?.();
@@ -853,7 +874,9 @@ function EventPanelBody({
         onDiscard={() => {
           const next = pendingLeave;
           setPendingLeave(null);
-          onDiscarded();
+          // An agent-page move unmounts this editor only once all other drafts agree.
+          // Keep the draft intact if a later leave question is cancelled.
+          if (!page) onDiscarded();
           next?.go();
         }}
         onSave={() => {

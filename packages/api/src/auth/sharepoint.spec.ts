@@ -242,12 +242,40 @@ describe('SharePoint picker', () => {
   const pickerEndpoint = '/api/auth/graph-token';
   const sharePointAud = '00000003-0000-0ff1-ce00-000000000000';
 
-  it('accepts a SharePoint token carrying the configured scope plus extra read-only scopes', async () => {
+  it.each([
+    'AllSites.Read',
+    'MyFiles.Read',
+    'User.Read',
+    'Files.Read.All',
+    'TermStore.Read.All',
+    'User.ReadBasic.All',
+    'Calendars.Read.Shared',
+    'Contacts.Read.Shared',
+    'Mail.Read.Shared',
+    'Tasks.Read.Shared',
+    'Calendars.ReadBasic',
+    'Chat.ReadBasic',
+    'Mail.ReadBasic',
+    'Mail.ReadBasic.Shared',
+    'MailTips.ReadBasic.Shared',
+    'eDiscovery.Read.All',
+    'WindowsUpdates.Read.All',
+    'RoleManagement.Read.All',
+    'CaseManagement.Read.All',
+    'DeviceManagementApps.Read.All',
+    'DeviceManagementManagedDevices.Read.All',
+    'RoleManagement-Authorization.Read.All',
+    'CopilotCostManagement-Policy.Read.All',
+    'AuditLogsQuery-SharePoint.Read.All',
+    'AuditLogsQuery-CRM.Read.All',
+    'CopilotSettings-LimitedMode.Read',
+    'LifecycleWorkflows-Workflow.ReadBasic.All',
+  ])('accepts a SharePoint token carrying extra read-only scope %s', async (extraScope) => {
     const { client, exchange, warn } = setup();
     const token = jwt.sign(
       {
         aud: sharePointAud,
-        scp: 'AllSites.Read Files.Read.All Group.Read.All GroupMember.Read.All People.Read User.Read User.ReadBasic.All',
+        scp: `AllSites.Read ${extraScope}`,
       },
       'test-key',
     );
@@ -267,17 +295,79 @@ describe('SharePoint picker', () => {
   });
 
   it.each([
-    ['AllSites.Read AllSites.Write', ['AllSites.Write']],
-    ['AllSites.Read Files.ReadWrite.All', ['Files.ReadWrite.All']],
-    ['AllSites.Read AllSites.Manage', ['AllSites.Manage']],
-    ['AllSites.Read AllSites.FullControl', ['AllSites.FullControl']],
-    ['AllSites.Read Sites.Selected', ['Sites.Selected']],
-    ['AllSites.Read Write.Read', ['Write.Read']],
+    ['AllSites.Write'],
+    ['Files.ReadWrite.All'],
+    ['Calendars.ReadWrite.Shared'],
+    ['AllSites.Manage'],
+    ['AllSites.FullControl'],
+    ['Mail.Send'],
+    ['Mail.Send.Shared'],
+    ['Team.Create'],
+    ['Channel.Delete.All'],
+    ['Application.ReadUpdate.All'],
+    ['ConsentRequest.ReadApprove.All'],
+    ['User.Invite.All'],
+    ['Directory.AccessAsUser.All'],
+    ['Sites.Selected'],
+    ['Files.Read.Selected'],
+    ['TaskStatus.Submit'],
+    ['Sites.Search.All'],
+    ['openid'],
+    ['profile'],
+    ['email'],
+    ['offline_access'],
+    ['Write.Read'],
+    ['WRITE.Read'],
+    ['Fileswrite.Read'],
+    ['FilesWrite.Read.All'],
+    ['Manage.Read'],
+    ['FullControl.Read'],
+    ['Send.Read'],
+    ['Create.Read'],
+    ['Delete.Read.All'],
+    ['Update.Read'],
+    ['Invite.Read'],
+    ['Execute.Read'],
+    ['AccessAsUser.Read'],
+    ['Selected.Read'],
+    ['RoleManagement.ReadWrite.Directory'],
+    ['DeviceManagementApps.ReadWrite.All'],
+    ['DeviceManagementManagedDevices.PrivilegedOperations.All'],
+    ['ChannelMessage.Read.Group'],
+    ['Policy.Read.ConditionalAccess'],
+    ['Member.Read.Hidden'],
+    ['Files.Read.Unknown'],
+    ['Files.Sub.Read.All'],
+    ['Files.ReadAndWrite'],
+    ['Files.Read.Write'],
+    ['Files.ReadOnly'],
+    ['TeamsAppInstallation.ReadForChat'],
+    ['AutomationPlaybooks.ReadExecutions.All'],
+    ['calendars.read.shared'],
+    ['Calendars.READ.Shared'],
+    ['Calendars.Read.shared'],
+    ['Calendars.Read.ALL'],
+    ['calendars.Read.Shared'],
+    ['Mail.readBasic'],
+    ['Mail.ReadBasic.SHARED'],
+    ['AuditLogsQuery-sharepoint.Read.All'],
+    ['https://tenant.sharepoint.com/AllSites.Read'],
+    ['00000003-0000-0ff1-ce00-000000000000/AllSites.Read'],
+    ['Files_Extra.Read'],
+    ['Files.Read*'],
+    ['-Files.Read'],
+    ['Files-.Read'],
+    ['Files--Sub.Read'],
+    ['Files..Read'],
+    ['Files.Read.'],
   ])(
     'withholds picker token with disallowed scope %s and logs only reason and unexpected scope names',
-    async (scp, unexpectedScopes) => {
+    async (disallowedScope) => {
       const { client, exchange, warn } = setup();
-      const token = jwt.sign({ aud: sharePointAud, scp, sub: 'secret-subject' }, 'test-key');
+      const token = jwt.sign(
+        { aud: sharePointAud, scp: `AllSites.Read ${disallowedScope}`, sub: 'secret-subject' },
+        'test-key',
+      );
       exchange.mockResolvedValueOnce({ access_token: token, expires_in: 3600 });
 
       const response = await client
@@ -289,7 +379,7 @@ describe('SharePoint picker', () => {
       });
       expect(warn).toHaveBeenCalledWith({
         reason: 'disallowed_scopes',
-        unexpectedScopes,
+        unexpectedScopes: [disallowedScope],
       });
       const logged = JSON.stringify(warn.mock.calls);
       expect(logged).not.toContain(token);

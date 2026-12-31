@@ -7,6 +7,7 @@ const mockDb = {
   getActiveAgentChannel: jest.fn(),
   getAgentChannelMetadata: jest.fn(),
   getAgent: jest.fn(),
+  getAgentName: jest.fn(),
   getRoleByName: jest.fn(),
   isAgentTriggerPrincipalActive: jest.fn(),
   createAgentApiKey: jest.fn(),
@@ -143,6 +144,7 @@ it('installs the channel owner-review URL with the owning review page', () => {
       interactive: {
         readInteractiveReview: expect.any(Function),
         submitInteractiveReview: expect.any(Function),
+        getAgentName: mockDb.getAgentName,
       },
     }),
   );

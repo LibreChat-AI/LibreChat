@@ -78,6 +78,19 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       content: 'The report is ready.\n\nView file or image in LibreChat: <' + url + '>',
     });
   });
+  it('says nothing about a picture that the agent only looked at', async () => {
+    message.mockResolvedValue({
+      conversationId,
+      isCreatedByUser: false,
+      content: [{ type: 'text', text: 'Fixed.' }],
+      attachments: [
+        { file_id: 'shot', filepath: '/images/owner/shot.png', type: 'image/png', viewed: true },
+      ],
+    });
+    expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
+      content: 'Fixed.',
+    });
+  });
   it.each(['tool_approval', 'ask_user_question'])(
     'hands off %s without disclosure',
     async (type) => {

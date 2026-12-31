@@ -87,7 +87,6 @@ describe('buildHITLRunWiring', () => {
 
   test('returns the run wiring when enabled', () => {
     const wiring = buildHITLRunWiring({ enabled: true });
-    expect(wiring).toBeDefined();
     expect(wiring?.humanInTheLoop).toEqual({ enabled: true });
     expect(wiring?.hooks).toBeInstanceOf(HookRegistry);
   });

@@ -81,6 +81,7 @@ import type { WebHistoryHost } from './webHistory';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
 import type { KeyInput } from '~/apiKeys/grants';
+import type { KeptCallFlows } from '~/mcp/kept';
 import type { checkMCPLoad } from './mcp';
 import type { createRun } from '../run';
 
@@ -229,7 +230,13 @@ export interface RemoteRunDb
 export interface RemoteAgentDeps
   extends Pick<DiscoverConnectedAgentsDeps, 'getAgent'>,
     Pick<RemoteSubagentsDeps<RemoteToolContext>, 'getVersionedAgent' | 'getAppConfig'>,
-    Pick<SkillAccessDeps<SkillId>, 'findAccessibleResources' | 'withDeploymentSkillIds'>,
+    Pick<
+      SkillAccessDeps<SkillId>,
+      | 'findAccessibleResources'
+      | 'findPluginSkillIds'
+      | 'findPluginServers'
+      | 'withDeploymentSkillIds'
+    >,
     Pick<FileInputHost, 'getStrategyFunctions'>,
     GetRemoteAgentPermissionsDeps {
   db: RemoteRunDb;
@@ -238,6 +245,8 @@ export interface RemoteAgentDeps
   getSkillMethods(): SkillMethods;
   /** What the skill tools use when the model calls one. */
   getSkillToolDeps(): SkillHost & Partial<ToolExecuteOptions>;
+  /** Where the processes meet about an MCP call that one of them keeps open for an answer. */
+  getKeptCalls(): KeptCallFlows;
   buildAgentToolContext(params: { agent: Agent; config: InitializedAgent }): RemoteToolContext;
   /** Whether the deployment, the caller's role and the caller's own setting allow memories. */
   resolveMemoryAvailability(params: {
@@ -315,6 +324,7 @@ export interface RemoteAgentServices
       | 'resolvedSkills'
       | 'agentId'
       | 'accessibleSkillIds'
+      | 'scopes'
       | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
@@ -399,6 +409,8 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
 type ResponseTransport = ResponseStageInput['transport'];
 
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
+  /** The sender's text on a channel run, undefined for ordinary API calls. */
+  channelMessage?: () => Promise<string | undefined>;
   /** Answers a run that failed with `message`, through `fail` once its stream is open. A run that
    *  is `spent` has used its model, so it must not be repeated. */
   executionError(

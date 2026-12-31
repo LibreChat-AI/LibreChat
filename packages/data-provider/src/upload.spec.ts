@@ -113,6 +113,37 @@ describe('uploadEventStream', () => {
     });
   });
 
+  it('forwards messageParams for both HTTP and streamed upload refusals', async () => {
+    authenticatedFetch.mockResolvedValueOnce(
+      new Response('{"message":"com_error_files_document_parser_limit","messageParams":{"0":15}}', {
+        status: 413,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await expect(uploadEventStream('/api/files', createFormData())).rejects.toMatchObject({
+      code: 413,
+      response: {
+        data: { message: 'com_error_files_document_parser_limit', messageParams: { 0: 15 } },
+      },
+    });
+
+    authenticatedFetch.mockResolvedValueOnce(
+      new Response(
+        createStream(
+          'event:error\n',
+          'data:{"message":"com_error_files_presentation_slide_limit","messageParams":{"0":500},"temp_file_id":"temporary-id","code":413,"display_to_user":true}\n\n',
+        ),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+    );
+    await expect(uploadEventStream('/api/files', createFormData())).rejects.toMatchObject({
+      code: 413,
+      response: {
+        data: { message: 'com_error_files_presentation_slide_limit', messageParams: { 0: 500 } },
+      },
+    });
+  });
+
   it('cancels a stalled stream when heartbeats stop', async () => {
     jest.useFakeTimers();
     try {

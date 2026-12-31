@@ -1,136 +1,82 @@
-import sharp from 'sharp';
+import path from 'path';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { logger } from '@librechat/data-schemas';
 import { FileContext } from 'librechat-data-provider';
 import type { TImageCredentialsConfig, TImageWatermarkConfig } from 'librechat-data-provider';
-import type { Metadata, ResizeOptions } from 'sharp';
+import type { PictureFacts, PictureOptions, PictureSize } from './pictures';
 import type { WatermarkedImageBuffer, WatermarkLabel } from './watermark';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
+import type { ImageGenerationResolution } from './resolution';
 import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import type { RemoteFileDownloader } from '~/storage/url';
 import type { ProviderImage } from './credentials';
-import {
-  applyImageWatermark,
-  isMcpImageToolName,
-  shouldWatermarkImageTool,
-  supportsExifOutputFormat,
-} from './watermark';
+import { applyImageWatermark, isMcpImageToolName, shouldWatermarkImageTool } from './watermark';
+import { changePicture, inspectPicture, isKeepable, verifyPicture } from './pictures';
 import { shouldSignImageTool, signImage, warnUnsigned } from './credentials';
+import { InvalidImageError, PictureServiceError } from './upload/errors';
+import { resolveImageMimeType, sniffImageMimeType } from './mime';
 import { isModelOnlyArtifact } from '~/agents/tools';
-import { resolveImageMimeType } from './mime';
+import { fitResolution } from './resolution';
 
-/**
- * Downscales an image buffer until its encoded size fits within `maxBytes`,
- * preserving the original aspect ratio and image format.
- *
- * Encoded size scales roughly with pixel area, so each pass targets the square
- * root of the size ratio (with a safety margin) and re-encodes from the source
- * buffer to avoid cumulative quality loss. The input is returned unchanged when
- * it already fits, when `maxBytes` is not positive, or when the buffer cannot be
- * decoded as a raster image.
- *
- * @param inputBuffer - The source image buffer.
- * @param maxBytes - The maximum allowed encoded size, in bytes.
- * @returns A buffer that fits within `maxBytes` when achievable, otherwise the
- *   smallest buffer produced.
- */
-export async function resizeImageToFit(inputBuffer: Buffer, maxBytes: number): Promise<Buffer> {
-  if (maxBytes <= 0 || inputBuffer.length <= maxBytes) {
-    return inputBuffer;
+const IMAGE_DECODE_ERROR_PATTERN =
+  /unsupported image format|corrupt header|corrupt|bad dimensions|premature end|bad seek|pixel limit|(?:png|jpeg|jpg|webp|gif|svg|heif|tiff|avif)load|vipsjpeg|invalid image|input buffer/i;
+
+/** Whether a sharp failure reflects unreadable or corrupt image bytes rather than a server fault. */
+export function isImageDecodeError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
   }
-
-  let width: number | undefined;
-  let height: number | undefined;
-  try {
-    ({ width, height } = await sharp(inputBuffer).metadata());
-  } catch {
-    return inputBuffer;
+  if (/^Expected\b/i.test(error.message) || /out of memory|enomem/i.test(error.message)) {
+    return false;
   }
+  return IMAGE_DECODE_ERROR_PATTERN.test(error.message);
+}
 
-  if (!width || !height) {
-    return inputBuffer;
-  }
-
-  let scale = 1;
-  let output = inputBuffer;
-
-  for (let attempt = 0; attempt < 6 && output.length > maxBytes; attempt++) {
-    scale *= Math.sqrt(maxBytes / output.length) * 0.9;
-    const targetWidth = Math.max(1, Math.round(width * scale));
-    const targetHeight = Math.max(1, Math.round(height * scale));
-
-    output = await sharp(inputBuffer)
-      .resize({ width: targetWidth, height: targetHeight, fit: 'inside', withoutEnlargement: true })
-      .toBuffer();
-
-    if (targetWidth <= 1 && targetHeight <= 1) {
-      break;
-    }
-  }
-
-  return output;
+function rethrowImageError(error: unknown): never {
+  throw isImageDecodeError(error) ? new InvalidImageError() : error;
 }
 
 // Bedrock accepts at most 5 MiB of base64 per image, including encoding expansion.
 const MAX_IMAGE_BYTES = Math.floor((5 * 1024 * 1024) / 4) * 3;
 
+/**
+ * A generated image as its tool delivered it, for when nobody can look at it right now: it is paid
+ * for already. Any other error is thrown again, and so is one about bytes that browsers cannot show.
+ */
+function keepDelivered(buffer: Buffer, error: unknown): VerifiedImageBuffer {
+  const type = error instanceof PictureServiceError ? sniffImageMimeType(buffer) : undefined;
+  if (!type || !isKeepable(type.replace('image/', ''))) {
+    throw error;
+  }
+  logger.warn('[imageGeneration] Keeping an image as it is, because no image can be processed now');
+  return { buffer, bytes: buffer.length, type };
+}
+
 /** Keep original generation bytes for storage and a bounded copy for model input. */
 export async function createImageToolArtifact(input: Buffer): Promise<NonNullable<Artifacts>> {
-  let described: DescribedImageBuffer | null;
-  if (input.length <= MAX_IMAGE_BYTES) {
-    described = await verifyImageBuffer(input);
-  } else {
-    const metadata = await sharp(input, { limitInputPixels: MAX_VERIFY_PIXELS })
-      .metadata()
-      .catch(() => null);
-    const type = metadata ? resolveImageMimeType(metadata) : undefined;
-    const width = metadata?.autoOrient?.width ?? metadata?.width;
-    const height = metadata?.autoOrient?.height ?? metadata?.height;
-    const pages = metadata?.pages ?? 1;
-    if (
-      !metadata ||
-      !type ||
-      !KEEPABLE_IMAGE_TYPES.has(type) ||
-      !width ||
-      !height ||
-      pages < 1 ||
-      pages > MAX_VERIFY_FRAMES ||
-      width * height * pages > MAX_VERIFY_PIXELS ||
-      (type === 'image/gif' && !hasCompleteGifStream(input, MAX_VERIFY_FRAMES))
-    ) {
-      described = null;
-    } else {
-      if (pages > 1) {
-        try {
-          await sharp(input, {
-            page: 1,
-            pages: pages - 1,
-            sequentialRead: true,
-            limitInputPixels: MAX_VERIFY_PIXELS,
-          }).stats();
-        } catch {
-          described = null;
-          throw new Error('Unsupported generated image format');
-        }
-      }
-      described = { buffer: input, bytes: input.length, width, height, type };
-    }
-  }
-  if (!described) {
+  const image = await verifyPicture(input, { maxBytes: MAX_IMAGE_BYTES }).then(
+    (picture) => picture && { ...picture, type: resolveImageMimeType(picture.facts) },
+    (error) => keepDelivered(input, error),
+  );
+  if (!image?.type) {
     throw new Error('Unsupported generated image format');
   }
-  const modelImage = await resizeImageToFit(input, MAX_IMAGE_BYTES);
-  if (modelImage.length > MAX_IMAGE_BYTES) {
+  const { buffer: modelImage, type } = image;
+  const fits = modelImage.length <= MAX_IMAGE_BYTES;
+  if (!fits && modelImage !== input) {
     throw new Error('Generated image exceeds the model image limit');
   }
-  const content: FormattedContent[] = [
-    {
-      type: 'image_url',
-      image_url: { url: `data:${described.type};base64,${modelImage.toString('base64')}` },
-    },
-  ];
-  if (modelImage === input) {
+  /* An image that nobody could make smaller is stored, but the model does not see it. */
+  const content: FormattedContent[] = fits
+    ? [
+        {
+          type: 'image_url',
+          image_url: { url: `data:${type};base64,${modelImage.toString('base64')}` },
+        },
+      ]
+    : [];
+  if (fits && modelImage === input) {
     return { content };
   }
   return {
@@ -138,7 +84,7 @@ export async function createImageToolArtifact(input: Buffer): Promise<NonNullabl
     imageAttachments: [
       {
         type: 'image_url',
-        image_url: { url: `data:${described.type};base64,${input.toString('base64')}` },
+        image_url: { url: `data:${type};base64,${input.toString('base64')}` },
       },
     ],
   };
@@ -154,11 +100,6 @@ export function getImageAttachmentContent(
   return artifact.imageAttachments ?? artifact.content ?? [];
 }
 
-/** Raster formats every browser shows as they are, so they can be stored without re-encoding. */
-const KEEPABLE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-
-export type ImageGenerationResolution = 'low' | 'high' | { percentage?: number; px?: number };
-
 export type ImageGenerationSetting =
   | 'low'
   | 'high'
@@ -170,7 +111,7 @@ export type ImageGenerationSetting =
       contentCredentials?: TImageCredentialsConfig;
     };
 
-export type ResizeImageOptions = {
+export type ResizeImageOptions = PictureOptions & {
   keepExif?: boolean;
 };
 
@@ -182,11 +123,15 @@ export type DescribedImageBuffer = {
   type: string;
 };
 
+/** Without a size when nobody could look at the image. */
+export type VerifiedImageBuffer = Omit<DescribedImageBuffer, 'width' | 'height'> &
+  Partial<PictureSize>;
+
 export type PreparedImageBuffer = {
   buffer: Buffer;
   bytes: number;
-  width: number;
-  height: number;
+  width?: number;
+  height?: number;
   type: string | undefined;
 };
 
@@ -251,201 +196,36 @@ export async function describeImageBuffer(
   if (inputBuffer.length === 0) {
     return null;
   }
-  const metadata = await sharp(inputBuffer).metadata();
-  const type = resolveImageMimeType(metadata);
-  if (!type || !KEEPABLE_IMAGE_TYPES.has(type)) {
+  return describe(inputBuffer, await inspectPicture(inputBuffer));
+}
+
+function describe(buffer: Buffer, facts: PictureFacts): DescribedImageBuffer | null {
+  const type = resolveImageMimeType(facts);
+  const { width, height } = facts.upright;
+  if (!type || !facts.format || !isKeepable(facts.format) || !width || !height) {
     return null;
   }
-  const width = metadata.autoOrient?.width ?? metadata.width;
-  const height = metadata.autoOrient?.height ?? metadata.height;
-  if (!width || !height) {
-    return null;
-  }
-  return { buffer: inputBuffer, bytes: inputBuffer.length, width, height, type };
+  return { buffer, bytes: buffer.length, width, height, type };
 }
 
 /**
- * Maximum total decoded pixels across all frames (`width * height * pages`). Matches sharp's
- * built-in `0x3fff * 0x3fff` single-frame limit so no single-frame image that worked before is
- * newly refused, while multi-frame decompression bombs stay bounded.
- */
-export const MAX_VERIFY_PIXELS = 268_402_689;
-
-/** Maximum frame count decoded for animated images (GIF/WebP/TIFF) to keep CPU and RAM bounded. */
-export const MAX_VERIFY_FRAMES = 500;
-
-/**
- * Verifies a GIF87a/89a byte stream terminates cleanly at the `0x3b` trailer with at least one
- * complete image block and at most `maxFrames` frames. libnsgif otherwise ignores truncated
- * trailing frames silently instead of failing.
- */
-function hasCompleteGifStream(buffer: Buffer, maxFrames: number = MAX_VERIFY_FRAMES): boolean {
-  if (buffer.length < 14) {
-    return false;
-  }
-  const signature = buffer.subarray(0, 6).toString('ascii');
-  if (signature !== 'GIF87a' && signature !== 'GIF89a') {
-    return false;
-  }
-  let offset = 13;
-  const packed = buffer[10];
-  if (packed & 0x80) {
-    offset += 3 * (1 << ((packed & 0x07) + 1));
-  }
-  if (offset > buffer.length) {
-    return false;
-  }
-  let frames = 0;
-  const skipSubBlocks = (): boolean => {
-    while (offset < buffer.length) {
-      const length = buffer[offset++];
-      if (length === 0) {
-        return true;
-      }
-      offset += length;
-      if (offset > buffer.length) {
-        return false;
-      }
-    }
-    return false;
-  };
-  while (offset < buffer.length) {
-    const marker = buffer[offset++];
-    if (marker === 0x3b) {
-      return frames > 0;
-    }
-    if (marker === 0x21) {
-      if (offset >= buffer.length) {
-        return false;
-      }
-      offset += 1;
-      if (!skipSubBlocks()) {
-        return false;
-      }
-      continue;
-    }
-    if (marker === 0x2c) {
-      frames += 1;
-      if (frames > maxFrames || offset + 9 > buffer.length) {
-        return false;
-      }
-      const imagePacked = buffer[offset + 8];
-      offset += 9;
-      if (imagePacked & 0x80) {
-        offset += 3 * (1 << ((imagePacked & 0x07) + 1));
-      }
-      if (offset >= buffer.length) {
-        return false;
-      }
-      offset += 1;
-      if (!skipSubBlocks()) {
-        return false;
-      }
-      continue;
-    }
-    return false;
-  }
-  return false;
-}
-
-/**
- * Validates a provider image buffer by checking its header and decoding every frame once before a
- * tool reports success. Returns `null` for unsupported formats, truncated/corrupt payloads, or
- * inputs exceeding `MAX_VERIFY_PIXELS` / `MAX_VERIFY_FRAMES`. When `targetFormat` is omitted or
- * already matches, only keepable raster formats pass and pixels decode via `stats()` with no
- * re-encode so original bytes stay intact; when `targetFormat` differs, any format sharp can
- * decode (including AVIF and TIFF) converts in a single decode-and-encode pass.
+ * Decodes every frame of a provider's image once before a tool reports success. Returns `null` for
+ * an unsupported format, a damaged image, or one over the pixel or frame limit. The original bytes
+ * stay intact unless `targetFormat` differs from their format; then anything sharp can decode, AVIF
+ * and TIFF included, is converted. An image that nobody can look at right now stays as it is.
  */
 export async function verifyImageBuffer(
   inputBuffer: Buffer,
   options?: { targetFormat?: string },
-): Promise<DescribedImageBuffer | null> {
-  if (inputBuffer.length === 0) {
-    return null;
-  }
-  let metadata: Metadata;
-  try {
-    metadata = await sharp(inputBuffer, { limitInputPixels: MAX_VERIFY_PIXELS }).metadata();
-  } catch {
-    return null;
-  }
-  const width = metadata.autoOrient?.width ?? metadata.width;
-  const height = metadata.autoOrient?.height ?? metadata.height;
-  const pages = metadata.pages ?? 1;
-  if (
-    !width ||
-    !height ||
-    pages < 1 ||
-    pages > MAX_VERIFY_FRAMES ||
-    width * height * pages > MAX_VERIFY_PIXELS
-  ) {
-    return null;
-  }
-
-  const rawFormat = metadata.format?.toLowerCase();
-  const currentFormat = rawFormat === 'jpg' ? 'jpeg' : rawFormat;
-  if (currentFormat === 'gif' && !hasCompleteGifStream(inputBuffer, MAX_VERIFY_FRAMES)) {
-    return null;
-  }
-
-  const rawTarget = options?.targetFormat?.trim().toLowerCase();
-  const targetFormat = rawTarget === 'jpg' ? 'jpeg' : rawTarget;
-
-  if (targetFormat && targetFormat !== currentFormat) {
-    if (
-      targetFormat !== 'png' &&
-      targetFormat !== 'jpeg' &&
-      targetFormat !== 'webp' &&
-      targetFormat !== 'gif'
-    ) {
-      return null;
-    }
-    const animatedTarget = targetFormat === 'webp' || targetFormat === 'gif';
-    try {
-      const { data, info } = await sharp(inputBuffer, {
-        animated: pages > 1 && animatedTarget,
-        sequentialRead: true,
-        limitInputPixels: MAX_VERIFY_PIXELS,
-      })
-        .toFormat(targetFormat)
-        .toBuffer({ resolveWithObject: true });
-      if (pages > 1 && !animatedTarget) {
-        await sharp(inputBuffer, {
-          page: 1,
-          pages: pages - 1,
-          sequentialRead: true,
-          limitInputPixels: MAX_VERIFY_PIXELS,
-        }).stats();
-      }
-      return {
-        buffer: data,
-        bytes: data.length,
-        width: info.width,
-        height: info.height,
-        type: `image/${targetFormat}`,
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  const type = resolveImageMimeType(metadata);
-  if (!type || !KEEPABLE_IMAGE_TYPES.has(type)) {
-    return null;
-  }
-  try {
-    await sharp(inputBuffer, {
-      animated: pages > 1,
-      sequentialRead: true,
-      limitInputPixels: MAX_VERIFY_PIXELS,
-    }).stats();
-  } catch {
-    return null;
-  }
-  return { buffer: inputBuffer, bytes: inputBuffer.length, width, height, type };
+): Promise<VerifiedImageBuffer | null> {
+  const target = options?.targetFormat?.trim().toLowerCase();
+  return verifyPicture(inputBuffer, { format: target === 'jpg' ? 'jpeg' : target }).then(
+    (picture) => picture && describe(picture.buffer, picture.facts),
+    (error) => keepDelivered(inputBuffer, error),
+  );
 }
 
-export interface VerifiedBase64Image extends DescribedImageBuffer {
+export interface VerifiedBase64Image extends VerifiedImageBuffer {
   /** Decoded provider bytes before any `targetFormat` conversion. */
   source: Buffer;
   /** Data URL of `buffer` ready for `image_url.url`. */
@@ -487,11 +267,20 @@ export async function verifyBase64Image(
   };
 }
 
-/** Like `describeImageBuffer`, for bytes that may turn out not to be an image. */
+/**
+ * Like `describeImageBuffer`, for bytes that may turn out not to be an image. When nobody can look at
+ * the image right now, its first bytes still tell the type, which is enough to sign it.
+ */
 async function describeOrKeep(
   buffer: Buffer,
 ): Promise<{ buffer: Buffer; type?: string; width?: number; height?: number }> {
-  return (await describeImageBuffer(buffer).catch(() => null)) ?? { buffer };
+  try {
+    return (await describeImageBuffer(buffer)) ?? { buffer };
+  } catch (error) {
+    return error instanceof PictureServiceError
+      ? { buffer, type: sniffImageMimeType(buffer) }
+      : { buffer };
+  }
 }
 
 /** Last step before storage: signs the finished image, or returns it as it is. */
@@ -502,6 +291,7 @@ async function withCredentials<T extends { buffer: Buffer; bytes?: number }>(
     provider?: ProviderImage;
     parent?: Buffer;
     label?: WatermarkLabel;
+    unchanged?: boolean;
     toolName: string;
     setting?: ImageGenerationSetting;
   },
@@ -526,6 +316,9 @@ async function withCredentials<T extends { buffer: Buffer; bytes?: number }>(
  * Prepares a generated image buffer for storage: keeps supported raster formats byte-for-byte
  * when `keepOriginal` is enabled, otherwise resizes and optionally burns a visible watermark pill
  * for eligible image-generation tools and signs the result when Content Credentials are on.
+ *
+ * An image that nobody can process right now is kept as it is, unless it needs the watermark. It is
+ * signed all the same.
  */
 export async function prepareGeneratedImage(
   inputBuffer: Buffer,
@@ -553,28 +346,35 @@ export async function prepareGeneratedImage(
   );
   const watermarkActive = shouldWatermarkImageTool(options.toolName, output.watermark);
 
-  if (output.keepOriginal) {
-    const described = await describeImageBuffer(inputBuffer);
-    if (described) {
-      // Built-in tools verified their originals before returning. MCP supplies raw bytes.
-      if (
-        options.toolName &&
-        isMcpImageToolName(options.toolName) &&
-        !(await verifyImageBuffer(inputBuffer))
-      ) {
-        throw new Error('Invalid image');
+  let resized: PreparedImageBuffer;
+  try {
+    if (output.keepOriginal) {
+      const described = await describeImageBuffer(inputBuffer);
+      if (described) {
+        // Built-in tools verified their originals before returning. MCP supplies raw bytes.
+        if (
+          options.toolName &&
+          isMcpImageToolName(options.toolName) &&
+          !(await verifyImageBuffer(inputBuffer))
+        ) {
+          throw new Error('Invalid image');
+        }
+        return described;
       }
-      return described;
     }
+
+    resized = await options.resize(
+      inputBuffer,
+      output.resolution,
+      options.endpoint,
+      watermarkActive ? { keepExif: true } : undefined,
+    );
+  } catch (error) {
+    if (watermarkActive) {
+      throw error;
+    }
+    resized = keepDelivered(inputBuffer, error);
   }
-
-  const resized = await options.resize(
-    inputBuffer,
-    output.resolution,
-    options.endpoint,
-    watermarkActive ? { keepExif: true } : undefined,
-  );
-
   const watermarked = watermarkActive
     ? await applyImageWatermark(resized.buffer, output.watermark)
     : undefined;
@@ -613,30 +413,71 @@ export async function maybeWatermarkGeneratedImage(
 }
 
 /**
- * Encodes a rotated and resized image buffer, preserving plain EXIF metadata on supported formats
- * when `options.keepExif` is true (used when watermarking is enabled after resize).
+ * The size of an image as people see it, with its EXIF rotation applied. Empty when nobody can look
+ * at it right now: an image can be stored without.
  */
-export async function encodeResizedImageBuffer(
-  inputBuffer: Buffer,
-  resizeOptions: ResizeOptions,
-  options?: ResizeImageOptions,
-): Promise<PreparedImageBuffer> {
-  let pipeline = sharp(inputBuffer).rotate().resize(resizeOptions);
-  if (options?.keepExif) {
-    const inputMeta = await sharp(inputBuffer).metadata();
-    if (supportsExifOutputFormat(inputMeta.format)) {
-      pipeline = pipeline.keepExif();
-    }
+export async function readImageSize(buffer: Buffer): Promise<Partial<PictureSize>> {
+  if (buffer.length === 0) {
+    throw new InvalidImageError();
   }
-  const resizedBuffer = await pipeline.toBuffer();
-  const resizedMetadata = await sharp(resizedBuffer).metadata();
+  try {
+    const { upright } = await inspectPicture(buffer);
+    if (!upright.width || !upright.height || upright.width <= 0 || upright.height <= 0) {
+      throw new InvalidImageError();
+    }
+    return upright;
+  } catch (error) {
+    if (error instanceof PictureServiceError) {
+      return {};
+    }
+    return rethrowImageError(error);
+  }
+}
+
+/** Turns an image upright and fits it into the size that `resolution` allows, never enlarging it. */
+export async function resizeImageBuffer(
+  inputBuffer: Buffer,
+  resolution: ImageGenerationResolution,
+  endpoint?: string,
+  options?: ResizeImageOptions,
+): Promise<PreparedImageBuffer & PictureSize> {
+  const { keepExif, wait } = options ?? {};
+  const fit = fitResolution(resolution, endpoint);
+  if (inputBuffer.length === 0) {
+    throw new InvalidImageError();
+  }
+  const { buffer, facts } = await changePicture(inputBuffer, [{ upright: true, fit, keepExif }], {
+    wait,
+  }).catch(rethrowImageError);
   return {
-    buffer: resizedBuffer,
-    bytes: resizedMetadata.size ?? resizedBuffer.length,
-    width: resizedMetadata.width ?? 0,
-    height: resizedMetadata.height ?? 0,
-    type: resolveImageMimeType(resizedMetadata),
+    buffer,
+    bytes: buffer.length,
+    width: facts.width,
+    height: facts.height,
+    type: resolveImageMimeType(facts),
   };
+}
+
+/** Scales an image to `width` and writes it in the given format. */
+export async function resizeAndConvert({
+  inputBuffer,
+  desiredFormat,
+  width = 150,
+}: {
+  inputBuffer: Buffer;
+  desiredFormat?: string;
+  width?: number;
+}): Promise<{ buffer: Buffer; width: number; height: number; bytes: number }> {
+  if (!desiredFormat || !isKeepable(desiredFormat)) {
+    throw new Error(`Unsupported image output type: ${desiredFormat}`);
+  }
+  if (inputBuffer.length === 0) {
+    throw new InvalidImageError();
+  }
+  const { buffer, facts } = await changePicture(inputBuffer, [
+    { fit: { to: 'exactly', width }, format: desiredFormat },
+  ]).catch(rethrowImageError);
+  return { buffer, width: facts.width, height: facts.height, bytes: buffer.length };
 }
 
 /**
@@ -668,17 +509,19 @@ export type DirectImageUploadRequest = {
   };
 };
 
+type ImageRetentionRequest = {
+  fileRetentionSource?: unknown;
+  user?: { id?: string; tenantId?: string };
+  body?: { conversationId?: string; isTemporary?: unknown };
+  config?: { interfaceConfig?: unknown; paths?: unknown };
+};
+
 /**
  * Builds the minimal request context needed by `uploadImageBuffer` for legacy non-agent tools
  * that avoid retaining the full Express `req` object.
  */
 export function buildDirectImageUploadRequest(options: {
-  retentionRequest?: {
-    fileRetentionSource?: unknown;
-    user?: { id?: string; tenantId?: string };
-    body?: { conversationId?: string; isTemporary?: unknown };
-    config?: { interfaceConfig?: unknown; paths?: unknown };
-  };
+  retentionRequest?: ImageRetentionRequest;
   userId?: string;
   tenantId?: string;
   fileStrategy?: string;
@@ -711,12 +554,7 @@ export type DirectGeneratedImageOptions<TResult = unknown> = {
   fileStrategy?: string;
   fileStrategies?: Record<string, string>;
   imageGeneration?: ImageGenerationSetting;
-  retentionRequest?: {
-    fileRetentionSource?: unknown;
-    user?: { id?: string; tenantId?: string };
-    body?: { conversationId?: string; isTemporary?: unknown };
-    config?: { interfaceConfig?: unknown; paths?: unknown };
-  };
+  retentionRequest?: ImageRetentionRequest;
   /** Guarded bounded remote reader (enforces timeout, byte cap, redirects, and SSRF checks). */
   readRemoteFileBuffer?: RemoteFileDownloader['readRemoteFileBuffer'];
   processFileURL: (params: {
@@ -833,6 +671,8 @@ export async function prepareUploadedImageBuffer(
     context?: string;
     setting?: ImageGenerationSetting;
     toolName?: string;
+    /** The buffer was already re-encoded, so it is not what the tool returned. */
+    resized?: boolean;
   },
 ): Promise<{
   buffer: Buffer;
@@ -859,7 +699,13 @@ export async function prepareUploadedImageBuffer(
       width: width ?? prepared.width,
       height: height ?? prepared.height,
     },
-    { toolName, setting, original: image.buffer, label: watermarked?.label },
+    {
+      toolName,
+      setting,
+      original: image.buffer,
+      label: watermarked?.label,
+      unchanged: !watermarked && !options.resized,
+    },
   );
 }
 
@@ -882,7 +728,7 @@ export async function writeGeneratedImageFile(options: {
       toolName: options.toolName,
     },
   );
-  const tempPath = `${options.filepath}.${process.pid}.${randomUUID()}.tmp`;
+  const tempPath = path.join(path.dirname(options.filepath), `.${process.pid}.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(tempPath, outputBuffer);
     await fs.rename(tempPath, options.filepath);

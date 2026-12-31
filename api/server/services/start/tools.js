@@ -73,10 +73,6 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
       continue;
     }
 
-    if (!toolInstance) {
-      continue;
-    }
-
     if (filter.has(toolInstance.name) && included.size === 0) {
       continue;
     }

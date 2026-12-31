@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import {
   CODE_WORKSPACE_ID_PATTERN,
+  FileSources,
   MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
@@ -67,6 +68,24 @@ export const agentAvatarSchema: z.ZodObject<{
   filepath: z.string(),
   source: z.string(),
 });
+
+type AgentAvatar = { filepath: string; source: string };
+
+const REMOTE_AVATAR_SOURCES = new Set<string>([
+  FileSources.s3,
+  FileSources.azure_blob,
+  FileSources.cloudfront,
+  FileSources.firebase,
+]);
+
+/** Drops non-http(s) remote avatars (such as rewritten `/images/` paths) on create so copied agents succeed without a picture. */
+const createAgentAvatarSchema: z.ZodType<AgentAvatar | undefined, AgentAvatar> = agentAvatarSchema
+  .transform((avatar) =>
+    REMOTE_AVATAR_SOURCES.has(avatar.source) && !/^https?:\/\//i.test(avatar.filepath)
+      ? undefined
+      : avatar,
+  )
+  .pipe(agentAvatarSchema.optional());
 
 /** Persisted resource schema. Full file records are populated only after database authorization. */
 export const agentBaseResourceSchema: z.ZodObject<{
@@ -304,6 +323,16 @@ const agentInstructionsPromptFieldSchema: z.ZodOptional<
   z.ZodNullable<typeof agentInstructionsPromptSchema>
 > = agentInstructionsPromptSchema.nullable().optional();
 
+const agentPluginSchema: z.ZodObject<{ id: z.ZodString; version: z.ZodNumber }> = z
+  .object({ id: z.string().min(1).max(64), version: z.number().int().min(1) })
+  .strict();
+
+const agentPluginsSchema: z.ZodArray<typeof agentPluginSchema> = z
+  .array(agentPluginSchema)
+  .refine((plugins) => new Set(plugins.map(({ id }) => id)).size === plugins.length, {
+    message: 'An agent has each plugin once',
+  });
+
 /** Fields shared by the agent create and update schemas. */
 type AgentBaseShape = {
   name: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -317,9 +346,11 @@ type AgentBaseShape = {
   skills_enabled: z.ZodOptional<z.ZodBoolean>;
   skill_authoring_enabled: z.ZodOptional<z.ZodBoolean>;
   skills_scope: z.ZodOptional<z.ZodEnum<typeof SkillsScope>>;
+  plugins: z.ZodOptional<typeof agentPluginsSchema>;
   text_only: z.ZodOptional<z.ZodBoolean>;
   allow_parameter_overrides: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   allow_caller_instructions: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+  visuals: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
   memory_access: z.ZodOptional<z.ZodNullable<z.ZodEnum<typeof MemoryAccess>>>;
   /** @deprecated Use edges instead */
@@ -359,10 +390,12 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   skills_enabled: z.boolean().optional(),
   skill_authoring_enabled: z.boolean().optional(),
   skills_scope: z.nativeEnum(SkillsScope).optional(),
+  plugins: agentPluginsSchema.optional(),
   text_only: z.boolean().optional(),
   /** `null` goes back to the default, `CALLER_DEFAULTS`. */
   allow_parameter_overrides: z.boolean().nullable().optional(),
   allow_caller_instructions: z.boolean().nullable().optional(),
+  visuals: z.boolean().nullable().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
   /** `null` goes back to what the entry point does. */
   memory_access: z.nativeEnum(MemoryAccess).nullable().optional(),
@@ -391,12 +424,14 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
 
 /** Create schema extends base with required fields for creation */
 export const agentCreateSchema: z.ZodObject<
-  Omit<AgentBaseShape, 'tools'> & {
+  Omit<AgentBaseShape, 'avatar' | 'tools'> & {
+    avatar: z.ZodOptional<z.ZodNullable<typeof createAgentAvatarSchema>>;
     provider: z.ZodString;
     model: z.ZodNullable<z.ZodString>;
     tools: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString>>>;
   }
 > = agentBaseSchema.extend({
+  avatar: createAgentAvatarSchema.nullable().optional(),
   provider: z.string().min(1),
   model: z.string().min(1).nullable(),
   tools: z.array(z.string()).optional().default([]),
@@ -404,9 +439,10 @@ export const agentCreateSchema: z.ZodObject<
 
 /** Update schema extends base with all fields optional and additional update-only fields */
 export const agentUpdateSchema: z.ZodObject<
-  Omit<AgentBaseShape, 'avatar' | 'code_environment_id' | 'git_identity'> & {
+  Omit<AgentBaseShape, 'avatar' | 'code_environment_id' | 'git_identity' | 'recursion_limit'> & {
     avatar: z.ZodOptional<z.ZodUnion<readonly [typeof agentAvatarSchema, z.ZodNull]>>;
     code_environment_id: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    recursion_limit: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     git_identity: typeof agentGitIdentityUpdateSchema;
     provider: z.ZodOptional<z.ZodString>;
     model: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -414,6 +450,7 @@ export const agentUpdateSchema: z.ZodObject<
 > = agentBaseSchema.extend({
   avatar: z.union([agentAvatarSchema, z.null()]).optional(),
   code_environment_id: agentCodeEnvironmentIdSchema.nullable().optional(),
+  recursion_limit: z.number().nullable().optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
   code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),

@@ -1,8 +1,8 @@
 const { encryptV3, logger } = require('@librechat/data-schemas');
 const {
   clearCloudFrontCookies,
-  clearEnrollmentNonces,
   createFinishTwoFactorSetup,
+  createTwoFactorDisableUpdate,
   createOptInTwoFactorConfirmation,
   getAzureResponseEndpoint,
 } = require('@librechat/api');
@@ -149,16 +149,7 @@ const disable2FA = async (req, res) => {
         return res.status(result.status ?? 400).json({ message: msg });
       }
     }
-    await updateUser(
-      userId,
-      clearEnrollmentNonces({
-        totpSecret: null,
-        backupCodes: [],
-        twoFactorEnabled: false,
-        pendingTotpSecret: null,
-        pendingBackupCodes: [],
-      }),
-    );
+    await updateUser(userId, createTwoFactorDisableUpdate());
     return res.status(200).json();
   } catch (err) {
     logger.error('[disable2FA]', err);

@@ -33,7 +33,8 @@ jest.mock('@librechat/api', () => ({
     };
   }),
   GenerationJobManager: {
-    emitChunk: jest.fn(),
+    emitAttachment: jest.requireActual('@librechat/api').GenerationJobManager.emitAttachment,
+    emitChunk: jest.fn().mockResolvedValue(undefined),
   },
   HOST_FILE_AUTHORING_ARTIFACT_KEY: '__librechat_file_authoring',
   MODEL_ONLY_ARTIFACT_KEY: jest.requireActual('@librechat/api').MODEL_ONLY_ARTIFACT_KEY,
@@ -750,6 +751,20 @@ describe('createToolEndCallback', () => {
       write: jest.fn(),
     };
     artifactPromises = [];
+  });
+
+  it('keeps the file citation when streaming its preview rejects', async () => {
+    const { GenerationJobManager } = require('@librechat/api');
+    const { processFileCitations } = require('~/server/services/Files/Citations');
+    const citation = { file_id: 'citation' };
+    processFileCitations.mockResolvedValueOnce(citation);
+    GenerationJobManager.emitChunk.mockRejectedValueOnce(new Error('preview unavailable'));
+    const callback = createToolEndCallback({ req, res, artifactPromises, streamId: 'stream' });
+
+    await callback({ output: { artifact: { [Tools.file_search]: {} } } }, {});
+    await expect(Promise.all(artifactPromises)).resolves.toEqual([citation]);
+    // Let any unhandled rejection reach the test runner.
+    await new Promise((resolve) => setImmediate(resolve));
   });
 
   it('preserves separate owners for final search artifacts with repeated tool-call IDs', async () => {

@@ -47,9 +47,20 @@ export interface ValidationResult {
 
 // Copied with a document block when it is renamed, omitted from provider JSON.
 export const pdfPages: unique symbol = Symbol('pdfPages');
+// Copied with a document block when it is renamed, omitted from provider JSON.
+export const pdfImageLimit: unique symbol = Symbol('pdfImageLimit');
+
+/** Direct OpenAI drops rendered PDF page images past page 150 while still reading text. */
+export const OPENAI_PDF_IMAGE_PAGE_LIMIT = 150;
+
+export interface PdfImageLimitFile {
+  file_id?: string;
+  filename: string;
+}
 
 export interface PDFValidationResult {
   pageCount?: number;
+  imagePageLimitExceeded?: boolean;
   isValid: boolean;
   error?: string;
 }
@@ -94,7 +105,14 @@ export async function validatePdf(
   }
 
   if (isOpenAILikeProvider(provider)) {
-    return validateOpenAIPdf(fileSize, configuredFileSizeLimit, route.endpoint ?? provider);
+    return validateOpenAIPdf(
+      pdfBuffer,
+      fileSize,
+      configuredFileSizeLimit,
+      provider,
+      parser,
+      route.endpoint ?? provider,
+    );
   }
 
   if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
@@ -389,15 +407,16 @@ export async function validateBedrockDocument(
   }
 }
 
-/**
- * Validates if a PDF meets OpenAI's requirements
- * @param fileSize - The file size in bytes
- * @param configuredFileSizeLimit - Optional configured file size limit from fileConfig (in bytes)
- * @returns Promise that resolves to validation result
- */
+/** Direct OpenAI API only: excludes Azure OpenAI, other OpenAI-like providers, and custom gateways. */
+const isDirectOpenAI = (provider: Providers, endpoint?: string): boolean =>
+  provider === Providers.OPENAI && (endpoint ?? provider) === EModelEndpoint.openAI;
+
 async function validateOpenAIPdf(
+  pdfBuffer: Buffer,
   fileSize: number,
   configuredFileSizeLimit: number | undefined,
+  provider: Providers,
+  parser: PdfPageCountConfig | undefined,
   endpoint: string,
 ): Promise<PDFValidationResult> {
   const providerLimit = isProviderEndpoint(endpoint)
@@ -413,7 +432,25 @@ async function validateOpenAIPdf(
     };
   }
 
-  return { isValid: true };
+  if (
+    !isDirectOpenAI(provider, endpoint) ||
+    !pdfBuffer ||
+    pdfBuffer.length < 5 ||
+    !pdfBuffer.subarray(0, 5).toString().startsWith('%PDF-')
+  ) {
+    return { isValid: true };
+  }
+
+  let pageCount: number | null;
+  try {
+    pageCount = await countPdfPages(pdfBuffer, parser);
+  } catch {
+    return { isValid: true };
+  }
+
+  return pageCount != null && pageCount > OPENAI_PDF_IMAGE_PAGE_LIMIT
+    ? { isValid: true, imagePageLimitExceeded: true }
+    : { isValid: true };
 }
 
 /**

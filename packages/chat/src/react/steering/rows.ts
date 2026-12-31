@@ -142,6 +142,9 @@ export default function useQueueRows({
   const toggleQueuedHold = useCallback(
     (id: string, held: boolean) =>
       updateQueuedMessage(id, (item) => {
+        if (item.deliveryUncertain === true) {
+          return item;
+        }
         if (held) {
           return { ...item, needsExplicitSend: true, heldByUser: true };
         }
@@ -242,6 +245,10 @@ export default function useQueueRows({
         return undefined;
       }
       const item = queue[index];
+      // Send now and interrupt can arrive from controls rendered before Edit.
+      if (item.draft != null) {
+        return undefined;
+      }
       let queuedOrigins = queuedOriginsRef.current.get(queueKey);
       if (queuedOrigins == null) {
         queuedOrigins = new Map();

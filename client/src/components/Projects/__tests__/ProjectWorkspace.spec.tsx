@@ -19,7 +19,7 @@ jest.mock('@librechat/client', () => ({
 }));
 
 jest.mock('react-i18next', () => ({
-  useTranslation: () => ({ i18n: { language: 'en-US' } }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
 }));
 
 jest.mock('~/hooks/Roles/useProjectsAccess', () => ({

@@ -147,7 +147,7 @@ describe('AskUserQuestionCall', () => {
 
     const header = screen.getByRole('button');
     expect(header.querySelector('.fold-glyph svg')).toHaveClass('text-text-warning');
-    expect(header).toHaveTextContent('· failed');
+    expect(header).toHaveTextContent('Failed');
     expect(header.querySelector('.shimmer')).toBeNull();
     expect(screen.queryByTestId('stream-elapsed')).toBeNull();
   });
@@ -186,7 +186,7 @@ describe('AskUserQuestionCall', () => {
 
     expect(button).toHaveAttribute('aria-expanded', 'true');
     expect(button).toHaveFocus();
-    expect(button).toHaveTextContent('failed');
+    expect(button).toHaveTextContent('Failed');
   });
 
   test('opens at mount when auto-expand is on', () => {

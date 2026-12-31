@@ -100,15 +100,53 @@ describe('PullRequestCard', () => {
 
   it('announces a failed refresh and retries on request', async () => {
     const onRetry = jest.fn();
-    render(<PullRequestCard pullRequest={pr} refreshFailed onRetry={onRetry} />);
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_pr_refresh_failed');
+    render(
+      <PullRequestCard
+        pullRequest={pr}
+        failure={{ error: new Error('500'), isRetrying: false, retry: onRetry, stale: true }}
+      />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_pr_refresh_failed');
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a failed refresh without a retry button when no handler is given', () => {
-    render(<PullRequestCard pullRequest={pr} refreshFailed />);
-    expect(screen.getByRole('status')).toBeInTheDocument();
+  it('omits retry on 403 and 404 refresh failures', () => {
+    const onRetry = jest.fn();
+    const { rerender } = render(
+      <PullRequestCard
+        pullRequest={pr}
+        failure={{ error: { status: 403 }, isRetrying: false, retry: onRetry, stale: true }}
+      />,
+    );
+    expect(screen.getByRole('alert')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+
+    rerender(
+      <PullRequestCard
+        pullRequest={pr}
+        failure={{ error: { status: 404 }, isRetrying: false, retry: onRetry, stale: true }}
+      />,
+    );
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the card busy and shows the refresh hint after a manual retry fails', () => {
+    render(
+      <PullRequestCard
+        pullRequest={pr}
+        failure={{
+          error: new Error('500'),
+          isRetrying: true,
+          retry: jest.fn(),
+          stale: true,
+          manualRetryFailed: true,
+        }}
+      />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_pr_refresh_failed');
+    expect(screen.getByRole('alert')).toHaveTextContent('Try refreshing the page');
+    expect(screen.getByRole('button')).toHaveAttribute('aria-busy', 'true');
   });
 });

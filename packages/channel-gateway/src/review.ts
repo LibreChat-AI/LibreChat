@@ -1,10 +1,12 @@
 import { z } from 'zod';
-import { isSlackReplyURL } from 'librechat-data-provider';
+import { ErrorTypes, isSlackReplyURL } from 'librechat-data-provider';
+import type { ActionsBlock, PlainTextElement, ModalView, InputBlock, Button } from '@slack/types';
 import type { Agents, ChannelRunActor, ResponseReviewDecision } from 'librechat-data-provider';
-import type { PlainTextElement, ModalView, InputBlock, Button } from '@slack/types';
 import type { SlackClient, SlackBlocks } from './slack';
 import type { ChannelBundle, Review } from './types';
 import type { ChannelClient } from './client';
+import type { ReviewValues } from './inputs';
+import { askingServers, createInputBlocks, declineInputs, readInputs } from './inputs';
 import { ServiceError, expectedServiceFailure as expectedFailure } from './transport';
 import { IdentityFlow, safePrivateURL } from './identity';
 import { sendPrivate } from './notice';
@@ -21,17 +23,16 @@ export interface ReviewInteraction {
   threadTs?: string;
   triggerId?: string;
   responseUrl?: string;
-  view?: { callbackId: string; privateMetadata: string; values?: ReviewValues };
+  view?: {
+    id?: string;
+    hash?: string;
+    callbackId: string;
+    privateMetadata: string;
+    values?: ReviewValues;
+  };
   /** Blocks of that message. Slack sends them back for a direct chat, not for a private reply. */
   blocks?: unknown;
 }
-export type ReviewValues = Record<
-  string,
-  Record<
-    string,
-    { value?: string; selected_option?: { value: string }; selected_options?: { value: string }[] }
-  >
->;
 export type ReviewAck =
   | { response_action: 'clear' }
   | { response_action: 'update'; view: ModalView }
@@ -46,6 +47,8 @@ const referenceSchema = controlSchema
     actorId: z.string().min(1).max(256),
     expiresAt: z.number().finite(),
     savedIntentId: z.string().min(1).optional(),
+    /** The thread the request stands in, which a window does not say when it is sent. */
+    threadTs: z.string().max(64).optional(),
   })
   .strict();
 const choiceSchema = referenceSchema.extend({ choice: z.number().int().min(0).max(3) }).strict();
@@ -75,7 +78,14 @@ class NativeDecisionError extends Error {
     super(message);
   }
 }
+/** What is wrong with the fields of a form, by the block each stands in. */
+class InputError extends Error {
+  constructor(readonly errors: Record<string, string>) {
+    super('Invalid form');
+  }
+}
 const plain = (text: string): PlainTextElement => ({ type: 'plain_text', text });
+const isActions = (block: SlackBlocks[number]): block is ActionsBlock => block.type === 'actions';
 const questions = (payload: Agents.AskUserQuestionInterruptPayload): Question[] =>
   payload.questions?.length ? payload.questions : [payload.question];
 export const unavailableReview = (message?: string) =>
@@ -88,6 +98,11 @@ const EXHAUSTED =
   "You do not have enough balance left for this request. Your decision was not saved, and the request is still waiting. Once you have balance again, reopen the thread's review and decide again.";
 const isExhausted = (error: unknown) =>
   error instanceof ServiceError && error.code === 'token_balance';
+const REFUSED =
+  'Your answer was not sent, because it contains something that is not allowed here. Change it and send it again.';
+/** Always answered before anything is saved, so the request is still open. */
+const isRefused = (error: unknown) =>
+  error instanceof ServiceError && error.code === ErrorTypes.CONTENT_FILTER_BLOCK;
 const CLOSED = 'This request is no longer open: it was answered or it ran out.';
 /** The run is past what the pressed button asks about. */
 const isClosed = (error: unknown) =>
@@ -104,6 +119,12 @@ const shownText = (blocks: unknown): string[] =>
         return section.success ? [section.data.text.text] : [];
       })
     : [];
+/** Where a refused answer is explained: at the longest text of the window. */
+function filledBlock(values: ReviewValues = {}): string | undefined {
+  const size = (id: string) =>
+    Math.max(0, ...Object.values(values[id]).map(({ value }) => value?.length ?? 0));
+  return Object.keys(values).sort((a, b) => size(b) - size(a))[0];
+}
 function notice(title: string, text: string): ReviewAck {
   return {
     response_action: 'update',
@@ -326,7 +347,11 @@ export function approvalCardMessage(
   };
 }
 
-export function reviewModal(ref: Reference, action: PendingAction): ModalView | null {
+export function reviewModal(
+  ref: Reference,
+  action: PendingAction,
+  askingAgent?: string,
+): ModalView | null {
   if (action.actionId !== ref.actionId || !action.expiresAt || action.expiresAt <= Date.now())
     throw new Error('Review expired');
   const blocks: SlackBlocks = [];
@@ -412,14 +437,24 @@ export function reviewModal(ref: Reference, action: PendingAction): ModalView | 
         },
       );
     }
-  } else return null;
+  } else {
+    const inputs = createInputBlocks(payload, askingAgent);
+    const value = JSON.stringify({ ...ref, decision: 'reject', scope: 'once' });
+    if (!inputs || value.length > MAX_BUTTON_VALUE_LENGTH) return null;
+    blocks.push(...inputs, {
+      type: 'actions',
+      elements: [
+        { type: 'button', text: plain('Decline'), action_id: 'channel_native_decline', value },
+      ],
+    });
+  }
   if (blocks.length > modalContentLimit) return null;
   return {
     type: 'modal',
     callback_id: 'channel_native_review',
     private_metadata: JSON.stringify(ref),
     title: plain('Agent needs your input'),
-    submit: plain('Send answer'),
+    submit: plain(payload.type === 'tool_input' ? 'Send' : 'Send answer'),
     close: plain('Not now'),
     blocks,
   };
@@ -450,7 +485,11 @@ export function nativeDecision(
       }),
     };
   }
-  if (payload.type === 'tool_input') throw new Error('Unsupported review');
+  if (payload.type === 'tool_input') {
+    const read = readInputs(payload, values);
+    if ('errors' in read) throw new InputError(read.errors);
+    return { actionId: action.actionId, inputs: read.inputs };
+  }
   const answers: Record<string, string> = {};
   const batch = questions(payload);
   if (!batch.length || batch.length > 20) throw new Error('Invalid question batch');
@@ -533,8 +572,13 @@ function decisionReceipt(
     blocks,
   };
 }
+function isDeclined({ inputs }: ResponseReviewDecision): boolean {
+  const replies = Object.values(inputs ?? {}).flatMap(({ replies }) => Object.values(replies));
+  return replies.length > 0 && replies.every(({ action }) => action === 'decline');
+}
 function decisionConfirmation(action: PendingAction, decision: ResponseReviewDecision): string {
-  if (action.payload.type !== 'tool_approval') return 'Answer received.';
+  if (action.payload.type !== 'tool_approval')
+    return isDeclined(decision) ? 'You declined to answer.' : 'Answer received.';
   const approved = decision.decisions?.filter((item) => item.decision === 'approve') ?? [];
   const declined = decision.decisions?.filter((item) => item.decision === 'reject') ?? [];
   if (approved.length === 1 && !declined.length) {
@@ -643,6 +687,7 @@ export class ReviewFlow {
           channelId: interaction.channelId,
           actorId: interaction.actorId,
           expiresAt: review.pendingAction.expiresAt,
+          ...(interaction.threadTs && { threadTs: interaction.threadTs }),
         };
         if (!matches(ref, review) || !validReference(ref, interaction, bundle))
           throw new Error('Review changed');
@@ -689,20 +734,18 @@ export class ReviewFlow {
               throw new Error('Invalid saved decision');
             ref.savedIntentId = review.pendingDecision.intentId;
             modal = decisionReceipt(ref, review.pendingAction, review.pendingDecision.decision);
-          } else modal = reviewModal(ref, review.pendingAction);
+          } else modal = reviewModal(ref, review.pendingAction, review.askingAgent);
           if (modal) {
             if (safePrivateURL(review.url)) {
-              modal.blocks.push({
-                type: 'actions',
-                elements: [
-                  {
-                    type: 'button',
-                    text: plain(`Open in ${this.appTitle}`),
-                    action_id: 'channel_run_open',
-                    url: review.url,
-                  },
-                ],
-              });
+              const open: Button = {
+                type: 'button',
+                text: plain(`Open in ${this.appTitle}`),
+                action_id: 'channel_run_open',
+                url: review.url,
+              };
+              const last = modal.blocks.at(-1);
+              if (last && isActions(last)) last.elements.push(open);
+              else modal.blocks.push({ type: 'actions', elements: [open] });
             }
             try {
               await this.slack.openView(
@@ -721,12 +764,19 @@ export class ReviewFlow {
       }
       if (!safePrivateURL(review.url) || !review.actionId)
         throw new Error('Invalid private review link');
+      const asks = !review.pendingDecision && review.pendingAction?.payload.type === 'tool_input';
       await this.identity.keep(
         interaction.channelId,
         interaction.actorId,
-        `Review this request in ${this.appTitle}. Approval or sign-in happens there; no action was approved in Slack.`,
+        asks
+          ? `A tool needs your answer to go on. Answer it in ${this.appTitle}.`
+          : `Review this request in ${this.appTitle}. Approval or sign-in happens there; no action was approved in Slack.`,
         bundle,
-        { label: `Review in ${this.appTitle}`, action: 'channel_run_open', url: review.url },
+        {
+          label: `${asks ? 'Answer' : 'Review'} in ${this.appTitle}`,
+          action: 'channel_run_open',
+          url: review.url,
+        },
         signal,
         interaction.threadTs,
       );
@@ -882,6 +932,7 @@ export class ReviewFlow {
     bundle: ChannelBundle,
     signal?: AbortSignal,
   ): Promise<void> {
+    if (interaction.view) return this.decline(actionId, interaction, bundle, signal);
     const caller = actor(interaction, bundle);
     if (value.length > 3000) throw new Error('Invalid private approval');
     const ref = inlineApprovalSchema.parse(JSON.parse(value));
@@ -952,9 +1003,67 @@ export class ReviewFlow {
     }
   }
 
-  async submit(
+  /**
+   * The button in the window of a form. Slack lets only the send button close a window, so this one
+   * shows there what became of it.
+   */
+  private async decline(
+    actionId: string,
     interaction: ReviewInteraction,
     bundle: ChannelBundle,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const { view } = interaction;
+    if (actionId !== 'channel_native_decline' || !view?.id)
+      throw new Error('Mismatched approval action');
+    const result = await this.settle(
+      /** Without what was typed: none of it is sent, so no field can be at fault. */
+      { ...interaction, view: { ...view, values: undefined } },
+      bundle,
+      ({ actionId, payload }) => {
+        if (payload.type !== 'tool_input') throw new Error('Unsupported review');
+        return {
+          decision: { actionId, inputs: declineInputs(payload) },
+          done: notice(
+            'You declined',
+            `You declined to answer ${askingServers(payload)}. The agent goes on without your answers. You can close this window.`,
+          ),
+        };
+      },
+      signal,
+    );
+    if (result.response_action !== 'update') return;
+    /** The hash keeps a second click from covering what the first one showed. */
+    await this.slack
+      .updateView(bundle.credentials.botToken, view.id, result.view, view.hash, signal)
+      .catch(() => {});
+  }
+
+  submit(
+    interaction: ReviewInteraction,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+  ): Promise<ReviewAck> {
+    const values = interaction.view?.values;
+    return this.settle(
+      interaction,
+      bundle,
+      (action) =>
+        values && {
+          decision: nativeDecision(action, values),
+          done: { response_action: 'clear' },
+        },
+      signal,
+    );
+  }
+
+  /** Sends what the person decided in a window, and returns what the window does next. */
+  private async settle(
+    interaction: ReviewInteraction,
+    bundle: ChannelBundle,
+    decide: (
+      action: PendingAction,
+    ) => { decision: ResponseReviewDecision; done: ReviewAck } | undefined,
     signal?: AbortSignal,
   ): Promise<ReviewAck> {
     const caller = actor(interaction, bundle);
@@ -972,6 +1081,7 @@ export class ReviewFlow {
       );
       if (!matches(ref, review)) return unavailableReview();
       let decision: ResponseReviewDecision;
+      let done: ReviewAck = { response_action: 'clear' };
       if (review.pendingDecision) {
         const saved = review.pendingDecision;
         if (
@@ -991,10 +1101,13 @@ export class ReviewFlow {
           };
         decision = saved.decision;
       } else {
-        if (ref.savedIntentId || !interaction.view.values) return unavailableReview();
         try {
-          decision = nativeDecision(review.pendingAction, interaction.view.values);
+          const decided = ref.savedIntentId ? undefined : decide(review.pendingAction);
+          if (!decided) return unavailableReview();
+          ({ decision, done } = decided);
         } catch (error) {
+          if (error instanceof InputError)
+            return { response_action: 'errors', errors: error.errors };
           if (!(error instanceof NativeDecisionError)) throw error;
           return {
             response_action: 'errors',
@@ -1015,10 +1128,13 @@ export class ReviewFlow {
           bundle,
           undefined,
           signal,
+          ref.threadTs,
         )
         .catch(() => {});
-      return { response_action: 'clear' };
+      return done;
     } catch (error) {
+      const filled = isRefused(error) && filledBlock(interaction.view.values);
+      if (filled) return { response_action: 'errors', errors: { [filled]: REFUSED } };
       if (isExhausted(error)) return notice('Not enough balance', EXHAUSTED);
       return expectedFailure(error)
         ? unavailableReview()

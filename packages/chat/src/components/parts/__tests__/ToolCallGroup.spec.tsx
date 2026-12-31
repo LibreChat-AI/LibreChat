@@ -3,7 +3,7 @@
  */
 import React, { useContext } from 'react';
 import { createPortal } from 'react-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
 import type { StoredContentPart, TAttachment, TMessageContentParts } from 'librechat-data-provider';
 import type { LiveAskPauses } from '../../../react/parts/ask';
@@ -11,6 +11,7 @@ import type { ToolCallGroupProps } from '../ToolCallGroup';
 import {
   LoneGroupContext,
   SoleToolContext,
+  RecoveredContext,
   useToolAutoExpand,
   GeneratedToolLabelContext,
 } from '../../../react/parts/disclosure';
@@ -73,8 +74,10 @@ const mockSubmittedAskAnswers = new Map<string, string>();
 
 jest.mock('../../../core/parts/questions', () => ({
   ...jest.requireActual('../../../core/parts/questions'),
-  getSubmittedAskAnswer: (toolCallId?: string) =>
-    toolCallId != null ? mockSubmittedAskAnswers.get(toolCallId) : undefined,
+  getSubmittedAskAnswer: (part: StoredContentPart) =>
+    part.type === ContentTypes.TOOL_CALL
+      ? mockSubmittedAskAnswers.get(part.tool_call.id ?? '')
+      : undefined,
 }));
 
 jest.mock('../../../core/parts/toolLabels', () => ({
@@ -167,6 +170,15 @@ const completed = (part: TMessageContentParts): TMessageContentParts =>
       runStepStatus: 'completed',
     },
   }) as unknown as TMessageContentParts;
+
+const settledLabel = {
+  part: {
+    type: ContentTypes.ACTIVITY_LABEL,
+    activity_label: 'Checked the files',
+    pending: false,
+  } as TMessageContentParts,
+  idx: 2,
+};
 
 const makeApprovalPart = (id: string, output = ''): TMessageContentParts =>
   ({
@@ -526,19 +538,30 @@ describe('ToolCallGroup image hoisting', () => {
     expect(screen.queryByTestId('inner-0')).not.toBeInTheDocument();
   });
 
-  it('keeps an unnamed streaming batch open between consecutive calls', () => {
+  it.each([
+    { action: 'folds an automatically opened batch', reopened: false },
+    { action: 'keeps a reader-opened batch visible', reopened: true },
+  ])('stays open between calls and $action when prose starts', ({ reopened }) => {
     const parts = [{ part: makePart('first', '', 'lookup'), idx: 0 }];
     const view = renderGroup({ ...baseProps, parts, isSubmitting: true });
-    view.rerender(
+    const finished = (followedByAnswer: boolean) => (
       <Host>
         <ToolCallGroup
           {...baseProps}
           parts={[{ part: makePart('first', 'done', 'lookup'), idx: 0 }]}
           isSubmitting
+          followedByAnswer={followedByAnswer}
         />
-      </Host>,
+      </Host>
     );
-    expect(screen.getByRole('button', { expanded: true })).toBeInTheDocument();
+    view.rerender(finished(false));
+    const header = screen.getByRole('button', { expanded: true });
+    if (reopened) {
+      fireEvent.click(header);
+      fireEvent.click(screen.getByRole('button', { expanded: false }));
+    }
+    view.rerender(finished(true));
+    expect(screen.getByRole('button', { expanded: reopened })).toBeInTheDocument();
   });
 
   it('keeps a pending-label group expanded while its tool has no output', () => {
@@ -563,10 +586,7 @@ describe('ToolCallGroup image hoisting', () => {
     expect(screen.getByTestId('inner-0')).toBeInTheDocument();
   });
 
-  /** A remount into a completed phase card must not flash open and collapse
-   *  again while the parent entrance fold is playing — the phase summary
-   *  already speaks for this activity. */
-  it('mounts collapsed inside a completed phase even while a tool is still active', () => {
+  it('lets the completed phase alone fold a group with an active tool', () => {
     const voidToolParts = [{ part: makePart('t1', '', 'update_settings'), idx: 0 }];
     const labelPart = {
       part: {
@@ -586,8 +606,8 @@ describe('ToolCallGroup image hoisting', () => {
       withinActivityPhase: true,
     });
 
-    expect(screen.queryByTestId('inner-0')).not.toBeInTheDocument();
-    expect(screen.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('inner-0')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   /** A phase can resolve while an approval inside it still blocks the run
@@ -597,6 +617,8 @@ describe('ToolCallGroup image hoisting', () => {
   it('keeps a pending approval expanded inside a completed phase', () => {
     renderGroup({
       ...baseProps,
+      labelPart: settledLabel,
+      followedByAnswer: true,
       parts: [
         { part: makeApprovalPart('t1'), idx: 0 },
         { part: makeApprovalPart('t2'), idx: 1 },
@@ -605,15 +627,15 @@ describe('ToolCallGroup image hoisting', () => {
       withinActivityPhase: true,
     });
 
-    expect(screen.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByRole('button')).toBeNull();
     expect(screen.getByTestId('inner-0')).toBeInTheDocument();
     expect(screen.getByTestId('inner-1')).toBeInTheDocument();
   });
 
-  it('still expands on user toggle inside a completed phase', () => {
+  it('exposes every call on opening the outer phase', () => {
     renderGroup({ ...baseProps, withinActivityPhase: true });
 
-    fireEvent.click(screen.getByRole('button'));
+    expect(screen.queryByRole('button')).toBeNull();
 
     expect(screen.getByTestId('inner-0')).toBeInTheDocument();
     expect(screen.getByTestId('inner-1')).toBeInTheDocument();
@@ -709,6 +731,19 @@ describe('ToolCallGroup image hoisting', () => {
     fireEvent.transitionEnd(collapsible);
 
     expect(screen.queryByTestId('inner-0')).not.toBeInTheDocument();
+  });
+
+  it('names the blocked actions while a run waits for approval', () => {
+    renderGroup({
+      ...baseProps,
+      isSubmitting: true,
+      parts: [
+        { part: makeApprovalPart('t1'), idx: 0 },
+        { part: makeApprovalPart('t2'), idx: 1 },
+        { part: makePart('t3', 'done'), idx: 2 },
+      ],
+    });
+    expect(screen.getByRole('button', { name: /^Ran 1 action, 2 waiting/ })).toBeVisible();
   });
 
   it('keeps unresolved approval bodies mounted while the group is collapsed', () => {
@@ -962,7 +997,7 @@ describe('ToolCallGroup image hoisting', () => {
       ],
     });
 
-    expect(screen.getByText('· Code')).toBeInTheDocument();
+    expect(screen.getByText('Code')).toBeInTheDocument();
     expect(screen.queryByText(/Code, bash_tool/)).not.toBeInTheDocument();
     expect(screen.getByTestId('stacked-icons')).toHaveAttribute(
       'data-tool-names',
@@ -1002,7 +1037,7 @@ describe('ToolCallGroup image hoisting', () => {
       screen.getByRole('button', { name: 'Searched the web, 9 searches' }),
     ).toBeInTheDocument();
     expect(screen.getByText('Searched the web')).toBeInTheDocument();
-    expect(screen.getByText('· 9 searches')).toBeInTheDocument();
+    expect(screen.getByText('9 searches')).toBeInTheDocument();
   });
 
   it('uses the active tense while a web-search group is running', () => {
@@ -1408,7 +1443,7 @@ describe('ToolCallGroup image hoisting', () => {
 
     expect(
       screen.getByRole('button', {
-        name: 'Ran 3 actions, Create File, Edit File · 1/3 failed',
+        name: 'Ran 3 actions, Create File, Edit File, 1/3 failed',
       }),
     ).toBeInTheDocument();
   });
@@ -1431,7 +1466,7 @@ describe('ToolCallGroup image hoisting', () => {
     expect(
       screen.getByRole('button', { name: 'Checked background tasks, 3 checks' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('· 3 checks')).toBeInTheDocument();
+    expect(screen.getByText('3 checks')).toBeInTheDocument();
     expect(screen.getByTestId('task-check-icon')).toBeInTheDocument();
     expect(screen.queryByTestId('stacked-icons')).not.toBeInTheDocument();
     expect(screen.queryByText(/Ran 3 actions|check_background_task/)).not.toBeInTheDocument();
@@ -1585,14 +1620,14 @@ describe('ToolCallGroup image hoisting', () => {
       })),
     };
     const { rerender } = renderGroup(props);
-    expect(screen.getByRole('button', { name: /· 1\/2 failed$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1\/2 failed$/ })).toBeInTheDocument();
 
     rerender(
       <Host>
         <ToolCallGroup {...props} groupAttachments={[...groupAttachments].reverse()} />
       </Host>,
     );
-    expect(screen.getByRole('button', { name: /· 1\/2 failed$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1\/2 failed$/ })).toBeInTheDocument();
   });
 
   it('honors a terminal failed run step whose output reads as benign', () => {
@@ -1621,7 +1656,7 @@ describe('ToolCallGroup image hoisting', () => {
      *  settled (past tense while still submitting) and count it as a
      *  failure even though the empty output never parses as an error. */
     expect(
-      screen.getByRole('button', { name: 'Ran 2 actions, Create File · 1/2 failed' }),
+      screen.getByRole('button', { name: 'Ran 2 actions, Create File, 1/2 failed' }),
     ).toBeInTheDocument();
   });
 
@@ -1650,7 +1685,7 @@ describe('ToolCallGroup image hoisting', () => {
      *  over the only other notice, so the header must carry it and must not
      *  count it as a failure. */
     expect(
-      screen.getByRole('button', { name: 'Ran 2 actions, Create File · 1 cancelled' }),
+      screen.getByRole('button', { name: 'Ran 2 actions, Create File, 1 cancelled' }),
     ).toBeInTheDocument();
   });
 
@@ -1684,7 +1719,7 @@ describe('ToolCallGroup image hoisting', () => {
       lastContentIdx: 1,
     });
 
-    expect(screen.getByRole('button', { name: /· 1 cancelled$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1 cancelled$/ })).toBeInTheDocument();
   });
 
   it('labels a homogeneous ask_user_question group as its own category', () => {
@@ -1702,7 +1737,7 @@ describe('ToolCallGroup image hoisting', () => {
     expect(screen.queryByText('Ran 2 actions')).not.toBeInTheDocument();
     expect(screen.getByTestId('question-icon')).toBeInTheDocument();
     expect(screen.queryByTestId('stacked-icons')).not.toBeInTheDocument();
-    expect(screen.queryByText(/· ask_user_question/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ask_user_question/)).not.toBeInTheDocument();
   });
 
   it('uses the present tense while a multi-question turn is still streaming', () => {
@@ -1832,10 +1867,16 @@ describe('ToolCallGroup image hoisting', () => {
       { part: makePart('t1', 'file1\nfile2', 'bash_tool'), idx: 0 },
       { part: makePart('q1', '', 'ask_user_question'), idx: 1 },
     ];
-    const renderMixed = (liveAskPauses: LiveAskPauses | null, isSubmitting = true) => (
+    const renderMixed = (liveAskPauses: LiveAskPauses | null, followedByAnswer = false) => (
       <Host>
         <AskAnswerHostProvider saveDrafts={false} liveAskPauses={liveAskPauses}>
-          <ToolCallGroup {...baseProps} isSubmitting={isSubmitting} parts={mixedParts} />
+          <ToolCallGroup
+            {...baseProps}
+            isSubmitting
+            parts={mixedParts}
+            followedByAnswer={followedByAnswer}
+            labelPart={followedByAnswer ? settledLabel : undefined}
+          />
         </AskAnswerHostProvider>
       </Host>
     );
@@ -1846,11 +1887,18 @@ describe('ToolCallGroup image hoisting', () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'true');
 
-    rerender(renderMixed({ ids: ['q1'], hasUnattributed: false }));
-    expect(
-      screen.getByRole('button', { name: 'Waiting for your answer, Code, Question' }),
-    ).toBeInTheDocument();
+    rerender(renderMixed({ ids: ['q1'], hasUnattributed: false }, true));
+    const waitingToggle = screen.getByRole('button', {
+      name: 'Ran 1 action, 1 waiting, Code, Question',
+    });
+    expect(waitingToggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'false');
+
+    fireEvent.click(waitingToggle);
+    expect(waitingToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(waitingToggle).toHaveAccessibleName('Ran 1 action, 1 waiting, Code, Question');
+    fireEvent.click(waitingToggle);
+    expect(waitingToggle).toHaveAttribute('aria-expanded', 'true');
 
     mockSubmittedAskAnswers.set('q1', 'file1');
     rerender(renderMixed({ ids: [], hasUnattributed: false }));
@@ -1858,6 +1906,73 @@ describe('ToolCallGroup image hoisting', () => {
       screen.getByRole('button', { name: 'Ran 2 actions, Code, Question' }),
     ).toBeInTheDocument();
     expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'false');
+  });
+
+  it('uses the waiting count for lone, multiple, combined-with-approval, and alongside-running questions', () => {
+    const draw = (parts: Array<{ part: TMessageContentParts; idx: number }>, ids: string[]) => (
+      <Host>
+        <AskAnswerHostProvider saveDrafts={false} liveAskPauses={{ ids, hasUnattributed: false }}>
+          <ToolCallGroup
+            {...baseProps}
+            isSubmitting
+            parts={parts}
+            lastContentIdx={parts.length - 1}
+          />
+        </AskAnswerHostProvider>
+      </Host>
+    );
+
+    // Lone open question follows the same rule as a lone approval.
+    const view = render(draw([{ part: makePart('q1', '', 'ask_user_question'), idx: 0 }], ['q1']));
+    expect(screen.getByRole('button', { name: '1 action waiting' })).toBeInTheDocument();
+    expect(screen.getByTestId('question-icon').parentElement).not.toHaveClass('animate-pulse');
+
+    // Several open questions in one group.
+    view.rerender(
+      draw(
+        [
+          { part: makePart('t1', 'done', 'bash_tool'), idx: 0 },
+          { part: makePart('t2', 'done', 'edit_file'), idx: 1 },
+          { part: makePart('q1', '', 'ask_user_question'), idx: 2 },
+          { part: makePart('q2', '', 'ask_user_question'), idx: 3 },
+        ],
+        ['q1', 'q2'],
+      ),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Ran 2 actions, 2 waiting, Code, Edit File, Question' }),
+    ).toBeInTheDocument();
+
+    // Open question combined with a pending approval.
+    view.rerender(
+      draw(
+        [
+          { part: makePart('t1', 'done', 'bash_tool'), idx: 0 },
+          { part: makeApprovalPart('a1'), idx: 1 },
+          { part: makePart('q1', '', 'ask_user_question'), idx: 2 },
+        ],
+        ['q1'],
+      ),
+    );
+    expect(
+      screen.getByRole('button', {
+        name: 'Ran 1 action, 2 waiting, Code, approval_probe, Question',
+      }),
+    ).toBeInTheDocument();
+
+    // Real work running beside an open question keeps Running until work finishes.
+    view.rerender(
+      draw(
+        [
+          { part: makePart('t1', 'done', 'bash_tool'), idx: 0 },
+          { part: makePart('t2', '', 'bash_tool'), idx: 1 },
+          { part: makePart('q1', '', 'ask_user_question'), idx: 2 },
+        ],
+        ['q1'],
+      ),
+    );
+    expect(screen.getByText('Running 1')).toBeInTheDocument();
+    expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'true');
   });
 });
 
@@ -1885,7 +2000,7 @@ describe('ToolCallGroup failure fast path', () => {
   it('opens the group and asks its rows to open from the pill beside a standalone header', () => {
     const onReveal = jest.fn();
     renderGroup(props(onReveal));
-    const header = screen.getByRole('button', { name: /· 1\/2 failed$/ });
+    const header = screen.getByRole('button', { name: /1\/2 failed$/ });
     expect(header).toHaveAttribute('aria-expanded', 'false');
 
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 failed call out of 2 calls' }));
@@ -1951,18 +2066,46 @@ describe('ToolCallGroup failure fast path', () => {
     expect(screen.getByText('Created the config files')).not.toHaveClass('text-text-warning');
   });
 
+  it('clears the partial warning icon on a standalone labeled group once its failure is recovered', () => {
+    const labelPart = {
+      part: {
+        type: ContentTypes.ACTIVITY_LABEL,
+        activity_label: 'Created the config files',
+        pending: false,
+        status: 'partial',
+      } as TMessageContentParts,
+      idx: 2,
+    };
+    const { rerender } = render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <RecoveredContext.Provider value={new Set(['c2'])}>
+          <ToolCallGroup {...props(jest.fn())} labelPart={labelPart} />
+        </RecoveredContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.queryByText('warning')).toBeNull();
+    expect(screen.queryByTestId('failed-reveal-pill')).toBeNull();
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <RecoveredContext.Provider value={new Set()}>
+          <ToolCallGroup {...props(jest.fn())} labelPart={labelPart} />
+        </RecoveredContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByTestId('failed-reveal-pill')).toHaveTextContent('1 failed');
+  });
+
   it('shows the failure count once, on the pill, when it stands alone', () => {
     renderGroup(props(jest.fn()));
-    const header = screen.getByRole('button', { name: /· 1\/2 failed$/ });
+    const header = screen.getByRole('button', { name: /1\/2 failed$/ });
     expect(header).not.toHaveTextContent('1/2 failed');
     expect(screen.getByTestId('failed-reveal-pill')).toHaveTextContent('1 failed');
   });
 
   it('hides the redundant failure count inside a phase', () => {
     renderGroup({ ...props(jest.fn()), withinActivityPhase: true });
-    expect(screen.getByRole('button', { name: /· 1\/2 failed$/ })).not.toHaveTextContent(
-      '1/2 failed',
-    );
+    expect(screen.queryByText('1/2 failed')).toBeNull();
   });
 
   it('leaves the pill to a live phase without collapsing its running group', () => {
@@ -1974,9 +2117,8 @@ describe('ToolCallGroup failure fast path', () => {
       parentPhaseOwnsFailurePill: true,
     });
 
-    const group = screen.getByRole('button', { name: /1\/3 failed$/ });
-    expect(group).toHaveAttribute('aria-expanded', 'true');
-    expect(group).not.toHaveTextContent('1/3 failed');
+    expect(screen.getAllByTestId('probe')).toHaveLength(3);
+    expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
   });
 
@@ -1994,8 +2136,7 @@ describe('ToolCallGroup failure fast path', () => {
         </FailedRevealContext.Provider>
       </Host>,
     );
-    const header = screen.getByRole('button', { name: /· 1\/2 failed$/ });
-    expect(header).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getAllByTestId('probe')).toHaveLength(2);
     rerender(
       <Host>
         <FailedRevealContext.Provider value={{ tick: 1, claimFocus: null }}>
@@ -2003,12 +2144,12 @@ describe('ToolCallGroup failure fast path', () => {
         </FailedRevealContext.Provider>
       </Host>,
     );
-    expect(header).toHaveAttribute('aria-expanded', 'true');
+    expect(onReveal).toHaveBeenCalled();
   });
 
   it('keeps an open header in its resting colour over railed rows', () => {
     renderGroup(props(jest.fn()));
-    const header = screen.getByRole('button', { name: /· 1\/2 failed$/ });
+    const header = screen.getByRole('button', { name: /1\/2 failed$/ });
     expect(header).not.toHaveClass('text-text-primary');
     fireEvent.click(header);
     expect(header).not.toHaveClass('text-text-primary');
@@ -2017,7 +2158,7 @@ describe('ToolCallGroup failure fast path', () => {
 
   it('collapses from its rail, showing the knob on its header while the rail is hovered', () => {
     renderGroup(props(jest.fn()));
-    const header = screen.getByRole('button', { name: /· 1\/2 failed$/ });
+    const header = screen.getByRole('button', { name: /1\/2 failed$/ });
     fireEvent.click(header);
     const rail = screen.getByTestId('fold-rail');
     expect(rail).toHaveAttribute('tabindex', '-1');
@@ -2268,6 +2409,21 @@ describe('ToolCallGroup sole tool', () => {
     expect(screen.getByTestId('lone')).toHaveTextContent('true');
   });
 
+  it('leaves a lone call its own row when a phase hides the title of its group', () => {
+    function RowProbe() {
+      const named = [useContext(LoneGroupContext), useContext(GeneratedToolLabelContext)];
+      return <div data-testid="row">{named.join()}</div>;
+    }
+    renderGroup({
+      ...props(['only']),
+      labelPart: settledLabel,
+      withinActivityPhase: true,
+      renderPart: () => <RowProbe />,
+    });
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByTestId('row')).toHaveTextContent('false,false');
+  });
+
   it('does not mark a two-call group as lone', () => {
     function LoneProbe({ idx }: { idx: number }) {
       return <div data-testid={`lone-${idx}`}>{String(useContext(LoneGroupContext))}</div>;
@@ -2341,7 +2497,7 @@ describe('ToolCallGroup with calls the reviewer kept from running', () => {
 
   it('counts the ones that did not run, and does not say that all did', () => {
     expect(label(decided('a', 'approve'), decided('b', 'reject'))).toBe(
-      '2 actions, lookup · 1 not run',
+      '2 actions, lookup, 1 not run',
     );
   });
 
@@ -2385,7 +2541,101 @@ describe("ToolCallGroup with a remote agent's steps", () => {
 
   it('says how many have no result, and not that they ran', () => {
     expect(label(step('weather', '21'), step('search'))).toBe(
-      '2 actions, weather, search · 1 without a result',
+      '2 actions, weather, search, 1 without a result',
     );
+  });
+});
+
+describe('ToolCallGroup notes outside the cut detail', () => {
+  const decided = (id: string, decision: 'approve' | 'reject'): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name: 'lookup',
+      args: '{}',
+      output: 'text',
+      runStepStatus: 'completed',
+      approval: { actionId: 'a', allowed_decisions: ['approve', 'reject', 'respond'], decision },
+    },
+  });
+  const empty = (id: string): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name: 'lookup',
+      args: '{}',
+      output: '[]',
+      runStepStatus: 'completed',
+      cause: 'empty',
+    },
+  });
+  const stopped = (id: string): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name: 'lookup',
+      args: '{}',
+      output: '',
+      runStepStatus: 'cancelled',
+    },
+  });
+  const renderCalls = (...parts: TMessageContentParts[]) =>
+    renderGroup({
+      parts: parts.map((part, idx) => ({ part, idx })),
+      isSubmitting: false,
+      isLast: false,
+      showThinking: false,
+      lastContentIdx: parts.length - 1,
+      renderPart: () => null,
+    });
+
+  it('shows a single refused call outside the cut detail and once in the visible text', () => {
+    renderCalls(decided('a', 'approve'), decided('b', 'reject'));
+    const button = screen.getByRole('button', { name: '2 actions, lookup, 1 not run' });
+    /** The cut detail carries only the tool names; the note is its next sibling. */
+    const detail = within(button).getByTitle('lookup');
+    expect(detail).not.toHaveTextContent('not run');
+    const note = within(button).getByText('1 not run');
+    expect(note.previousElementSibling).toBe(detail);
+    expect(button.textContent?.match(/1 not run/g) ?? []).toHaveLength(1);
+  });
+
+  it('shows the empty and not-run notes together, empty first, outside the cut detail', () => {
+    renderCalls(decided('a', 'approve'), empty('e'), decided('b', 'reject'));
+    const button = screen.getByRole('button', {
+      name: '3 actions, lookup, 1 not run, 1 empty',
+    });
+    const detail = within(button).getByTitle('lookup');
+    const note = within(button).getByText('1 empty, 1 not run');
+    expect(note.previousElementSibling).toBe(detail);
+    expect(button.textContent?.match(/1 empty/g) ?? []).toHaveLength(1);
+    expect(button.textContent?.match(/1 not run/g) ?? []).toHaveLength(1);
+  });
+
+  it('shows stopped calls outside the cut detail, before the other notes', () => {
+    renderCalls(decided('a', 'approve'), stopped('s'), empty('e'), decided('b', 'reject'));
+    const button = screen.getByRole('button', {
+      name: '4 actions, lookup, 1 cancelled, 1 not run, 1 empty',
+    });
+    const note = within(button).getByText('1 cancelled, 1 empty, 1 not run');
+    expect(note.previousElementSibling).toBe(within(button).getByTitle('lookup'));
+    expect(button.textContent?.match(/1 cancelled/g) ?? []).toHaveLength(1);
+  });
+
+  it('counts several stopped calls outside the cut detail', () => {
+    renderCalls(decided('a', 'approve'), stopped('s'), stopped('t'));
+    const button = screen.getByRole('button', { name: /lookup, 2 cancelled$/ });
+    const note = within(button).getByText('2 cancelled');
+    expect(note.previousElementSibling).toBe(within(button).getByTitle('lookup'));
+  });
+
+  it('has no not-run note when every call ran', () => {
+    renderCalls(decided('a', 'approve'), decided('b', 'approve'));
+    const button = screen.getByRole('button', { name: 'Ran 2 actions, lookup' });
+    expect(screen.queryByText(/not run/)).toBeNull();
+    expect(button.textContent).not.toContain('not run');
   });
 });

@@ -456,12 +456,7 @@ export function normalizeJsonSchema<T extends Record<string, unknown>>(schema: T
             : propValue;
         /** These keys name instance properties, so `__proto__` is legal here.
          *  Plain assignment would hit the prototype setter and drop the entry. */
-        Object.defineProperty(newProps, propKey, {
-          value: normalized,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(newProps, propKey, normalized);
       }
       result[key] = newProps;
     } else if (SCHEMA_KEYWORDS.has(key) && value && typeof value === 'object') {

@@ -344,7 +344,7 @@ function resolveVertexModelLocation(model: string, location: string): string {
 export function capGoogleMaxOutputTokens(maxOutputTokens: number, model: string): number {
   const modelLimit = googleSettings.maxOutputTokens.limit(model);
   const limit =
-    modelLimit > googleSettings.maxOutputTokens.default
+    modelLimit !== googleSettings.maxOutputTokens.default
       ? modelLimit
       : googleSettings.maxOutputTokens.max;
   return maxOutputTokens > limit ? limit : maxOutputTokens;

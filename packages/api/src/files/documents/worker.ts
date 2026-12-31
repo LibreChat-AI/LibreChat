@@ -1,15 +1,17 @@
 /**
  * Reads one document and ends: the program of `@librechat/documents`.
  *
- * It takes `job.json` and `input` from the working directory and leaves `result.json` there. It
- * opens no other file, starts no other process and does not use the network, so its caller can
- * take all of that away. Limits on time and memory are the caller's as well.
+ * It takes `job.json` and `input` from the working directory and leaves `result.json` there. Apart
+ * from those of its own package it opens no other file, it starts no other process and does not use
+ * the network, so its caller can take all of that away. Limits on time and memory are the caller's
+ * as well.
  */
 import './dom';
 import path from 'node:path';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { documentParserMimeTypes, excelMimeTypes } from 'librechat-data-provider';
 import type { TPptxMetafileConfig } from 'librechat-data-provider';
+import { DocumentReadError, EmptyExtractedTextError, UploadRefusalError } from '../upload/errors';
 import { DOCUMENT_PARSER_MAX_FILE_SIZE, parseDocument, readPdfPages } from './crud';
 import { createThreadMetafileConverter } from './thread';
 import { SpreadsheetLimitError } from './workbook';
@@ -62,11 +64,27 @@ function codeOf(error: unknown): DocumentErrorCode {
   if (error instanceof SpreadsheetLimitError) {
     return 'STRUCTURE_LIMIT';
   }
+  if (error instanceof UploadRefusalError) {
+    if (
+      error.code === 'INPUT_LIMIT' ||
+      error.code === 'DECOMPRESSION_LIMIT' ||
+      error.code === 'STRUCTURE_LIMIT' ||
+      error.code === 'UNSUPPORTED_FORMAT'
+    ) {
+      return error.code;
+    }
+  }
+  if (error instanceof DocumentReadError) {
+    return error.code === 'ENCRYPTED_DOCUMENT' ? 'ENCRYPTED_DOCUMENT' : 'INVALID_DOCUMENT';
+  }
+  if (
+    error instanceof EmptyExtractedTextError ||
+    (error instanceof Error && error.message === 'No text found in document')
+  ) {
+    return 'EMPTY_OUTPUT';
+  }
   if (error instanceof Error && error.name === 'PasswordException') {
     return 'ENCRYPTED_DOCUMENT';
-  }
-  if (error instanceof Error && error.message === 'No text found in document') {
-    return 'EMPTY_OUTPUT';
   }
   return 'INVALID_DOCUMENT';
 }
@@ -87,7 +105,7 @@ async function readText(name: string, mimeType: string): Promise<DocumentResult>
   }
   if (mimeType === PDF) {
     await preparePdf();
-    const pages = await readPdfPages(INPUT);
+    const pages = await readPdfPages(INPUT, path.join(__dirname, 'cmaps'));
     return pages.some((text) => text.trim())
       ? { ok: true, segments: pages.map((text, i) => ({ kind: 'page', index: i + 1, text })) }
       : fail('EMPTY_OUTPUT');

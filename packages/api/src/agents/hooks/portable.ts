@@ -10,7 +10,7 @@ import type {
 import type { ContinuationMessage } from './continuation';
 import type { ProcessResult, Spawn } from './process';
 import type { GuardFailureRule } from './guard';
-import { findAsker, followsHook } from './continuation';
+import { findAsker, followsHook, awaitsCaller } from './continuation';
 import { describeExit, runProcess } from './process';
 import { spawnWindowsProgram } from './windows';
 import { childEnv } from '~/utils/childEnv';
@@ -280,6 +280,7 @@ export interface RegisterPortableHooksOptions extends PortableHookSettings {
   readEarlier?: () => Promise<readonly ContinuationMessage[]>;
   /** §7.3.8: `false` where the agent could not go on, so nobody is asked whether it should. */
   canContinue?: boolean;
+  clientToolNames?: ReadonlySet<string>;
 }
 
 const commonInput = ({ context }: PortableHookSettings): CommonInput => ({
@@ -459,7 +460,7 @@ function registerStop(options: RegisterPortableHooksOptions): number {
       async (stop, signal) => {
         const { messages, stopReason, continuationCount, continuationBudgetRemaining } = stop;
         asked = false;
-        if (stopReason != null) {
+        if (stopReason != null || awaitsCaller(messages, options.clientToolNames)) {
           return {};
         }
         continued ??= continuationCount > 0 && followsHook((await readEarlier?.()) ?? []);

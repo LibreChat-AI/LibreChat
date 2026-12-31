@@ -49,6 +49,9 @@ export const SCHEDULE_CRON_MAX_LENGTH = 256;
 
 export const SCHEDULE_PROMPT_MAX = 32_000;
 
+/** Bounds `maxRuns` to a number that still reads as one: hourly runs for a century are fewer. */
+export const SCHEDULE_MAX_RUNS = 1_000_000;
+
 export const scheduleTargets = ['new', 'fixed'] as const;
 export type ScheduleTarget = (typeof scheduleTargets)[number];
 
@@ -199,6 +202,17 @@ const schedulePayload = z.object({
    */
   endsAt: z.string().datetime({ offset: true }).nullable().optional(),
   /**
+   * The first moment a repeating schedule may run; `null` clears it. One in the past changes
+   * nothing. Ignored for a schedule that runs once.
+   */
+  startsAt: z.string().datetime({ offset: true }).nullable().optional(),
+  /**
+   * How many runs a repeating schedule has before it is finished; `null` clears it. Counted from
+   * when it is first set. Skipped, missed and manual runs are not counted. Ignored for a schedule
+   * that runs once.
+   */
+  maxRuns: z.number().int().min(1).max(SCHEDULE_MAX_RUNS).nullable().optional(),
+  /**
    * Client-generated key making creation idempotent across retries. Creation commits
    * the row and arms it in two writes, so a failure between them leaves the client
    * unable to tell whether anything persisted; retrying blind can produce two recurring
@@ -315,7 +329,14 @@ export type TSchedule = {
   disabledReason?: ScheduleDisabledReason;
   /** The last moment a repeating schedule may run. */
   endsAt?: string;
-  /** Set once no run is left: a one-time schedule ran or was missed, or the end was reached. */
+  /** The first moment a repeating schedule may run. */
+  startsAt?: string;
+  /** How many runs a repeating schedule has before it is finished. */
+  maxRuns?: number;
+  /** How many of `maxRuns` have started. Sent with it. */
+  runsUsed?: number;
+  /** Set once no run is left: a one-time schedule ran or was missed, or a repeating one reached
+   *  its end or its number of runs. */
   finishedAt?: string;
   /** Where the schedule was made, when an agent made it from a chat. */
   origin?: TScheduleOrigin;
@@ -418,6 +439,8 @@ export type TScheduleLimits = {
   once?: boolean;
   /** The server knows `endsAt`. An older one drops it unseen, so the dialog does not offer it. */
   ends?: boolean;
+  /** The server knows `startsAt` and `maxRuns`. An older one drops them unseen. */
+  starts?: boolean;
 };
 
 /**
@@ -472,6 +495,8 @@ export const scheduleMCPOutcomeSchema = z.object({
   /** The sign-in was not started, because the server's sign-in provider could not be confirmed.
    *  Signing in again does not help until an administrator allows the provider. */
   signInRefused: z.literal(true).optional(),
+  /** The server needs the owner's background sign-in, and there is none. */
+  signedOut: z.literal(true).optional(),
   reason: runGrantFailureReasonSchema.optional(),
   recovery: z.enum(['authorize', 'configure', 'restore_permission', 'retry_later']).optional(),
   automaticReplay: z.literal(false).optional(),

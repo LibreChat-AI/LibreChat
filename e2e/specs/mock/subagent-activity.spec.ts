@@ -14,7 +14,7 @@ import {
   waitForConversationId,
   waitForDetachedSubagentsToSettle,
 } from './agents.helpers';
-import { openChatHistory } from './scenarios/sidebar';
+import { clickRowMenu, openChatHistory } from './scenarios/sidebar';
 import { ACTIVITY_PATH, createAgent, childActivityPanel, selectAgent } from './subagents.helpers';
 import { expect, test } from './fixtures';
 
@@ -276,6 +276,11 @@ test.describe('detached subagent activity', () => {
       await expect(panel).toBeVisible();
       await expect(rail).toBeVisible();
       await expect(open).toHaveAttribute('aria-current', 'true');
+      /** The panel slides in from the rail's side, so it is past its place until it has arrived. */
+      await panel.evaluate(async (element) => {
+        const slide = element.closest('[data-panel-transition]')?.getAnimations() ?? [];
+        await Promise.all(slide.map((animation) => animation.finished));
+      });
       const [panelBox, railBox] = [await panel.boundingBox(), await rail.boundingBox()];
       expect(panelBox).not.toBeNull();
       expect(railBox).not.toBeNull();
@@ -620,8 +625,7 @@ test.describe('detached subagent activity', () => {
               page,
               `${new URL(page.url()).origin}/c/${sideConversationId}`,
             );
-            await row.hover();
-            await row.getByRole('button', { name: 'Conversation menu options' }).click();
+            await clickRowMenu(row);
             await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
             await expect(sideChat).toBeVisible();
           }
@@ -649,8 +653,7 @@ test.describe('detached subagent activity', () => {
               page,
               `${new URL(page.url()).origin}/c/${sideConversationId}`,
             );
-            await row.hover();
-            await row.getByRole('button', { name: 'Conversation menu options' }).click();
+            await clickRowMenu(row);
             await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
             await expect(sideChat.getByRole('textbox', { name: 'Message input' })).toHaveValue('');
           }

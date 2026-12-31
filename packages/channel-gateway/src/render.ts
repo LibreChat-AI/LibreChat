@@ -1041,6 +1041,7 @@ const PERSONAL_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
   'user_key',
   'insufficient_quota',
   'tool_sign_in',
+  'tool_company_sign_in',
   'tool_denied',
   'access_denied',
   'background_sign_in_required',
@@ -1052,6 +1053,7 @@ const FIXABLE_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
   'model_sign_in',
   'user_key',
   'tool_sign_in',
+  'tool_company_sign_in',
 ]);
 /** Reasons somebody has to look up in the log, which the run's last characters find. */
 const TRACED_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
@@ -1071,7 +1073,10 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   content_blocked: 'The content filter blocked this request. Change the message and ask again.',
   step_limit: 'The agent reached its step limit before it finished. Ask for something smaller.',
   timed_out: 'The agent took too long and was stopped. Try again.',
+  not_started_in_time: `${notStarted} The agent was not available in time. Try again later.`,
   tool_sign_in: 'A tool of this agent needs your sign-in. Open LibreChat, sign in, then ask again.',
+  tool_company_sign_in:
+    'A tool of this agent acts as you with your company sign-in, which this chat does not have. Ask the agent in LibreChat instead, or ask your administrator.',
   tool_missing:
     'A tool server of this agent is not set up any more. The owner or an editor of the agent has to remove or replace it.',
   tool_denied:
@@ -1108,6 +1113,8 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
 const LEFT_OUT_NOTICES: Partial<Record<ChannelRunFailureCode, string>> = {
   tool_sign_in:
     'I answered without a tool that needs your sign-in. Open LibreChat, sign in, then ask again.',
+  tool_company_sign_in:
+    'I answered without a tool that acts as you with your company sign-in, which this chat does not have. Ask the agent in LibreChat instead, or ask your administrator.',
   tool_missing:
     'I answered without a tool server that is not set up any more. The owner or an editor of the agent has to remove or replace it.',
   tool_denied:

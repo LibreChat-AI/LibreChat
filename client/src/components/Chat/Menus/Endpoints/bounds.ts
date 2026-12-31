@@ -54,6 +54,8 @@ export interface SelectorResolutionInput {
   rolesFetching: boolean;
   /** Whether a models catalog the selection can come from is loading for the first time. */
   modelsFetching?: boolean;
+  /** Whether the server has yet to answer for the selected agent. */
+  agentPending?: boolean;
   routeConversationPending: boolean;
 }
 
@@ -72,6 +74,7 @@ export function isModelSelectorResolving({
   endpointsLoading,
   rolesFetching,
   modelsFetching = false,
+  agentPending = false,
   routeConversationPending,
 }: SelectorResolutionInput): boolean {
   const endpoint = selectedValues.endpoint ?? '';
@@ -124,7 +127,7 @@ export function isModelSelectorResolving({
 
   if (isAgentsEndpoint(endpoint)) {
     const resolvedName = matchedEndpoint.agentNames?.[model] || agentsMap?.[model]?.name;
-    if (!resolvedName && matchedEndpoint.isLoading === true) {
+    if (!resolvedName && (matchedEndpoint.isLoading === true || agentPending)) {
       return true;
     }
   }

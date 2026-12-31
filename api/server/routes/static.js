@@ -1,6 +1,8 @@
 const express = require('express');
 const {
   isEnabled,
+  initializeS3,
+  createS3ImageHandler,
   createAzureImageHandler,
   getAzureContainerClient,
   setUploadedImageSecurityHeaders,
@@ -18,5 +20,6 @@ router.use(
   }),
 );
 router.use(createAzureImageHandler({ getContainer: getAzureContainerClient }));
+router.use(createS3ImageHandler({ env: process.env, getClient: initializeS3 }));
 
 module.exports = router;

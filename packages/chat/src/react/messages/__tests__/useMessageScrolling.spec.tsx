@@ -192,6 +192,31 @@ describe('useMessageScrolling resize reconciliation', () => {
     ).IntersectionObserver = originalIntersectionObserver;
   });
 
+  it.each([
+    ['stays at the end', { isAnswering: true }, 800, 900],
+    [
+      'stays where they are with following off',
+      { isAnswering: true, followResponse: false },
+      800,
+      800,
+    ],
+    ['stays where they are without such an answer', { isAnswering: false }, 800, 800],
+  ])(
+    'a reader at the end %s while an answer they did not ask for grows',
+    (_what, inputs, from, to) => {
+      renderScrolling({ contextOverrides: { isSubmitting: false, ...inputs } });
+      const observer = MockResizeObserver.last();
+      const scrollable = screen.getByTestId('scrollable');
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+      Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+      scrollable.scrollTop = from;
+      act(() => observer?.trigger());
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1100, configurable: true });
+      act(() => observer?.trigger());
+      expect(scrollable.scrollTop).toBe(to);
+    },
+  );
+
   it('rides the bottom when streaming content resizes and auto-scroll is active', () => {
     renderScrolling();
 
@@ -803,6 +828,48 @@ describe('useMessageScrolling resize reconciliation', () => {
     );
 
     expect(scrollable.scrollTop).toBe(864);
+  });
+
+  describe('when an answer arrives that was asked for elsewhere', () => {
+    const answer = { ...message, messageId: 'message-2', parentMessageId: 'message-1' };
+
+    function arrive(scrollTop: number, next: TMessage[], followResponse = true) {
+      const contextOverrides = { isSubmitting: false, followResponse };
+      const view = renderScrolling({ contextOverrides, messagesTree: [message] });
+      const scrollable = screen.getByTestId('scrollable');
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+      Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+      scrollable.scrollTop = 800;
+      fireEvent.scroll(scrollable);
+      if (scrollTop !== 800) {
+        fireEvent.wheel(scrollable, { deltaY: -120 });
+        scrollable.scrollTop = scrollTop;
+        fireEvent.scroll(scrollable);
+      }
+
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1600, configurable: true });
+      view.rerender(
+        <ScrollingInputsContext.Provider value={createContextValue(contextOverrides)}>
+          <ScrollingHarness messagesTree={next} />
+        </ScrollingInputsContext.Provider>,
+      );
+      act(() => {
+        MockResizeObserver.last()?.trigger();
+      });
+      return scrollable.scrollTop;
+    }
+
+    it('takes a reader at the end along', () => {
+      expect(arrive(800, [{ ...message, children: [answer] } as TMessage])).toBe(1400);
+    });
+
+    it('leaves a reader further up where they are', () => {
+      expect(arrive(300, [{ ...message, children: [answer] } as TMessage])).toBe(300);
+    });
+
+    it('leaves a reader who turned following off where they are', () => {
+      expect(arrive(800, [{ ...message, children: [answer] } as TMessage], false)).toBe(800);
+    });
   });
 
   it('follows terminal notice resize that lands right after submission ends', () => {

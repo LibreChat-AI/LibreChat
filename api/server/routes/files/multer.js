@@ -2,19 +2,15 @@ const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 const {
+  formLimits,
   sanitizeFilename,
   createCustomError,
   prepareStagingDir,
   withStagingCleanup,
+  checkUploadFileFilter,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
-const {
-  mergeFileConfig,
-  inferMimeType,
-  isAgentsEndpoint,
-  getEndpointFileConfig,
-  fileConfig: defaultFileConfig,
-} = require('librechat-data-provider');
+const { mergeFileConfig, inferMimeType } = require('librechat-data-provider');
 const { getAppConfig } = require('~/server/services/Config');
 
 const createDiskStorage = ({ uniqueTempPath = false } = {}) =>
@@ -64,18 +60,6 @@ const importFileFilter = (req, file, cb) => {
   }
 };
 
-/** Every type some configured endpoint accepts, for a request whose real endpoint is only
- *  known after an agent read this filter cannot make. */
-const collectSupportedMimeTypes = (customFileConfig, endpointFileConfig) => {
-  const merged = [...(endpointFileConfig.supportedMimeTypes ?? [])];
-  for (const config of Object.values(customFileConfig?.endpoints ?? {})) {
-    for (const mimeType of config?.supportedMimeTypes ?? []) {
-      merged.push(mimeType);
-    }
-  }
-  return merged;
-};
-
 const normalizeUploadMimeType = (file) => {
   const mimeType = inferMimeType(file.originalname || '', file.mimetype || '');
   if (mimeType && file.mimetype !== mimeType) {
@@ -100,34 +84,17 @@ const createFileFilter = (customFileConfig, resolveEndpoint) => {
     }
 
     const mimeType = normalizeUploadMimeType(file);
-
-    if (req.originalUrl.endsWith('/speech/stt') && mimeType.startsWith('audio/')) {
-      return cb(null, true);
-    }
-
     const resolved = resolveEndpoint?.(req);
-    const endpoint = resolved?.endpoint ?? req.body.endpoint;
-    const endpointType = resolved?.endpointType ?? req.body.endpointType;
-    const endpointFileConfig = getEndpointFileConfig({
-      fileConfig: customFileConfig,
-      endpoint,
-      endpointType,
+    const refusal = checkUploadFileFilter({
+      originalUrl: req.originalUrl,
+      endpoint: resolved?.endpoint ?? req.body.endpoint,
+      endpointType: resolved?.endpointType ?? req.body.endpointType,
+      mimeType,
+      reportedMimeType: file.mimetype,
+      customFileConfig,
     });
-
-    /* An agent upload is validated again under the agent's own provider once the route
-     * has resolved and authorized it. That provider's allowlist can be wider than the
-     * `agents` entry, and this filter is synchronous so it cannot resolve it, so here the
-     * question is only whether any configured endpoint accepts the type. Narrowing to
-     * `agents` would make the later provider check able to reject but never to permit. */
-    const supportedMimeTypes = isAgentsEndpoint(endpoint)
-      ? collectSupportedMimeTypes(customFileConfig, endpointFileConfig)
-      : endpointFileConfig.supportedMimeTypes;
-
-    if (!defaultFileConfig.checkType(mimeType, supportedMimeTypes)) {
-      return cb(
-        createCustomError(415, 'Unsupported file type: ' + (file.mimetype || mimeType)),
-        false,
-      );
+    if (refusal) {
+      return cb(refusal, false);
     }
 
     cb(null, true);
@@ -146,7 +113,10 @@ const createMulterInstance = async (options = {}) => {
   return multer({
     storage: uniqueTempPath ? createStorage({ uniqueTempPath: true }) : storage,
     fileFilter,
-    limits: { fileSize: fileConfig.serverFileSizeLimit },
+    limits: formLimits({
+      fieldSize: options.fieldSize,
+      fileSize: fileConfig.serverFileSizeLimit,
+    }),
   });
 };
 

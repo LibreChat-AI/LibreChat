@@ -327,6 +327,10 @@ const textualApplicationTypes = new Set([
 export const isAnthropicTextDocumentType = (mimeType?: string): boolean =>
   mimeType != null && (mimeType.startsWith('text/') || textualApplicationTypes.has(mimeType));
 
+/** Types that a Bedrock model is sent, apart from images: its document formats, and text as text. */
+export const isBedrockDocumentOrTextType = (mimeType?: string): boolean =>
+  isBedrockDocumentType(mimeType) || isAnthropicTextDocumentType(mimeType);
+
 /**
  * MIME types the Anthropic Messages API document path can send to the model
  * (mirrors `isBedrockDocumentType`): PDF via base64, textual types via a
@@ -607,6 +611,19 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
 
 export const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
 
+/** What the file picker offers for Bedrock besides images. */
+export const bedrockAccept: string = [
+  ...new Set([
+    'text/*',
+    ...bedrockDocumentExtensions.split(','),
+    ...Object.entries(codeTypeMapping)
+      .filter(
+        ([name, type]) => !extensionlessCodeNames.has(name) && isBedrockDocumentOrTextType(type),
+      )
+      .flatMap(([name, type]) => [`.${name}`, type]),
+  ]),
+].join(',');
+
 function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
 }
@@ -676,7 +693,7 @@ export const DEFAULT_PPTX_METAFILE_LIMITS = {
 } as const;
 
 export const fileConfig = {
-  retainedFileCleanup: false,
+  retainedFileCleanup: true,
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
   vectorUploadSettleHours: 24,
@@ -800,7 +817,7 @@ const isOrigin = (value: string): boolean => {
   }
 };
 
-/** Where uploaded documents are read instead of in the LibreChat server. */
+/** Where uploaded documents and pictures are opened instead of in the LibreChat server. */
 export const extractionServiceSchema = z
   .object({
     url: z
@@ -811,6 +828,12 @@ export const extractionServiceSchema = z
     tokenFile: z.string().min(1).default('/run/extraction/token'),
     /** The longest wait for an answer, with the up to 30 s in which a document waits its turn. */
     deadlineMs: z.number().int().min(1_000).max(600_000).default(95_000),
+    /** Whether the service also works on pictures. With `false` the LibreChat server does. */
+    pictures: z.boolean().default(true),
+    /** How long a picture waits for a service that is starting again. With `0` it does not wait. */
+    pictureWaitMs: z.number().int().min(0).max(120_000).default(15_000),
+    /** The longest wait for a picture that holds up something else, for example a sign-in. */
+    pictureQuickMs: z.number().int().min(1_000).max(120_000).default(10_000),
   })
   .strict();
 
@@ -959,7 +982,7 @@ export const fileConfigSchema = z.object({
         }, 'Provide a canonical HTTPS origin without a path, credentials or query.'),
     )
     .optional(),
-  /** Enable only after every replica and rollback target reads retained file destinations. */
+  /** Set false to keep files with vector or code copies. */
   retainedFileCleanup: z.boolean().optional(),
   /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
   deletionRetryLimit: z.number().int().positive().optional(),
@@ -1221,6 +1244,11 @@ export const knownMimeUniverse: readonly string[] = Array.from(
     ...documentMimeExtensions.map(([mimeType]) => mimeType),
     ...mimeAcceptCategories.flatMap((category) => category.samples),
   ]),
+);
+
+/** The known types that `isBedrockDocumentOrTextType` takes. */
+export const bedrockMimeTypes: readonly string[] = knownMimeUniverse.filter((type) =>
+  isBedrockDocumentOrTextType(type),
 );
 
 const categoryOf = (mimeType: string): MimeUploadCategory => {

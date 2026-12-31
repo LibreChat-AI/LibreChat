@@ -5,6 +5,7 @@ import { fireEvent, render, renderHook, screen, act } from '@testing-library/rea
 import type { TStartupConfig, UIResource } from 'librechat-data-provider';
 import {
   callMCPAppTool,
+  MCPAppToolRefusedError,
   fetchMCPResourceHtml,
   listMCPResources,
   listMCPResourceTemplates,
@@ -18,7 +19,7 @@ import { useAppBridge } from '~/hooks/MCP/useAppBridge';
 import { useIsMessagesViewReadOnly } from '~/Providers';
 
 type Listener = (params: unknown) => void;
-const requestExtra = () => ({ signal: new AbortController().signal });
+const requestExtra = (signal = new AbortController().signal) => ({ mcpReq: { signal } });
 type RequestHandler = (
   params: Record<string, unknown>,
   extra: ReturnType<typeof requestExtra>,
@@ -210,8 +211,11 @@ function mountBridge(
   callbacks: {
     onFailed?: () => void;
     onTeardown?: () => void;
+    onToolRefused?: (toolName: string) => void;
     userId?: string;
     withoutApproval?: boolean;
+    onSizeChanged?: jest.Mock;
+    onLoaded?: jest.Mock;
     withholdPostApprovalProof?: boolean;
   } = {},
 ) {
@@ -252,10 +256,11 @@ function mountBridge(
         toolArgs: { q: 1 },
         toolResult: { content: [] },
         userId: callbacks.userId,
+        onToolRefused: callbacks.onToolRefused,
         onRequestAction: callbacks.withoutApproval ? undefined : mockApproveAction,
         attempt: 0,
-        onSizeChanged: jest.fn(),
-        onLoaded: jest.fn(),
+        onSizeChanged: callbacks.onSizeChanged ?? jest.fn(),
+        onLoaded: callbacks.onLoaded ?? jest.fn(),
         onTeardown: callbacks.onTeardown ?? jest.fn(),
         onFailed: callbacks.onFailed ?? jest.fn(),
       }),
@@ -1113,7 +1118,10 @@ describe('useAppBridge', () => {
       controller.abort();
 
       await expect(
-        latest().onopenlink?.({ url: 'https://api.example.com/x' }, { signal: controller.signal }),
+        latest().onopenlink?.(
+          { url: 'https://api.example.com/x' },
+          requestExtra(controller.signal),
+        ),
       ).resolves.toEqual({ isError: true });
       openSpy.mockImplementationOnce(() => {
         throw new Error('browser failure');
@@ -1266,7 +1274,7 @@ describe('useAppBridge', () => {
       });
       const result = await latest().onmessage?.(
         { content: [{ type: 'text', text: 'approved turn' }] },
-        { signal: controller.signal },
+        requestExtra(controller.signal),
       );
       expect(mockApproveAction).toHaveBeenCalledTimes(1);
       expect(mockAsk).toHaveBeenCalledTimes(1);
@@ -1339,6 +1347,22 @@ describe('useAppBridge', () => {
         { q: 2 },
         expect.any(AbortSignal),
       );
+      view.unmount();
+    });
+
+    it('gives the person and the App the reason when the rules refuse an approved tool', async () => {
+      const onToolRefused = jest.fn();
+      const text = 'The rules of this server do not allow this tool.';
+      mockCallTool.mockRejectedValueOnce(new MCPAppToolRefusedError(text));
+      const { view } = mountBridge(makeResource(), client, { onToolRefused });
+      await flush();
+      const call = () => latest().oncalltool?.({ name: 'next', arguments: {} }, requestExtra());
+      expect(await call()).toEqual({ content: [{ type: 'text', text }], isError: true });
+      expect(onToolRefused.mock.calls).toEqual([['next']]);
+
+      mockCallTool.mockRejectedValueOnce(new Error('MCP App request failed (500)'));
+      expect(await call()).toEqual({ content: [], isError: true });
+      expect(onToolRefused).toHaveBeenCalledTimes(1);
       view.unmount();
     });
 
@@ -1495,6 +1519,29 @@ describe('useAppBridge', () => {
       mounted.view.unmount();
       act(() => callback([], observer));
       expect(latest().hostContextChanges).toHaveLength(1);
+      measure.mockRestore();
+    });
+
+    it('fixes the frame to a width the App asks for, not to the width it already has', async () => {
+      const measure = jest.spyOn(HTMLIFrameElement.prototype, 'getBoundingClientRect');
+      measure.mockReturnValue(new DOMRect(0, 0, 600, 320));
+      const onSizeChanged = jest.fn();
+      const onLoaded = jest.fn();
+      mountBridge(makeResource(), client, { onSizeChanged, onLoaded });
+      await flush();
+      act(() => latest().emit('sizechange', { width: 0 }));
+      expect(onLoaded).not.toHaveBeenCalled();
+      // An App that never says "initialized" is shown once it reports a width, whichever it is.
+      act(() => latest().emit('sizechange', { width: 600 }));
+      expect(onLoaded).toHaveBeenCalledTimes(1);
+      onSizeChanged.mockClear();
+      for (const width of [600, 480]) {
+        act(() => latest().emit('sizechange', { width, height: 200 }));
+      }
+      expect(onSizeChanged.mock.calls).toEqual([
+        [{ width: undefined, height: 200 }],
+        [{ width: 480, height: 200 }],
+      ]);
       measure.mockRestore();
     });
 

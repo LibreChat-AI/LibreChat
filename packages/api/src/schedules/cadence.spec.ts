@@ -1,10 +1,14 @@
-import { SCHEDULE_CRON_MAX_LENGTH, nextRunInstants } from 'librechat-data-provider';
+import { localInstant, nextRunInstants, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
 import type { TRepeatingCadence, TStructuredCadence } from 'librechat-data-provider';
 import {
   hasEnd,
+  withRun,
+  isUsedUp,
   isPastEnd,
+  nextRunOf,
   readCadence,
   storeCadence,
+  isBeforeStart,
   cadenceToCron,
   computeNextRunAt,
   isValidTimezone,
@@ -552,5 +556,58 @@ describe('repeating schedules that end', () => {
     expect(hasEnd({ cadence: daily })).toBe(false);
     expect(hasEnd({ cadence: daily, endsAt: at('01T00:00:00') })).toBe(true);
     expect(hasEnd({ cadence: once })).toBe(true);
+  });
+
+  it('start with the run at their start, whatever the jitter', () => {
+    const jitter = scheduleJitterMs(params.scheduleId);
+    const startsAt = at('05T09:00:00');
+    const first = computeNextRunAt({ ...params, startsAt, after: at('01T12:00:00') });
+    expect(first?.getTime()).toBe(startsAt.getTime() + jitter);
+    expect(isBeforeStart({ id: params.scheduleId, startsAt }, first!)).toBe(false);
+    const early = computeNextRunAt({ ...params, after: at('01T12:00:00') });
+    expect(isBeforeStart({ id: params.scheduleId, startsAt }, early!)).toBe(true);
+    expect(isBeforeStart({ id: params.scheduleId }, early!)).toBe(false);
+    const past = computeNextRunAt({ ...params, startsAt, after: at('10T12:00:00') });
+    expect(past?.getTime()).toBe(at('11T09:00:00').getTime() + jitter);
+  });
+
+  it('have no run where their start comes after the last one before the end', () => {
+    const bounds = { startsAt: at('05T10:00:00'), endsAt: at('06T08:00:00') };
+    expect(computeNextRunAt({ ...params, ...bounds, after: at('01T12:00:00') })).toBeNull();
+  });
+
+  it.each([
+    ['Europe/Berlin, clocks forward', 'Europe/Berlin', '2027-03-28', '02:30', '2027-03-28T01:30'],
+    ['Europe/Berlin, clocks back', 'Europe/Berlin', '2027-10-31', '09:00', '2027-10-31T08:00'],
+    ['a day that begins at one', 'Africa/Cairo', '2027-04-30', '00:00', '2027-04-29T22:00'],
+    ['ahead of UTC', 'Pacific/Auckland', '2027-01-15', '00:00', '2027-01-14T11:00'],
+    ['behind UTC', 'America/Los_Angeles', '2027-01-15', '23:30', '2027-01-16T07:30'],
+  ])('run on their first day: %s', (_name, timezone, day, time, expected) => {
+    const [hour, minute] = time.split(':').map(Number);
+    const first = computeNextRunAt({
+      timezone,
+      cadence: { frequency: 'daily', hour, minute },
+      scheduleId: params.scheduleId,
+      startsAt: localInstant(`${day}T00:00`, timezone)!,
+      after: new Date('2026-12-30T12:00:00Z'),
+      disableJitter: true,
+    });
+    expect(first?.toISOString()).toBe(`${expected}:00.000Z`);
+  });
+
+  it('plan nothing once each of their runs has started', () => {
+    const schedule = { id: params.scheduleId, cadence: daily, timezone: 'UTC', maxRuns: 2 };
+    const due = at('01T09:00:00');
+    expect(nextRunOf({ ...schedule, runsUsed: 1 }, due)).toEqual(expect.any(Date));
+    expect(nextRunOf({ ...schedule, runsUsed: 2 }, due)).toBeNull();
+    expect(hasEnd(schedule)).toBe(true);
+
+    const once = withRun({ ...schedule, runsUsed: 1 }, due);
+    expect(once).toMatchObject({ runsUsed: 2, runsUsedFor: [due] });
+    expect(isUsedUp(once)).toBe(true);
+    /** The occurrence is counted already, by an attempt that did not get further. */
+    expect(withRun(once, due)).toBe(once);
+    const open = { ...schedule, maxRuns: undefined };
+    expect(withRun(open, due)).toBe(open);
   });
 });

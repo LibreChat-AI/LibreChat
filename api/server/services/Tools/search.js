@@ -12,11 +12,7 @@ const { GenerationJobManager, writeStreaming, canSendAttachment } = require('@li
  */
 function writeAttachment(res, streamId, attachment, jobCreatedAt) {
   if (streamId) {
-    GenerationJobManager.emitChunk(
-      streamId,
-      { event: 'attachment', data: attachment },
-      { expectedCreatedAt: jobCreatedAt },
-    );
+    GenerationJobManager.emitAttachment(streamId, attachment, jobCreatedAt);
   } else {
     writeStreaming(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
   }
@@ -63,24 +59,13 @@ function createOnSearchResults(res, streamId = null, jobCreatedAt) {
     context.searchResultData = data;
 
     // Map sources to links
-    for (let i = 0; i < data.organic.length; i++) {
-      const source = data.organic[i];
-      if (source.link) {
-        context.sourceMap.set(source.link, {
-          type: 'organic',
-          index: i,
-          turn,
-        });
-      }
-    }
-    for (let i = 0; i < data.topStories.length; i++) {
-      const source = data.topStories[i];
-      if (source.link) {
-        context.sourceMap.set(source.link, {
-          type: 'topStories',
-          index: i,
-          turn,
-        });
+    for (const type of ['organic', 'topStories']) {
+      const sources = data[type];
+      for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        if (source.link) {
+          context.sourceMap.set(source.link, { type, index: i, turn });
+        }
       }
     }
 

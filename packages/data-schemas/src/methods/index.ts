@@ -67,7 +67,9 @@ import {
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
 import { createProcessPresenceMethods, type ProcessPresenceMethods } from './processPresence';
+import { createHealthMethods, type HealthMethods } from './health';
 export type { ProcessPresenceMethods };
+export type { HealthMethods };
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -218,8 +220,10 @@ import {
 } from './conversation';
 import { createChatProjectMethods, type ChatProjectMethods } from './chatProject';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
+import { createChatProjectOwnerMethods } from './chatProjectOwner';
 import { createProjectChatMethods, type ProjectChatMethods } from './projectChats';
 import type { ChatProjectAccessMethods } from './chatProjectAccess';
+import type { ChatProjectOwnerMethods } from './chatProjectOwner';
 import { createConversationMetadataMethods } from './conversationMetadata';
 import type { ConversationMetadataMethods } from './conversationMetadata';
 export type {
@@ -288,6 +292,7 @@ import {
   createAgentQueuedTurnMethods,
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
   type AgentQueuedTurnMethods,
 } from './queuedTurn';
@@ -314,6 +319,7 @@ import {
   type SkillSuggestionOutcome,
 } from './skillRevision';
 import { createExhibitMethods, type ExhibitMethods } from './exhibit';
+import { createPluginMethods, type PluginMethods, type PluginToPrune } from './plugin';
 import type {
   SkillSyncStatusInput,
   SkillSyncCredentialSummary,
@@ -325,6 +331,7 @@ import {
   type AgentMethods,
   type AgentDeps,
   type AgentGraphNode,
+  type AgentPluginSource,
   type AgentGraphAccess,
   type AgentGraphAccessContext,
 } from './agent';
@@ -405,6 +412,7 @@ export type {
 export {
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
 };
 
@@ -424,6 +432,7 @@ export type AllMethods = {
   AgentKeyRunMethods &
   ResourceLockMethods &
   ProcessPresenceMethods &
+  HealthMethods &
   PasskeyMethods &
   UserTextKeyMethods &
   RoleMethods &
@@ -459,6 +468,7 @@ export type AllMethods = {
   ConversationMethods &
   ConversationMetadataMethods &
   ChatProjectMethods &
+  ChatProjectOwnerMethods &
   ChatProjectAccessMethods &
   ProjectChatMethods &
   TxMethods &
@@ -470,6 +480,7 @@ export type AllMethods = {
   SkillSyncMethods &
   SkillLifecycleMethods &
   SkillRevisionMethods &
+  PluginMethods &
   ExhibitMethods &
   ListingMethods &
   ListingModerationMethods &
@@ -720,6 +731,7 @@ export function createMethods(
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
     ...createProcessPresenceMethods(mongoose),
+    ...createHealthMethods(mongoose),
     ...createRunBudgetMethods(mongoose),
     ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
@@ -764,6 +776,7 @@ export function createMethods(
     ...conversationMethods,
     ...createConversationMetadataMethods(mongoose),
     ...createChatProjectMethods(mongoose, projectAccess, aclEntryMethods),
+    ...createChatProjectOwnerMethods(mongoose),
     ...projectAccess,
     ...createProjectChatMethods(mongoose),
     /* Tier 3 */
@@ -777,6 +790,7 @@ export function createMethods(
     ...createSkillLifecycleMethods(mongoose),
     ...createSkillRevisionMethods(mongoose),
     ...createExhibitMethods(mongoose, aclEntryMethods),
+    ...createPluginMethods(mongoose, aclEntryMethods),
     ...createListingMethods(mongoose),
     ...createListingModerationMethods(mongoose),
     ...createListingBrowseMethods(mongoose, {
@@ -836,13 +850,12 @@ export type {
   ListingJobView,
 } from './listingModeration';
 export type { ListingShareView } from './listing';
+export type { InstallRecord, InstalledRef } from './installs';
 export { COUNTED_INSTALL_STATES } from './installs';
 export type {
   InstallableListing,
   InstallableResult,
   InstallStatusRecord,
-  InstallRecord,
-  InstalledRef,
   ListingInstallMethods,
 } from './listingInstall';
 export type {
@@ -923,6 +936,7 @@ export type {
   ConversationMethods,
   AgentEventActorReconciliationStorageMetrics,
   ChatProjectMethods,
+  ChatProjectOwnerMethods,
   ChatProjectAccessMethods,
   ProjectChatMethods,
   TxMethods,
@@ -949,6 +963,8 @@ export type {
   SkillLifecycleMethods,
   SkillRevisionMethods,
   SkillSuggestionOutcome,
+  PluginMethods,
+  PluginToPrune,
   ExhibitMethods,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,
@@ -960,6 +976,7 @@ export type {
   UpdateScheduleOptions,
   AgentMethods,
   AgentGraphNode,
+  AgentPluginSource,
   AgentGraphAccess,
   AgentGraphAccessContext,
   ConfigMethods,

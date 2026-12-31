@@ -2,8 +2,9 @@ import { setPiiRegexProgramSizer } from 'librechat-data-provider';
 import type { AbortResult, SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { StopGenerationDeps, StopGenerationInput } from './stop';
 import type { GenerationJob } from '~/types/stream';
-import { canStopGeneration, stopGeneration, toStopResponse } from './stop';
+import { canStopGeneration, findNewChatRun, stopGeneration, toStopResponse } from './stop';
 import { getPiiRegexProgramSize } from '~/protection/programSize';
+import { admitChatTurn } from './chat/admission';
 
 describe('toStopResponse', () => {
   const at = (protocol: number, legacy: boolean) => ({ streamId: 's1', protocol, legacy });
@@ -201,6 +202,55 @@ describe('canStopGeneration', () => {
   });
 });
 
+describe('findNewChatRun', () => {
+  const user = { id: 'user-1' };
+  const chat = (id: string, overrides: Partial<GenerationJob> = {}) =>
+    makeJob({ streamId: id, metadata: { userId: 'user-1', conversationId: id }, ...overrides });
+  const api = makeJob({
+    streamId: 'resp_1',
+    metadata: { userId: 'user-1', conversationId: 'convo-9' },
+  });
+  const find = (list: GenerationJob[], generationCreatedAt?: number) =>
+    findNewChatRun(
+      { user, generationCreatedAt },
+      {
+        getActiveJobIdsForUser: async () => list.map(({ streamId }) => streamId),
+        getJob: async (id) => list.find(({ streamId }) => streamId === id),
+      },
+    );
+
+  it('finds the one chat that is running or waits for its person', async () => {
+    for (const status of ['running', 'requires_action'] as const) {
+      const job = chat('a', { status });
+      expect(await find([job])).toEqual({ ok: true, value: { streamId: 'a', job } });
+    }
+    const early = makeJob({ streamId: 'a', metadata: { userId: 'user-1' } });
+    expect(await find([early])).toMatchObject({ value: { streamId: 'a' } });
+  });
+
+  it('never means a run with a stream of its own, whether or not a chat runs too', async () => {
+    expect(await find([api])).toEqual({ ok: true, value: null });
+    expect(await find([api], CREATED)).toEqual({ ok: true, value: null });
+    expect(await find([api, chat('a')])).toMatchObject({ value: { streamId: 'a' } });
+  });
+
+  it('tells several chats apart by their start, and refuses to guess', async () => {
+    const chats = [chat('a'), chat('b', { createdAt: CREATED + 1 })];
+    expect(await find(chats)).toEqual({ ok: false, error: { code: 'ambiguous' } });
+    expect(await find(chats, CREATED + 1)).toMatchObject({ value: { streamId: 'b' } });
+    expect(await find(chats, CREATED + 2)).toEqual({ ok: true, value: null });
+  });
+
+  it('leaves out what has ended and what belongs to somebody else', async () => {
+    const others = [
+      chat('a', { status: 'complete' }),
+      chat('b', { metadata: { userId: 'user-2' } }),
+      chat('c', { metadata: { userId: 'user-1', tenantId: 't2' } }),
+    ];
+    expect(await find(others)).toEqual({ ok: true, value: null });
+  });
+});
+
 describe('stopGeneration', () => {
   describe('for a run that failed and nobody stopped', () => {
     const failure = { notice: 'notice', error: 'gone' };
@@ -228,6 +278,17 @@ describe('stopGeneration', () => {
       expect(transform(deps, true, [text])).toEqual([text, error]);
       expect(transform(deps, true, [])).toEqual([error]);
       expect(transform(deps, false, [])).toEqual([]);
+    });
+
+    it('does not mark the reply as stopped by a person', async () => {
+      const { deps, calls } = makeDeps();
+      await stopGeneration(input({ failure }), deps);
+      expect(jest.mocked(deps.jobs.abortJob).mock.calls[0][1]?.stopped).toBeUndefined();
+      const reply = calls.saved.find(
+        (message) => (message as { messageId: string }).messageId === 'response-msg',
+      );
+      expect(reply).toMatchObject({ unfinished: true });
+      expect(reply).not.toHaveProperty('finish_reason');
     });
 
     it('records a scheduled run as failed', async () => {
@@ -301,7 +362,7 @@ describe('stopGeneration', () => {
     expect(result).toEqual({ ok: true, value: { streamId: 'convo-1', persistenceFailed: false } });
     expect(deps.jobs.abortJob).toHaveBeenCalledWith(
       'convo-1',
-      expect.objectContaining({ expectedCreatedAt: CREATED }),
+      expect.objectContaining({ expectedCreatedAt: CREATED, stopped: true }),
     );
     const response = calls.saved.find(
       (message) => (message as { messageId: string }).messageId === 'response-msg',
@@ -311,10 +372,37 @@ describe('stopGeneration', () => {
       conversationId: 'convo-1',
       text: 'partial answer',
       isCreatedByUser: false,
+      unfinished: true,
+      finish_reason: 'cancelled',
       error: false,
       user: 'user-1',
     });
     expect(calls.convos).toHaveLength(1);
+  });
+
+  it('saves an edited message stopped before text preparation without the old PDF notice', async () => {
+    const file = { file_id: 'p', filename: 'report.pdf', llmDeliveryPath: 'text' };
+    const body = {
+      editOf: 'original',
+      files: [{ ...file, pdfGaps: { missing: 1, total: 2, ranges: [[2, 2]] } }],
+    };
+    await admitChatTurn(
+      { body },
+      { text: 'edited', conversationId: 'convo-1', isNew: false },
+      { claimSessionStart: jest.fn(), saveStartNotes: jest.fn(), addPluginNotes: jest.fn() },
+    );
+    const jobData = makeJobData({
+      userMessage: {
+        messageId: 'edited',
+        parentMessageId: 'root',
+        text: 'edited',
+        files: body.files,
+      },
+    });
+    const { deps, calls } = makeDeps({ jobData, text: '', content: [] });
+    await stopGeneration(input(), deps);
+    expect(calls.saved[0]).toMatchObject({ messageId: 'edited', files: [file] });
+    expect(calls.saved[0]).not.toHaveProperty('files.0.pdfGaps');
   });
 
   it('records a Discord stop even before the first word', async () => {

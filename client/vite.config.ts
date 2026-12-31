@@ -315,12 +315,30 @@ export default defineConfig(({ command }) => ({
               priority: 1,
             },
             /**
+             * A flow drawn in a reply is laid out with it, as mermaid's own charts are. In mermaid's
+             * chunk one small drawing would download all of mermaid.
+             */
+            {
+              name: 'dagre',
+              test: /node_modules[\\/]dagre-d3-es[\\/]/,
+              priority: 1,
+            },
+            /**
              * The data layer imports zod at boot, and the MCP bridge chunk imports it too. Without
              * this claim the bridge chunk captured zod as a dependency and every page loaded it.
              */
             {
               name: 'validation',
               test: /node_modules[\\/]zod[\\/]/,
+              priority: 1,
+            },
+            /**
+             * Telemetry needs this package, and the MCP client library names it too. Without this
+             * claim the bridge chunk captured it, and telemetry loaded that chunk on every page.
+             */
+            {
+              name: 'telemetry-api',
+              test: /node_modules[\\/]@opentelemetry[\\/]api[\\/]/,
               priority: 1,
             },
             /**
@@ -711,18 +729,31 @@ export function lazyChunkGuard(): Plugin {
           chunks.set(output.fileName, output);
         }
       }
-      /* Everything an entry loads before any `import()`: its static import closure. */
-      const boot = new Set<string>();
-      const pending = [...chunks.values()].filter((chunk) => chunk.isEntry).map((c) => c.fileName);
-      while (pending.length > 0) {
-        const fileName = pending.pop() as string;
-        if (boot.has(fileName)) {
-          continue;
+      /* Everything these chunks load before any `import()`: their static import closure. */
+      const closure = (picks: (chunk: Rollup.OutputChunk) => boolean): Set<string> => {
+        const loaded = new Set<string>();
+        const pending = [...chunks.values()].filter(picks).map((chunk) => chunk.fileName);
+        while (pending.length > 0) {
+          const fileName = pending.pop() as string;
+          if (loaded.has(fileName)) {
+            continue;
+          }
+          loaded.add(fileName);
+          pending.push(...(chunks.get(fileName)?.imports ?? []));
         }
-        boot.add(fileName);
-        pending.push(...(chunks.get(fileName)?.imports ?? []));
-      }
+        return loaded;
+      };
+      const holds = (chunk: Rollup.OutputChunk | undefined, name: string): boolean =>
+        chunk?.moduleIds.some((id) => id.replace(/\\/g, '/').includes(`/node_modules/${name}/`)) ===
+        true;
+      const boot = closure((chunk) => chunk.isEntry);
       const leaks: string[] = [];
+      /* Where an operator turned telemetry on, every page loads it, so it counts as boot here. */
+      for (const fileName of closure((chunk) => holds(chunk, '@hyperdx/otel-web'))) {
+        if (holds(chunks.get(fileName), '@modelcontextprotocol')) {
+          leaks.push(`@modelcontextprotocol in ${fileName}, loaded by telemetry`);
+        }
+      }
       for (const fileName of boot) {
         for (const id of chunks.get(fileName)?.moduleIds ?? []) {
           const path = id.replace(/\\/g, '/');

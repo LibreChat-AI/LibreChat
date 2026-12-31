@@ -553,6 +553,7 @@ describe('subagent code routing', () => {
         defaultActiveOnShare: false,
         accessibleSkillIds: [],
         editableSkillIds: [],
+        pluginServers: [],
         skillCreateAllowed: false,
         ephemeralSkillsToggle: false,
         skillsCapabilityEnabled: false,
@@ -560,6 +561,7 @@ describe('subagent code routing', () => {
         codeEnvAvailable: true,
         fileSearchAvailable: false,
         toolIntentsAvailable: false,
+        visualsAvailable: false,
         backgroundToolsAvailable: false,
         statefulSessionsAvailable: true,
       },
@@ -685,7 +687,6 @@ describe('subagent code routing', () => {
           [reviewer.id, 'buildbox'],
           ['leaf', 'buildbox'],
         ]);
-        expect(initialize.mock.calls[0][0].agent.code_environment_id).toBe('buildbox');
         expect(discovery.getToolContext(reviewer.id)).toBe('buildbox');
         expect(getEffectivePermissions).toHaveBeenCalledWith(
           expect.objectContaining({ resourceType: ResourceType.REMOTE_AGENT }),

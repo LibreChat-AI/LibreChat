@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Waypoints, ChevronDown } from 'lucide-react';
-import { Button, Label, Input, Textarea } from '@librechat/client';
+import { Button, ErrorCard, Label, Input, Textarea } from '@librechat/client';
 import type { ControllerRenderProps } from 'react-hook-form';
 import type { GraphEdge } from 'librechat-data-provider';
 import type { AgentForm } from '~/common';
@@ -11,6 +11,7 @@ import {
   AgentSelectInline,
   useSelectableAgents,
 } from './AgentList';
+import { useQueryFailure, retryAction } from '~/hooks/useLoadFailure';
 import { isHandoffEdge } from '../Tools/items/orchestration';
 import { useModelSpecHandoffsQuery } from '~/data-provider';
 import OrchestrationPattern from './OrchestrationPattern';
@@ -40,6 +41,7 @@ const AgentHandoffs: React.FC<AgentHandoffsProps> = ({ field, currentAgentId }) 
   };
 
   const targets = useModelSpecHandoffsQuery();
+  const targetsFailure = useQueryFailure(targets);
   const { options, getAgent } = useSelectableAgents({
     currentAgentId,
     additionalAgents: targets.data,
@@ -137,14 +139,16 @@ const AgentHandoffs: React.FC<AgentHandoffsProps> = ({ field, currentAgentId }) 
       }
     >
       <div className="flex flex-col gap-1.5">
-        {targets.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
-        {targets.isError && (
-          <div role="alert">
-            <p>{localize('com_ui_agent_handoff_load_error')}</p>
-            <Button variant="quiet" onClick={() => void targets.refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
-          </div>
+        {targets.isLoading && targetsFailure == null && (
+          <p role="status">{localize('com_ui_loading')}</p>
+        )}
+        {targetsFailure && (
+          <ErrorCard
+            inline
+            message={localize('com_ui_agent_handoff_load_error')}
+            manualRetryFailed={targetsFailure.manualRetryFailed}
+            action={retryAction(targetsFailure, localize('com_ui_retry'))}
+          />
         )}
         {edges.map((edge, idx) => {
           const targetAgentId = getTargetAgentId(edge.to);

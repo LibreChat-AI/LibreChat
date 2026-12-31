@@ -1,5 +1,5 @@
 import { rateLimit } from 'express-rate-limit';
-import type { RateLimitRequestHandler } from 'express-rate-limit';
+import type { RateLimitRequestHandler, RateLimitInfo } from 'express-rate-limit';
 import type { Request, Response, RequestHandler } from 'express';
 import type { ViolationTypes } from 'librechat-data-provider';
 import type { RangePolicy, RangeDependencies } from './range';
@@ -32,7 +32,10 @@ interface Policy {
   limiter?: string;
   key?: (req: Request) => string | undefined;
   skip?: (req: Request) => boolean;
-  /** Counts only requests that end in an error, such as lookups that found nothing. */
+  /**
+   * Counts only requests that end in an error, such as lookups that found nothing. A request that
+   * this limiter refuses itself looked nothing up and does not count, whatever its status.
+   */
   onlyFailed?: boolean;
   /**
    * Counts only refused requests (4xx). Unlike `onlyFailed`, a server error (5xx) does not count,
@@ -43,6 +46,11 @@ interface Policy {
   handler?: (req: Request, res: Response) => Promise<void>;
   redirect?: (req: Request, res: Response) => boolean;
 }
+
+type LimitedRequest = Request & { rateLimit?: RateLimitInfo };
+
+const isOver = ({ rateLimit: info }: LimitedRequest): boolean =>
+  info != null && info.used > info.limit;
 
 /** `createLimiter` for a limit by address, followed by the counter for the address's IPv6 range. */
 export function createAddressLimiter(
@@ -70,6 +78,10 @@ export function createLimiter(
     store: deps.limiterCache(policy.namespace),
     ...(policy.skip && { skip: policy.skip }),
     ...((policy.onlyFailed || policy.onlyRefused) && { skipSuccessfulRequests: true }),
+    ...(policy.onlyFailed && {
+      requestWasSuccessful: (req: LimitedRequest, res: Response) =>
+        isOver(req) || res.statusCode < 400,
+    }),
     ...(policy.onlyRefused && {
       requestWasSuccessful: (_req: Request, res: Response) =>
         res.statusCode < 400 || res.statusCode === 429 || res.statusCode >= 500,

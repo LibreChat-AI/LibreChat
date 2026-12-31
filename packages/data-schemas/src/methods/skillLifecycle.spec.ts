@@ -858,6 +858,7 @@ describe('Skill upload intents', () => {
       status: 'recovered',
       state: 'committed',
     });
+    expect(await mongoose.models.Skill.findById(skill._id).lean()).toMatchObject({ fileCount: 1 });
     expect(await lifecycle.listAbandonedSkillUploadIntents()).toHaveLength(1);
     expect(await lifecycle.claimAbandonedSkillUploadIntent('orphan-file', 'worker-a', 60_000)).toBe(
       true,
@@ -871,6 +872,45 @@ describe('Skill upload intents', () => {
     expect(
       (await lifecycle.getSkillUploadIntent('orphan-file'))?.lastCleanupAttemptAt,
     ).toBeInstanceOf(Date);
+  });
+
+  it('counts a file whose interrupted commit is acknowledged later', async () => {
+    const { skill, author } = await makeSkill();
+    await lifecycle.reserveSkillUploadIntent({
+      skillId: skill.id,
+      fileId: 'interrupted-file',
+      source: 'local',
+      storageKey: `/uploads/${author}/interrupted-file`,
+      author: author.toString(),
+      writerId: 'interrupted-writer',
+    });
+    await lifecycle.transitionSkillUploadIntent(
+      'interrupted-file',
+      'interrupted-writer',
+      'uploading',
+      'committing',
+    );
+    await mongoose.models.SkillFile.create({
+      skillId: skill._id,
+      file_id: 'interrupted-file',
+      relativePath: 'references/interrupted.md',
+      filename: 'interrupted.md',
+      filepath: `/uploads/${author}/interrupted-file`,
+      source: 'local',
+      mimeType: 'text/markdown',
+      bytes: 4,
+      author,
+    });
+    expect(
+      await lifecycle.transitionSkillUploadIntent(
+        'interrupted-file',
+        'interrupted-writer',
+        'committing',
+        'committed',
+        true,
+      ),
+    ).toBe(true);
+    expect(await mongoose.models.Skill.findById(skill._id).lean()).toMatchObject({ fileCount: 1 });
   });
 
   it('retains an existing cleanup lease after cleaning a committed intent without making it claimable again', async () => {

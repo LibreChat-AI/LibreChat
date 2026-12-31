@@ -646,6 +646,7 @@ it.each([false, true])(
     const jobs = {
       getJob: jest.fn(async () => undefined),
       abortJob: jest.fn(),
+      endWatch: jest.fn(),
       finishProviderTerminalPersistence: jest.fn(),
     };
     const adapter = createChannelExecutionAdapter({

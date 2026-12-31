@@ -80,22 +80,28 @@ describe('the issuer of a sign-in (real HTTP servers)', () => {
     },
   });
 
+  let flows: FlowStateManager<MCPOAuthTokens>;
+
   async function signIn({
+    name = 'files',
+    persist,
     protocol,
     source = 'yaml',
     iss,
     oauth,
     path = '',
   }: {
+    name?: string;
+    persist?: () => Promise<MCPOAuthTokens>;
     protocol?: MCPOptions['protocol'];
     source?: string;
     iss?: string;
     oauth?: MCPOptions['oauth'];
     path?: string;
   }) {
-    const flows = new FlowStateManager<MCPOAuthTokens>(new Keyv(), { ttl: 60_000, ci: true });
+    flows = new FlowStateManager<MCPOAuthTokens>(new Keyv(), { ttl: 60_000, ci: true });
     const { flowId, flowMetadata } = await MCPOAuthHandler.initiateOAuthFlow(
-      'files',
+      name,
       `${gateway.origin}${path}`,
       'user',
       { 'X-Gateway-Key': 'private' },
@@ -114,7 +120,7 @@ describe('the issuer of a sign-in (real HTTP servers)', () => {
       'code',
       flows,
       {},
-      undefined,
+      persist,
       undefined,
       undefined,
       undefined,
@@ -128,6 +134,27 @@ describe('the issuer of a sign-in (real HTTP servers)', () => {
     [gateway, provider, tokens]
       .flatMap(({ requests }) => requests)
       .filter(({ body }) => body.includes('code=code')).length;
+
+  describe('what the flow keeps of a sign-in that failed', () => {
+    const kept = () =>
+      flows.getFlowState(MCPOAuthHandler.generateFlowId('user', 'expired'), 'mcp_oauth');
+
+    beforeEach(() => {
+      gateway.pages[OAUTH] = metadata(gateway.origin, provider.origin, tokens.origin);
+    });
+
+    it('is the code of a provider that was not confirmed', async () => {
+      const attempt = signIn({ name: 'expired', protocol: 'auto', iss: 'https://other.example' });
+      await expect(attempt).rejects.toThrow(IssuerError);
+      expect(await kept()).toMatchObject({ status: 'FAILED', error: 'issuer_mismatch' });
+    });
+
+    it('is a fixed sentence for an error that names the server', async () => {
+      const persist = () => Promise.reject(new Error('Tokens of "expired" were not stored'));
+      await expect(signIn({ name: 'expired', persist })).rejects.toThrow('were not stored');
+      expect(await kept()).toMatchObject({ status: 'FAILED', error: 'OAuth callback failed' });
+    });
+  });
 
   describe('metadata that names another issuer', () => {
     const settings = ['legacy', 'auto'] as const;

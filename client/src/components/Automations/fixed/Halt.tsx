@@ -80,7 +80,9 @@ export default function Halt({
       {mutation.isError && <Alert variant="error">{localize('com_ui_fixed_run_stop_error')}</Alert>}
       {(expired ||
         mutation.isError ||
-        (query.isError && fixedPauseStatus(query.error) !== 404)) && (
+        (query.isError &&
+          fixedPauseStatus(query.error) !== 403 &&
+          fixedPauseStatus(query.error) !== 404)) && (
         <Button
           type="button"
           variant="outline"

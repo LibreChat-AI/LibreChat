@@ -11,7 +11,7 @@ import {
   modelSelectorTrigger,
   sendMessageAndWaitForCompletion,
 } from '../helpers';
-import { openChatHistory } from './sidebar';
+import { clickRowMenu, openChatHistory } from './sidebar';
 
 /**
  * The composer of a conversation open beside the chat is main chat's own form, for that
@@ -39,8 +39,7 @@ async function openBeside(page: Page, prefix: string) {
   await startChat(page, uniqueLabel(`${prefix}-current`));
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
-  await row.hover();
-  await row.getByRole('button', { name: 'Conversation menu options' }).click();
+  await clickRowMenu(row);
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await expect(sideChat).toContainText(replyText(earlier), { timeout: 30_000 });
@@ -219,8 +218,7 @@ test('words written in one side chat stay with it, not with the next one opened 
   const openFromSidebar = async (url: string, label: string) => {
     await openChatHistory(page);
     const row = conversationRow(page, url);
-    await row.hover();
-    await row.getByRole('button', { name: 'Conversation menu options' }).click();
+    await clickRowMenu(row);
     await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
     const panel = page.getByRole('region', { name: 'Side chat' });
     await expect(panel).toContainText(replyText(label), { timeout: 30_000 });
@@ -293,8 +291,7 @@ test('with drafts not saved, a file staged for one side chat is not sent with th
   const openFromSidebar = async (url: string, label: string) => {
     await openChatHistory(page);
     const row = conversationRow(page, url);
-    await row.hover();
-    await row.getByRole('button', { name: 'Conversation menu options' }).click();
+    await clickRowMenu(row);
     await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
     const panel = page.getByRole('region', { name: 'Side chat' });
     await expect(panel).toContainText(replyText(label), { timeout: 30_000 });
@@ -421,8 +418,7 @@ test('a side chat opened again while its reply runs still has the words written 
 
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
-  await row.hover();
-  await row.getByRole('button', { name: 'Conversation menu options' }).click();
+  await clickRowMenu(row);
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const reopened = page.getByRole('region', { name: 'Side chat' });
   const again = reopened.getByRole('textbox', { name: 'Message input' });

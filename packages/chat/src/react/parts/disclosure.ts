@@ -8,6 +8,10 @@ import type { ToolContentQuery } from '../host';
 import { useMessagePartsHost } from '../host';
 import { ReplyContext } from './memory';
 
+export const RecoveredContext: Context<ReadonlySet<string>> = createContext<ReadonlySet<string>>(
+  new Set(),
+);
+
 /** The reader opened or closed something a reply folds away. `key` is the tool card's
  *  {@link ToolDisclosureKeyContext}, and `parts` what a group's header stands for. */
 export type Disclosure =
@@ -115,11 +119,11 @@ export const GeneratedToolLabelContext: Context<boolean> = createContext(false);
 export const LoneGroupContext: Context<boolean> = createContext<boolean>(false);
 
 /** Whether a tool card opens by default: the user's "auto-expand tools"
- *  preference, or being the only call inside its group. */
-export function useToolAutoExpand(): boolean {
+ *  preference, the only call in a group, or a failure in a group. */
+export function useToolAutoExpand(failed = false): boolean {
   const autoExpand = useMessagePartsHost().useAutoExpandTools();
   const soleTool = useContext(SoleToolContext);
-  return autoExpand || soleTool === true;
+  return autoExpand || soleTool === true || (soleTool === false && failed);
 }
 
 /** Asks the enclosing tool-call part to load its stored content in place of a server preview.
@@ -152,8 +156,9 @@ export function useToolContentRequest(active: boolean): void {
  *  closes again if a sole call's group gains a second call. */
 export function useToolExpansion(
   canExpand: boolean,
+  failed = false,
 ): readonly [expanded: boolean, setExpanded: (open: boolean) => void, closed: boolean] {
-  const autoExpand = useToolAutoExpand();
+  const autoExpand = useToolAutoExpand(failed);
   const reply = useContext(ReplyContext);
   const report = useContext(DisclosureReportContext);
   const key = useContext(ToolDisclosureKeyContext);

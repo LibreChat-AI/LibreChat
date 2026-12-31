@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import type { ImageServiceDeps } from '~/storage/images';
 import type { SaveBufferFn } from '~/storage/types';
 import type { ServerRequest } from '~/types';
+import { InvalidImageError } from '~/files/upload/errors';
 import { ImageService } from '~/storage/images';
 
 jest.mock('fs', () => {
@@ -17,14 +18,8 @@ jest.mock('fs', () => {
   };
 });
 
-jest.mock('sharp', () => {
-  const mockSharp = jest.fn(() => ({
-    metadata: jest.fn().mockResolvedValue({ format: 'png', width: 100, height: 100 }),
-    toFormat: jest.fn().mockReturnThis(),
-    toBuffer: jest.fn().mockResolvedValue(Buffer.from('processed')),
-  }));
-  return mockSharp;
-});
+const picture = (width = 800, height = 600) =>
+  sharp({ create: { width, height, channels: 3, background: '#48a' } });
 
 describe('ImageService', () => {
   let mockSaveBuffer: jest.MockedFunction<SaveBufferFn>;
@@ -39,12 +34,6 @@ describe('ImageService', () => {
       .mockResolvedValue('https://storage.example.com/images/user123/file.webp');
 
     mockDeps = {
-      resizeImageBuffer: jest.fn().mockResolvedValue({
-        buffer: Buffer.from('resized'),
-        width: 800,
-        height: 600,
-        type: 'image/jpeg',
-      }),
       updateUser: jest.fn().mockResolvedValue(undefined),
       updateFile: jest.fn().mockResolvedValue(null),
     };
@@ -63,8 +52,10 @@ describe('ImageService', () => {
       originalname: 'photo.jpg',
     } as Express.Multer.File;
 
-    beforeEach(() => {
-      (fs.promises.readFile as jest.Mock).mockResolvedValue(Buffer.from('original'));
+    const saved = () => sharp(mockSaveBuffer.mock.calls[0][0].buffer).metadata();
+
+    beforeEach(async () => {
+      (fs.promises.readFile as jest.Mock).mockResolvedValue(await picture().jpeg().toBuffer());
       (fs.promises.unlink as jest.Mock).mockResolvedValue(undefined);
     });
 
@@ -82,8 +73,6 @@ describe('ImageService', () => {
         width: 800,
         height: 600,
       });
-
-      expect(mockDeps.resizeImageBuffer).toHaveBeenCalledWith(expect.any(Buffer), 'high', 'openAI');
 
       expect(mockSaveBuffer).toHaveBeenCalledWith({
         userId: 'user123',
@@ -114,24 +103,6 @@ describe('ImageService', () => {
       originalname: 'photo.webp',
     } as Express.Multer.File;
 
-    it('skips format conversion when the name and the bytes both match the target', async () => {
-      (mockDeps.resizeImageBuffer as jest.Mock).mockResolvedValue({
-        buffer: Buffer.from('resized'),
-        width: 800,
-        height: 600,
-        type: 'image/webp',
-      });
-
-      await service.uploadImage({
-        req: mockReq as ServerRequest,
-        file: webpFile,
-        file_id: 'file-456',
-        endpoint: 'openAI',
-      });
-
-      expect(sharp).not.toHaveBeenCalled();
-    });
-
     it('converts bytes that are not in the target format, whatever the name says', async () => {
       await service.uploadImage({
         req: mockReq as ServerRequest,
@@ -140,25 +111,7 @@ describe('ImageService', () => {
         endpoint: 'openAI',
       });
 
-      expect(sharp).toHaveBeenCalled();
-    });
-
-    it('converts when sharp named no format for the resized bytes', async () => {
-      (mockDeps.resizeImageBuffer as jest.Mock).mockResolvedValue({
-        buffer: Buffer.from('resized'),
-        width: 800,
-        height: 600,
-        type: undefined,
-      });
-
-      await service.uploadImage({
-        req: mockReq as ServerRequest,
-        file: webpFile,
-        file_id: 'file-456',
-        endpoint: 'openAI',
-      });
-
-      expect(sharp).toHaveBeenCalled();
+      expect((await saved()).format).toBe('webp');
     });
 
     it('uses custom resolution when provided', async () => {
@@ -170,7 +123,7 @@ describe('ImageService', () => {
         resolution: 'low',
       });
 
-      expect(mockDeps.resizeImageBuffer).toHaveBeenCalledWith(expect.any(Buffer), 'low', 'openAI');
+      expect(await saved()).toMatchObject({ width: 512, height: 384 });
     });
 
     it('uses custom basePath when provided', async () => {
@@ -217,9 +170,8 @@ describe('ImageService', () => {
       expect(fs.promises.unlink).toHaveBeenCalledWith('/tmp/upload-123.jpg');
     });
 
-    it('deletes temp file when resize throws', async () => {
+    it('deletes temp file when it is no picture', async () => {
       (fs.promises.readFile as jest.Mock).mockResolvedValueOnce(Buffer.from('raw'));
-      (mockDeps.resizeImageBuffer as jest.Mock).mockRejectedValueOnce(new Error('Resize failed'));
 
       await expect(
         service.uploadImage({
@@ -228,7 +180,11 @@ describe('ImageService', () => {
           file_id: 'file-456',
           endpoint: 'openAI',
         }),
-      ).rejects.toThrow('Resize failed');
+      ).rejects.toMatchObject({
+        name: InvalidImageError.name,
+        message: 'com_error_files_invalid_image',
+        userErrorStatusCode: 422,
+      });
 
       expect(fs.promises.unlink).toHaveBeenCalledWith('/tmp/upload-123.jpg');
     });
@@ -344,11 +300,7 @@ describe('ImageService', () => {
     });
 
     it('uses gif extension for animated images', async () => {
-      (sharp as unknown as jest.Mock).mockImplementationOnce(() => ({
-        metadata: jest.fn().mockResolvedValue({ format: 'gif' }),
-      }));
-
-      const buffer = Buffer.from('gif-data');
+      const buffer = await picture(8, 8).gif().toBuffer();
 
       await service.processAvatar({
         buffer,

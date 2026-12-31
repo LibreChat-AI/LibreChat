@@ -8,7 +8,13 @@ const multer = require('multer');
 const express = require('express');
 const request = require('supertest');
 const { Readable } = require('stream');
-const { ErrorController, removeStagedUpload } = require('@librechat/api');
+const {
+  ErrorController,
+  removeStagedUpload,
+  MAX_FORM_FIELDS,
+  agentUpload,
+  agentFormLimit,
+} = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const {
   createMulterInstance,
@@ -738,6 +744,78 @@ describe('Multer Configuration', () => {
       });
     });
 
+    it('accepts the largest form the app sends and refuses one with too many fields', async () => {
+      const app = express();
+      const upload = await createMulterInstance({ fileConfig: {} });
+      app.use((req, res, next) => {
+        req.user = mockReq.user;
+        req.config = mockReq.config;
+        next();
+      });
+      app.post('/upload', upload.single('file'), (req, res) => res.json(req.body));
+      app.use(ErrorController);
+      const send = (names) => {
+        const form = request(app).post('/upload').attach('file', Buffer.from('image'), 'plant.png');
+        return names.reduce((sent, name) => sent.field(name, 'value'), form);
+      };
+      const largest = [
+        'endpoint',
+        'endpointType',
+        'useResponsesApi',
+        'file_id',
+        'conversationId',
+        'isTemporary',
+        'width',
+        'height',
+        'agent_id',
+        'tool_resource',
+        'message_file',
+        'tool_resource',
+        'execute_code',
+        'version',
+      ];
+      const many = (count) => Array.from({ length: count }, (_, index) => `field${index}`);
+
+      const accepted = await send(largest).expect(200);
+      expect(Object.keys(accepted.body)).toHaveLength(new Set(largest).size);
+      await send(many(MAX_FORM_FIELDS)).expect(200);
+      fs.rmSync(path.join(tempDir, 'temp'), { recursive: true, force: true });
+
+      const refused = await send(many(MAX_FORM_FIELDS + 1)).expect(400);
+      expect(refused.body).toEqual({ message: 'Too many form fields' });
+      expect(fs.readdirSync(path.join(tempDir, 'temp', mockReq.user.id))).toEqual([]);
+    });
+
+    it('accepts agent text up to the JSON limit and clears uploads after a refusal', async () => {
+      const app = express();
+      const upload = await createMulterInstance({ fileConfig: {}, fieldSize: agentFormLimit });
+      app.use((req, res, next) => {
+        req.user = mockReq.user;
+        req.config = mockReq.config;
+        next();
+      });
+      app.post('/save', agentUpload(upload.single('file')), (req, res) => res.sendStatus(403));
+      const send = () =>
+        request(app).post('/save').attach('file', Buffer.from('image'), 'plant.png');
+      const staged = () => fs.readdirSync(path.join(tempDir, 'temp', mockReq.user.id));
+      await send()
+        .field('agent', ' '.repeat(3 * 1024 * 1024))
+        .expect(403);
+      /** A form that was accepted keeps its upload until the answer is out, and removes it then. */
+      for (let tries = 0; tries < 200 && staged().length > 0; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(staged()).toEqual([]);
+
+      await send()
+        .field('agent', ' '.repeat(3 * 1024 * 1024 + 1))
+        .expect(413);
+      expect(staged()).toEqual([]);
+
+      await send().attach('file', Buffer.from('image'), 'leaf.png').expect(400);
+      expect(staged()).toEqual([]);
+    });
+
     it('stages overlapping uploads with the same name separately and removes them', async () => {
       const app = express();
       const upload = multer({ storage, limits: { fileSize: 8 } });
@@ -972,6 +1050,53 @@ describe('Multer Configuration', () => {
           done();
         },
       );
+    });
+
+    it('rejects a disabled direct endpoint with 403 instead of 415 unsupported type', (done) => {
+      const { mergeFileConfig } = require('librechat-data-provider');
+      const disabledConfig = mergeFileConfig({
+        endpoints: {
+          openAI: { disabled: true },
+        },
+      });
+      const fileFilter = createFileFilter(disabledConfig);
+      mockReq.body = { endpoint: 'openAI' };
+
+      fileFilter(
+        mockReq,
+        { ...mockFile, originalname: 'notes.txt', mimetype: 'text/plain' },
+        (err, accepted) => {
+          expect(accepted).toBe(false);
+          expect(err).toMatchObject({
+            statusCode: 403,
+            body: { message: 'com_ui_attach_error_disabled' },
+          });
+          done();
+        },
+      );
+    });
+
+    it('maps LIMIT_FILE_SIZE through wrapFileUploadMiddleware to 413', async () => {
+      const { wrapFileUploadMiddleware } = require('@librechat/api');
+      const app = express();
+      const upload = await createMulterInstance({
+        fileConfig: { serverFileSizeLimit: 8 / (1024 * 1024) },
+      });
+      app.use((req, res, next) => {
+        req.user = mockReq.user;
+        req.config = mockReq.config;
+        next();
+      });
+      app.post('/upload', wrapFileUploadMiddleware(upload.single('file')), (_req, res) =>
+        res.sendStatus(200),
+      );
+      const response = await request(app)
+        .post('/upload')
+        .field('endpoint', 'openAI')
+        .attach('file', Buffer.from('this exceeds eight bytes'), 'big.txt');
+
+      expect(response.status).toBe(413);
+      expect(response.body).toEqual({ message: 'com_error_files_server_size_limit' });
     });
   });
 });

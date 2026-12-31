@@ -14,7 +14,7 @@ import {
   cadenceIntervalMinutes,
 } from 'librechat-data-provider';
 import type { TSchedule, TCreateSchedule } from 'librechat-data-provider';
-import type { ScheduleFormValues } from './values';
+import type { ScheduleEnds, ScheduleFormValues } from './values';
 import type { Authorization } from './Authorize';
 import {
   useProjectQuery,
@@ -23,6 +23,14 @@ import {
   useCreateScheduleMutation,
   useUpdateScheduleMutation,
 } from '~/data-provider';
+import {
+  buildBounds,
+  buildCadence,
+  DEFAULT_MAX_RUNS,
+  FREQUENCY_LABELS,
+  getDefaultValues,
+  PREVIEW_RUN_COUNT,
+} from './values';
 import {
   useScheduleMCPOfferRefresh,
   useScheduleMCPConsentMutations,
@@ -38,13 +46,6 @@ import {
   scheduleMCPErrorOutcomes,
   scheduleAuthorizationRejected,
 } from './errors';
-import {
-  buildEnd,
-  buildCadence,
-  FREQUENCY_LABELS,
-  getDefaultValues,
-  PREVIEW_RUN_COUNT,
-} from './values';
 import { useLocalize, useClockFormat, useWeekStart, useProjectsAccess } from '~/hooks';
 import { useChatProjectPicker } from './useScheduleProjects';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
@@ -105,7 +106,7 @@ export default function useScheduleForm({
   const daysOfWeek = watch('daysOfWeek');
   const expression = watch('expression');
   const date = watch('date');
-  const endDate = watch('endDate');
+  const [startDate, ends, endDate, maxRuns] = watch(['startDate', 'ends', 'endDate', 'maxRuns']);
   const timezone = watch('timezone');
   const selectedAgentId = watch('agent_id');
   const selectedProjectId = watch('chatProjectId');
@@ -176,6 +177,7 @@ export default function useScheduleForm({
   const {
     items: loadedProjectItems,
     namesById: projectNames,
+    failure: projectsFailure,
     hasNextPage: hasMoreProjects,
     fetchNextPage: fetchMoreProjects,
     isFetchingNextPage: isFetchingMoreProjects,
@@ -225,8 +227,28 @@ export default function useScheduleForm({
   const wasOnce = schedule != null && isOnceCadence(schedule.cadence);
   /** An older server refuses a one-time schedule. */
   const offersOnce = schedulesData?.limits.once === true || wasOnce;
-  /** An older server drops an end without a word. */
-  const canEnd = !isOnce && (schedulesData?.limits.ends === true || schedule?.endsAt != null);
+  /** An older server drops these without a word. */
+  const { limits } = schedulesData ?? {};
+  const canStart = !isOnce && (limits?.starts === true || schedule?.startsAt != null);
+  const canEnd = !isOnce && (limits?.ends === true || schedule?.endsAt != null);
+  const canCount = !isOnce && (limits?.starts === true || schedule?.maxRuns != null);
+  const storedBoth = schedule?.endsAt != null && schedule.maxRuns != null;
+  const endOptions = useMemo(
+    () => [
+      'never' as const,
+      ...(canEnd ? (['date'] as const) : []),
+      ...(canCount ? (['count'] as const) : []),
+      ...(canEnd && canCount && storedBoth ? (['both'] as const) : []),
+    ],
+    [canEnd, canCount, storedBoth],
+  );
+  const changeEnds = (value: string) => {
+    const next = endOptions.find((option) => option === value) ?? 'never';
+    form.setValue('ends', next, { shouldDirty: true });
+    if (next === 'count' && maxRuns == null) {
+      form.setValue('maxRuns', DEFAULT_MAX_RUNS, { shouldDirty: true });
+    }
+  };
   const frequencyOptions = useMemo(
     () =>
       scheduleFrequencies
@@ -327,14 +349,31 @@ export default function useScheduleForm({
     dirtyFields.date === true ||
     // The date and time shown are the zone's, so another zone makes them another moment.
     (isOnce && dirtyFields.timezone === true);
-  /** The end is the last minute of a day in the schedule's zone, so another zone moves it. */
+  /** Both days are the zone's, so another zone moves them. What `ends` does not name is not set. */
+  const bounds = useMemo(
+    () =>
+      isOnce
+        ? { startsAt: null, endsAt: null, maxRuns: null }
+        : buildBounds({ startDate, ends, endDate, maxRuns, timezone }),
+    [isOnce, startDate, ends, endDate, maxRuns, timezone],
+  );
+  const zoneTouched = dirtyFields.timezone === true;
+  const startTouched =
+    !isOnce && (dirtyFields.startDate === true || (zoneTouched && bounds.startsAt != null));
   const endTouched =
-    !isOnce && (dirtyFields.endDate === true || (dirtyFields.timezone === true && endDate !== ''));
+    !isOnce &&
+    (dirtyFields.ends === true || dirtyFields.endDate === true
+      ? bounds.endsAt != null || schedule?.endsAt != null
+      : zoneTouched && bounds.endsAt != null);
+  const countTouched =
+    !isOnce &&
+    (dirtyFields.ends === true || dirtyFields.maxRuns === true) &&
+    bounds.maxRuns !== (schedule?.maxRuns ?? null);
   /** Whether this submit changes the schedule's TIMING. The zone alone re-times
    *  every occurrence (the server recomputes the next run and re-measures the
    *  interval floor against the effective cadence/zone pair), so the floor below
    *  validates it even though no cadence travels with it. */
-  const timingTouched = cadenceTouched || endTouched || dirtyFields.timezone === true;
+  const timingTouched = cadenceTouched || startTouched || endTouched || countTouched || zoneTouched;
 
   const choice =
     !changesRoots || (confirmsRoots && authorization.scope === workspaceScope)
@@ -371,7 +410,9 @@ export default function useScheduleForm({
           : {}),
         ...(changesRoots && { codeWorkspaces: values.codeWorkspaces }),
         ...(cadenceTouched ? { cadence } : {}),
-        ...(endTouched ? { endsAt: buildEnd(values) } : {}),
+        ...(startTouched ? { startsAt: bounds.startsAt } : {}),
+        ...(endTouched ? { endsAt: bounds.endsAt } : {}),
+        ...(countTouched ? { maxRuns: bounds.maxRuns } : {}),
         // A finished schedule is off, and giving it time to run again is asking it to.
         ...(timingTouched && schedule.finishedAt != null ? { enabled: true } : {}),
         ...(dirtyFields.timezone === true ? { timezone: values.timezone } : {}),
@@ -421,7 +462,9 @@ export default function useScheduleForm({
         : {}),
       ...(changesRoots && { codeWorkspaces: values.codeWorkspaces }),
       cadence,
-      ...(canEnd && values.endDate !== '' && { endsAt: buildEnd(values) }),
+      ...(bounds.startsAt != null && { startsAt: bounds.startsAt }),
+      ...(bounds.endsAt != null && { endsAt: bounds.endsAt }),
+      ...(bounds.maxRuns != null && { maxRuns: bounds.maxRuns }),
       timezone: values.timezone,
       ...(values.targetConversationId !== ''
         ? { target: 'fixed' as const, targetConversationId: values.targetConversationId }
@@ -460,8 +503,6 @@ export default function useScheduleForm({
     [frequency, hour, minute, daysKey, expression, date, timezone],
   );
 
-  const end = canEnd ? buildEnd({ endDate, timezone }) : null;
-
   /** Weekly with nothing selected is expressible in the form but not on the wire (the
    *  payload schema requires at least one day), so it blocks submit rather than
    *  silently saving as Monday. */
@@ -474,13 +515,17 @@ export default function useScheduleForm({
     [frequency, expression, timezone],
   );
 
-  /** What is left to run by the last day, where one is chosen. */
+  const runsUsed = schedule?.runsUsed ?? 0;
+  /** What is left to run between the first and the last day, where they are chosen. */
   const runsLeft = useMemo(() => {
+    const { startsAt, endsAt, maxRuns: total } = bounds;
     if (!cronIsValid || !daysAreValid || previewCadence == null) return [];
-    if (frequency !== 'cron' && end == null) return [];
-    const runs = nextRunInstants(previewCadence, timezone, PREVIEW_RUN_COUNT);
-    return end == null ? runs : runs.filter((run) => run <= new Date(end));
-  }, [frequency, cronIsValid, daysAreValid, previewCadence, timezone, end]);
+    if (frequency !== 'cron' && endsAt == null) return [];
+    const count = Math.min(PREVIEW_RUN_COUNT, Math.max(0, (total ?? Infinity) - runsUsed));
+    const start = startsAt == null ? undefined : new Date(startsAt);
+    const runs = nextRunInstants(previewCadence, timezone, count, start);
+    return endsAt == null ? runs : runs.filter((run) => run <= new Date(endsAt));
+  }, [frequency, cronIsValid, daysAreValid, previewCadence, timezone, bounds, runsUsed]);
 
   /** The floor binds exactly where the API binds it: to a cadence that will actually
    *  be submitted, and to any edit leaving the schedule enabled. Renaming a DISABLED
@@ -513,8 +558,25 @@ export default function useScheduleForm({
       : null;
   const hasPassed = ahead != null && ahead <= 0;
   const isTooFar = ahead != null && ahead > ONCE_MAX_DAYS * DAY_MS;
-  const endIsTooSoon =
-    timeIsNew && end != null && cronIsValid && daysAreValid && runsLeft.length === 0;
+  /** The bound that leaves no run, or that is asked for and still empty. */
+  const [problemWith, boundError] = useMemo((): [('start' | 'end' | 'runs')?, (string | null)?] => {
+    const { startsAt, endsAt, maxRuns: total } = bounds;
+    const wants = (value: ScheduleEnds) => !isOnce && (ends === value || ends === 'both');
+    if (wants('date') && endsAt == null) return ['end', localize('com_ui_schedule_date_required')];
+    if (wants('count') && (total == null || !Number.isInteger(total) || total < 1)) {
+      return ['runs', localize('com_ui_schedule_runs_required')];
+    }
+    if (!timeIsNew || !cronIsValid || !daysAreValid) return [];
+    if (total != null && total <= runsUsed) {
+      return ['runs', localize('com_ui_schedule_runs_used_up', { count: runsUsed })];
+    }
+    if (startsAt != null && endsAt != null && startsAt >= endsAt) {
+      return ['start', localize('com_ui_schedule_start_after_end')];
+    }
+    return endsAt != null && runsLeft.length === 0
+      ? ['end', localize('com_ui_schedule_no_run_left')]
+      : [];
+  }, [bounds, ends, isOnce, timeIsNew, cronIsValid, daysAreValid, runsUsed, runsLeft, localize]);
 
   let cadenceError: string | null = null;
   if (!dateIsValid) {
@@ -527,8 +589,8 @@ export default function useScheduleForm({
     cadenceError = localize('com_ui_schedule_days_required');
   } else if (belowFloor && minIntervalMinutes != null) {
     cadenceError = localize('com_ui_schedule_min_interval', { minutes: minIntervalMinutes });
-  } else if (endIsTooSoon) {
-    cadenceError = localize('com_ui_schedule_no_run_left');
+  } else if (boundError != null) {
+    cadenceError = boundError;
   }
   const [name, prompt] = watch(['name', 'prompt']);
   const filled = name.trim() !== '' && prompt.trim() !== '' && selectedAgentId !== '';
@@ -538,7 +600,7 @@ export default function useScheduleForm({
     dateIsValid &&
     !hasPassed &&
     !isTooFar &&
-    !endIsTooSoon &&
+    boundError == null &&
     !belowFloor &&
     !isLoading &&
     (schedule != null || targetConversationId === '' || canChooseTarget) &&
@@ -558,7 +620,13 @@ export default function useScheduleForm({
     previewCadence == null
       ? zoneLabel
       : `${describeSchedule(
-          { cadence: previewCadence, timezone, endsAt: end ?? undefined },
+          {
+            cadence: previewCadence,
+            timezone,
+            startsAt: bounds.startsAt ?? undefined,
+            endsAt: bounds.endsAt ?? undefined,
+            maxRuns: bounds.maxRuns ?? undefined,
+          },
           localize,
           locale,
           prefersMeridiem,
@@ -612,7 +680,8 @@ export default function useScheduleForm({
       onChange: setAuthorization,
       unsaved: authorization.unsaved,
     },
-    values: { frequency, hour, minute, daysOfWeek, expression, timezone, selectedAgentId },
+    values: { frequency, hour, minute, daysOfWeek, expression, timezone, selectedAgentId, ends },
+    changeEnds,
     prefersMeridiem,
     weekIndexes: weekdayIndexes,
     agents: { items: agentItems, names: agentNames },
@@ -635,6 +704,7 @@ export default function useScheduleForm({
       onOpenChange: setProjectPickerOpen,
       /** A page failed, the first or a later one: the picker stops draining, so it needs a
        *  way to ask again, for the page that failed. */
+      failure: projectsFailure,
       failed: isProjectsError,
       retry: retryProjects,
       retrying: isFetchingMoreProjects,
@@ -646,8 +716,11 @@ export default function useScheduleForm({
       belowFloor,
       daysAreValid,
       error: cadenceError,
-      canEnd,
-      endError: endIsTooSoon,
+      canStart,
+      /** What may end it; only `never` where the server knows no end. */
+      endOptions,
+      /** The bound the message is about, where it is about one. */
+      problemWith,
       summary,
       /** Only an expression needs them spelled out. */
       previewRuns: frequency === 'cron' ? runsLeft : [],

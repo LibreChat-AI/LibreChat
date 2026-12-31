@@ -1,7 +1,7 @@
 import { useId, useRef, useState, useEffect, useCallback } from 'react';
-import { Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
+import { Plus, Power, User, Users, Pencil, Settings, MessagesSquare } from 'lucide-react';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Button,
@@ -21,20 +21,23 @@ import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
-import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import ChannelStatus, { statusDot, needsAttention } from './ChannelStatus';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import WorkspaceChannel, { WorkspaceName } from './WorkspaceChannel';
 import { useOpenEventConnections } from '~/components/Events/state';
+import { directoryOptions } from '~/components/Channels/directory';
 import Binding from '~/components/Channels/discord/Binding';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import ActionHead, { AddLabel } from './Page/ActionHead';
 import useNotify from '~/components/Channels/useNotify';
 import DeleteChannelDialog from './DeleteChannelDialog';
 import { failedRead, useReload } from '~/utils/reload';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
 import { ChannelHeaderIcon } from './ChannelDetails';
 import Loading from '~/components/Channels/Loading';
+import List, { CompactEmpty } from './Tools/List';
 import ChannelsDialog from './ChannelsDialog';
 import { ErrorCard } from '~/components/ui';
 import ChannelUsage from './ChannelUsage';
@@ -589,34 +592,92 @@ function OwnedChannels({
   const [threadContext, setThreadContext] = useState<ChannelThreadContext>('everyone');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
-  const workspaces = useSlackWorkspaces(
-    JSON.stringify([tenantId ?? '_', userId]),
-    Boolean(agentId && userId),
+  const slackPrincipal = JSON.stringify([tenantId ?? '_', userId]);
+  // Share the settings cache, but only look ahead far enough to offer a usable bot.
+  const workspaceKey = [QueryKeys.slackWorkspaces, slackPrincipal];
+  const workspaces = useInfiniteQuery(
+    workspaceKey,
+    ({ pageParam }: { pageParam?: string }) => dataService.getSlackWorkspaces(pageParam),
+    {
+      ...directoryOptions(page),
+      enabled: Boolean(agentId && userId),
+      retry: false,
+      retryOnMount: false,
+    },
   );
+  const refreshingSlack = page && workspaces.isFetching && !workspaces.isFetchedAfterMount;
+  const directory = failedRead(workspaces) ? undefined : workspaces.data;
+  const workspaceStatus = directory?.pages[0];
+  // Both directories require the same global management right. A failed Slack
+  // request says nothing about that right, so still try Discord independently.
   const discordPrincipal = JSON.stringify([tenantId ?? null, userId]);
   const discordAccess = useDiscordApplicationsQuery(
     discordPrincipal,
-    Boolean(discord && agentId && userId),
+    Boolean(
+      discord && agentId && userId && (!page || workspaceStatus?.canManage || workspaces.isError),
+    ),
+    page,
   );
-  const canBindDiscord = Boolean(
-    discord && agentId && userId && discordAccess.available && !discordAccess.query.isLoading,
+  const discordQuery = discordAccess.query;
+  const canBindDiscord = discordAccess.available && !discordQuery.isLoading;
+  const workspacesFailure = useQueryFailure(workspaces, slackPrincipal, workspaceKey);
+  const discordFailure = useQueryFailure(
+    discordAccess.available ? discordQuery : {},
+    discordPrincipal,
+    [QueryKeys.discordApplications, discordPrincipal],
   );
-  const [botPickerOpen, setBotPickerOpen] = useState(false);
+  const refreshingDiscord = discordQuery.isFetching && !discordQuery.isFetchedAfterMount;
+  const discordReady =
+    page &&
+    canBindDiscord &&
+    !refreshingDiscord &&
+    !failedRead(discordQuery) &&
+    discordQuery.data?.pages.some(({ applications }) =>
+      applications.some((app) => app.healthStatus !== 'token_invalid'),
+    ) === true;
+  const hasDiscord = page ? discordReady : canBindDiscord && discordAccess.hasApplications;
+  const checkingDiscord = page && discordAccess.available && !discordReady && !discordQuery.isError;
   useDrainPages({
-    active: botPickerOpen,
-    hasNextPage: workspaces.hasNextPage === true,
-    isFetchingNextPage: workspaces.isFetchingNextPage,
-    isError: workspaces.isError,
-    fetchNextPage: workspaces.fetchNextPage,
+    active: checkingDiscord && !discordQuery.isFetching,
+    hasNextPage: discordQuery.hasNextPage === true,
+    isFetchingNextPage: discordQuery.isFetchingNextPage,
+    isError: discordQuery.isError,
+    fetchNextPage: discordQuery.fetchNextPage,
   });
-  const workspaceStatus = workspaces.data?.pages[0];
+  const [botPickerOpen, setBotPickerOpen] = useState(false);
   const allWorkspaces = workspaces.data?.pages.flatMap((page) => page.workspaces) ?? [];
   const workspaceById = new Map(
     allWorkspaces.map((workspace) => [workspace.workspaceId, workspace]),
   );
   const availableWorkspaces = allWorkspaces.filter(usable);
-  const directory = failedRead(workspaces) ? undefined : workspaces.data;
   const useWorkspace = workspaceStatus?.configured === true;
+  const hasSlack =
+    useWorkspace && !refreshingSlack && directory != null && availableWorkspaces.length > 0;
+  // A non-admin can have an individual bot grant. The list is filtered by the server.
+  const mayManage = workspaceStatus?.canManage || allWorkspaces.some((bot) => bot.canManageBot);
+  const checkingSlack = page && useWorkspace && mayManage && !hasSlack && !workspaces.isError;
+  useDrainPages({
+    active: (botPickerOpen || checkingSlack) && !workspaces.isFetching,
+    hasNextPage: workspaces.hasNextPage === true,
+    isFetchingNextPage: workspaces.isFetchingNextPage,
+    isError: workspaces.isError,
+    fetchNextPage: workspaces.fetchNextPage,
+  });
+  const slack = !page || (directory != null && (!useWorkspace || hasSlack || mayManage));
+  const offerDiscord = page
+    ? hasDiscord || (canBindDiscord && discordQuery.isSuccess)
+    : canBindDiscord;
+  const pending =
+    page &&
+    !!agentId &&
+    (workspaces.isLoading ||
+      refreshingSlack ||
+      (checkingSlack && workspaces.hasNextPage) ||
+      (checkingDiscord &&
+        (discordQuery.isLoading || refreshingDiscord || discordQuery.hasNextPage)));
+  const discordFailed = page && discordAccess.available && discordFailure != null;
+  const slackFailed = page && workspacesFailure != null;
+
   const botName = (workspace: (typeof availableWorkspaces)[number]) =>
     workspace.appName?.trim() ||
     localize('com_ui_channels_slack_app_fallback', { 0: workspace.appId });
@@ -655,6 +716,7 @@ function OwnedChannels({
     },
   );
   const reloadChannels = useReload(channels);
+  const channelsFailure = useQueryFailure(channels, agentId);
   const reloadWorkspaces = useReload(workspaces);
   const create = useMutation({
     mutationKey: [MutationKeys.agentChannels, userId, tenantId, agentId],
@@ -705,125 +767,214 @@ function OwnedChannels({
   const closable =
     dialog !== 'add' &&
     !(selected?.workspaceId && connectionTitle === 'com_ui_channels_setup_title');
+  const openDiscord = (button: HTMLButtonElement) => {
+    triggerRef.current = button;
+    setDialog('discord');
+  };
+  const renderConnection = (channel: AgentChannel) => {
+    const { title, subtitle } = channelLabel(channel);
+    const attention = needsAttention(channel);
+    const disabled = channel.status === 'deleting' || channel.createdBy !== userId;
+    const open = (button: HTMLButtonElement) => {
+      triggerRef.current = button;
+      setNewWorkspaceConnection(null);
+      setDialog(channel.channelId);
+    };
+    const label = channelActionLabel(channel, userId);
+    const content = (
+      <>
+        <span className="relative shrink-0" aria-hidden="true">
+          <span className="border-border-light bg-surface-secondary text-text-primary flex size-7 items-center justify-center rounded-md border">
+            <SlackIcon className="size-4" />
+          </span>
+          <span className={statusDot(channel.status, attention)} />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-text-primary truncate text-sm font-medium">{title}</span>
+          {subtitle && channel.status === 'active' && (
+            <span className="text-text-secondary truncate text-xs">{subtitle}</span>
+          )}
+          <ChannelStatus
+            status={channel.status}
+            attention={attention}
+            pendingLabel={
+              channel.workspaceId ? 'com_ui_channels_workspace_not_assigned' : undefined
+            }
+            dot={false}
+            /* An active connection is the quiet default and the dot says it; every other
+               state needs an action, so its name is shown, not left to the dot's color. */
+            className={channel.status === 'active' && !attention ? 'sr-only' : undefined}
+          />
+        </span>
+      </>
+    );
+    if (page) {
+      return (
+        <div className="hover:bg-surface-hover rounded-lg">
+          <Button
+            type="button"
+            variant="row-content"
+            className="h-12 w-full"
+            disabled={disabled}
+            onClick={(event) => open(event.currentTarget)}
+          >
+            {content}
+            <span className="sr-only">{localize(label)}</span>
+          </Button>
+        </div>
+      );
+    }
+    return (
+      <li
+        key={channel.channelId}
+        className="group hover:bg-surface-secondary flex items-center gap-2.5 rounded-lg px-2 py-1.5"
+      >
+        {content}
+        <div className="flex shrink-0 items-center">
+          <div className="no-touch:opacity-0 grouped-focus-visible:opacity-100 flex items-center group-hover:opacity-100">
+            <RowAction label={label} disabled={disabled} onOpen={open} />
+          </div>
+        </div>
+      </li>
+    );
+  };
+  const addButton = (
+    <Button
+      type="button"
+      variant="section-add"
+      className="shrink-0"
+      disabled={!agentId || !userId || !connections || pending || (!slack && !offerDiscord)}
+      aria-label={localize('com_ui_channels_add')}
+      onClick={(event) => {
+        triggerRef.current = event.currentTarget;
+        setLibraryOpen(true);
+      }}
+    >
+      <Plus data-add-icon="" className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+      {page ? <AddLabel label={localize('com_ui_channels_add')} /> : localize('com_ui_add')}
+    </Button>
+  );
   return (
     <section
       aria-labelledby={`${id}-heading`}
-      className={page ? 'flex flex-col gap-2 pb-2' : 'mb-3 flex flex-col gap-2'}
+      className={cn('flex flex-col gap-2', !page && 'mb-3')}
     >
-      <div className={cn('flex items-center justify-between gap-2', page && 'min-h-12 gap-3')}>
-        <div
-          className={
-            page
-              ? 'flex min-w-0 flex-1 items-center gap-1.5 py-2'
-              : 'flex min-w-0 items-center gap-1.5'
-          }
+      {page ? (
+        <ActionHead
+          id={`${id}-heading`}
+          label={localize('com_ui_channels_title')}
+          info={localize('com_ui_channels_description')}
         >
-          <h3
-            id={`${id}-heading`}
-            className={
-              page
-                ? 'text-text-primary text-sm font-medium'
-                : 'text-text-secondary text-2xs truncate font-medium tracking-wide uppercase'
-            }
-          >
-            {localize('com_ui_channels_title')}
-          </h3>
-          <InfoHoverCard text={localize('com_ui_channels_description')} />
+          {addButton}
+        </ActionHead>
+      ) : (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h3
+              id={`${id}-heading`}
+              className="text-text-secondary text-2xs truncate font-medium tracking-wide uppercase"
+            >
+              {localize('com_ui_channels_title')}
+            </h3>
+            <InfoHoverCard text={localize('com_ui_channels_description')} />
+          </div>
+          {addButton}
         </div>
-        <Button
-          type="button"
-          variant="section-add"
-          disabled={!agentId || !userId || !connections}
-          aria-label={localize('com_ui_channels_add')}
-          onClick={(event) => {
-            triggerRef.current = event.currentTarget;
-            setLibraryOpen(true);
-          }}
-        >
-          <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          {localize('com_ui_add')}
-        </Button>
-      </div>
-      {canBindDiscord && discordAccess.hasApplications && (
+      )}
+      {!page && hasDiscord && (
         <Button
           size="sm"
           type="button"
           variant="outline"
-          onClick={(event) => {
-            triggerRef.current = event.currentTarget;
-            setDialog('discord');
-          }}
+          onClick={(event) => openDiscord(event.currentTarget)}
         >
           {localize('com_ui_discord_manage_channels')}
         </Button>
       )}
-      {agentId && channels.isLoading && (
-        <p role="status" className="text-text-secondary text-xs">
-          {localize('com_ui_channels_loading')}
-        </p>
-      )}
+      {agentId &&
+        ((channels.isLoading && channelsFailure == null) ||
+          (pending && !slackFailed && !discordFailed)) && (
+          <p role="status" className="text-text-secondary text-xs">
+            {localize('com_ui_channels_loading')}
+          </p>
+        )}
       {/* Also after a failed reload: Retry restarts the polling a failed read stops. */}
-      {channels.isError && (
+      {channelsFailure && (
         <ErrorCard
           message={localize('com_ui_channels_list_error')}
-          action={{ label: localize('com_ui_retry'), onClick: () => void channels.refetch() }}
+          manualRetryFailed={channelsFailure.manualRetryFailed}
+          action={retryAction(channelsFailure, localize('com_ui_retry'))}
         />
       )}
-      {connections != null && connections.length > 0 && (
-        <ul className="flex flex-col gap-0.5">
-          {connections.map((channel) => {
-            const { title, subtitle } = channelLabel(channel);
-            const attention = needsAttention(channel);
-            return (
-              <li
-                key={channel.channelId}
-                className="group hover:bg-surface-secondary flex items-center gap-2.5 rounded-lg px-2 py-1.5"
-              >
-                <span className="relative shrink-0" aria-hidden="true">
-                  <span className="border-border-light bg-surface-secondary text-text-primary flex size-7 items-center justify-center rounded-md border">
-                    <SlackIcon className="size-4" />
-                  </span>
-                  <span className={statusDot(channel.status, attention)} />
-                </span>
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="text-text-primary truncate text-sm font-medium">{title}</span>
-                  {subtitle && channel.status === 'active' && (
-                    <span className="text-text-secondary truncate text-xs">{subtitle}</span>
-                  )}
-                  <ChannelStatus
-                    status={channel.status}
-                    attention={attention}
-                    pendingLabel={
-                      channel.workspaceId ? 'com_ui_channels_workspace_not_assigned' : undefined
-                    }
-                    dot={false}
-                    /* An active connection is the quiet default and the dot says it; every other
-                       state needs an action, so its name is shown, not left to the dot's color. */
-                    className={channel.status === 'active' && !attention ? 'sr-only' : undefined}
-                  />
-                </div>
-                <div className="flex shrink-0 items-center">
-                  <div className="no-touch:opacity-0 grouped-focus-visible:opacity-100 flex items-center group-hover:opacity-100">
-                    <RowAction
-                      label={channelActionLabel(channel, userId)}
-                      disabled={channel.status === 'deleting' || channel.createdBy !== userId}
-                      onOpen={(button) => {
-                        triggerRef.current = button;
-                        setNewWorkspaceConnection(null);
-                        setDialog(channel.channelId);
-                      }}
-                    />
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+      {discordFailed && discordFailure && (
+        <ErrorCard
+          message={localize('com_ui_discord_management_error')}
+          manualRetryFailed={discordFailure.manualRetryFailed}
+          action={retryAction(discordFailure, localize('com_ui_retry'))}
+        />
+      )}
+      {slackFailed && workspacesFailure && (
+        <ErrorCard
+          message={localize('com_ui_channels_workspace_load_error')}
+          manualRetryFailed={workspacesFailure.manualRetryFailed}
+          action={retryAction(workspacesFailure, localize('com_ui_retry'))}
+        />
+      )}
+      {page &&
+        !pending &&
+        !slackFailed &&
+        !discordFailed &&
+        !hasDiscord &&
+        channelsFailure == null &&
+        (!agentId || connections?.length === 0) && (
+          <CompactEmpty icon={MessagesSquare} title={localize('com_ui_channels_empty')} />
+        )}
+      {connections != null &&
+        connections.length > 0 &&
+        (page ? (
+          <List
+            minRows={1}
+            items={connections}
+            getKey={(channel) => channel.channelId}
+            renderItem={renderConnection}
+            resetKey={agentId}
+          />
+        ) : (
+          <ul className="flex flex-col gap-0.5">{connections.map(renderConnection)}</ul>
+        ))}
+      {page && (hasDiscord || hasSlack) && (
+        <div className="-mx-2 flex flex-wrap gap-1">
+          {hasDiscord && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={(event) => openDiscord(event.currentTarget)}
+            >
+              {localize('com_ui_discord_manage_channels')}
+            </Button>
+          )}
+          {hasSlack && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={(event) => {
+                triggerRef.current = event.currentTarget;
+                openSettings();
+              }}
+            >
+              {localize('com_ui_channels_manage_slack')}
+            </Button>
+          )}
+        </div>
       )}
       <ChannelsDialog
         key={`library-${handoff.epoch}`}
-        discord={canBindDiscord}
+        discord={offerDiscord}
+        slack={slack}
         open={libraryOpen}
+        triggerRef={triggerRef}
         onOpenChange={setLibraryOpen}
         onSelect={(kind) => {
           setLibraryOpen(false);
@@ -902,24 +1053,30 @@ function OwnedChannels({
               {dialog === 'add' && (
                 <>
                   <div className="-m-1 min-h-0 space-y-4 overflow-y-auto p-1">
-                    {workspaces.isLoading && <Loading label="com_ui_channels_loading" />}
-                    {/* A later page that failed keeps the earlier ones and still offers Retry. */}
-                    {(failedRead(workspaces) || (workspaces.isError && workspaces.hasNextPage)) && (
-                      <ErrorCard
-                        message={localize('com_ui_channels_workspace_load_error')}
-                        action={{
-                          label: localize('com_ui_retry'),
-                          onClick: () => void workspaces.refetch(),
-                        }}
-                      />
+                    {workspaces.isLoading && workspacesFailure == null && (
+                      <Loading label="com_ui_channels_loading" />
                     )}
+                    {/* A later page that failed keeps the earlier ones and still offers Retry. */}
+                    {workspacesFailure &&
+                      (failedRead(workspaces) ||
+                        workspaces.data === undefined ||
+                        workspaces.hasNextPage) && (
+                        <ErrorCard
+                          message={localize('com_ui_channels_workspace_load_error')}
+                          manualRetryFailed={workspacesFailure.manualRetryFailed}
+                          action={retryAction(workspacesFailure, localize('com_ui_retry'))}
+                        />
+                      )}
                     {directory && useWorkspace && (
                       <div className="space-y-3">
                         <div className="flex items-center gap-1.5">
                           <Label variant="field" htmlFor={`${id}-bot`} className="w-auto">
                             {localize('com_ui_channels_slack_bot')}
                           </Label>
-                          <InfoHoverCard text={localize('com_ui_channels_workspace_identity')} />
+                          <InfoHoverCard
+                            className={page ? '[&_svg]:size-3.5' : undefined}
+                            text={localize('com_ui_channels_workspace_identity')}
+                          />
                         </div>
                         {availableWorkspaces.length === 0 ? (
                           <Alert variant="info">

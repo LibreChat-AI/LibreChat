@@ -160,4 +160,46 @@ describe('local storage filepaths for names that change under encoding', () => {
     expect(bytes).toBe(3);
     await expect(readStream(await getLocalFileStream(makeReq(), filepath))).resolves.toBe('a,b');
   });
+
+  it.each([
+    ['Latin 218B', `${'a'.repeat(214)}.txt`],
+    ['Cyrillic 218B', `${'я'.repeat(107)}.txt`],
+    ['Chinese 220B', `${'中'.repeat(72)}.txt`],
+  ])('stores and streams long local upload (%s) without ENAMETOOLONG', async (_label, name) => {
+    const tempDir = path.join(mockTmpBase, 'temp');
+    fs.mkdirSync(tempDir, { recursive: true });
+    const tempPath = path.join(tempDir, name);
+    fs.writeFileSync(tempPath, 'hello long name');
+    const fileId = '12345678-1234-4321-8123-123456789abc';
+
+    const { filepath, bytes } = await uploadLocalFile({
+      req: makeReq(),
+      file: { path: tempPath, mimetype: 'text/plain' },
+      file_id: fileId,
+    });
+
+    const storedName = path.posix.basename(filepath);
+    expect(Buffer.byteLength(storedName, 'utf8')).toBeLessThanOrEqual(255);
+    expect(storedName.startsWith(`${fileId}__`)).toBe(true);
+    expect(storedName.endsWith('.txt')).toBe(true);
+    expect(bytes).toBe(15);
+    await expect(readStream(await getLocalFileStream(makeReq(), filepath))).resolves.toBe(
+      'hello long name',
+    );
+  });
+
+  it('caps saveFileFromURL filename when replacing extension would exceed 255 bytes', async () => {
+    const jpeg = Buffer.from('jpeg bytes');
+    const saved = await saveFileFromURL(
+      { userId: 'user-1', URL: 'https://images.example/result', fileName: `${'a'.repeat(252)}.a` },
+      async () => jpeg,
+    );
+
+    expect(saved).not.toBeNull();
+    expect(Buffer.byteLength(path.posix.basename(saved.filepath), 'utf8')).toBeLessThanOrEqual(255);
+    expect(saved.filepath.endsWith('.jpg')).toBe(true);
+    await expect(readStream(await getLocalFileStream(makeReq(), saved.filepath))).resolves.toBe(
+      jpeg.toString(),
+    );
+  });
 });

@@ -51,6 +51,28 @@ export class DocumentServiceError extends Error {
   }
 }
 
+/** Nobody could work on the picture, so a later attempt may succeed. */
+export class PictureServiceError extends Error {
+  readonly userErrorStatusCode = 503;
+
+  constructor(readonly code: 'UNAVAILABLE' | 'BUSY') {
+    super('com_error_files_pictures_unavailable');
+    this.name = 'PictureServiceError';
+  }
+}
+
+export interface PictureFailure {
+  status: number;
+  body: { message: string } | { error: string };
+}
+
+/** The answer to a request whose picture nobody could work on, and `other` for any other error. */
+export function pictureFailure(error: unknown, other: PictureFailure): PictureFailure {
+  return error instanceof PictureServiceError
+    ? { status: error.userErrorStatusCode, body: { message: error.message } }
+    : other;
+}
+
 /** The deployment has no Code Interpreter service to receive an upload. */
 export class CodeUploadsNotConfiguredError extends Error {
   readonly code = 'CODE_UPLOADS_NOT_CONFIGURED';
@@ -84,5 +106,44 @@ export class EmptyExtractedTextError extends Error {
     super('com_error_files_no_readable_text');
     this.name = 'EmptyExtractedTextError';
     this.reason = reason;
+  }
+}
+
+/** Uploaded image could not be decoded as a valid image. */
+export class InvalidImageError extends Error {
+  readonly code = 'INVALID_IMAGE';
+  readonly userErrorStatusCode = 422;
+
+  constructor(readonly reason?: string) {
+    super('com_error_files_invalid_image');
+    this.name = 'InvalidImageError';
+  }
+}
+
+/** Upload refused by client-facing validation, limits, or destination policy. */
+export class UploadRefusalError extends Error {
+  readonly userErrorStatusCode: number;
+  readonly code?: string;
+  readonly userMessage?: string;
+  readonly userMessageParams?: Record<string, string | number>;
+  readonly redactedMessage?: string;
+
+  constructor(
+    message: string,
+    statusCode: number,
+    options?: {
+      code?: string;
+      userMessage?: string;
+      userMessageParams?: Record<string, string | number>;
+      redactedMessage?: string;
+    },
+  ) {
+    super(message);
+    this.name = 'UploadRefusalError';
+    this.userErrorStatusCode = statusCode;
+    this.code = options?.code;
+    this.userMessage = options?.userMessage;
+    this.userMessageParams = options?.userMessageParams;
+    this.redactedMessage = options?.redactedMessage;
   }
 }

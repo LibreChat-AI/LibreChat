@@ -57,6 +57,7 @@ function buildAccess({
   visibleGroupIds = new Set<string>(),
   resolvePromptOk = true,
   canUsePromptsResult = true,
+  groupExists = true,
   getResourcePermissionsMap,
   resolvePrompt,
   assertAgentInstructionsContent,
@@ -68,6 +69,8 @@ function buildAccess({
   /** Default result for the injected `canUsePrompts` mock when the caller doesn't supply
    *  its own — most tests here are about the group-specific ACL, not the role gate. */
   canUsePromptsResult?: boolean;
+  /** Whether the linked group still has a record. */
+  groupExists?: boolean;
   getResourcePermissionsMap?: jest.Mock;
   resolvePrompt?: jest.Mock;
   assertAgentInstructionsContent?: jest.Mock;
@@ -101,11 +104,22 @@ function buildAccess({
           error: { type: 'unavailable_selection' as const, reason: 'production' as const },
         },
   );
+  const readPromptGroup = jest.fn(async () =>
+    groupExists
+      ? {
+          _id: groupId,
+          name: 'Group',
+          author: 'owner-1',
+          authorName: 'Owner',
+          source: 'native' as const,
+        }
+      : null,
+  );
   const assertContent = assertAgentInstructionsContent ?? jest.fn();
   const canUse = canUsePrompts ?? jest.fn(async () => canUsePromptsResult);
   const access = createInstructionsPromptAccess({
     getResourcePermissionsMap: getResourcePermissionsMap ?? map,
-    promptService: { resolvePrompt: resolvePrompt ?? resolve },
+    promptService: { resolvePrompt: resolvePrompt ?? resolve, readPromptGroup },
     assertAgentInstructionsContent: assertContent,
     canUsePrompts: canUse,
     canManagePrompts: canManagePrompts ?? jest.fn().mockResolvedValue(false),
@@ -118,6 +132,7 @@ function buildAccess({
     assertContent,
     canUse,
     logger,
+    readPromptGroup,
   };
 }
 
@@ -235,6 +250,45 @@ describe('createInstructionsPromptAccess', () => {
         access.presentForEditor({ user: manager, agent: { instructionsPrompt: productionLink } }),
       ).resolves.toEqual({ instructionsPrompt: { source: 'native', restricted: true } });
       expect(map).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('canCarryLink', () => {
+    it('never looks anything up for an unchanged or a missing link', async () => {
+      const { access, map, canUse } = buildAccess();
+      await expect(
+        access.canCarryLink({ user, previous: productionLink, next: productionLink }),
+      ).resolves.toBe(true);
+      await expect(
+        access.canCarryLink({ user, previous: productionLink, next: undefined }),
+      ).resolves.toBe(true);
+      expect(map).not.toHaveBeenCalled();
+      expect(canUse).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['both rights', true, true, true],
+      ['no VIEW', false, true, false],
+      ['no PROMPTS USE', true, false, false],
+    ])('with %s on another link: %s', async (_label, visible, usable, allowed) => {
+      const { access, resolve } = buildAccess({
+        visibleGroupIds: new Set(visible ? [groupId] : []),
+        canUsePromptsResult: usable,
+      });
+      await expect(
+        access.canCarryLink({ user, previous: exactLink, next: productionLink }),
+      ).resolves.toBe(allowed);
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('lets the link of a deleted group through, and reads the group only when needed', async () => {
+      const gone = buildAccess({ groupExists: false });
+      await expect(
+        gone.access.canCarryLink({ user, previous: null, next: productionLink }),
+      ).resolves.toBe(true);
+      const visible = buildAccess({ visibleGroupIds: new Set([groupId]) });
+      await visible.access.canCarryLink({ user, previous: null, next: productionLink });
+      expect(visible.readPromptGroup).not.toHaveBeenCalled();
     });
   });
 

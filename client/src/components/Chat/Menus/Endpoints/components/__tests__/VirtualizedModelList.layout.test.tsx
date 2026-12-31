@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { Endpoint } from '~/common';
 import VirtualizedModelList from '../VirtualizedModelList';
 
@@ -22,7 +22,8 @@ const endpoint: Endpoint = {
   icon: null,
 };
 
-it('keeps virtualized rows visible when AutoSizer uses a zero-width wrapper', () => {
+it('uses the menu width and windows rows against its scroll position', () => {
+  jest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240);
   let containerWidth = 300;
   jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (
     this: HTMLElement,
@@ -39,15 +40,24 @@ it('keeps virtualized rows visible when AutoSizer uses a zero-width wrapper', ()
     onToggleFavorite: () => undefined,
     precedingOptionCount: 0,
   };
-  const { container, rerender } = render(<VirtualizedModelList {...props} key="all" />);
-  const grid = container.querySelector<HTMLElement>('.ReactVirtualized__Grid');
+  const menu = (key: string) => (
+    <div role="listbox">
+      <VirtualizedModelList {...props} key={key} />
+    </div>
+  );
+  const { container, rerender } = render(menu('all'));
+  const grid = container.querySelector<HTMLElement>('[role=presentation]');
 
-  expect(grid?.parentElement).toHaveStyle({ width: '0px' });
   expect(grid).toHaveStyle({ width: '300px' });
   expect(container.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
   expect(container.querySelectorAll('[role="option"]').length).toBeLessThan(modelIds.length);
 
   containerWidth = 420;
-  rerender(<VirtualizedModelList {...props} key="broad-search" />);
-  expect(container.querySelector('.ReactVirtualized__Grid')).toHaveStyle({ width: '420px' });
+  const list = screen.getByRole('listbox');
+  fireEvent.scroll(list, { target: { scrollTop: 150 * 36 - 240 } });
+  expect(screen.getByText('model-149')).toBeVisible();
+  expect(screen.queryByText('model-0')).toBeNull();
+
+  rerender(menu('broad-search'));
+  expect(container.querySelector('[role=presentation]')).toHaveStyle({ width: '420px' });
 });

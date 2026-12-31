@@ -11,6 +11,7 @@ export type { ProviderImage } from './credentials';
 export * from './deletion';
 export * from './download';
 export * from './finalize';
+export * from './form';
 export * from './locks';
 export * from './owner';
 export * from './storage';
@@ -35,6 +36,8 @@ export * from './remote';
 export * from './upload/routing';
 export * from './upload/diagnostics';
 export * from './upload/fallback';
+export * from './upload/middleware';
+export * from './upload/validate';
 export * from './rag';
 export * from './embeddingRecovery';
 export * from './codeUploadRecovery';
@@ -45,6 +48,7 @@ export * from './rag/errors';
 export * from './rag/upload';
 export * from './regexEngine';
 export * from './resize';
+export * from './resolution';
 export * from './watermark';
 export * from './retention';
 export * from './serve';
@@ -55,14 +59,20 @@ export * from './stt';
 export * from './sweep';
 export * from './usage';
 export * from './validation';
+export * from './view';
 export * from './text';
 export * from './list';
 export * from './access';
 
 export {
+  DocumentReadError,
   EmptyExtractedTextError,
+  InvalidImageError,
+  PictureServiceError,
   SpreadsheetBusyError,
   UnsupportedTextEncodingError,
+  UploadRefusalError,
+  pictureFailure,
 } from './upload/errors';
 export { decodeTextBuffer, tryDecodeTextBuffer } from './decode';
 export { SpreadsheetLimitError } from './documents/workbook';

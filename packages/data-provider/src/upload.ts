@@ -7,11 +7,25 @@ const HEARTBEAT_TIMEOUT_MS = 15_000;
 
 interface UploadErrorData {
   message?: string;
+  messageParams?: unknown;
   code?: number;
   temp_file_id?: string;
   tool_resource?: EToolResources;
   display_to_user?: boolean;
 }
+
+const parseMessageParams = (value: unknown): Record<string, string | number> | undefined => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const params: Record<string, string | number> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === 'string' || typeof entry === 'number') {
+      params[key] = entry;
+    }
+  }
+  return Object.keys(params).length > 0 ? params : undefined;
+};
 
 interface ParsedEvent {
   type: string;
@@ -23,7 +37,13 @@ class FileUploadError extends Error {
   public file_id: string;
   public tool_resource?: EToolResources;
   public display_to_user: boolean;
-  public response: { data: { message: string; code?: string } };
+  public response: {
+    data: {
+      message: string;
+      messageParams?: Record<string, string | number>;
+      code?: string;
+    };
+  };
 
   constructor(
     message: string,
@@ -32,6 +52,7 @@ class FileUploadError extends Error {
     displayToUser = false,
     code = 0,
     responseCode?: string,
+    messageParams?: Record<string, string | number>,
   ) {
     super(message);
     this.name = 'CustomAppError';
@@ -42,6 +63,7 @@ class FileUploadError extends Error {
     this.response = {
       data: {
         message: displayToUser ? message : '',
+        ...(displayToUser && messageParams != null && { messageParams }),
         ...(responseCode != null && { code: responseCode }),
       },
     };
@@ -77,10 +99,16 @@ const parseEvent = (message: string): ParsedEvent => {
 const createHttpError = async (response: Response, formData: FormData) => {
   let message = `Server responded with status: ${response.status}`;
   let responseCode: string | undefined;
+  let messageParams: Record<string, string | number> | undefined;
   try {
-    const data = (await response.json()) as { message?: string; code?: unknown };
+    const data = (await response.json()) as {
+      message?: string;
+      messageParams?: unknown;
+      code?: unknown;
+    };
     message = data.message || message;
     responseCode = typeof data.code === 'string' ? data.code : undefined;
+    messageParams = parseMessageParams(data.messageParams);
   } catch {
     // Preserve the status-based fallback for non-JSON responses.
   }
@@ -92,6 +120,7 @@ const createHttpError = async (response: Response, formData: FormData) => {
     true,
     response.status,
     responseCode,
+    messageParams,
   );
 };
 
@@ -109,6 +138,8 @@ const createStreamError = (data: string, formData: FormData) => {
     error.tool_resource || getToolResource(formData),
     error.display_to_user ?? false,
     error.code ?? 0,
+    undefined,
+    parseMessageParams(error.messageParams),
   );
 };
 

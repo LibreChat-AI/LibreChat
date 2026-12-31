@@ -1,5 +1,5 @@
 import { Constants } from 'librechat-data-provider';
-import type { Agents, TPendingSteer } from 'librechat-data-provider';
+import type { Agents, TPendingSteer, ChatFinalFrame } from 'librechat-data-provider';
 import type { ResumableHost, StreamStatusResponse } from './host';
 import type { GenerationProtocolVersion } from '../protocol';
 import type { ResumableSubscription } from './subscription';
@@ -7,6 +7,7 @@ import type { ResponsePatcher } from './patches';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
 import { hasConcreteConversationId, keepLocalCodeApprovalMode } from './messages';
 import { toStartGenerationError } from './start';
+import { placeFinalTurn } from './placement';
 
 /** One subscription's terminal handling: the attachment, the app around it, and how a pending
  *  action lands on the response it streams. */
@@ -137,11 +138,16 @@ export function restoreLiveStatus(
  * Hands this stale attachment to the newer generation now occupying the conversation, when a
  * status read proves one is live. The replacement's snapshot is cached for resume-on-load to
  * build an epoch-fenced submission from; this pane stays non-idle until it does.
+ *
+ * `final` is the frame that ended this attachment's own run, when that is what led here. Nothing
+ * else reads it, and it can hold the whole answer (an attachment made as the run ended streams
+ * none of it), so its turn is written before the replacement is built on the rows.
  */
 export async function handoffToReplacement(
   ctx: TerminalContext,
   conversationId: string,
   knownStatus?: StreamStatusResponse,
+  final?: ChatFinalFrame,
 ): Promise<boolean> {
   const { sub, host } = ctx;
   const { generationCreatedAt } = sub;
@@ -227,6 +233,11 @@ export async function handoffToReplacement(
   host.events.flushPendingDeltas();
   host.events.resetLive(sub.liveSubmission());
   host.events.clearStepMaps();
+  const shown = host.messages.get();
+  if (final != null && shown != null && shown.length > 0) {
+    const { submission, userMessage } = sub;
+    host.messages.set(placeFinalTurn({ messages: shown, submission, userMessage, data: final }));
+  }
   run.reconnectAttempt = 0;
   run.submission = null;
   host.pane.setIsSubmitting(true);
@@ -266,6 +277,7 @@ export async function authorizeTerminalTeardown(
   ctx: TerminalContext,
   conversationId: string,
   terminalKind: 'FINAL' | 'error',
+  final?: ChatFinalFrame,
 ): Promise<boolean> {
   const { sub, host } = ctx;
   const { generationCreatedAt } = sub;
@@ -305,7 +317,7 @@ export async function authorizeTerminalTeardown(
       status.createdAt != null &&
       generationCreatedAt != null &&
       status.createdAt !== generationCreatedAt &&
-      (await handoffToReplacement(ctx, conversationId, status));
+      (await handoffToReplacement(ctx, conversationId, status, final));
     if (!sub.isCurrent()) {
       return false;
     }

@@ -902,6 +902,20 @@ describe('durable ask-user answers', () => {
     );
   });
 
+  it('restores a legacy answer after an indexed answer in the same turn', () => {
+    const content = ['ask-1', 'ask-2'].map((id) => ({
+      type: 'tool_call',
+      tool_call: { id, name: 'ask_user_question', args: '' },
+    }));
+
+    expect(
+      attachAskUserQuestionAnswers(content, [
+        { request: 'First?', output: 'one', contentIndex: 0 },
+        { request: 'Second?', output: 'two' },
+      ]),
+    ).toMatchObject([{ tool_call: { output: 'one' } }, { tool_call: { output: 'two' } }]);
+  });
+
   it('keeps a legacy answer on the earlier ask when a later ask is unanswered', () => {
     const content: Array<{
       type: string;
@@ -997,6 +1011,18 @@ describe('durable ask-user answers', () => {
 
 describe('attachAskUserQuestionArgs (pause-time stamp)', () => {
   const question = { question: 'Which env?' };
+  it('keeps the unanswered question in the saved subagent transcript by call id', () => {
+    const ask = {
+      type: 'tool_call',
+      tool_call: { id: 'child', name: 'ask_user_question', args: '' },
+    };
+    const parent = { type: 'tool_call', tool_call: { name: 'subagent', subagent_content: [ask] } };
+    const next = attachAskUserQuestionArgs([parent], question, 'child');
+    expect(next[0].tool_call.subagent_content[0].tool_call.args).toBe(JSON.stringify(question));
+    expect(ask.tool_call.args).toBe('');
+    expect(attachAskUserQuestionArgs([parent], question)[0]).toBe(parent);
+  });
+
   it('stamps args on the newest empty ask part, pure', () => {
     const content = [
       { type: 'tool_call', tool_call: { id: 'tc1', name: 'ask_user_question', args: '' } },

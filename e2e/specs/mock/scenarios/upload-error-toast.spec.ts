@@ -86,7 +86,7 @@ test('a long upload error stays readable and dismissible on a narrow viewport @s
   const close = toast.getByRole('button', { name: 'Close' });
   await expect(close).toBeInViewport({ ratio: 1 });
 
-  const text = toast.getByText(message, { exact: true });
+  const text = toast.getByText(`report.md: ${message}`, { exact: true });
   await text.focus();
   await expect(text).toBeFocused();
   await page.keyboard.press('End');

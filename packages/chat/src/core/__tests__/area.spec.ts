@@ -267,6 +267,69 @@ describe('readAreaTurn', () => {
     expect(read([drawn])).toEqual({ status: 'failed', code: undefined });
   });
 
+  it.each(Object.values(ImageEditErrorCode))(
+    'keeps %s from a failed image tool on a normal reply',
+    (code) => {
+      const message = reply({
+        error: false,
+        content: [
+          {
+            type: ContentTypes.TOOL_CALL,
+            tool_call: {
+              id: 'edit',
+              name: 'image_edit_oai',
+              args: '{"image_ids":["source"]}',
+              output: `Error: The image cannot be edited by area (${code}).`,
+            },
+          },
+        ],
+      });
+      expect(read([message], true)).toEqual({ status: 'working' });
+      expect(read([message])).toEqual({ status: 'failed', code });
+    },
+  );
+
+  it('reads the target of an edit dispatched through call_tool', () => {
+    const message = reply({
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            id: 'dispatch',
+            name: 'call_tool',
+            dispatched: { name: 'image_edit_oai', args: { image_ids: ['source'] } },
+            output: 'Error: The image cannot be edited by area (image_edit_source_not_found).',
+          },
+        },
+      ],
+    });
+    expect(read([message])).toEqual({ status: 'failed', code: ImageEditErrorCode.sourceNotFound });
+  });
+
+  it('ignores a prior refusal after a stop or a later transient failure', () => {
+    const part = (output: string) => ({
+      type: ContentTypes.TOOL_CALL as const,
+      tool_call: { name: 'image_edit_oai', args: { image_ids: ['source'] }, output },
+    });
+    const first = part('Error: The image cannot be edited by area (image_edit_source_not_found).');
+    const fallback = {
+      ...first,
+      tool_call: { name: 'image_gen_oai', output: 'Error: Call the edit tool instead.' },
+    };
+    const malformed = {
+      ...first,
+      tool_call: { name: 'image_edit_oai', args: '{', output: 'Error: Missing IDs.' },
+    };
+    expect(read([reply({ content: [first, fallback, malformed] })])).toEqual({
+      status: 'failed',
+      code: ImageEditErrorCode.sourceNotFound,
+    });
+    expect(read([reply({ unfinished: true, content: [first] })])).toEqual({ status: 'stopped' });
+    expect(read([reply({ content: [first, part('Error: The tool request failed.')] })])).toEqual({
+      status: 'failed',
+    });
+  });
+
   it('offers to try again only where that could end differently', () => {
     expect(areaNextStep(undefined)).toBe('retry');
     expect(areaNextStep(ImageEditErrorCode.checkFailed)).toBe('retry');

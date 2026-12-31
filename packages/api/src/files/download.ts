@@ -2,7 +2,7 @@ import { resolveSandboxFilename } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { FileResponderDeps, ResponderFile } from './serve';
-import { sanitizeAzureFile } from '~/cdn/response';
+import { sanitizeClientFile } from '~/cdn/response';
 
 type Metadata = Record<string, unknown> & Partial<Pick<TFile, 'source' | 'filepath'>>;
 type StoredFile = object & { toObject?: () => object };
@@ -44,14 +44,18 @@ const METADATA_FIELDS = new Set([
  * The file record a download response carries. The client caches it, so a private image's link has
  * to be the one a browser can load.
  */
-export function getDownloadFileMetadata(file: StoredFile): Metadata {
+export function getDownloadFileMetadata(file: StoredFile, env: NodeJS.ProcessEnv): Metadata {
   const record = typeof file.toObject === 'function' ? file.toObject() : file;
   const metadata: Metadata = Object.fromEntries(
     Object.entries(record).filter(
       ([key, value]) => METADATA_FIELDS.has(key) && value !== undefined,
     ),
   );
-  return sanitizeAzureFile(metadata);
+  return sanitizeClientFile(metadata, env);
+}
+
+export interface FileDownloadDeps extends FileResponderDeps {
+  env: NodeJS.ProcessEnv;
 }
 
 export interface FileDownload {
@@ -68,7 +72,8 @@ export function createFileDownload({
   cleanFileName,
   getStrategyFunctions,
   getContentDisposition,
-}: FileResponderDeps): FileDownload {
+  env,
+}: FileDownloadDeps): FileDownload {
   return {
     async getDirect(req, file) {
       const { getDownloadURL } = getStrategyFunctions(file.source ?? '');
@@ -90,7 +95,7 @@ export function createFileDownload({
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(
         'X-File-Metadata',
-        encodeURIComponent(JSON.stringify(getDownloadFileMetadata(file))),
+        encodeURIComponent(JSON.stringify(getDownloadFileMetadata(file, env))),
       );
     },
   };

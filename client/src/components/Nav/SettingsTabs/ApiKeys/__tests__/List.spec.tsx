@@ -58,7 +58,7 @@ describe('List', () => {
       refetch,
     });
     const { getByRole } = renderList();
-    expect(getByRole('alert')).toHaveTextContent('Failed to load API keys');
+    expect(getByRole('alert')).toHaveTextContent("Couldn't load API keys");
     fireEvent.click(getByRole('button', { name: 'Retry' }));
     expect(refetch).toHaveBeenCalled();
   });
@@ -109,6 +109,23 @@ describe('List', () => {
     });
     const { getByText, queryByText } = renderList();
     expect(getByText('Alpha')).toBeInTheDocument();
-    expect(queryByText('Failed to load API keys')).not.toBeInTheDocument();
+    expect(queryByText("Couldn't load API keys")).not.toBeInTheDocument();
+  });
+
+  it('omits Retry on HTTP 403 and 404', () => {
+    for (const status of [403, 404]) {
+      mockQuery.mockReturnValue({
+        data: undefined,
+        isLoading: false,
+        isError: true,
+        isFetching: false,
+        error: { isAxiosError: true, response: { status } },
+        refetch: jest.fn(),
+      });
+      const { getByRole, queryByRole, unmount } = renderList();
+      expect(getByRole('alert')).toHaveTextContent("Couldn't load API keys");
+      expect(queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+      unmount();
+    }
   });
 });

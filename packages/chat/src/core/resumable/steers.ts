@@ -9,6 +9,7 @@ import type { ResumableSteers, StreamStatusResponse } from './host';
 import type { GenerationProtocolVersion } from '../protocol';
 import type { StartGenerationError } from './start';
 import { supportsGenerationProtocolV2, getGenerationProtocolVersion } from '../protocol';
+import { HEADERS_ERROR } from '../transport/headers';
 import { readPluginRefusal } from '../errors/plugin';
 import { dedupeSteersById } from '../steer/steer';
 import { getRecoverySteerId } from './start';
@@ -139,24 +140,62 @@ export function settleStoredSteers(
   }
 }
 
+const REPLACED_CODES = new Set([
+  'RUN_REPLACED',
+  'GENERATION_REPLACED',
+  'GENERATION_PREDECESSOR_MISMATCH',
+]);
+
+/** Whether the error proves admission failed before any generation could start. */
+function isDefiniteQueuedRefusal(
+  error: StartGenerationError | undefined,
+  uncertain?: boolean,
+): boolean {
+  if (uncertain === true || error == null) return false;
+  if (error.response == null) return error.code === HEADERS_ERROR;
+  const { status, data } = error.response;
+  if (status == null || status < 400 || status >= 500 || status === 408) return false;
+  if (status === 409 && data != null && typeof data === 'object') {
+    const code = (data as { code?: unknown }).code;
+    return typeof code !== 'string' || !REPLACED_CODES.has(code);
+  }
+  return true;
+}
+
 /**
- * What a start the server refused leaves of the queued turn it was for. The server rejected
- * admission before exposing a generation, so the exact queue row goes back in its position; a
- * recovery it rejected as such is first barred from being restored again. Only for a response
- * that is a refusal (4xx): a transport failure or a 5xx may have started the turn, and putting
- * the row back then risks sending it twice.
+ * Restores a queued turn after a failed start. Definite non-408 4xx refusals (or header
+ * failures) return the row as-is; ambiguous starts (5xx, network, timeout, 408, or refusal
+ * after an uncertain retry) return plain rows with `needsExplicitSend: true` while recovery
+ * steers keep status reconciliation.
  */
 export function restoreRefusedStart(
   steers: Pick<ResumableSteers, 'blockRecovery' | 'restoreQueued'>,
   submission: TSubmission,
   error: StartGenerationError | undefined,
+  options?: { uncertain?: boolean },
 ): boolean {
-  const responseStatus = error?.response?.status;
-  if (responseStatus == null || responseStatus < 400 || responseStatus >= 500) {
-    return false;
+  const recoverySteerId = getRecoverySteerId(submission);
+  if (recoverySteerId != null) {
+    const status = error?.response?.status;
+    if (options?.uncertain === true || status == null || status < 400 || status >= 500) {
+      return false;
+    }
+  } else if (!isDefiniteQueuedRefusal(error, options?.uncertain)) {
+    const status = error?.response?.status;
+    if (
+      submission.queuedMessageOrigin == null &&
+      (options?.uncertain !== true ||
+        status == null ||
+        status < 400 ||
+        status >= 500 ||
+        status === 408)
+    ) {
+      return false;
+    }
+    steers.restoreQueued(submission, undefined, undefined, { needsExplicitSend: true });
+    return true;
   }
   const errorData = error?.response?.data;
-  const recoverySteerId = getRecoverySteerId(submission);
   const conversationId = submission.conversation?.conversationId;
   const recoveryRejected =
     errorData != null &&

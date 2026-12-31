@@ -351,10 +351,11 @@ channelGateway:
   # Global security contexts are honored; gateway defaults also enable seccomp,
   # a read-only root filesystem and disable privilege escalation/API token mounting.
 
-# Reads uploaded documents and renders their previews, each file in a process of its own that has
-# neither LibreChat's keys nor a network. A second container in the pod of LibreChat, and in that
-# of the agent host. With `enabled: false` LibreChat reads documents itself. To use a service that
-# runs elsewhere, disable it here and set `fileConfig.extractionService` in librechat.yaml.
+# Reads uploaded documents, renders their previews and processes pictures, each file in a process of
+# its own that has neither LibreChat's keys nor a network. A second container in the pod of
+# LibreChat, and in that of the agent host. With `enabled: false` LibreChat does all of it itself. To
+# use a service that runs elsewhere, disable it here and set `fileConfig.extractionService` in
+# librechat.yaml.
 # These defaults are applied by the templates; set only what you want to change.
 # extraction:
 #   enabled: true
@@ -363,21 +364,84 @@ channelGateway:
 #     repository: librechat-ai/code-interpreter-extraction
 #     # The version that belongs to this chart. Leave it out to get the right one with every
 #     # upgrade. Keep the quotes: 1.340 is not 1.34.
-#     tag: "1.362"
+#     tag: "1.387"
 #     pullPolicy: IfNotPresent
 #   # The port on the pod's loopback address.
 #   port: 8000
-#   # Documents read at the same time, per pod; further ones wait. One may use up to 2 GiB, and
-#   # Kubernetes ends the whole container at its limit, so add 2Gi there for every further one.
+#   # Documents read at the same time, per pod; further ones wait. As many pictures are processed
+#   # beside them. A document may use up to 2 GiB and a picture up to 1 GB, and Kubernetes ends the
+#   # whole container at its limit, so add 3Gi there for every further one.
 #   concurrency: 1
-#   # Further settings of the service, for example EXTRACTION_REQUIRE_LANDLOCK.
+#   # Further settings of the service, for example EXTRACTION_REQUIRE_LANDLOCK or EXTRACTION_PICTURE_MB.
 #   env: []
 #   resources:
 #     requests:
 #       cpu: 50m
 #       memory: 256Mi
 #     limits:
-#       memory: 2560Mi
+#       memory: 3Gi
+
+# Optional Deployment that runs the MCP servers of `type: stdio`, instead of LibreChat's own pod or
+# the agent host's. It has the image of LibreChat and shares no volume with it. What a program needs
+# there: readme.md, "MCP programs in their own pod". The templates apply these defaults.
+# mcpPrograms:
+#   enabled: false
+#   # Existing Secret with a random token of 32 characters or more, mounted into LibreChat and the
+#   # agent host. Its holder can run any command in this pod. The programs' container does not get it.
+#   tokenSecret:
+#     name: ""
+#     key: token
+#   # Gives each program a user of its own. The container then starts as root with the capabilities
+#   # CHOWN, DAC_OVERRIDE, KILL, SETGID and SETUID, which the Pod Security Standard "baseline" allows.
+#   # "restricted" and OpenShift's default do not, and refuse the pod. With `false` it runs there as
+#   # user 1000 without capabilities, and ALL PROGRAMS CAN READ EACH OTHER'S FILES AND VARIABLES,
+#   # including values that people saved for a server.
+#   separateUsers: true
+#   # Hours after which the folder of a person who used such a server is deleted.
+#   keepHours: 24
+#   # Number of the group that every program is in, for volumes that you add.
+#   group: null
+#   # The folders of the programs, with what `npx` and `uvx` download. They end with the pod unless
+#   # you name a claim. Above the size limit, which a claim ignores, Kubernetes replaces the pod.
+#   storage:
+#     sizeLimit: 5Gi
+#     existingClaim: ""
+#   # Files that programs need, at the path that their settings name.
+#   volumes: []
+#   volumeMounts: []
+#   # Has an effect only where the cluster's network plugin enforces network policies.
+#   networkPolicy:
+#     enabled: true
+#     # Public addresses are open. Private ones are closed: open what a program needs, for example
+#     # an internal database.
+#     egress: []
+#     #  - to:
+#     #      - ipBlock:
+#     #          cidr: 10.0.12.0/24
+#     #    ports:
+#     #      - port: 5432
+#     # Where names are resolved: the cluster's DNS and the usual address of a cache on the node.
+#     dns:
+#       - namespaceSelector:
+#           matchLabels:
+#             kubernetes.io/metadata.name: kube-system
+#       - ipBlock:
+#           cidr: 169.254.20.10/32
+#   port: 3082
+#   # The address to listen on; "::" in a cluster with IPv6 only.
+#   listenAddress: 0.0.0.0
+#   # The service itself takes about 75 MB. A server started with `npx` or `uvx` takes 130 to 300 MB,
+#   # once for every web replica, so a memory limit has to count them all.
+#   resources:
+#     requests:
+#       cpu: 50m
+#       memory: 128Mi
+#   podAnnotations: {}
+#   podLabels: {}
+#   # Unset, the chart's shared nodeSelector, affinity and tolerations apply.
+#   nodeSelector: {}
+#   affinity: {}
+#   tolerations: []
 
 # Optional second Deployment that executes agent runs (`endpoints.agents.host` in librechat.yaml).
 # Needs Redis. Setup, and what each process holds: readme.md, "Agent runs in their own process".

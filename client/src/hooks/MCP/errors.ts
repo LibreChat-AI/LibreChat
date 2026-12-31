@@ -35,6 +35,30 @@ export function getMCPFailure(reason: MCPReinitializeResponse['failureReason']):
   return 'connect';
 }
 
+const SIGN_IN_FAILURES: readonly MCPFailure[] = [
+  'declined',
+  'cancelled',
+  'timeout',
+  'refused',
+  'unconfirmed',
+];
+
+export function isSignInFailure(failure: MCPFailure | null) {
+  return failure != null && SIGN_IN_FAILURES.includes(failure);
+}
+
+/** How a sign-in ended, by what its flow keeps: a code of the provider or of LibreChat, or one of
+ * its two fixed texts. Compared whole, so that no name inside an unknown text is taken for one. */
+const flowFailures = new Map<string | undefined, MCPFailure>([
+  ['access_denied', 'declined'],
+  ['issuer_mismatch', 'unconfirmed'],
+  ['User cancelled OAuth flow', 'cancelled'],
+  ['mcp_oauth flow timed out', 'timeout'],
+]);
+
+export const getFlowFailure = (error: string | undefined): MCPFailure =>
+  flowFailures.get(error) ?? 'connect';
+
 export const mcpFailureKeys: Record<MCPFailure, TranslationKeys> = {
   save: 'com_ui_mcp_error_save',
   disconnect: 'com_ui_mcp_error_disconnect',
@@ -42,6 +66,9 @@ export const mcpFailureKeys: Record<MCPFailure, TranslationKeys> = {
   rejected: 'com_ui_mcp_error_rejected',
   sign_in: 'com_ui_mcp_error_sign_in',
   refused: 'com_ui_mcp_error_sign_in_refused',
+  unconfirmed: 'com_ui_oauth_error_issuer_mismatch',
+  declined: 'com_ui_mcp_sign_in_declined',
+  cancelled: 'com_ui_mcp_sign_in_cancelled',
   timeout: 'com_ui_mcp_error_timeout',
   connect: 'com_ui_mcp_error_connect',
 };

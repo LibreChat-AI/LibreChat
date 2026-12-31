@@ -28,7 +28,7 @@ export interface TaskDetails {
 
 type Pause =
   | { kind: 'question'; questions: Agents.AskUserQuestionRequest[] }
-  | { kind: 'approval' | 'sign_in'; url?: string; expiresAt?: number };
+  | { kind: 'approval' | 'sign_in' | 'tool_question'; url?: string; expiresAt?: number };
 
 const ENDED: Partial<Record<StoredResponseStatus, TaskState>> = {
   completed: TaskState.TASK_STATE_COMPLETED,
@@ -90,8 +90,9 @@ function readPause(
   const payload = readPendingAction(record)?.payload;
   if (payload?.type === 'ask_user_question')
     return { kind: 'question', questions: payload.questions ?? [payload.question] };
-  if (payload?.type !== 'tool_approval') return undefined;
-  return { kind: 'approval', url: action?.review_url, expiresAt: record.review?.expiresAt };
+  if (payload?.type !== 'tool_approval' && payload?.type !== 'tool_input') return undefined;
+  const kind = payload.type === 'tool_input' ? 'tool_question' : 'approval';
+  return { kind, url: action?.review_url, expiresAt: record.review?.expiresAt };
 }
 
 const textPart = (value: string): Part => ({
@@ -117,9 +118,10 @@ function writeQuestion({ question, description, options }: Agents.AskUserQuestio
 const PAUSED = {
   approval: "This needs the approval of the account's owner, in the browser.",
   sign_in: "This needs a sign-in by the account's owner, in the browser.",
+  tool_question: "This needs an answer from the account's owner, in the browser.",
 } as const;
 
-/** What a caller may read of a pause. The name of a tool and its arguments are the owner's. */
+/** What a caller may read of a pause. A tool's name, arguments and questions are the owner's. */
 function describePause(pause: Pause): Part[] {
   if (pause.kind === 'question') {
     const questions = pause.questions.map(({ question, description, options, multiSelect }) => ({

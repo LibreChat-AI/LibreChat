@@ -7,6 +7,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import { dataService, request, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { SLACK_CHANNEL_BOT_SCOPES, SLACK_CHANNEL_BOT_EVENTS } from 'librechat-data-provider';
 import type { AgentChannel, SlackChannelManifest, SlackWorkspace } from 'librechat-data-provider';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Channels from '../Channels';
 
@@ -81,6 +82,7 @@ function renderChannels({
   tenantId = 'tenant-a',
   isAdmin = false,
   discord = false,
+  page = false,
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -98,14 +100,16 @@ function renderChannels({
   );
   const view = render(
     <QueryClientProvider client={client}>
-      {wrapInForm ? (
-        <form onSubmit={submit}>
-          {component}
-          <button type="submit">{'Save agent'}</button>
-        </form>
-      ) : (
-        component
-      )}
+      <WorkspaceContext.Provider value={page}>
+        {wrapInForm ? (
+          <form onSubmit={submit}>
+            {component}
+            <button type="submit">{'Save agent'}</button>
+          </form>
+        ) : (
+          component
+        )}
+      </WorkspaceContext.Provider>
     </QueryClientProvider>,
   );
   return { ...view, client, submit };
@@ -2198,6 +2202,100 @@ describe('organization workspace connections', () => {
     await waitFor(() => expect(picker).toBeEnabled());
     expect(picker).toHaveTextContent('com_ui_channels_slack_app_fallback');
     expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
+  });
+  test('retries a failed next page after closing the bot picker and stops at a repeated cursor', async () => {
+    const user = userEvent.setup();
+    let failed = false;
+    const second = { ...workspace, workspaceId: 'other', teamName: 'Design' };
+    jest.mocked(dataService.getSlackWorkspaces).mockImplementation(async (cursor) => {
+      if (!cursor && failed) throw new Error('Already loaded');
+      if (cursor && !failed) {
+        failed = true;
+        throw new Error('unavailable');
+      }
+      return {
+        configured: true,
+        canManage: true,
+        workspaces: [cursor ? second : workspace],
+        next: 'more',
+      };
+    });
+    renderChannels({ page: true });
+    await openAdd(user);
+    const picker = await screen.findByRole('combobox', { name: 'com_ui_channels_slack_bot' });
+    const dialog = screen.getByRole('dialog');
+    await user.click(picker);
+    await within(dialog).findByText('com_ui_channels_workspace_load_error');
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+    await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument(),
+    );
+    await openAdd(user);
+    await user.click(await screen.findByRole('combobox', { name: 'com_ui_channels_slack_bot' }));
+    await user.click(await screen.findByRole('option', { name: /Design/ }));
+    expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
+  });
+  test('the agent page waits for a usable app and recovers when a later page fails', async () => {
+    const user = userEvent.setup();
+    const setup = { oauthCallbackUrl: '/callback' };
+    const bot = workspace;
+    jest
+      .mocked(dataService.getSlackWorkspaces)
+      .mockResolvedValueOnce({
+        configured: true,
+        canManage: true,
+        workspaces: [{ ...bot, canManageBot: false }],
+        next: 'more',
+      })
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue({ configured: true, canManage: true, workspaces: [bot] });
+    jest
+      .mocked(dataService.getDiscordApplications)
+      .mockResolvedValueOnce({ applications: [], setup, next: 'more' })
+      .mockResolvedValue({ applications: [], setup });
+    renderChannels({ discord: true, page: true });
+    const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
+    expect(screen.queryByText('com_ui_channels_empty')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_discord_manage_channels')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_channels_manage_slack')).not.toBeInTheDocument();
+    await user.click(retry);
+    await screen.findByRole('button', { name: 'com_ui_channels_manage_slack' });
+    await user.click(screen.getByRole('button', { name: 'com_ui_channels_add' }));
+    const library = await screen.findByRole('dialog');
+    expect(within(library).getByRole('button', { name: /com_ui_discord_name/ })).toBeVisible();
+    await user.click(within(library).getByRole('button', { name: /com_ui_channels_slack/ }));
+    await screen.findByRole('radiogroup', { name: 'com_ui_channels_thread_context' });
+  });
+  test('a delegated manager can reach settings for a disabled Slack app without Discord access', async () => {
+    jest.mocked(dataService.getSlackWorkspaces).mockResolvedValue({
+      configured: true,
+      canManage: false,
+      workspaces: [{ ...workspace, canManageBot: true, status: 'disconnected' }],
+    });
+    renderChannels({ discord: true, page: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await userEvent.click(add);
+    await userEvent.click(await screen.findByRole('button', { name: /com_ui_channels_slack/ }));
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_channels_open_slack_settings' }),
+    ).toBeVisible();
+    expect(dataService.getDiscordApplications).not.toHaveBeenCalled();
+  });
+  test('offers Discord setup even when Slack fails to load and no app exists yet', async () => {
+    jest.mocked(dataService.getSlackWorkspaces).mockRejectedValue(new Error('Unavailable'));
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    renderChannels({ discord: true, page: true });
+    await screen.findByText('com_ui_channels_workspace_load_error');
+    const add = screen.getByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await userEvent.click(add);
+    expect(await screen.findByRole('button', { name: /com_ui_discord_name/ })).toBeVisible();
   });
   test('hides Discord from the channel library when management access is denied', async () => {
     const forbidden = Object.assign(new axios.AxiosError('Forbidden'), {

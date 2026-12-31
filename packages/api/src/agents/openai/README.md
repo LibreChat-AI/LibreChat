@@ -153,13 +153,24 @@ Only the authenticated owner's current tenant can read a live conversation.
 A missing, deleted or expired completion returns 404.
 
 Stored text, visible reasoning, accepted function calls, and requested
-`server_tool_results` come from canonical conversation message rows. File
+`server_tool_results` come from canonical conversation message rows. The rows
+also hold the tool calls that ran on the server without the caller asking for
+their results: the conversation shows them, a read of the completion does not
+return them. File
 content and file locations become display labels. The MCP servers the run went
 without (`mcp`) are kept with the stored answer. Private provider fields and
 replay carriers stay outside these projections.
 
-A stored turn publishes its native message references in one conditional
-conversation update. The server keeps a private recovery record containing
+The messages of the request are stored when the model is first asked, so the
+conversation shows the question while its answer is on the way. They stay, with
+no answer, when the run fails, is stopped or loses its server. Such a run has no
+completion to read. A request refused before the model is asked stores nothing.
+A repeated request stores its messages again: in the conversation it names with
+`conversation_id`, or in a new one if it names none.
+
+The question and the answer each publish their native message references in one
+conditional conversation update. A question that cannot be stored is removed
+again and published with the answer. The server keeps a private recovery record containing
 identifiers until it acknowledges the update. Both server entry points
 check for expired records at startup and once a minute. Each worker claims
 up to 32 due records using the deadline index. Active writers renew their

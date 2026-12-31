@@ -22,6 +22,7 @@ interface TooltipAnchorProps extends Omit<Ariakit.TooltipAnchorProps, 'store'> {
   focusOutline?: FocusOutline;
   role?: string;
   className?: string;
+  tooltipClassName?: string;
   description: string;
   enableHTML?: boolean;
   portalElement?: Ariakit.TooltipProps['portalElement'];
@@ -116,6 +117,7 @@ type TooltipHandle = {
  */
 const TooltipPopup = memo(function TooltipPopup({
   side,
+  tooltipClassName,
   description,
   enableHTML,
   portalElement,
@@ -124,6 +126,7 @@ const TooltipPopup = memo(function TooltipPopup({
   onHidden,
 }: {
   side: NonNullable<TooltipAnchorProps['side']>;
+  tooltipClassName?: string;
   description: string;
   enableHTML: boolean;
   portalElement?: Ariakit.TooltipProps['portalElement'];
@@ -298,7 +301,7 @@ const TooltipPopup = memo(function TooltipPopup({
       unmountOnHide
       updatePosition={place}
       portalElement={portalElement}
-      className="tooltip"
+      className={cn('tooltip', tooltipClassName)}
       data-side={currentSide}
       style={resolvedZIndex != null ? { zIndex: resolvedZIndex } : undefined}
     >
@@ -352,6 +355,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
     description,
     side = 'top',
     className,
+    tooltipClassName,
     focusOutline,
     role,
     enableHTML = false,
@@ -505,6 +509,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
         <TooltipPopup
           side={side}
           description={description}
+          tooltipClassName={tooltipClassName}
           enableHTML={enableHTML}
           portalElement={portalElement}
           zIndex={zIndex}

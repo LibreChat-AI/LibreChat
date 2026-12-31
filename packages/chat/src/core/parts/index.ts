@@ -31,3 +31,4 @@ export * from './identity';
 export * from './exhibit';
 export * from './guide';
 export * from './unfinished';
+export * from './recovered';

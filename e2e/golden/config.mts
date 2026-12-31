@@ -1,9 +1,11 @@
 import path from 'node:path';
 import type { Setup } from './server.mts';
-import { AUDIENCE, EXCHANGE_SCOPES } from './idp.mts';
+import { AUDIENCE, EXCHANGE_SCOPES, TRADED } from './idp.mts';
 
 /** The model endpoint; its provider is scripted (`provider.mts`). */
 export const PROVIDER = 'Golden';
+/** A provider that gets the person's own token (`Setup.needed`). */
+export const COMPANY = 'Company';
 /** The same provider behind Anthropic's protocol. */
 export const NATIVE = 'Golden Messages';
 /** The same provider again, which wants the reasoning of earlier tool calls back. */
@@ -110,6 +112,8 @@ export function createConfig(
   },
   {
     approvalSeconds,
+    runEndMs,
+    liveChars,
     audited,
     limited,
     filtered,
@@ -117,9 +121,11 @@ export function createConfig(
     redacted,
     fixed,
     slack,
+    discord,
     delegated,
     exhibits,
     signIn,
+    needed,
     shown,
     counted,
     code,
@@ -133,6 +139,7 @@ export function createConfig(
     granted,
     guarded,
     rare,
+    asking,
     bounded,
     personal,
     priced,
@@ -171,7 +178,13 @@ export function createConfig(
         ],
       },
     }),
-    ...(urls.identity && { backgroundSignIn: { enabled: true, runs: ['apiKeys', 'automations'] } }),
+    ...(urls.identity && {
+      backgroundSignIn: {
+        enabled: true,
+        runs: ['apiKeys', 'automations', 'channels'],
+        ...(needed && { require: 'whenNeeded' }),
+      },
+    }),
     ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
     ...((exhibits || bounded) && {
@@ -207,6 +220,14 @@ export function createConfig(
             customPatterns: [{ id: 'golden', label: 'unwanted word', regex: UNWANTED }],
           },
         },
+        ...(asking && {
+          toolArguments: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [{ id: 'golden', label: 'blocked word', regex: BLOCKED }],
+            },
+          },
+        }),
       },
     }),
     ...(reported && { filters: createReported() }),
@@ -235,6 +256,7 @@ export function createConfig(
     mcpServers: {
       ...(programs && createPrograms(programs)),
       plain: server('plain'),
+      ...(asking && { asking: { ...server('asking'), protocol: 'auto' } }),
       /* Nothing answers here; abort retry backoff quickly instead of waiting 6s per connect. */
       gone: server('gone', undefined, 500),
       /* Local mock answers in a few ms (or after a 300ms hold); fail fast when marked down. */
@@ -254,6 +276,12 @@ export function createConfig(
       }),
       ...(urls.identity && {
         exchanged: { ...server('exchanged'), obo: { scopes: EXCHANGE_SCOPES } },
+        traded: { ...server('traded'), obo: { grant_type: 'token-exchange', audience: TRADED } },
+      }),
+      /* Both get the person's own token: as the bearer, and in a header of their own. */
+      ...(needed && {
+        bearing: server('bearing', { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' }),
+        named: server('named', { 'X-Person': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' }),
       }),
       locked: {
         ...server('locked'),
@@ -295,7 +323,19 @@ export function createConfig(
         ...(runHost && { host: runHost }),
         ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
         ...((granted || bounded) && { events: { enabled: true } }),
-        ...(slack && { channels: { enabled: true } }),
+        ...(slack && {
+          channels: { enabled: true, ...(slack === 'webhook' && { transport: 'webhook' }) },
+        }),
+        ...(discord && {
+          channels: {
+            enabled: true,
+            discord: {
+              enabled: true,
+              gateway: { enabled: true },
+              worker: { placement: 'external' },
+            },
+          },
+        }),
         capabilities: [
           'deferred_tools',
           'subagents',
@@ -358,6 +398,8 @@ export function createConfig(
         ...(stable && { promptCache: { stableContext: true } }),
         ...(timed && { promptMessageTimestamps: true }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
+        ...(liveChars != null && { liveAnswer: { maxRunChars: liveChars } }),
+        ...(runEndMs != null && { backgroundTasks: { runEndWaitMs: runEndMs } }),
         remoteApi: {
           background: { enabled: true },
           a2a: { enabled: true },
@@ -421,6 +463,19 @@ export function createConfig(
           modelDisplayLabel: THINKING,
           customParams: { includeReasoningHistory: true },
         },
+        ...(needed
+          ? [
+              {
+                name: COMPANY,
+                apiKey: 'golden-provider-key',
+                baseURL: urls.provider,
+                headers: { 'X-Person': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+                models: { default: [MODELS.main], fetch: false },
+                titleConvo: false,
+                modelDisplayLabel: COMPANY,
+              },
+            ]
+          : []),
         ...(stored
           ? [
               {

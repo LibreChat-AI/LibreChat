@@ -37,19 +37,21 @@
  * The handoff needs every call of the turn to be the caller's, so a run that
  * also has server tools asks the model to call each client tool on its own, and
  * a batch that mixes one with a server tool is answered with the same
- * instruction rather than executed.
+ * instruction rather than executed. The same goes for a call made while something
+ * the run started in the background is unfinished: the handoff ends the response,
+ * and its result would be lost.
  */
 import { logger } from '@librechat/data-schemas';
 import { responsesToolSchemaLimitsSchema } from 'librechat-data-provider';
 import type {
   LCTool,
   StandardGraph,
-  ToolCallRequest,
   ToolExecuteResult,
   ToolExecuteBatchRequest,
 } from '@librechat/agents';
 import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { FunctionTool, Tool } from './types';
+import type { RunTasks } from '../remote/tasks';
 
 /** JSON Schema stand-in for a tool that declares no parameters. */
 const EMPTY_PARAMETERS = { type: 'object', properties: {} } as const;
@@ -281,12 +283,19 @@ export interface RunStepHandler {
   handle: (event: string, data: unknown, metadata?: unknown, graph?: StandardGraph) => void;
 }
 
+/** What the run started in the background, which has to end before a call is handed back. */
+type OpenTasks = Pick<RunTasks, 'isOpen' | 'finish'>;
+
 /** Marks the calls to a caller-declared tool as invoked, so the turn can route to END. */
 function markClientToolCalls(
   graph: StandardGraph,
   calls: Array<{ id?: string; name?: string }> | undefined,
   clientToolNames: Set<string>,
+  tasks: OpenTasks | undefined,
 ): void {
+  if (tasks?.isOpen()) {
+    return;
+  }
   const invoked = graph.invokedToolIds ?? new Set<string>();
   for (const call of calls ?? []) {
     if (call?.id != null && call.id !== '' && clientToolNames.has(call.name ?? '')) {
@@ -330,9 +339,11 @@ function markClientToolCalls(
 export function createClientToolRunStepHandler({
   delegate,
   clientToolNames,
+  tasks,
 }: {
   delegate: RunStepHandler;
   clientToolNames: Set<string>;
+  tasks?: OpenTasks;
 }): RunStepHandler {
   if (clientToolNames.size === 0) {
     return delegate;
@@ -346,7 +357,7 @@ export function createClientToolRunStepHandler({
       const stepData = data as {
         stepDetails?: { tool_calls?: Array<{ id?: string; name?: string }> };
       };
-      markClientToolCalls(graph, stepData?.stepDetails?.tool_calls, clientToolNames);
+      markClientToolCalls(graph, stepData?.stepDetails?.tool_calls, clientToolNames, tasks);
     },
   };
 }
@@ -364,9 +375,11 @@ export function createClientToolRunStepHandler({
 export function createClientToolRunStepDeltaHandler({
   delegate,
   clientToolNames,
+  tasks,
 }: {
   delegate: RunStepHandler;
   clientToolNames: Set<string>;
+  tasks?: OpenTasks;
 }): RunStepHandler {
   if (clientToolNames.size === 0) {
     return delegate;
@@ -380,7 +393,7 @@ export function createClientToolRunStepDeltaHandler({
       const deltaData = data as {
         delta?: { tool_calls?: Array<{ id?: string; name?: string }> };
       };
-      markClientToolCalls(graph, deltaData?.delta?.tool_calls, clientToolNames);
+      markClientToolCalls(graph, deltaData?.delta?.tool_calls, clientToolNames, tasks);
     },
   };
 }
@@ -398,6 +411,11 @@ export function clientToolDeferralContent(name: string): string {
   return `"${name}" is executed by the caller, not by this server, so it cannot run in the same turn as another tool. Call "${name}" again as the only tool call of its turn.`;
 }
 
+/** The same for a call that came while background tasks of the run were unfinished. */
+function openTasksContent(name: string, news: string | undefined): string {
+  return `"${name}" was not called yet: it is executed by the caller and ends this response, and background tasks were unfinished. ${news ?? 'They have ended now.'} Then call "${name}" again as the only tool call of its turn.`;
+}
+
 export interface ToolExecuteHandler {
   handle: (event: string, data: ToolExecuteBatchRequest) => void | Promise<void>;
 }
@@ -407,10 +425,10 @@ export interface ToolExecuteHandler {
  * the tool node is answered with {@link clientToolDeferralContent} instead of
  * the host's generic `Tool <name> not found`.
  *
- * Only a mixed batch gets here: a batch holding client calls alone is marked
- * invoked in `on_run_step` and routes to END, so the tool node never sees it.
- * The client-only branch below is therefore defensive, covering a batch that
- * reaches execution despite the marking.
+ * A batch holding client calls alone is marked invoked in `on_run_step` and
+ * routes to END, so the tool node sees it only if background tasks of the run
+ * were unfinished. The answer then waits for them, so that the next call can be
+ * handed off.
  *
  * The batch's server calls go to the delegate untouched and their results are
  * merged with ours, because `resolve` is authoritative for the whole batch and
@@ -427,28 +445,33 @@ export function createClientToolExecuteHandler({
   clientToolNames,
   responseId,
   onDeferred,
+  tasks,
 }: {
   delegate: ToolExecuteHandler;
   clientToolNames: Set<string>;
   responseId: string;
   /** Reports the answer given to a deferred call, so the run can show it was answered. */
   onDeferred?: (callId: string, output: string) => void;
+  tasks?: OpenTasks;
 }): ToolExecuteHandler {
   if (clientToolNames.size === 0) {
     return delegate;
   }
 
   return {
-    handle: (event, data) => {
-      const executable: ToolCallRequest[] = [];
+    handle: async (event, data) => {
+      const executable = data.toolCalls.filter(({ name }) => !clientToolNames.has(name));
+      const waits = executable.length === 0 && tasks?.isOpen() === true;
+      const news = waits ? await tasks.finish() : undefined;
       const results: ToolExecuteResult[] = [];
       const deferredNames: string[] = [];
       for (const toolCall of data.toolCalls) {
         if (!clientToolNames.has(toolCall.name)) {
-          executable.push(toolCall);
           continue;
         }
-        const content = clientToolDeferralContent(toolCall.name);
+        const content = waits
+          ? openTasksContent(toolCall.name, news)
+          : clientToolDeferralContent(toolCall.name);
         results.push({
           toolCallId: toolCall.id,
           status: 'success',
@@ -463,7 +486,7 @@ export function createClientToolExecuteHandler({
       }
 
       logger.warn(
-        `[Responses API] Request ${responseId} called caller-executed tool(s) alongside server tools, which cannot hand off; asked the model to call them alone: ${deferredNames.join(', ')}`,
+        `[Responses API] Request ${responseId} called caller-executed tool(s) ${waits ? 'while background tasks were unfinished' : 'alongside server tools'}, which cannot hand off; asked the model to call them alone: ${deferredNames.join(', ')}`,
       );
       for (const result of results) {
         data.onResult?.(result);
@@ -528,12 +551,14 @@ export function createClientToolHandoff({
   agentDefinitions,
   serverDefinitions,
   responseId,
+  tasks,
 }: {
   tools?: Tool[] | null;
   agentDefinitions?: LCTool[];
   /** Every agent's definitions, primary and subagents alike; defaults to the primary's. */
   serverDefinitions?: LCTool[];
   responseId: string;
+  tasks?: OpenTasks;
 }): ClientToolHandoff {
   const declared = buildClientToolDefinitions(tools);
   if (declared.length === 0) {
@@ -581,10 +606,17 @@ export function createClientToolHandoff({
         strict: false,
       })),
     clientToolNames: names,
-    wrapRunStep: (delegate) => createClientToolRunStepHandler({ delegate, clientToolNames: names }),
+    wrapRunStep: (delegate) =>
+      createClientToolRunStepHandler({ delegate, clientToolNames: names, tasks }),
     wrapRunStepDelta: (delegate) =>
-      createClientToolRunStepDeltaHandler({ delegate, clientToolNames: names }),
+      createClientToolRunStepDeltaHandler({ delegate, clientToolNames: names, tasks }),
     wrapToolExecute: (delegate, onDeferred) =>
-      createClientToolExecuteHandler({ delegate, clientToolNames: names, responseId, onDeferred }),
+      createClientToolExecuteHandler({
+        delegate,
+        clientToolNames: names,
+        responseId,
+        onDeferred,
+        tasks,
+      }),
   };
 }

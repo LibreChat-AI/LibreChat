@@ -1,5 +1,5 @@
 import React, { Component, ReactNode } from 'react';
-import { Button } from '@librechat/client';
+import { ErrorCard } from '@librechat/client';
 import { reportBoundaryError } from '~/lib/rum/logs';
 import { useLocalize } from '~/hooks';
 
@@ -17,23 +17,13 @@ interface State {
 function DefaultFallback() {
   const localize = useLocalize();
   return (
-    <div
-      className="border-border-medium bg-surface-secondary flex flex-col items-center justify-center rounded-lg border p-4 text-center"
-      role="alert"
-      aria-live="polite"
-    >
-      <div className="text-text-secondary mb-2 text-sm">
-        {localize('com_sources_temporarily_unavailable')}
-      </div>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => window.location.reload()}
-        aria-label={localize('com_ui_reload_page')}
-      >
-        {localize('com_ui_refresh')}
-      </Button>
-    </div>
+    <ErrorCard
+      message={localize('com_sources_temporarily_unavailable')}
+      action={{
+        label: localize('com_ui_reload_page'),
+        onClick: () => window.location.reload(),
+      }}
+    />
   );
 }
 
@@ -52,7 +42,6 @@ class SourcesErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.hasError) {
-      // Use custom fallback if provided
       if (this.props.fallback) {
         return this.props.fallback;
       }

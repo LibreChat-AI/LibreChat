@@ -3,13 +3,13 @@ import { MessageSquare } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
-import { Button, Spinner, TooltipAnchor, labelVariants } from '@librechat/client';
+import { Button, ErrorCard, Spinner, TooltipAnchor, labelVariants } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
 import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import Refresh, { useRefresh } from '~/components/ui/Refresh';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useSlackRoutes } from '../useSlackWorkspaces';
-import { ErrorCard } from '~/components/ui';
 import useNotify from '../useNotify';
 import { cn } from '~/utils';
 
@@ -74,17 +74,27 @@ export default function Status({
   const notify = useNotify();
   const { user } = useAuthContext();
   const routes = useSlackRoutes(principalKey, workspace.workspaceId);
-  const detail = useQuery(
-    [QueryKeys.slackWorkspaces, principalKey, 'detail', workspace.workspaceId],
-    () => dataService.getSlackWorkspace(workspace.workspaceId),
-    { retry: false, refetchOnWindowFocus: false },
-  );
+  const detailKey = [
+    QueryKeys.slackWorkspaces,
+    principalKey,
+    'detail',
+    workspace.workspaceId,
+  ] as const;
+  const detail = useQuery(detailKey, () => dataService.getSlackWorkspace(workspace.workspaceId), {
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
   const setup = useQuery(
     [QueryKeys.slackApps, principalKey, 'setup'],
     () => dataService.getSlackApps(),
     { enabled: canManage, retry: false, refetchOnWindowFocus: false, select: (page) => page.setup },
   );
   const refresh = useRefresh(detail, workspace.workspaceId);
+  const detailFailure = useQueryFailure(
+    detail,
+    `${principalKey}:${workspace.workspaceId}`,
+    detailKey,
+  );
   const test = useMutation({
     mutationKey: [MutationKeys.slackWorkspaceTest, principalKey, workspace.workspaceId],
     mutationFn: () => dataService.sendSlackWorkspaceTest(workspace.workspaceId),
@@ -132,10 +142,11 @@ export default function Status({
           }
         />
       </div>
-      {refresh.failed && (
+      {detailFailure && (
         <ErrorCard
           message={localize('com_ui_slack_workspaces_load_error')}
-          action={{ label: localize('com_ui_retry'), disabled: refresh.busy, onClick: refresh.run }}
+          manualRetryFailed={detailFailure.manualRetryFailed}
+          action={retryAction(detailFailure, localize('com_ui_retry'))}
         />
       )}
       <ul className="flex flex-col gap-1">

@@ -4,6 +4,7 @@ import path from 'path';
 import childProcess from 'node:child_process';
 import { logger } from '@librechat/data-schemas';
 import { HookRegistry, executeHooks } from '@librechat/agents';
+import { AIMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import {
   getDeploymentPluginHookCapabilities,
   registerDeploymentPluginHooks,
@@ -457,6 +458,48 @@ describe('registerDeploymentPluginHooks', () => {
 
     const log = await fs.promises.readFile(path.join(dataDir, 'overlap', 'overlap.log'), 'utf8');
     expect(log.trim().split('\n')).toHaveLength(2);
+  });
+
+  it('waits for the caller to answer a function call before running Stop hooks', async () => {
+    await writePlugin('check', { hooks: { Stop: [{ hooks: [run('log', 'stops', 'own')] }] } });
+    const root = path.join(pluginsDir, 'check');
+    await fs.promises.writeFile(
+      path.join(root, 'plugin.json'),
+      JSON.stringify({ $schema: pluginSchemaId('plugin', '1.1.0'), name: 'check' }),
+    );
+    await fs.promises.writeFile(
+      path.join(root, 'hooks.json'),
+      JSON.stringify({
+        $schema: pluginSchemaId('hooks', '1.1.0'),
+        hooks: {
+          Stop: [{ command: 'node', args: ['${PLUGIN_ROOT}/log.cjs', 'stops', 'portable'] }],
+        },
+      }),
+    );
+    await initialize();
+    const registry = new HookRegistry();
+    registerDeploymentPluginHooks({ registry, context: { clientToolNames: new Set(['weather']) } });
+    const call = new AIMessage({
+      content: '',
+      tool_calls: [{ name: 'weather', id: 'one', args: {} }],
+    });
+    const stop = {
+      hook_event_name: 'Stop',
+      runId: 'run',
+      stopHookActive: false,
+      continuationCount: 0,
+      continuationBudgetRemaining: 1,
+    } as const;
+    const log = path.join(dataDir, 'check', 'stops');
+    await executeHooks({ registry, input: { ...stop, messages: [call] } });
+    expect(fs.existsSync(log)).toBe(false);
+
+    const result = new ToolMessage({ tool_call_id: 'one', content: 'sunny' });
+    await executeHooks({
+      registry,
+      input: { ...stop, messages: [call, result, new AIMessage('Done')] },
+    });
+    expect(fs.readFileSync(log, 'utf8').trim().split('\n').sort()).toEqual(['own', 'portable']);
   });
 
   it('serves the run seam through the plugin hook source', async () => {

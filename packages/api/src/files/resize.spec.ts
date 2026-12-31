@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { promises as fs } from 'fs';
 import { Response as UndiciResponse } from 'undici';
 import {
-  resizeImageToFit,
+  resizeImageBuffer,
   describeImageBuffer,
   verifyBase64Image,
   verifyImageBuffer,
@@ -29,24 +29,6 @@ function randomRawBuffer(width: number, height: number, channels: 3 | 4 = 3): Bu
   return raw;
 }
 
-/** Encodes a noisy PNG large enough to exceed `minBytes`. */
-async function createLargePng(minBytes: number): Promise<Buffer> {
-  let size = 512;
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const channels = 3;
-    const png = await sharp(randomRawBuffer(size, size, channels), {
-      raw: { width: size, height: size, channels },
-    })
-      .png()
-      .toBuffer();
-    if (png.length >= minBytes) {
-      return png;
-    }
-    size *= 2;
-  }
-  throw new Error('Unable to build a sufficiently large PNG fixture');
-}
-
 async function createSmallPng(): Promise<Buffer> {
   return sharp({
     create: { width: 8, height: 8, channels: 3, background: { r: 10, g: 20, b: 30 } },
@@ -54,59 +36,6 @@ async function createSmallPng(): Promise<Buffer> {
     .png()
     .toBuffer();
 }
-
-describe('resizeImageToFit', () => {
-  it('returns the original buffer untouched when it already fits', async () => {
-    const small = await createSmallPng();
-    const result = await resizeImageToFit(small, 5 * 1024 * 1024);
-    expect(result).toBe(small);
-  });
-
-  it('returns the original buffer when the limit is not positive', async () => {
-    const small = await createSmallPng();
-    expect(await resizeImageToFit(small, 0)).toBe(small);
-  });
-
-  it('downscales an oversized image to fit within the byte limit', async () => {
-    const maxBytes = 200 * 1024;
-    const large = await createLargePng(maxBytes * 4);
-    expect(large.length).toBeGreaterThan(maxBytes);
-
-    const result = await resizeImageToFit(large, maxBytes);
-
-    expect(result.length).toBeLessThanOrEqual(maxBytes);
-    const metadata = await sharp(result).metadata();
-    expect(metadata.format).toBe('png');
-    expect(metadata.width).toBeGreaterThan(0);
-    expect(metadata.height).toBeGreaterThan(0);
-  });
-
-  it('preserves the original aspect ratio while downscaling', async () => {
-    const maxBytes = 150 * 1024;
-    const width = 1600;
-    const height = 800;
-    const large = await sharp(randomRawBuffer(width, height), {
-      raw: { width, height, channels: 3 },
-    })
-      .png()
-      .toBuffer();
-    expect(large.length).toBeGreaterThan(maxBytes);
-
-    const result = await resizeImageToFit(large, maxBytes);
-    const metadata = await sharp(result).metadata();
-
-    expect(result.length).toBeLessThanOrEqual(maxBytes);
-    const originalRatio = width / height;
-    const resizedRatio = (metadata.width ?? 0) / (metadata.height ?? 1);
-    expect(Math.abs(resizedRatio - originalRatio)).toBeLessThan(0.1);
-  });
-
-  it('returns the input unchanged when it cannot be decoded as an image', async () => {
-    const notAnImage = Buffer.from('this is definitely not an image payload', 'utf-8');
-    const result = await resizeImageToFit(notAnImage, 4);
-    expect(result).toBe(notAnImage);
-  });
-});
 
 describe('generated image artifacts', () => {
   it('caps base64 size even when decoded PNG bytes are below 5 MiB', async () => {
@@ -620,5 +549,119 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
         uploadImageBuffer,
       }),
     ).rejects.toThrow(/readRemoteFileBuffer/i);
+  });
+});
+
+describe('resizeImageBuffer', () => {
+  /** Four corners of different colours, so a picture turned the wrong way is noticed. */
+  async function createCorners(width: number, height: number): Promise<Buffer> {
+    const [w, h] = [Math.ceil(width / 2), Math.ceil(height / 2)];
+    const corners = [
+      { left: 0, top: 0, background: '#ff0000' },
+      { left: width - w, top: 0, background: '#00ff00' },
+      { left: 0, top: height - h, background: '#0000ff' },
+      { left: width - w, top: height - h, background: '#ffffff' },
+    ];
+    return sharp({ create: { width, height, channels: 3, background: '#000' } })
+      .composite(
+        corners.map(({ left, top, background }) => ({
+          input: { create: { width: w, height: h, channels: 3, background } },
+          left,
+          top,
+        })),
+      )
+      .png()
+      .toBuffer();
+  }
+
+  /** The same pixels, with the note that says how to turn them. */
+  const withOrientation = (image: Buffer, orientation: number): Promise<Buffer> =>
+    sharp(image).withMetadata({ orientation }).png().toBuffer();
+
+  async function readCorners(image: Buffer): Promise<string[]> {
+    const { data, info } = await sharp(image)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const at = (x: number, y: number) => {
+      const start = (y * info.width + x) * info.channels;
+      return data.toString('hex', start, start + 3);
+    };
+    const [right, bottom] = [info.width - 1, info.height - 1];
+    return [at(0, 0), at(right, 0), at(0, bottom), at(right, bottom)];
+  }
+
+  const sizeOf = ({ width, height }: { width: number; height: number }) => [width, height];
+
+  const directions = [1, 2, 3, 4, 5, 6, 7, 8];
+  const resolutions = ['high', 'low', { percentage: 50 }, { px: 1100 }] as const;
+
+  describe.each(resolutions.map((value) => [JSON.stringify(value), value] as const))(
+    'to %s',
+    (_, resolution) => {
+      it.each(directions)(
+        'gives EXIF direction %i what the already turned image gets',
+        async (orientation) => {
+          const photo = await withOrientation(await createCorners(1600, 1200), orientation);
+          const turned = await sharp(photo).rotate().png().toBuffer();
+
+          const actual = await resizeImageBuffer(photo, resolution);
+          const expected = await resizeImageBuffer(turned, resolution);
+
+          expect(sizeOf(actual)).toEqual(sizeOf(expected));
+          expect(await readCorners(actual.buffer)).toEqual(await readCorners(turned));
+        },
+      );
+    },
+  );
+
+  it.each([
+    /* image, direction, result */
+    [[4032, 3024], 1, [1024, 768]],
+    [[4032, 3024], 6, [768, 1024]],
+    [[4032, 3024], 8, [768, 1024]],
+    [[3024, 4032], 1, [768, 1024]],
+    [[1200, 1200], 6, [768, 768]],
+    [[640, 480], 6, [480, 640]],
+    [[6000, 1000], 1, [1998, 333]],
+    [[6000, 1000], 6, [333, 1998]],
+    [[9000, 2], 1, [2000, 1]],
+    [[9000, 2], 6, [1, 2000]],
+  ])('fits %j with EXIF direction %i into %j', async ([width, height], orientation, size) => {
+    const image = await sharp({ create: { width, height, channels: 3, background: '#357' } })
+      .withMetadata({ orientation })
+      .png()
+      .toBuffer();
+
+    expect(sizeOf(await resizeImageBuffer(image, 'high'))).toEqual(size);
+  });
+
+  it('keeps the shorter long side for Anthropic', async () => {
+    const image = await sharp({
+      create: { width: 6000, height: 1000, channels: 3, background: '#357' },
+    })
+      .withMetadata({ orientation: 6 })
+      .png()
+      .toBuffer();
+
+    expect(sizeOf(await resizeImageBuffer(image, 'high', 'anthropic'))).toEqual([261, 1566]);
+  });
+
+  it('refuses a resolution it does not know', async () => {
+    await expect(resizeImageBuffer(await createSmallPng(), {})).rejects.toThrow(
+      'Invalid resolution parameter',
+    );
+  });
+
+  it.each([
+    ['broken png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1])],
+    ['text renamed as png', Buffer.from('plain text masquerading as an image')],
+    ['empty svg', Buffer.from('<svg></svg>')],
+  ])('throws InvalidImageError (422) for %s', async (_label, buffer) => {
+    await expect(resizeImageBuffer(buffer, 'high')).rejects.toMatchObject({
+      name: 'InvalidImageError',
+      message: 'com_error_files_invalid_image',
+      userErrorStatusCode: 422,
+    });
   });
 });

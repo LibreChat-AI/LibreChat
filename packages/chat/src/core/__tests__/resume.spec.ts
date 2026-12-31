@@ -119,6 +119,18 @@ describe('buildSubmissionFromResumeState', () => {
     expect(
       buildSubmissionFromResumeState(resumeState(), 'c-1', [], 'c-1').userMessage,
     ).not.toHaveProperty('trigger');
+
+    const protectedSnapshot = resumeState({
+      userMessage: {
+        messageId: 'u-priv',
+        text: 'Contact [EMAIL_1_turn]',
+        privacyRevision: 'rev-1',
+      },
+    });
+    expect(
+      buildSubmissionFromResumeState(protectedSnapshot, 'c-1', [], 'c-1').userMessage
+        .privacyRevision,
+    ).toBe('rev-1');
   });
 
   it.each([undefined, 'in_progress', 'completed', 'failed', 'cancelled'] as const)(
