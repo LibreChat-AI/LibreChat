@@ -19,6 +19,10 @@ describe('toSpokenText', () => {
     );
   });
 
+  it('reads the title where the sentence is blank', () => {
+    expect(toSpokenText(fence({ title: 'Costs', summary: '  ' }))).toBe('Costs');
+  });
+
   it('reads it in a list, in a quote and behind other marks and line ends', () => {
     const lines = JSON.stringify(bar, null, 1).split('\n');
     expect(toSpokenText(`- One\n  ~~~ visual\n  ${lines.join('\n  ')}\n  ~~~\n- Two`)).toBe(
