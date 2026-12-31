@@ -90,8 +90,31 @@ describe('SkillsPopover', () => {
 
   it('says when the skills failed to load, keeping any already listed', () => {
     renderSkills({ isError: true });
-    expect(screen.getByRole('status')).toHaveTextContent('Load failed');
+    expect(screen.getByRole('alert')).toHaveTextContent('Load failed');
     expect(screen.getAllByRole('option')).toHaveLength(2);
+  });
+
+  it('keeps the popover open when focusing or clicking Retry, and omits Retry on 403', () => {
+    jest.useFakeTimers();
+    const onRetry = jest.fn();
+    const { onClose } = renderSkills({ isError: true, onRetry });
+    const retry = screen.getByRole('button', { name: /retry/i });
+    fireEvent.blur(input(), { relatedTarget: retry });
+    jest.advanceTimersByTime(200);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
+  it('omits Retry on HTTP 403 and 404', () => {
+    renderSkills({
+      isError: true,
+      error: Object.assign(new Error('Forbidden'), { response: { status: 403 } }),
+      onRetry: jest.fn(),
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Load failed');
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
   });
 
   it('shows no notice while the catalog is still loading', () => {

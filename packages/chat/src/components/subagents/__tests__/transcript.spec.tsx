@@ -33,13 +33,8 @@ jest.mock('../../EmptyText', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
-  cn: jest.requireActual('@librechat/client').cn,
+  ...jest.requireActual('@librechat/client'),
   useLanguage: () => 'en',
-  useLocalize: jest.requireActual('@librechat/client').useLocalize,
-  Alert: ({ children }: { children: React.ReactNode }) => <div role="alert">{children}</div>,
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
   MorphIcon: () => null,
 }));
 
@@ -720,7 +715,7 @@ describe('SubagentActivity', () => {
 
   it('renders the load error state', () => {
     render(<SubagentActivity activity={{ ...base, items: [] }} state="error" />);
-    expect(screen.getByText('Could not load this chat. Please try again.')).toBeInTheDocument();
+    expect(screen.getByText("Couldn't load this chat")).toBeInTheDocument();
   });
 
   it('does not describe a completed tool-only child as missing a result', () => {
@@ -732,9 +727,7 @@ describe('SubagentActivity', () => {
 it('retains standard content when a refresh fails and reports the failure', () => {
   render(<SubagentActivity activity={base} state="error" />);
   expect(screen.getByText('Final answer.')).toBeInTheDocument();
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'Could not load this chat. Please try again.',
-  );
+  expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load this chat");
 });
 
 it('does not repeat an applied control already rendered at its standard content position', () => {

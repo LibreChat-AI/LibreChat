@@ -3,9 +3,9 @@ import { Radio } from 'lucide-react';
 import { ContentTypes } from 'librechat-data-provider';
 import {
   cn,
-  Alert,
   Button,
   Shimmer,
+  ErrorCard,
   Collapsible,
   useLocalize,
   CollapsibleContent,
@@ -17,6 +17,7 @@ import type { ChildConversationTurn } from '../../react/subagents/adapters';
 import type { ToolContentQuery } from '../../react/parts/disclosure';
 import type { TaskContentScope } from '../../react/subagents/scope';
 import type { TurnAuthor } from '../../react/subagents/author';
+import type { RetryLoad } from '../../react/retry';
 import { AskAnswerHostProvider, useAskAnswerHost, useLiveAskPauses } from '../../react/parts/ask';
 import { isAbnormalTerminalStatus, isLiveSubagentStatus } from '../../react/subagents/status';
 import { SubagentActivityContent, SubagentStatus, getActivityContent } from './transcript';
@@ -31,6 +32,7 @@ import MinimalHoverButtons from '../messages/MinimalHoverButtons';
 import { standardContent } from '../../react/subagents/adapters';
 import { ErrorSourceProvider } from '../../react/messages/error';
 import { ReplyMemoriesContext } from '../../react/parts/memory';
+import { isDeniedError, useRetryLoad } from '../../react/retry';
 import { useChatSurface } from '../../react/subagents/surface';
 import { useSubagentsHost } from '../../react/subagents/host';
 import ResumeAuthorHeader from '../parts/ResumeAuthorHeader';
@@ -276,6 +278,8 @@ function ChildMessage({
   onLoadDetails,
   toolContentQuery,
   notice,
+  failure,
+  hideError,
 }: {
   notice?: ReactNode;
   toolContentQuery?: ToolContentQuery;
@@ -287,6 +291,8 @@ function ChildMessage({
   onCancelControl?: (controlId: string) => void;
   detailState?: 'idle' | 'loading' | 'unavailable' | 'error';
   onLoadDetails?: () => void;
+  failure?: RetryLoad;
+  hideError?: boolean;
 }) {
   const localize = useLocalize();
   const host = useMessagePartsHost();
@@ -378,6 +384,8 @@ function ChildMessage({
               conversationId={conversationId}
               underHeaderIcon
               onCancelControl={onCancelControl}
+              failure={failure}
+              hideError={hideError}
             />
             {outcomeContent != null && (
               <ReplyMemoriesContext.Provider value={null}>
@@ -471,27 +479,39 @@ function RecoveredChildMessage({
   if (replaced) {
     const settle = () => setReread('settled');
     onLoadDetails = () => {
+      if (reread === 'loading') {
+        return;
+      }
       setReread('loading');
-      void recovered.refetch().then(settle, settle);
+      void Promise.resolve(recovered.refetch()).then(settle, settle);
     };
     detailState = reread === 'settled' ? 'unavailable' : reread;
-    if (reread === 'settled' && recovered.isError && !recovered.isUnavailable) {
+    if (
+      reread === 'settled' &&
+      recovered.isError &&
+      !recovered.isUnavailable &&
+      !isDeniedError(recovered.error)
+    ) {
       detailState = 'error';
     }
   }
-  const notice =
-    props.turn.contentRecoveryAvailable !== false &&
-    recovered.isError &&
-    !recovered.isUnavailable ? (
-      <Alert variant="error" className="mb-2">
-        <div className="flex items-center gap-2">
-          <span>{localize('com_ui_conversation_load_error')}</span>
-          <Button variant="ghost" size="sm" onClick={recovered.refetch}>
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
-      </Alert>
-    ) : undefined;
+  const recoveryActive = props.turn.contentRecoveryAvailable !== false && !recovered.isUnavailable;
+  const recoveryFailure = useRetryLoad({
+    isError: recoveryActive && recovered.isError,
+    error: recovered.error,
+    isFetching: recovered.isFetching,
+    active: recoveryActive,
+    scope: `${scope.parentConversationId}:${scope.threadId}:${scope.taskId}`,
+    retry: recovered.refetch,
+  });
+  const notice = recoveryFailure.visible ? (
+    <ErrorCard
+      className="mb-2"
+      message={localize('com_ui_conversation_load_error')}
+      manualRetryFailed={recoveryFailure.manualRetryFailed}
+      action={recoveryFailure.action(localize('com_ui_retry'))}
+    />
+  ) : undefined;
   return (
     <TaskContentScopeContext.Provider value={scope}>
       <ChildMessage
@@ -524,6 +544,8 @@ export default function SubagentConversation({
   interactive = false,
   toolContentQueries,
   recovery,
+  threadFailure,
+  hideError = false,
 }: {
   recovery?: ConversationRecovery;
   /** Task-authorized preview hooks, backed by the recovery API rather than child message reads. */
@@ -541,6 +563,8 @@ export default function SubagentConversation({
   onCancelControl?: (taskId: string, controlId: string) => void;
   detailStateByTask?: ReadonlyMap<string, 'idle' | 'loading' | 'unavailable' | 'error'>;
   onLoadTurnDetails?: (taskId: string) => void;
+  threadFailure?: RetryLoad;
+  hideError?: boolean;
 }): ReactNode {
   const { maximizeChatSpace: fullWidth } = useChatSurface();
   const parentChat = useContext(ChatContext);
@@ -578,6 +602,10 @@ export default function SubagentConversation({
                         conversationId={conversationId}
                         fullWidth={fullWidth}
                         state={stateByTask?.get(turn.taskId) ?? 'ready'}
+                        failure={
+                          stateByTask?.get(turn.taskId) === 'error' ? threadFailure : undefined
+                        }
+                        hideError={hideError}
                         onCancelControl={
                           onCancelControl == null || turn.taskId !== controllableTaskId
                             ? undefined

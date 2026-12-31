@@ -44,6 +44,7 @@ import type {
   CodeWorkspaceEnvironmentResult,
 } from '../../core';
 import { reconcileDraftWorkspaceCheckout } from '../../core/code/workspace';
+import { isDeniedError } from '../../react/retry';
 import { composerChipClasses } from './chip';
 
 export type WorkspaceLocalize = (
@@ -54,6 +55,8 @@ export type WorkspaceLocalize = (
 export type WorkspaceMachineQuery = {
   data?: TCodeEnvironmentStatusResponse;
   isLoading: boolean;
+  isFetching?: boolean;
+  error?: unknown;
   refetch: () => void;
 };
 
@@ -1418,14 +1421,28 @@ export default function CodeWorkspaceMenu({
                   <Ariakit.MenuItem
                     hideOnClick={false}
                     className={menuItemClasses()}
-                    disabled={buttonDisabled || machineQuery?.isLoading}
-                    aria-busy={machineQuery?.isLoading}
-                    onClick={() => void machineQuery?.refetch()}
+                    disabled={
+                      buttonDisabled ||
+                      machineQuery?.isLoading ||
+                      machineQuery?.isFetching ||
+                      isDeniedError(machineQuery?.error)
+                    }
+                    aria-busy={machineQuery?.isLoading || machineQuery?.isFetching || undefined}
+                    onClick={() => {
+                      if (!isDeniedError(machineQuery?.error)) {
+                        void machineQuery?.refetch();
+                      }
+                    }}
                   >
-                    <RefreshCw className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                    {!isDeniedError(machineQuery?.error) && (
+                      <RefreshCw
+                        className="text-text-secondary size-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
                     <span role="status" className="text-text-secondary text-sm">
                       {localize(
-                        machineQuery?.isLoading
+                        machineQuery?.isLoading || machineQuery?.isFetching
                           ? 'com_ui_code_workspace_loading'
                           : 'com_ui_code_workspace_unavailable',
                       )}

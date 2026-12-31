@@ -3,6 +3,7 @@ import type { TFile } from 'librechat-data-provider';
 import type { AttachExistingContext } from '~/hooks/Files/useAttachExisting';
 import { useFileCatalogPreview, useGetRecentFiles, useGetStartupConfig } from '~/data-provider';
 import useAttachExisting from '~/hooks/Files/useAttachExisting';
+import { canRetryError } from '~/hooks/useLoadFailure';
 
 const NO_FILES: TFile[] = [];
 
@@ -33,6 +34,9 @@ export default function useRecentFiles(
     files: (searching ? preview.data?.files : recentQuery.data) ?? NO_FILES,
     attach,
     loading: enabled && active.isInitialLoading,
-    retry: enabled && active.isError ? active.refetch : undefined,
+    retry:
+      enabled && active.isError && canRetryError(active.error)
+        ? () => void active.refetch({ cancelRefetch: false })
+        : undefined,
   };
 }
