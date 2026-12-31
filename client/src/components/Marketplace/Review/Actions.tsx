@@ -9,6 +9,7 @@ import {
   OGDialog,
   Textarea,
   Checkbox,
+  ErrorCard,
   InfoHoverCard,
   useToastContext,
 } from '@librechat/client';
@@ -25,12 +26,12 @@ import {
   useListingActionMutation,
   useRetryListingJobMutation,
 } from '~/data-provider/Marketplace/review';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { listingPath } from '~/components/Workspace/paths';
 import { marketplaceErrorKey } from '../Publish/errors';
 import More from '~/components/Workspace/Page/More';
 import { useLocalize } from '~/hooks';
 import Dialog from '../Dialog';
-import Retry from '../Retry';
 
 /** Asks before a published listing is taken off the marketplace. */
 function Unlist({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
@@ -239,46 +240,52 @@ const JOB_LABELS = {
 export function JobStatus({ id, enabled }: { id: string; enabled: boolean }) {
   const localize = useLocalize();
   const jobs = useListingJobsQuery(id, enabled);
-  if (enabled && jobs.isError) {
-    return (
-      <Alert variant="error">
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <span>{localize('com_marketplace_error_job_status')}</span>
-          <Retry working={jobs.isFetching} onClick={() => jobs.refetch()} />
-        </div>
-      </Alert>
-    );
-  }
+  const failure = useQueryFailure(jobs, enabled ? id : undefined);
   const job: TListingJob | undefined = jobs.data?.find((entry) => entry.type === 'takedown');
-  if (!enabled || !job) {
+  if (!enabled || (!failure && !job)) {
     return null;
   }
-  return <TakedownStatus id={id} job={job} />;
+  const error = failure && (
+    <ErrorCard
+      message={localize('com_marketplace_error_job_status')}
+      manualRetryFailed={failure.manualRetryFailed}
+      action={retryAction(failure, localize('com_ui_retry'))}
+    />
+  );
+  if (!job) {
+    return error;
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {error}
+      <TakedownStatus id={id} job={job} />
+    </div>
+  );
 }
 
 export function TakedownStatus({ id, job }: { id: string; job: TListingJob }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const retry = useRetryListingJobMutation(id);
-  const failed = job.state === 'failed';
-  const variants = { failed: 'error', done: 'success' } as const;
+  if (job.state === 'failed') {
+    return (
+      <ErrorCard
+        message={localize(JOB_LABELS.failed)}
+        action={{
+          label: localize('com_marketplace_takedown_retry'),
+          'aria-busy': retry.isLoading,
+          onClick: () =>
+            retry.mutate(undefined, {
+              onError: (error) =>
+                showToast({ status: 'error', message: localize(marketplaceErrorKey(error)) }),
+            }),
+        }}
+      />
+    );
+  }
   return (
-    <Alert variant={variants[job.state as 'failed' | 'done'] ?? 'info'} role="status">
-      <div className="flex w-full flex-wrap items-center justify-between gap-2">
-        <span>{localize(JOB_LABELS[job.state])}</span>
-        {failed && (
-          <Retry
-            label="com_marketplace_takedown_retry"
-            working={retry.isLoading}
-            onClick={() =>
-              retry.mutate(undefined, {
-                onError: (error) =>
-                  showToast({ status: 'error', message: localize(marketplaceErrorKey(error)) }),
-              })
-            }
-          />
-        )}
-      </div>
+    <Alert variant={job.state === 'done' ? 'success' : 'info'} role="status">
+      {localize(JOB_LABELS[job.state])}
     </Alert>
   );
 }

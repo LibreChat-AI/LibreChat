@@ -1,9 +1,9 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Flag } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { QueryKeys } from 'librechat-data-provider';
 import {
   Chip,
-  Alert,
   EmptyState,
   Table,
   Button,
@@ -11,6 +11,7 @@ import {
   OGDialog,
   Skeleton,
   TableRow,
+  ErrorCard,
   TableBody,
   TableCell,
   TableHead,
@@ -18,14 +19,17 @@ import {
   InfoHoverCard,
 } from '@librechat/client';
 import type { TReportedListing } from 'librechat-data-provider';
+import useLoadFailure, {
+  retryAction,
+  useQueryFailure,
+  useStaleFailure,
+} from '~/hooks/useLoadFailure';
 import {
   useListingReportsQuery,
   useReportedListingsQuery,
 } from '~/data-provider/Marketplace/review';
 import { TableSkeletons } from '~/components/Workspace/Skeletons';
-import PageError, { usePageRetry } from '../PageError';
 import { ContentBody, Disclosure } from './Content';
-import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import { KINDS, REASON_LABELS } from '../meta';
 import { CardMeta } from '../Publish/Steps';
@@ -34,15 +38,17 @@ import ModerationActions from './Actions';
 import useRetryDelays from '../delays';
 import { useLocalize } from '~/hooks';
 import Dialog from '../Dialog';
-import Retry from '../Retry';
+
+const REPORTED_KEY = [QueryKeys.reportedListings] as const;
 
 function Reports({ id }: { id: string }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const query = useListingReportsQuery(id, true);
-  const paging = usePageRetry(query);
+  const queryKey = useMemo(() => [QueryKeys.listingReports, id] as const, [id]);
+  const failure = useQueryFailure(query, id, queryKey);
   const reports = query.data?.pages.flatMap((page) => page.items) ?? [];
-  if (query.isLoading) {
+  if (query.isLoading && !failure) {
     return (
       <div aria-busy="true">
         <span className="sr-only" role="status">
@@ -52,13 +58,12 @@ function Reports({ id }: { id: string }) {
       </div>
     );
   }
-  const error = query.isError && (
-    <Alert variant="error">
-      <div className="flex w-full flex-wrap items-center justify-between gap-2">
-        <span>{localize('com_marketplace_reports_error')}</span>
-        <Retry working={query.isFetching} onClick={paging.retry} />
-      </div>
-    </Alert>
+  const error = failure && (
+    <ErrorCard
+      message={localize('com_marketplace_reports_error')}
+      manualRetryFailed={failure.manualRetryFailed}
+      action={retryAction(failure, localize('com_ui_retry'))}
+    />
   );
   if (error && reports.length === 0) {
     return error;
@@ -99,13 +104,13 @@ function Reports({ id }: { id: string }) {
           </li>
         ))}
       </ul>
-      {query.hasNextPage && !query.isError && (
+      {query.hasNextPage && !failure && (
         <Button
           type="button"
           variant="outline"
           className="self-center"
           disabled={query.isFetchingNextPage}
-          onClick={paging.next}
+          onClick={() => void query.fetchNextPage({ cancelRefetch: false })}
         >
           {query.isFetchingNextPage && <Spinner className="size-4" />}
           {localize('com_ui_load_more')}
@@ -202,8 +207,8 @@ function Row({ item }: { item: TReportedListing }) {
 export default function Reported() {
   const localize = useLocalize();
   const query = useReportedListingsQuery(true);
-  const paging = usePageRetry(query);
-  const loadError = useLoadFailure(query);
+  const loadError = useLoadFailure(query, undefined, REPORTED_KEY);
+  const staleError = useStaleFailure(query, undefined, REPORTED_KEY);
   const delays = useRetryDelays();
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
 
@@ -226,14 +231,9 @@ export default function Reported() {
       </div>
     );
   }
-  if (query.isError && (!query.data || items.length === 0)) {
+  if (staleError && items.length === 0) {
     return (
-      <PageError
-        message="com_marketplace_reported_error"
-        retry="com_marketplace_reported_reload"
-        busy={query.isFetching}
-        onRetry={() => query.refetch()}
-      />
+      <LoadError beside title={localize('com_marketplace_reported_error')} failure={staleError} />
     );
   }
   if (items.length === 0) {
@@ -277,21 +277,21 @@ export default function Reported() {
           ))}
         </TableBody>
       </Table>
-      {query.isError && (
-        <PageError
-          message="com_marketplace_reported_error"
-          retry="com_marketplace_reported_reload"
-          busy={query.isFetching}
-          onRetry={paging.retry}
+      {staleError && (
+        <LoadError
+          beside
+          className="mt-3"
+          title={localize('com_marketplace_reported_error')}
+          failure={staleError}
         />
       )}
-      {query.hasNextPage && !query.isError && (
+      {query.hasNextPage && !staleError && (
         <Button
           type="button"
           variant="outline"
           className="self-center"
           disabled={query.isFetchingNextPage}
-          onClick={paging.next}
+          onClick={() => void query.fetchNextPage({ cancelRefetch: false })}
         >
           {query.isFetchingNextPage && <Spinner className="size-4" />}
           {localize('com_ui_load_more')}

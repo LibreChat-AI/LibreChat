@@ -2,7 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AccessRoleIds, ResourceType, ListingErrorCodes } from 'librechat-data-provider';
 import { useUpdateResourcePermissionsMutation } from 'librechat-data-provider/react-query';
-import { Alert, Button, OGDialog, Spinner, OGDialogClose, InfoHoverCard } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  OGDialog,
+  Spinner,
+  ErrorCard,
+  OGDialogClose,
+  InfoHoverCard,
+} from '@librechat/client';
 import type {
   ListingKind,
   ListingAudience,
@@ -24,11 +32,11 @@ import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { PUBLISH_SOURCE, usePublishAccess } from './access';
 import { marketplaceErrorKey, isTransient } from './errors';
 import { listingPath } from '~/components/Workspace/paths';
+import { canRetryError } from '~/hooks/useLoadFailure';
 import { FindingsList } from '../Review/Content';
 import { useLocalize } from '~/hooks';
 import { parseTags } from './model';
 import Dialog from '../Dialog';
-import Retry from '../Retry';
 
 type Step = 'details' | 'review' | 'visibility' | 'done';
 
@@ -80,6 +88,7 @@ function Wizard({
     key: TranslationKeys;
     findings: Finding[];
     transient: boolean;
+    retried: boolean;
   }>();
   const [acknowledged, setAcknowledged] = useState(false);
   const [visibility, setVisibility] = useState<Visibility>('private');
@@ -137,11 +146,13 @@ function Wizard({
   };
 
   /** Dry run: what would be published, before anything is stored. */
-  const review = (existing = listingId) => {
+  const review = (existing = listingId, retrying = false) => {
     previewed.current = changelog;
     running.current = true;
     setPreview(undefined);
-    setPreviewFailure(undefined);
+    if (!retrying) {
+      setPreviewFailure(undefined);
+    }
     setAcknowledged(false);
     setStep('review');
     const body = buildBody(existing);
@@ -158,6 +169,9 @@ function Wizard({
             return;
           }
           running.current = false;
+          if (retrying) {
+            setPreviewFailure(undefined);
+          }
           setPreview(data);
           setPublished(data?.published === true);
           /** Only a field this preview did not send shows the stored value; a sent one shows the author's edit. */
@@ -185,10 +199,12 @@ function Wizard({
             review(other);
             return;
           }
+          const retryable = canRetryError(error) && isTransient(error);
           setPreviewFailure({
-            key: marketplaceErrorKey(error),
+            key: code ? marketplaceErrorKey(error) : 'com_marketplace_preview_error',
             findings: found,
-            transient: isTransient(error),
+            transient: retryable,
+            retried: retrying && retryable,
           });
         },
       },
@@ -215,6 +231,7 @@ function Wizard({
     latest.current++;
     running.current = false;
     setPreview(undefined);
+    setPreviewFailure(undefined);
     const timer = setTimeout(() => rerun.current(), 400);
     return () => clearTimeout(timer);
   }, [changelog, step]);
@@ -265,7 +282,12 @@ function Wizard({
           setStep('review');
         } else if (code === ListingErrorCodes.PREVIEW_CHANGED) {
           review(listingId);
-          setPreviewFailure({ key: marketplaceErrorKey(error), findings: [], transient: false });
+          setPreviewFailure({
+            key: marketplaceErrorKey(error),
+            findings: [],
+            transient: false,
+            retried: false,
+          });
         } else if (code === ListingErrorCodes.ALREADY_LISTED && existing && !versionMode) {
           setListingId(existing);
           review(existing);
@@ -291,6 +313,7 @@ function Wizard({
   };
   const back = () => {
     latest.current++;
+    setPreviewFailure(undefined);
     setStep(step === 'visibility' ? 'review' : 'details');
   };
 
@@ -338,25 +361,29 @@ function Wizard({
         versionMode={versionMode}
         changelog={changelog}
         onChangelog={setChangelog}
-        loading={dryRun.isLoading}
+        loading={dryRun.isLoading && !previewFailure?.transient}
         failure={
           previewFailure && (
-            <Alert variant="error">
-              <div className="flex flex-col gap-2">
-                <p>{localize(previewFailure.key)}</p>
-                {previewFailure.findings.length > 0 && (
-                  <FindingsList findings={previewFailure.findings} />
-                )}
-                {previewFailure.transient && (
-                  <Retry
-                    className="self-start"
-                    label="com_marketplace_retry_preview"
-                    working={dryRun.isLoading}
-                    onClick={() => review()}
-                  />
-                )}
-              </div>
-            </Alert>
+            <ErrorCard
+              message={
+                <>
+                  <p>{localize(previewFailure.key)}</p>
+                  {previewFailure.findings.length > 0 && (
+                    <FindingsList findings={previewFailure.findings} />
+                  )}
+                </>
+              }
+              manualRetryFailed={previewFailure.retried}
+              action={
+                previewFailure.transient
+                  ? {
+                      label: localize('com_marketplace_retry_preview'),
+                      'aria-busy': dryRun.isLoading,
+                      onClick: () => review(listingId, true),
+                    }
+                  : undefined
+              }
+            />
           )
         }
         acknowledged={acknowledged}

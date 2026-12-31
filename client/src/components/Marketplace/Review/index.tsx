@@ -1,4 +1,5 @@
 import { ClipboardCheck } from 'lucide-react';
+import { QueryKeys } from 'librechat-data-provider';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   EmptyState,
@@ -13,15 +14,14 @@ import {
   TableHeader,
 } from '@librechat/client';
 import { useReviewQueueQuery } from '~/data-provider/Marketplace/review';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { TitleLines } from '~/components/Workspace/Skeletons';
 import WorkspaceShell from '~/components/Workspace/Shell';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
-import PageError, { usePageRetry } from '../PageError';
 import { useGetStartupConfig } from '~/data-provider';
 import Back from '~/components/Workspace/Page/Back';
-import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import useRetryDelays from '../delays';
 import { useLocalize } from '~/hooks';
@@ -31,12 +31,13 @@ import Jobs from './Jobs';
 import Item from './Item';
 
 const blank = <Skeleton className="h-3 w-14 rounded" />;
+const QUEUE_KEY = [QueryKeys.reviewQueue] as const;
 
 function Queue() {
   const localize = useLocalize();
   const query = useReviewQueueQuery(true);
-  const paging = usePageRetry(query);
-  const loadError = useLoadFailure(query);
+  const loadError = useLoadFailure(query, undefined, QUEUE_KEY);
+  const staleError = useStaleFailure(query, undefined, QUEUE_KEY);
   const delays = useRetryDelays();
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   /** A minute bucket, so a row's memo holds between renders. */
@@ -119,14 +120,9 @@ function Queue() {
       </div>
     );
   }
-  if (query.isError && (!query.data || items.length === 0)) {
+  if (staleError && items.length === 0) {
     return (
-      <PageError
-        message="com_marketplace_review_error"
-        retry="com_marketplace_review_reload"
-        busy={query.isFetching}
-        onRetry={() => query.refetch()}
-      />
+      <LoadError beside title={localize('com_marketplace_review_error')} failure={staleError} />
     );
   }
   if (items.length === 0 && !query.hasNextPage) {
@@ -146,21 +142,21 @@ function Queue() {
           ))}
         </TableBody>
       </Table>
-      {query.isError && (
-        <PageError
-          message="com_marketplace_review_error"
-          retry="com_marketplace_review_reload"
-          busy={query.isFetching}
-          onRetry={paging.retry}
+      {staleError && (
+        <LoadError
+          beside
+          className="mt-3"
+          title={localize('com_marketplace_review_error')}
+          failure={staleError}
         />
       )}
-      {query.hasNextPage && !query.isError && (
+      {query.hasNextPage && !staleError && (
         <Button
           type="button"
           variant="outline"
           className="self-center"
           disabled={query.isFetchingNextPage}
-          onClick={paging.next}
+          onClick={() => void query.fetchNextPage({ cancelRefetch: false })}
         >
           {query.isFetchingNextPage && <Spinner className="size-4" />}
           {localize('com_ui_load_more')}
