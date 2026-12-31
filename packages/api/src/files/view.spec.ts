@@ -57,7 +57,7 @@ const png = (background: string, width = 300) =>
     .toBuffer();
 
 /** One answer that reads pictures. `run` stays the same when it goes on after a pause. */
-function answering(place: ReturnType<typeof store>, run = 'answer-1') {
+function answering(place: ReturnType<typeof store>, run = 'answer-1', user = 'user-1') {
   const artifactPromises: Promise<unknown>[] = [];
   const emit = jest.fn();
   const queueGeneratedFile = jest.fn();
@@ -77,7 +77,7 @@ function answering(place: ReturnType<typeof store>, run = 'answer-1') {
       };
       await deliverImages({
         data: { output },
-        req,
+        req: { ...req, user: { ...req.user, id: user } },
         metadata: { run_id: run, thread_id: 'chat-1' },
         artifactPromises,
         queueGeneratedFile,
@@ -151,6 +151,18 @@ describe('a picture that an agent looked at', () => {
 
     expect(place.stored.size).toBe(2);
     expect(place.records.size).toBe(2);
+  });
+
+  it('has an id of its own for each person, also for the same picture in an answer of the same id', async () => {
+    const place = store();
+    const bytes = await png('#556677');
+    for (const user of ['user-1', 'user-2']) {
+      const answer = answering(place, 'answer-1', user);
+      await answer.read(bytes, 'call-1');
+      await Promise.all(answer.artifactPromises);
+    }
+
+    expect([...place.records.values()].map((record) => record.user)).toEqual(['user-1', 'user-2']);
   });
 
   it('that could not be stored is tried again with the next read, and the model has it anyway', async () => {

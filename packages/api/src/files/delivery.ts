@@ -23,8 +23,8 @@ const viewedIds = new WeakMap<Promise<unknown>[], Set<string>>();
 
 /**
  * Keeps a copy of a picture that an agent looked at, once per answer however often it is read. Its
- * id follows from the answer and the picture, so an answer that goes on after a pause finds it
- * again. The model has the picture already and does not wait for this.
+ * id follows from the person, the answer and the picture, so an answer that goes on after a pause
+ * finds it again. The model has the picture already and does not wait for this.
  */
 function keepViewed(
   viewed: ViewedPicture,
@@ -41,7 +41,7 @@ function keepViewed(
     artifactPromises: Promise<unknown>[];
   },
 ): void {
-  const id = v5(`${metadata.run_id}:${viewed.sha256}`, VIEWED_NAMESPACE);
+  const id = v5(`${req.user.id}:${metadata.run_id}:${viewed.sha256}`, VIEWED_NAMESPACE);
   const kept = viewedIds.get(artifactPromises) ?? new Set<string>();
   viewedIds.set(artifactPromises, kept);
   if (kept.has(id)) return;
