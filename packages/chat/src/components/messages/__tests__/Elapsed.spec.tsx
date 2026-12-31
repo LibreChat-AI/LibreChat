@@ -3,7 +3,10 @@
  */
 import { Provider, createStore } from 'jotai';
 import { render, screen, act } from '@testing-library/react';
+import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { pendingApprovalActionFamily } from '../../../react/approval';
 import { submissionStartFamily } from '../../../react/generation';
+import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import Elapsed, { shouldShowElapsed } from '../Elapsed';
 
@@ -38,6 +41,33 @@ describe('Elapsed', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('hides the clock only in the pane waiting for an answer', () => {
+    const store = storeWithStart();
+    const host = createMessagePartsHost({ usePaneConversationId: (index) => `chat-${index}` });
+    const pending = pendingApprovalActionFamily('chat-0');
+    store.set(pending, {
+      actionId: 'question',
+      streamId: 'stream',
+      conversationId: 'chat-0',
+      createdAt: Date.now(),
+      payload: { type: 'ask_user_question', question: { question: 'Which folder?' } },
+    });
+    const pane = (index: number) => (
+      <Provider store={store}>
+        <MessagePartsHostProvider host={host}>
+          <Elapsed index={index} />
+        </MessagePartsHostProvider>
+      </Provider>
+    );
+    const view = render(pane(0));
+    expect(screen.queryByTestId('stream-elapsed')).toBeNull();
+    view.rerender(pane(1));
+    expect(screen.getByTestId('stream-elapsed')).toBeInTheDocument();
+    view.rerender(pane(0));
+    act(() => store.set(pending, null));
+    expect(screen.getByTestId('stream-elapsed')).toBeInTheDocument();
   });
 
   it('renders seconds from the submission start anchor and rolls into minutes', () => {

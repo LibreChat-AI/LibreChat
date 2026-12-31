@@ -319,6 +319,7 @@ export type {
 export type { MessageSurface } from './react/messages/surface';
 export {
   GeneratedToolLabelContext,
+  RecoveredContext,
   SoleToolContext,
   LoneGroupContext,
   useToolExpansion,

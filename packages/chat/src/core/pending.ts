@@ -340,9 +340,13 @@ export function findPendingActionMessageIndex(
  * True when the part carries an unresolved tool approval or an open question of its
  * tool, directly or nested in subagent content. Collapsed disclosure bodies retain instead of
  * unmounting while this holds, because `ToolApproval` owns unsent local
- * edit/respond/reason state that an unmount would discard.
+ * edit/respond/reason state that an unmount would discard. The stream does not bring back an answer
+ * sent from here, so `isAnswered` tells which questions are settled already.
  */
-export function hasPendingApprovalInPart(part: StoredContentPart): boolean {
+export function hasPendingApprovalInPart(
+  part: StoredContentPart,
+  isAnswered?: (actionId: string) => boolean,
+): boolean {
   if (part.type !== ContentTypes.TOOL_CALL) {
     return false;
   }
@@ -350,12 +354,13 @@ export function hasPendingApprovalInPart(part: StoredContentPart): boolean {
   if (!toolCall) {
     return false;
   }
-  if (getCallPause(toolCall) != null) {
+  const pause = getCallPause(toolCall);
+  if (pause != null && !isAnswered?.(pause.actionId)) {
     return true;
   }
   return (
     Array.isArray(toolCall.subagent_content) &&
-    toolCall.subagent_content.some(hasPendingApprovalInPart)
+    toolCall.subagent_content.some((nested) => hasPendingApprovalInPart(nested, isAnswered))
   );
 }
 

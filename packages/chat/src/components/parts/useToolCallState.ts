@@ -2,6 +2,7 @@ import { useCallback, useContext } from 'react';
 import type { PartMetadata } from 'librechat-data-provider';
 import type { ToolCallPhase } from '../../core/parts/toolCallPhase';
 import {
+  RecoveredContext,
   SoleToolContext,
   LoneGroupContext,
   useToolExpansion,
@@ -10,6 +11,7 @@ import {
 } from '../../react/parts/disclosure';
 import { resolveToolCallPhase } from '../../core/parts/toolCallPhase';
 import useProgress from '../../react/parts/useProgress';
+import { useToolPause } from '../../react/parts/pause';
 import useRowHandoff from '../../react/parts/handoff';
 import useExpandCollapse from './useExpandCollapse';
 import { isError } from '../../core/parts/output';
@@ -36,6 +38,7 @@ export interface ToolCallState {
 }
 
 export interface UseToolCallStateInput {
+  toolCallId?: string;
   initialProgress: number;
   isSubmitting: boolean;
   output: string;
@@ -66,6 +69,7 @@ export interface UseToolCallStateInput {
 }
 
 export default function useToolCallState({
+  toolCallId,
   initialProgress,
   isSubmitting,
   output,
@@ -96,7 +100,9 @@ export default function useToolCallState({
    * two progress inputs are deliberately distinct — see `resolveToolCallPhase`
    * for why the cancellation inference must not read the animated one.
    */
-  const phase = resolveToolCallPhase({
+  const recovered = useContext(RecoveredContext);
+  const original = resolveToolCallPhase({
+    waiting: useToolPause() != null,
     runStepStatus: extraCancelled ? 'cancelled' : runStepStatus,
     displayProgress: rawProgress,
     reportedProgress: initialProgress,
@@ -104,6 +110,8 @@ export default function useToolCallState({
     hasError: (hasOutput && isError(output)) || extraError,
   });
 
+  const phase =
+    original === 'failed' && toolCallId && recovered.has(toolCallId) ? 'completed' : original;
   /** The only call of its group, settled successfully: the group header is
    *  already the row, so the card renders its panel alone, held open. While it
    *  runs, or once it failed or was stopped, the row is the only place that
@@ -111,7 +119,7 @@ export default function useToolCallState({
   const lone = useContext(LoneGroupContext);
   const generatedLabel = useContext(GeneratedToolLabelContext);
   const solo = useContext(SoleToolContext) === true || lone || generatedLabel;
-  const [expanded, setExpansionOverride, closed] = useToolExpansion(hasContent);
+  const [expanded, setExpansionOverride, closed] = useToolExpansion(hasContent, phase === 'failed');
   const bare =
     solo &&
     !closed &&

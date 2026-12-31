@@ -293,7 +293,7 @@ describe('WebSearch', () => {
       });
       const button = screen.getByTestId('tool-call').querySelector('button');
       expect(button).toHaveAttribute('aria-expanded', 'false');
-      expect(button).toHaveTextContent('failed');
+      expect(button).toHaveTextContent('Failed');
       expect(screen.queryByText('Searched the web')).not.toBeInTheDocument();
 
       reveal(1);
@@ -310,7 +310,7 @@ describe('WebSearch', () => {
         runStepStatus: 'failed',
       });
       const button = screen.getByTestId('tool-call').querySelector('button');
-      expect(button).toHaveTextContent('failed');
+      expect(button).toHaveTextContent('Failed');
       reveal(1);
       expect(button).toHaveAttribute('aria-expanded', 'true');
     });

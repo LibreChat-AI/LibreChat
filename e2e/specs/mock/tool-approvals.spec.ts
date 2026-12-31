@@ -367,7 +367,7 @@ test.describe('tool approvals', () => {
       await expect(submit).toBeEnabled();
 
       const groupToggle = messagesView(page).getByRole('button', {
-        name: /^Running 2 actions/,
+        name: /^2 actions waiting/,
       });
       const groupPanel = messagesView(page).getByTestId('tool-call-group-panel').last();
       await Promise.all([

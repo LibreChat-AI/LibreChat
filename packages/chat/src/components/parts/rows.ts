@@ -102,3 +102,7 @@ export const FOLD_RAIL_CLASSES = 'relative ps-6';
  */
 export const PANE_COPY_REVEAL =
   'no-touch:opacity-0 no-touch:focus-visible:opacity-100 no-touch:group-hover/copy:opacity-100';
+
+/** Reserve the arrow's space even when a pointer has yet to reach the row. */
+export const FOLD_ARROW =
+  'invisible group-hover/disclosure:visible group-focus-visible/disclosure:visible group-aria-expanded/disclosure:visible touch:visible';
