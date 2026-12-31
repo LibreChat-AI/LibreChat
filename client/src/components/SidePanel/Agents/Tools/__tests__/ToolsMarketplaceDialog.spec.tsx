@@ -238,7 +238,7 @@ describe('ToolsMarketplaceDialog', () => {
     mockWatchedTools = ['lookup_action_example_com'];
     render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
     expect(
-      screen.queryByRole('button', { name: 'com_ui_tools_unavailable' }),
+      screen.queryByRole('button', { name: /com_ui_tools_unavailable/ }),
     ).not.toBeInTheDocument();
   });
 
@@ -247,7 +247,10 @@ describe('ToolsMarketplaceDialog', () => {
     mockGetValues.mockReturnValue(mockWatchedTools);
     render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
     fireEvent.click(
-      screen.getByRole('button', { name: 'com_ui_tools_unavailable', pressed: true }),
+      screen.getByRole('button', {
+        name: 'com_ui_tools_unavailable com_ui_tools_unavailable_status',
+        pressed: true,
+      }),
     );
     expect(mockSetValue).toHaveBeenCalledWith(
       'tools',

@@ -35,6 +35,7 @@ export interface AgentToolAuthorization {
   availableTools: Record<string, unknown>;
   /** Tools already on the agent, kept while the registry is down or an agent alone conveys them. */
   existingTools?: string[];
+  hiddenSavedTools?: ReadonlySet<string>;
   /** The tools go to a new agent, so `existingTools` need direct server access like any other. */
   copied?: boolean;
   configServers?: Record<string, ParsedServerConfig>;
@@ -123,6 +124,7 @@ export async function authorizeAgentTools(
     if (!mcp) {
       if (
         Object.prototype.hasOwnProperty.call(availableTools, tool) ||
+        input.hiddenSavedTools?.has(tool) ||
         systemTools.has(tool) ||
         /** Attaching a file records its resource name in `tools`; the name alone loads no tool. */
         isAgentToolResourceKey(tool) ||

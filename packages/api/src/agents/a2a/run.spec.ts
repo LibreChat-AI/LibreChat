@@ -284,6 +284,31 @@ describe('A2A run', () => {
     expect(sent[1].contextId).toBe(getA2ARunContext(first.run)?.contextId);
   });
 
+  it('continues a hidden question through a second pause on the same remote task', async () => {
+    const server = await serve((script) => {
+      if (script.said === 'Blue') {
+        script.artifact('Booked in blue.');
+        return script.status(TaskState.TASK_STATE_COMPLETED);
+      }
+      return script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which colour?');
+    });
+    const harness = { server, conversationId: 'conversation-hidden-question' };
+    let current = await build(harness);
+    await current.start();
+    for (const reply of ['Unsure', 'Blue']) {
+      const payload = current.run.getInterrupt()?.payload;
+      if (payload?.type !== 'ask_user_question') throw new Error('Expected a question');
+      current = await build(harness, {
+        appConfig: { ...configure(harness), includedTools: ['calculator'] },
+        a2aTurn: undefined,
+        sessionStartSource: 'resume',
+        resumeAction: { payload },
+      });
+      await current.resume(reply);
+    }
+    expect(current.answer()).toBe('Booked in blue.');
+  });
+
   it('shows a corrected draft before it asks about it', async () => {
     const server = await serve(async (script) => {
       script.artifact('Send $100.');

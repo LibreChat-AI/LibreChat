@@ -59,7 +59,7 @@ export default function ToolSection({ item, agentId, onClose }: Props) {
           {localize('com_ui_tools_unavailable_description')}
         </p>
         <Button type="button" variant="outline" onClick={handleRemove}>
-          {localize('com_ui_remove')}
+          {localize('com_ui_tools_remove')}
         </Button>
       </div>
     );

@@ -158,6 +158,17 @@ function expectRefusal(result: UpdateAgentResult) {
 
 const storedName = async (id: string) => (await methods.getAgent({ id }))?.name;
 
+it('can keep or remove admin-hidden tools but cannot add one through an edit', async () => {
+  const { id } = await saveAgent({ tools: ['calculator', 'google'] });
+  const result = await updateAgent(
+    await authorize(id),
+    { tools: ['calculator', 'ask_user_question', 'open_weather'] },
+    makeContext(makeDeps(), { includedTools: ['open_weather'] }),
+  );
+  expect(result.ok).toBe(true);
+  expect(await methods.getAgent({ id })).toMatchObject({ tools: ['calculator', 'open_weather'] });
+});
+
 describe('legacy MCP grants', () => {
   it.each(['tool save', 'restore'])(
     'persists the newly authorized grant before migration after a %s',

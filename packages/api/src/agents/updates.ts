@@ -63,6 +63,7 @@ import { agentUpdateSchema, omitUnchangedSubagents } from './validation';
 import { getRequestAgentAuthorization } from './access';
 import { normalizeToolResourceFiles } from './orphans';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isAdminToolAllowed } from '~/tools/filter';
 import { validateHandoffReferences } from './specs';
 import { applyAgentInferenceInput } from './input';
 import { applySdkAgentBindingWrite } from './sdk';
@@ -506,9 +507,9 @@ async function runUpdateAgent(
     const attachedDomains = getAttachedActionDomainKeys(existingAgent.actions);
     updateData.tools = updateData.tools.filter(
       (tool) =>
-        !isActionTool(tool) ||
         existingToolSet.has(tool) ||
-        isActionToolForAttachedDomain(tool, attachedDomains),
+        (isAdminToolAllowed(tool, config) &&
+          (!isActionTool(tool) || isActionToolForAttachedDomain(tool, attachedDomains))),
     );
   }
 

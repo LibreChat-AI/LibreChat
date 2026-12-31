@@ -120,3 +120,21 @@ it('copies canonical participant identities and removes them from every client p
   expect(action.resumeAgentIds).toEqual(['agent', 'child']);
   expect(toClientPendingAction(action)).not.toHaveProperty('resumeAgentIds');
 });
+
+it('saves the owner of the pending question after a handoff on the server only', () => {
+  const run = {
+    Graph: {
+      toolCallStepIds: new Map([['q', 'step']]),
+      getRunStep: (id: string) => (id === 'step' ? { agentId: 'handoff' } : undefined),
+    },
+  };
+  const action = captureRunPendingAction({
+    run,
+    payload: { type: 'ask_user_question', tool_call_id: 'q', question: { question: 'Colour?' } },
+    agents,
+    aliases: [],
+    context,
+  });
+  expect(action.questionAgentId).toBe('handoff');
+  expect(toClientPendingAction(action)).not.toHaveProperty('questionAgentId');
+});

@@ -4739,6 +4739,7 @@ class AgentClient extends BaseClient {
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
    * @param {Agents.HumanInterruptPayload} [params.pause] - the question this resume answers
+   * @param {string} [params.questionAgentId] - the owner saved with the question
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
    * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
@@ -4754,6 +4755,7 @@ class AgentClient extends BaseClient {
     seedContent = [],
     runSteps = [],
     pause,
+    questionAgentId,
     storedMessages = [],
     abortController = null,
     commandOptions,
@@ -5107,6 +5109,7 @@ class AgentClient extends BaseClient {
           onContext: () => void this.publishRunContextMeta({ live: true }),
         }),
         sdkResumeState: { content: seedContent, steps: runSteps, pause },
+        resumeAction: { payload: pause, questionAgentId },
         grantExecution: grantExecution(getMCPRequestContext(this.options.req)),
         recordGrantDenial: createScheduledMCPPolicyRecorder(
           scheduleExecution(getMCPRequestContext(this.options.req)),

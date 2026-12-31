@@ -670,6 +670,29 @@ describe('turnContext tool groups', () => {
     expect(String(turn3Result.messages[0].content)).toContain('not available');
   });
 
+  it.each([{ filteredTools: ['ask_user_question'] }, { includedTools: ['calculator'] }])(
+    'drops the admin-hidden Ask user schema and resets once with %j',
+    async (adminToolFilter) => {
+      const name = 'ask_user_question';
+      const ask: LCTool = {
+        name,
+        description: 'Ask',
+        parameters: { type: 'object', properties: {} },
+      };
+      const initial = await collectToolGroups({ agent: { toolDefinitions: [ask] } });
+      const anchor = entries(initial);
+      const agent = { toolDefinitions: [], selectedToolNames: [name] };
+      expect(findToolResets(anchor, await collectToolGroups({ agent }))).toEqual([]);
+      const hidden = await collectToolGroups({ agent, adminToolFilter });
+      expect(findToolResets(anchor, hidden)).toEqual(['tools']);
+      expect(
+        planTools({ agent, anchor, toolGroups: hidden, dispatch: true }).toolDefinitions,
+      ).toEqual([]);
+      expect(hidden.unavailable.has('tool:builtin:ask_user_question')).toBe(false);
+      expect(findToolResets(entries(hidden), hidden)).toEqual([]);
+    },
+  );
+
   it('resets and omits an anchored agent tool when admin filteredTools hides it in an open chat', async () => {
     const calcTool: LCTool = {
       name: 'calculator',

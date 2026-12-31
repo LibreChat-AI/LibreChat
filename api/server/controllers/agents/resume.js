@@ -1923,6 +1923,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           seedContent,
           runSteps: resumeState?.runSteps ?? [],
           pause: pendingAction.payload,
+          questionAgentId: pendingAction.questionAgentId,
           storedMessages,
           abortController: job.abortController,
           // Carry the user's MCP auth so approved MCP tools run with their credentials.

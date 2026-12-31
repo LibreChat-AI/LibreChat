@@ -84,6 +84,29 @@ export function isAdminToolAllowed(
   return !isGovernedAdminTool(toolName) || isAdminCatalogToolAllowed(toolName, config);
 }
 
+/** A non-empty list can still leave every built-in available. */
+export function hidesAnyAdminTool(config?: AdminToolFilterConfig | null): boolean {
+  if (!hasEntries(config?.includedTools) && !hasEntries(config?.filteredTools)) return false;
+  for (const name of GOVERNED_TOOLS) {
+    if (!isAdminCatalogToolAllowed(name, config)) return true;
+  }
+  return false;
+}
+
+/** Only a stored version or duplicate source can supply these missing catalog keys. */
+export function hiddenSavedTools(
+  tools: readonly string[] | undefined,
+  config?: AdminToolFilterConfig,
+): ReadonlySet<string> | undefined {
+  if (
+    !tools?.length ||
+    (!hasEntries(config?.includedTools) && !hasEntries(config?.filteredTools))
+  ) {
+    return undefined;
+  }
+  return new Set(tools.filter((name) => !isAdminToolAllowed(name, config)));
+}
+
 const MAX_LOGGED_FILTER_KEYS = 1000;
 const loggedFilterWarnings = new Set<string>();
 

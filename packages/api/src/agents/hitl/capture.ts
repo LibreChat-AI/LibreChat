@@ -10,7 +10,12 @@ import { getA2APausedTasks } from '../a2a/run';
 import { buildPendingAction } from './policy';
 
 export interface CaptureRunPendingActionInput {
-  run: object;
+  run: object & {
+    Graph?: {
+      toolCallStepIds: ReadonlyMap<string, string>;
+      getRunStep: (stepId: string) => { agentId?: string } | undefined;
+    } | null;
+  };
   payload: Agents.HumanInterruptPayload;
   agents: Parameters<typeof captureCodeExecutionApprovalBinding>[0];
   /** Complete initialized graph, including lazy/executing child participants. */
@@ -63,6 +68,11 @@ export function captureRunPendingAction({
       a2aPausedTasks: getA2APausedTasks(run),
     },
   );
+  if (payload.type === 'ask_user_question' && payload.tool_call_id && !payload.subagent) {
+    // The chat's starting agent may have handed off before this call.
+    const step = run.Graph?.toolCallStepIds.get(payload.tool_call_id);
+    if (step) action.questionAgentId = run.Graph?.getRunStep(step)?.agentId;
+  }
   action.toolApprovalBindings = toolApprovalBindings;
   return action;
 }

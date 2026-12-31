@@ -181,6 +181,7 @@ export interface ResponseExecutionRuntime {
       | 'reviewedToolApprovals'
       | 'sessionStartSource'
       | 'sdkResumeState'
+      | 'resumeAction'
       | 'checkpointNamespace'
       | 'toolApprovalStorage'
       | 'previewFollow'
@@ -1060,6 +1061,7 @@ export function createResponseExecutionRuntime(
         ...choices,
         ...policy(),
         sessionStartSource: 'resume',
+        resumeAction: { payload: action.payload, questionAgentId: action.questionAgentId },
         /** The output so far is kept with the response; a remote worker is held to the pause. */
         sdkResumeState: {
           content: [],

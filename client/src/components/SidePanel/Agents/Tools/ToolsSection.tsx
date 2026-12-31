@@ -34,6 +34,7 @@ import {
   useDeleteAgentAction,
   useSkillsInfiniteQuery,
 } from '~/data-provider';
+import { findUnavailableToolIds, nameUnavailableTools } from './items/unavailable';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
@@ -44,7 +45,6 @@ import { requiresFileManagerRemoval } from './items/capabilities';
 import { getMemoryChoice, getMemoryLabel } from './items/memory';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
-import { findUnavailableToolIds } from './items/unavailable';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { useSecretLine } from '~/components/Secrets/line';
 import { computeToggleAction } from './items/mutations';
@@ -325,18 +325,13 @@ export default function ToolsSection({ agentId }: Props) {
       mcpServersMap,
       capabilities: agentsConfig?.capabilities,
     });
-    let pluginIndex = 0;
-    return unavailableIds.map((id) => {
-      const isAskUser = id === 'ask_user_question';
-      const name = isAskUser
-        ? localize('com_ui_ask_user')
-        : localize('com_ui_tools_unavailable', { number: ++pluginIndex });
+    return nameUnavailableTools(unavailableIds, localize).map(({ id, name }) => {
       return {
         kind: 'tool',
         id,
         name,
-        description: isAskUser ? localize('com_ui_tools_unavailable_status') : '',
-        iconKey: isAskUser ? 'ask_user_question' : 'tool',
+        description: localize('com_ui_tools_unavailable_status'),
+        iconKey: id === 'ask_user_question' ? 'ask_user_question' : 'tool',
         status: 'needs_setup',
         unavailable: true,
         plugin: { name, pluginKey: id, description: '' } as TPlugin,

@@ -55,6 +55,7 @@ import type {
 } from '@librechat/agents';
 import type {
   Agent,
+  Agents,
   ImageDetail,
   TAzureConfig,
   CodeApprovalMode,
@@ -287,6 +288,7 @@ import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { createToolNames, withPresentName } from '~/agents/hitl/names';
+import { hidesAnyAdminTool, isAdminToolAllowed } from '~/tools/filter';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { isObjectOption, isTransportOption } from '~/app/rebinding';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -321,7 +323,6 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createToolProfiler } from './hooks/profile';
 import { applyTestRunHook } from '~/agents/testHook';
-import { isAdminToolAllowed } from '~/tools/filter';
 import { withoutVisuals } from '~/prompts/visuals';
 import { frameDynamicInstructions } from './tail';
 import { askingToolHandler } from './hitl/input';
@@ -4197,6 +4198,7 @@ export async function createRun({
   sdkModelHost,
   sdkFiles,
   sdkResumeState,
+  resumeAction,
   a2aTurn,
   a2aFiles,
   a2aSteps,
@@ -4416,6 +4418,8 @@ export async function createRun({
   sdkModelHost?: SdkModelHost;
   sdkFiles?: SdkFileSession;
   sdkResumeState?: import('@librechat/agents/runtime').RemoteSdkResumeState;
+  /** From the server's pending action, never the resume request. */
+  resumeAction?: Pick<Agents.PendingAction, 'payload' | 'questionAgentId'>;
   /** What a remote A2A agent is sent. Such a run reads nothing from `messages`. */
   a2aTurn?: A2ATurn;
   a2aFiles?: A2AFileHost;
@@ -4519,6 +4523,31 @@ export async function createRun({
     if (messages != null) inspectAssistantHistory(assistant, messages, signal);
   }
   const protection = assistant == null ? undefined : gateAssistantRelease(assistant);
+  const askToolAdminDisabled = isAskUserQuestionAdminDisabled(appConfig);
+  /** Resuming a paused run still needs its checkpointer even if the tool that paused it was hidden meanwhile. */
+  const resumingPause =
+    sessionStartSource === 'resume' &&
+    hitlCapable &&
+    pauseGap == null &&
+    hidesAnyAdminTool(appConfig);
+  // Only the graph that paused may finish its question. A fresh message has no saved action.
+  const question =
+    resumingPause && askToolAdminDisabled && resumeAction?.payload?.type === 'ask_user_question'
+      ? resumeAction.payload
+      : undefined;
+  let answering: string | undefined;
+  if (question && !question.subagent) {
+    answering = resumeAction?.questionAgentId ?? (agents.length === 1 ? agents[0].id : undefined);
+    // Pauses saved before handoffs recorded their owner still have the chat's run steps.
+    if (!answering && question.tool_call_id) {
+      answering = sdkResumeState?.steps.find(
+        ({ stepDetails }) =>
+          stepDetails.type === 'tool_calls' &&
+          stepDetails.tool_calls?.some((call) => call.id === question.tool_call_id),
+      )?.agentId;
+    }
+  }
+  const answeringChild = question?.subagent?.agent_id;
   if (registration?.a2a != null) {
     /** Nothing below applies: it prepares a model of ours, or hands our tools to one. */
     if (summarizeOnly || clientToolNames?.size || grantExecution != null || granted) {
@@ -4529,8 +4558,9 @@ export async function createRun({
     const mayAsk =
       hitlCapable &&
       pauseGap == null &&
-      !isAskUserQuestionAdminDisabled(appConfig) &&
-      agentRequestsAskUserQuestion(agent);
+      (askToolAdminDisabled
+        ? answering != null && answering === agent.id
+        : agentRequestsAskUserQuestion(agent));
     const hooks = registerPluginHooks(undefined, {
       agent,
       readEarlier,
@@ -4640,9 +4670,6 @@ export async function createRun({
       }
     }
   }
-
-  /** Admin kill switch for the ask tool — see {@link isAskUserQuestionAdminDisabled}. */
-  const askToolAdminDisabled = isAskUserQuestionAdminDisabled(appConfig);
 
   /** Resolves `{{LIBRECHAT_AGENT_ID}}`; derived once so subagent steps share the turn's id. */
   const safePrimaryAgent = createSafeAgent(agents[0]);
@@ -4765,7 +4792,10 @@ export async function createRun({
   });
   const buildAgentInput: BuildAgentInput = (agent, opts = {}) => {
     if (opts.a2a != null) {
-      return createA2AChildInputs(agent, opts.a2a.binding, opts.a2a.signal, a2aChildHost);
+      return createA2AChildInputs(agent, opts.a2a.binding, opts.a2a.signal, {
+        ...a2aChildHost,
+        canAsk: a2aChildHost.canAsk && (!askToolAdminDisabled || answeringChild === agent.id),
+      });
     }
     if (agent.id !== agents[0]?.id && agent.sdk_runtime != null) {
       throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
@@ -5117,11 +5147,12 @@ export async function createRun({
      * frame; requires `@librechat/agents` > 3.2.57, older versions ignore the
      * field). Everywhere else (OpenAI-compatible + Responses controllers with no
      * resume surface, subagent child graphs that compile without a checkpointer,
-     * admin-disabled) it is stripped fail-closed with no replacement.
+     * admin-disabled outside the turn answering an open question) it is stripped.
      */
     let tools = agent.tools;
     let graphTools: GenericTool[] | undefined;
-    if (agentRequestsAskUserQuestion(agent)) {
+    const resumingQuestion = !isSubagent && answering != null && answering === agent.id;
+    if (resumingQuestion || agentRequestsAskUserQuestion(agent)) {
       /** The turn context's plan: a tool it switched off stays bound and refuses calls. */
       const planned = (toolDefinitions as PlanToolDefinition[]).find(
         (def) => def.name === ASK_USER_QUESTION_TOOL_NAME,
@@ -5142,15 +5173,15 @@ export async function createRun({
       const disabled =
         planned?.disabled ?? (keepsBound ? { reason: 'unavailable' as const } : undefined);
       if (
-        (hitlCapable || keepsBound) &&
+        resumingQuestion || ((hitlCapable || keepsBound) &&
         !isSubagent &&
         !askToolAdminDisabled &&
-        planned?.defer_loading !== true
+        planned?.defer_loading !== true)
       ) {
         graphTools = [
           createAskUserQuestionTool(toolInputValidationErrors) as unknown as GenericTool,
         ];
-        if (disabled != null) {
+        if (!resumingQuestion && disabled != null) {
           toolRegistry = new Map(toolRegistry ?? []);
           toolRegistry.set(ASK_USER_QUESTION_TOOL_NAME, {
             name: ASK_USER_QUESTION_TOOL_NAME,
@@ -5690,6 +5721,20 @@ export async function createRun({
    * this guard is defense in depth).
    */
   let hooks = approvalWiring?.hooks;
+  if (resumingPause) {
+    // A hidden sibling must not pause the batch for approval. Replaying that second
+    // pause would rerun the question without its answer.
+    hooks ??= new HookRegistry();
+    hooks.register('PreToolUse', {
+      hooks: [
+        ({ toolName }) => {
+          if (question && toolName === ASK_USER_QUESTION_TOOL_NAME) return {};
+          if (isAdminToolAllowed(toolName, appConfig)) return {};
+          return { decision: 'deny', reason: 'This tool is not available right now.' };
+        },
+      ],
+    });
+  }
   if (fileMembers) {
     hooks ??= new HookRegistry();
     hooks.register('PreToolUse', {
@@ -5804,10 +5849,12 @@ export async function createRun({
 
   /** A remote subagent asks through its own graph, which waits only in a run that can. */
   const childrenAsk =
-    hitlCapable && pauseGap == null && canA2AChildAsk(agents, askToolAdminDisabled);
+    hitlCapable &&
+    pauseGap == null &&
+    (askToolAdminDisabled
+      ? answeringChild != null && a2aChildren.has(answeringChild)
+      : a2aChildren.size > 0);
   const inputs = hitlCapable && pauseGap == null && toolsAsk;
-  /** Resuming a paused run still needs its checkpointer even if the tool that paused it was hidden meanwhile. */
-  const resumingPause = sessionStartSource === 'resume' && hitlCapable && pauseGap == null;
   if (
     hitl ||
     asksUserQuestions ||

@@ -10,6 +10,7 @@ export interface AgentToolFilterDeps {
     tools: string[];
     availableTools: Record<string, unknown>;
     existingTools?: string[];
+    hiddenSavedTools?: ReadonlySet<string>;
     copied?: boolean;
     configServers?: Record<string, unknown>;
     resolvedServerNames: Set<string>;

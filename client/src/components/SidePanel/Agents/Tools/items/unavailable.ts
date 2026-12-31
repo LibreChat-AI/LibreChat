@@ -4,6 +4,7 @@ import {
   AgentCapabilities,
   isAgentToolResourceKey,
 } from 'librechat-data-provider';
+import type useLocalize from '~/hooks/useLocalize';
 import type { MCPServerInfo } from '~/common';
 import type { AgentItem } from './types';
 import { builtinName } from './names';
@@ -48,4 +49,18 @@ export function findUnavailableToolIds({
     if (!builtinName(id) && toolsOn) unavailable.push(id);
   }
   return unavailable;
+}
+
+export function nameUnavailableTools(
+  ids: readonly string[],
+  localize: ReturnType<typeof useLocalize>,
+) {
+  let number = 0;
+  return ids.map((id) => ({
+    id,
+    name:
+      id === 'ask_user_question'
+        ? localize('com_ui_ask_user')
+        : localize('com_ui_tools_unavailable', { number: ++number }),
+  }));
 }

@@ -9035,6 +9035,90 @@ describe('ask_user_question run wiring', () => {
       'PreToolUse',
     ) === true;
 
+  describe('answering a hidden question', () => {
+    const resumeAction = {
+      payload: { type: ASK, tool_call_id: 'q', question: { question: 'Colour?' } },
+      questionAgentId: 'agent_2',
+    };
+    const resume = {
+      hitlCapable: true,
+      sessionStartSource: 'resume',
+      appConfig: { ...plainAppConfig, filteredTools: [ASK, 'calculator'] },
+      resumeAction,
+    };
+
+    it('restores only the asking agent after handoff, even with another pending call', async () => {
+      const config = await runAndGetConfig(makeAgent(), {
+        ...resume,
+        agents: [makeAgent(), makeAgent({ id: 'agent_2' })],
+        reviewedToolApprovals: { decisions: [{ type: 'approve', tool_call_id: 'calc' }] },
+      });
+      const [parent, owner] = (config.graphConfig as { agents: Record<string, unknown>[] }).agents;
+      expect(parent.graphTools).toBeUndefined();
+      expect(owner.graphTools).toEqual([expect.objectContaining({ name: ASK })]);
+      expect(owner.tools).toEqual([]);
+      expect(getCheckpointer(config)).toBeDefined();
+    });
+
+    it('skips a hidden sibling before approval can pause and replay the answered question', async () => {
+      const config = await runAndGetConfig(makeAgent({ id: 'agent_2' }), {
+        ...resume,
+        appConfig: {
+          ...resume.appConfig,
+          endpoints: { agents: { toolApproval: { enabled: true, ask: ['calculator'] } } },
+        },
+      });
+      const decision = async (toolName: string) =>
+        (
+          await executeHooks({
+            registry: config.hooks as HookRegistry,
+            input: {
+              hook_event_name: 'PreToolUse',
+              runId: 'mixed',
+              executingAgentId: 'agent_2',
+              toolName,
+              toolInput: {},
+              toolUseId: toolName === ASK ? 'q' : 'calc',
+            },
+            matchQuery: toolName,
+          })
+        ).decision;
+      expect(await decision(ASK)).not.toBe('deny');
+      expect(await decision('calculator')).toBe('deny');
+    });
+
+    it('uses the saved call step for a handoff paused before the owner was recorded', async () => {
+      const config = await runAndGetConfig(makeAgent(), {
+        ...resume,
+        agents: [makeAgent(), makeAgent({ id: 'agent_2' })],
+        resumeAction: { payload: resumeAction.payload },
+        sdkResumeState: {
+          steps: [
+            {
+              agentId: 'agent_1',
+              stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'calc' }] },
+            },
+            { agentId: 'agent_2', stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'q' }] } },
+          ],
+        },
+      });
+      const [parent, owner] = (config.graphConfig as { agents: Record<string, unknown>[] }).agents;
+      expect(parent.graphTools).toBeUndefined();
+      expect(owner.graphTools).toEqual([expect.objectContaining({ name: ASK })]);
+    });
+
+    it.each([
+      ['next message', { sessionStartSource: 'user' }],
+      ['no resume support', { hitlCapable: false }],
+      ['request hint only', { resumeAction: undefined, requestBody: { resumeAction } }],
+      ['approval', { resumeAction: { ...resumeAction, payload: { type: 'tool_approval' } } }],
+      ['other input', { resumeAction: { ...resumeAction, payload: { type: 'tool_input' } } }],
+    ])('does not restore the tool for %s', async (_name, extra) => {
+      const config = await runAndGetConfig(makeAgent({ id: 'agent_2' }), { ...resume, ...extra });
+      expect(firstAgent(config).graphTools).toBeUndefined();
+    });
+  });
+
   it('attaches the checkpointer WITHOUT humanInTheLoop when hitlCapable and the ask tool is present (approval disabled)', async () => {
     const config = await runAndGetConfig(makeAgent({ tools: [askToolInstance] }), {
       hitlCapable: true,
@@ -9233,6 +9317,25 @@ describe('ask_user_question run wiring', () => {
       ASK,
     ]);
   });
+
+  it.each([{}, { includedTools: [], filteredTools: [] }, { filteredTools: ['unknown'] }])(
+    'does not enable approval on resume without a blocking admin filter %j',
+    async (settings) => {
+      await createRun({
+        agents: [makeAgent({ tools: [] })] as never,
+        signal: new AbortController().signal,
+        appConfig: { ...plainAppConfig, ...settings },
+        streaming: true,
+        streamUsage: true,
+        hitlCapable: true,
+        sessionStartSource: 'resume',
+        reviewedToolApprovals: { decisions: [{ tool_call_id: 'call_1', decision: 'approve' }] },
+      });
+      const config = (Run.create as jest.Mock).mock.calls[0][0];
+      expect(getCheckpointer(config)).toBeUndefined();
+      expect(config.humanInTheLoop).toBeUndefined();
+    },
+  );
 
   it('keeps the checkpointer and HITL wiring on resume when a tool that paused the run is hidden meanwhile', async () => {
     const filteredConfig = {

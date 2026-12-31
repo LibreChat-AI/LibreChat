@@ -10,7 +10,8 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, options?: { number?: number }) =>
+    options?.number ? key + options.number : key,
   useAuthContext: () => ({ user: { id: 'u1' } }),
 }));
 
@@ -50,6 +51,23 @@ describe('MarketplaceCatalog', () => {
     );
     expect(screen.getByRole('button', { name: /DALL-E/ })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: /^Code/ })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('names admin-hidden Ask user separately from numbered unavailable plugins', () => {
+    const saved = ['calculator', 'ask_user_question', 'removed'];
+    render(
+      <MarketplaceCatalog
+        items={[]}
+        selectedIds={new Set()}
+        onToggle={jest.fn()}
+        unavailable={saved}
+        attached={saved}
+      />,
+    );
+    expect(screen.getByText('com_ui_ask_user')).toBeVisible();
+    expect(screen.getByText('com_ui_tools_unavailable1')).toBeVisible();
+    expect(screen.getByText('com_ui_tools_unavailable2')).toBeVisible();
+    expect(screen.queryByText('com_ui_tools_unavailable3')).toBeNull();
   });
 
   test('empty catalog shows "no results" message', () => {

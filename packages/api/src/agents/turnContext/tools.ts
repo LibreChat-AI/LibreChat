@@ -267,16 +267,13 @@ export function isInaccessibleMCPGroup(
   return toolGroups.accessible != null && !toolGroups.accessible.has(key);
 }
 
-/** Whether an anchored `tool:agent:<name>` group is hidden by `filteredTools` / `includedTools`. */
-export function isAdminHiddenToolGroup(
-  key: string,
-  toolGroups: LiveToolGroups | undefined,
-): boolean {
-  if (toolGroups?.adminToolFilter == null || !isAgentToolKey(key)) {
-    return false;
-  }
-  const name = key.slice(groupKey(GroupKinds.agent, '').length);
-  return !isAdminToolAllowed(name, toolGroups.adminToolFilter);
+function isAdminHiddenToolGroup(key: string, filter?: AdminToolFilterConfig | null): boolean {
+  if (filter == null) return false;
+  if (isBuiltinKey(key)) return !isAdminToolAllowed(builtinName(key), filter);
+  return (
+    isAgentToolKey(key) &&
+    !isAdminToolAllowed(key.slice(groupKey(GroupKinds.agent, '').length), filter)
+  );
 }
 
 /**
@@ -427,13 +424,7 @@ export async function collectToolGroups({
   }
   const unavailable = new Set(
     [...selectedGroupKeys(agent.selectedToolNames ?? [], agent.codeEnvAvailable)].filter(
-      (key) =>
-        !groups.has(key) &&
-        !(
-          adminToolFilter != null &&
-          isAgentToolKey(key) &&
-          !isAdminToolAllowed(key.slice(groupKey(GroupKinds.agent, '').length), adminToolFilter)
-        ),
+      (key) => !groups.has(key) && !isAdminHiddenToolGroup(key, adminToolFilter),
     ),
   );
   const hiddenRaw = new Set(hiddenRawIter);
@@ -738,7 +729,7 @@ export function planTools({
     if (
       group == null ||
       isInaccessibleMCPGroup(key, toolGroups, owners) ||
-      isAdminHiddenToolGroup(key, toolGroups) ||
+      isAdminHiddenToolGroup(key, toolGroups?.adminToolFilter) ||
       hasMCPKeyOwnerChanged(key, toolGroups, owners)
     ) {
       continue;
@@ -1043,7 +1034,7 @@ export function findToolResets(
     if (isInaccessibleMCPGroup(key, toolGroups, owners)) {
       reasons.add('mcp_hidden');
     } else if (
-      isAdminHiddenToolGroup(key, toolGroups) ||
+      isAdminHiddenToolGroup(key, toolGroups.adminToolFilter) ||
       hasMCPKeyOwnerChanged(key, toolGroups, owners)
     ) {
       reasons.add('tools');

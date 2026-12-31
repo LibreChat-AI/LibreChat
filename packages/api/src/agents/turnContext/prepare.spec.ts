@@ -872,6 +872,51 @@ describe('turnContext tool groups integration (#19022)', () => {
     expect(toolGroupTools.getToolDispatch(agent3 as never)).toBeUndefined();
   });
 
+  it('keeps the pin while answering a hidden question and resets only on the next message', async () => {
+    const name = 'ask_user_question';
+    const ask = {
+      name,
+      description: 'Ask',
+      parameters: { type: 'object' as const, properties: {} },
+    };
+    const collected = await toolGroupTools.collectToolGroups({ agent: { toolDefinitions: [ask] } });
+    const anchor = [...collected.groups].map(([key, { value }]) => ({ key, value }));
+    const config = { ...ON, filteredTools: [name] };
+    const primary = {
+      id: 'agent',
+      provider: 'anthropic',
+      model_parameters: { promptCache: true },
+      selectedToolNames: [name],
+      toolDefinitions: [],
+      toolRegistry: new Map(),
+    };
+    const readers = { getHiddenServers: async () => new Set<string>() };
+    const common = { agent: primary as never, conversationId: 'c1', db: {}, readers };
+    const req = request({ config });
+    const resumed = await prepareResumedTurnContext({
+      ...common,
+      req,
+      pin: { messageId: null, withheld: [], anchor, dispatch: true },
+    });
+    expect(applyResumedTurnContext(resumed, req)?.anchor).toEqual(anchor);
+    const next = await prepareTurnContext({
+      ...common,
+      req: request({ config, resolvedConversation: { contextAnchor: anchor } }),
+      messages: history(),
+      memories: Promise.resolve(undefined),
+    });
+    expect(next?.metadata).toEqual({ promptCacheReset: ['tools'] });
+    expect(
+      toolGroupTools.findToolResets(
+        next!.plan.anchor,
+        await toolGroupTools.collectToolGroups({
+          agent: primary,
+          adminToolFilter: config,
+        }),
+      ),
+    ).toEqual([]);
+  });
+
   it('re-plans anchored tools and enforces live access on HITL resume', async () => {
     jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
     const alpha = mcpDef('search', 'alpha');

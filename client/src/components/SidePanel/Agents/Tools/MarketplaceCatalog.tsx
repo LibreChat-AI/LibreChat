@@ -3,6 +3,7 @@ import { Check, Search } from 'lucide-react';
 import { Button, EmptyState, Skeleton } from '@librechat/client';
 import type { AgentItem, ItemFilter, ItemStatus } from './items/types';
 import type { TranslationKeys } from '~/hooks/useLocalize';
+import { nameUnavailableTools } from './items/unavailable';
 import { ScrollSentinel } from '~/components/ui';
 import { itemKey } from './items/selectors';
 import { useLocalize } from '~/hooks';
@@ -141,7 +142,7 @@ export default function MarketplaceCatalog({
           </li>
         ))}
         {!more &&
-          unavailable.map((id, index) => {
+          nameUnavailableTools(unavailable, localize).map(({ id, name }, index) => {
             const selected = attached?.includes(id) === true;
             return (
               <li key={`missing:${id}`}>
@@ -163,7 +164,12 @@ export default function MarketplaceCatalog({
                     selected && 'border-status-success bg-status-success/10',
                   )}
                 >
-                  <span>{localize('com_ui_tools_unavailable', { number: index + 1 })}</span>
+                  <span className="flex flex-col gap-1">
+                    <span>{name}</span>
+                    <span className="text-text-secondary font-normal">
+                      {localize('com_ui_tools_unavailable_status')}
+                    </span>
+                  </span>
                   {selected && (
                     <Check className="text-status-success size-5 shrink-0" aria-hidden="true" />
                   )}

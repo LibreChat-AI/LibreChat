@@ -1061,6 +1061,7 @@ export function toClientPendingAction(
     resumeAgentIds: _resumeAgentIds,
     heldCredits: _heldCredits,
     codeExecutionBinding: _codeExecutionBinding,
+    questionAgentId: _questionAgentId,
     toolApprovalBindings: _toolApprovalBindings,
     toolApprovalAliases: _toolApprovalAliases,
     a2aPausedTasks: _a2aPausedTasks,

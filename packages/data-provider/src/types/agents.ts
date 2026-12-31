@@ -632,6 +632,8 @@ export namespace Agents {
      * position when a model emits several ask calls in one turn.
      */
     tool_call_id?: string;
+    /** Present when the question was bridged from a child graph. */
+    subagent?: ToolInputSubagent;
   }
 
   /** One tool call that waits for an answer. Mirrors the SDK's `ToolInputRequest`. */
@@ -737,6 +739,8 @@ export namespace Agents {
      * tool execution so an approval cannot migrate to another VM or workspace.
      */
     codeExecutionBinding?: CodeExecutionApprovalBinding;
+    /** Server-only owner of a question asked after a handoff or in a parallel graph. */
+    questionAgentId?: string;
     toolApprovalBindings?: Record<string, ToolApprovalGrantBinding>;
     /**
      * Server-only MCP key-spelling pairs the paused run knew for the tools it offered

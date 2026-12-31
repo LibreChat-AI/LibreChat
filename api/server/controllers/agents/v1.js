@@ -664,6 +664,7 @@ const duplicateAgentHandler = async (req, res) => {
           newAgentData,
           agent,
           getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
+          req.config,
         ),
       );
     }
