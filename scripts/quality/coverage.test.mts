@@ -16,12 +16,21 @@ import {
 } from './coverage.mts';
 import { git } from './changes.mts';
 
+/**
+ * Production coverage maps are keyed by resolve(file) (see mergeFileCoverage), so the
+ * fixtures must key their entries the same way. A raw POSIX literal like '/repo/src/x.ts'
+ * would not match on Windows, where resolve() prepends the drive letter and separators.
+ */
+function coverageKey(posixPath: string): string {
+  return resolve(posixPath);
+}
+
 const HASH_A = 'a'.repeat(40);
 const HASH_B = 'b'.repeat(40);
 
 function statementEntry(hash: string, hits: Record<string, number>, path = '/repo/src/feature.ts') {
   return {
-    path,
+    path: coverageKey(path),
     hash,
     statementMap: Object.fromEntries(
       Object.keys(hits).map((id) => [
@@ -63,7 +72,7 @@ test('suiteStatuses flags runtime errors and failing assertions, and rejects a m
 
 test('a clean matching run with zero hits is measured, not unavailable', () => {
   const file = '/repo/src/feature.ts';
-  const coverage = { [file]: statementEntry(HASH_A, { '0': 0, '1': 0 }) };
+  const coverage = { [coverageKey(file)]: statementEntry(HASH_A, { '0': 0, '1': 0 }) };
   const result = mergeFileCoverage(file, [run('workspace tests', { coverage })]);
   assert.equal(result.state, 'measured');
   assert.deepEqual(result.reasons, []);
@@ -81,8 +90,8 @@ test('no run producing the coverage key is unavailable', () => {
 
 test('a statement-map hash mismatch refuses to merge and marks the file incomplete', () => {
   const file = '/repo/src/feature.ts';
-  const coverageA = { [file]: statementEntry(HASH_A, { '0': 1 }) };
-  const coverageB = { [file]: statementEntry(HASH_B, { '0': 1 }) };
+  const coverageA = { [coverageKey(file)]: statementEntry(HASH_A, { '0': 1 }) };
+  const coverageB = { [coverageKey(file)]: statementEntry(HASH_B, { '0': 1 }) };
   const result = mergeFileCoverage(file, [
     run('native tests', { coverage: coverageA }),
     run('source-alias specs', { coverage: coverageB }),
@@ -99,8 +108,8 @@ test('a hash missing from both contributing runs refuses to merge, not just a mi
     return rest;
   };
   const result = mergeFileCoverage(file, [
-    run('native tests', { coverage: { [file]: withoutHash({ '0': 1 }) } }),
-    run('source-alias specs', { coverage: { [file]: withoutHash({ '0': 1 }) } }),
+    run('native tests', { coverage: { [coverageKey(file)]: withoutHash({ '0': 1 }) } }),
+    run('source-alias specs', { coverage: { [coverageKey(file)]: withoutHash({ '0': 1 }) } }),
   ]);
   assert.equal(result.state, 'incomplete');
   assert.ok(result.reasons.some((reason) => /hash differs/u.test(reason)));
@@ -111,7 +120,7 @@ test('a type-only file with an empty placeholder in every run merges as measured
   const file = '/repo/src/types.ts';
   // The shape istanbul writes for a file with nothing to instrument: empty maps, no hash.
   const placeholder = {
-    path: file,
+    path: coverageKey(file),
     statementMap: {},
     fnMap: {},
     branchMap: {},
@@ -120,8 +129,8 @@ test('a type-only file with an empty placeholder in every run merges as measured
     b: {},
   };
   const result = mergeFileCoverage(file, [
-    run('native tests', { coverage: { [file]: placeholder } }),
-    run('source-alias specs', { coverage: { [file]: { ...placeholder } } }),
+    run('native tests', { coverage: { [coverageKey(file)]: placeholder } }),
+    run('source-alias specs', { coverage: { [coverageKey(file)]: { ...placeholder } } }),
   ]);
   assert.equal(result.state, 'measured');
   assert.deepEqual(result.reasons, []);
@@ -130,8 +139,8 @@ test('a type-only file with an empty placeholder in every run merges as measured
 
   const instrumented = statementEntry(HASH_A, { '0': 1 }, file);
   const mixed = mergeFileCoverage(file, [
-    run('native tests', { coverage: { [file]: placeholder } }),
-    run('source-alias specs', { coverage: { [file]: instrumented } }),
+    run('native tests', { coverage: { [coverageKey(file)]: placeholder } }),
+    run('source-alias specs', { coverage: { [coverageKey(file)]: instrumented } }),
   ]);
   assert.equal(mixed.state, 'incomplete');
   assert.ok(mixed.reasons.some((reason) => /hash differs/u.test(reason)));
@@ -141,7 +150,7 @@ test('a single usable run merges even with no hash field; nothing to compare it 
   const file = '/repo/src/feature.ts';
   const { hash, ...withoutHash } = statementEntry(HASH_A, { '0': 1 });
   const result = mergeFileCoverage(file, [
-    run('native tests', { coverage: { [file]: withoutHash } }),
+    run('native tests', { coverage: { [coverageKey(file)]: withoutHash } }),
   ]);
   assert.equal(result.state, 'measured');
   assert.ok(result.entry);
@@ -149,8 +158,8 @@ test('a single usable run merges even with no hash field; nothing to compare it 
 
 test('matching path and hash merge hits from both runs instead of only one', () => {
   const file = '/repo/src/feature.ts';
-  const coverageA = { [file]: statementEntry(HASH_A, { '0': 1, '1': 0 }) };
-  const coverageB = { [file]: statementEntry(HASH_A, { '0': 0, '1': 3 }) };
+  const coverageA = { [coverageKey(file)]: statementEntry(HASH_A, { '0': 1, '1': 0 }) };
+  const coverageB = { [coverageKey(file)]: statementEntry(HASH_A, { '0': 0, '1': 3 }) };
   const result = mergeFileCoverage(file, [
     run('native tests', { coverage: coverageA }),
     run('source-alias specs', { coverage: coverageB }),
@@ -166,14 +175,14 @@ test('a related suite failure marks only the files it covers incomplete, even wi
   const file = '/repo/src/feature.ts';
   const other = '/repo/src/other.ts';
   const coverage = {
-    [file]: statementEntry(HASH_A, { '0': 1 }, file),
-    [other]: statementEntry(HASH_B, { '0': 1 }, other),
+    [coverageKey(file)]: statementEntry(HASH_A, { '0': 1 }, file),
+    [coverageKey(other)]: statementEntry(HASH_B, { '0': 1 }, other),
   };
   const suites = [{ testFilePath: '/repo/api/featureSpec.js', failed: true, runtimeError: false }];
   const evidence = run('source-alias specs', {
     coverage,
     suites,
-    relatedSpecs: { [file]: ['/repo/api/featureSpec.js'], [other]: ['/repo/api/otherSpec.js'] },
+    relatedSpecs: { [coverageKey(file)]: ['/repo/api/featureSpec.js'], [coverageKey(other)]: ['/repo/api/otherSpec.js'] },
   });
   const featureResult = mergeFileCoverage(file, [evidence]);
   assert.equal(featureResult.state, 'incomplete');
@@ -223,7 +232,7 @@ test('a relative file path attributes by the resolved key, not the raw argument'
 
 test('a revision mismatch discards that run and marks the file incomplete, not merged', () => {
   const file = '/repo/src/feature.ts';
-  const coverage = { [file]: statementEntry(HASH_A, { '0': 1 }) };
+  const coverage = { [coverageKey(file)]: statementEntry(HASH_A, { '0': 1 }) };
   const result = mergeFileCoverage(file, [
     run('source-alias specs', {
       coverage,
@@ -241,7 +250,7 @@ test('a revision mismatch discards that run and marks the file incomplete, not m
 
 test('a run marked runFailure discards its own evidence but native evidence still merges', () => {
   const file = '/repo/src/feature.ts';
-  const coverage = { [file]: statementEntry(HASH_A, { '0': 1 }) };
+  const coverage = { [coverageKey(file)]: statementEntry(HASH_A, { '0': 1 }) };
   const result = mergeFileCoverage(file, [
     run('native tests', { coverage }),
     run('source-alias specs', {
