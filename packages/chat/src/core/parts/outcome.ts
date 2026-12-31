@@ -400,6 +400,7 @@ const toolCallIdentity = (part: ToolCallPart): { id: string; stepId?: string } =
 export function summarizeSpan(
   parts: ReadonlyArray<StoredContentPart | undefined>,
   attachmentsByToolCallId?: Record<string, TAttachment[] | undefined>,
+  recovered?: ReadonlySet<string>,
 ): SpanSummary {
   /** Step ownership only matters when there are attachments to route, which
    *  most runs never have — so the extra walk is paid on first need, once. */
@@ -435,11 +436,13 @@ export function summarizeSpan(
     const siblings = siblingSteps == null ? '' : Array.from(siblingSteps).join('|');
     const cached = metaCache.get(part);
     if (cached != null && cached.attachments === attachments && cached.siblings === siblings) {
-      return cached.meta;
+      return cached.meta?.failed && recovered?.has(id)
+        ? { ...cached.meta, failed: false }
+        : cached.meta;
     }
     const meta = getToolMeta(part, attachmentsByToolCallId, siblingSteps);
     metaCache.set(part, { attachments, siblings, meta });
-    return meta;
+    return meta?.failed && recovered?.has(id) ? { ...meta, failed: false } : meta;
   };
   let failed = 0;
   let cancelled = 0;
