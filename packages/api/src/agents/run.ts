@@ -3314,12 +3314,10 @@ function createLazySubagentConfig(
     if (child.a2a != null) {
       return toInput(resolvedChild, { a2a: { binding: child.a2a, signal: context.signal } });
     }
-    onResolvedAgent?.(resolvedChild, context);
-    /** Graph members initialized with the child may run on its per-call machine. */
-    for (const graph of resolvedChild.subagentGraphConfigs ?? []) {
-      for (const member of graph.memberConfigs) {
-        onResolvedAgent?.(member);
-      }
+    if (onResolvedAgent) {
+      forEachLoadedAgent([resolvedChild], (agent) =>
+        onResolvedAgent(agent, agent === resolvedChild ? context : undefined),
+      );
     }
     const childInputs = buildIsolatedAgentInputs(resolvedChild, toInput);
     const resolutionState: SubagentBuildState = {
@@ -3395,6 +3393,18 @@ function enqueueSubagentChildren(
         pending.push(member);
       }
     }
+  }
+}
+
+function forEachLoadedAgent(agents: readonly RunAgent[], visit: (agent: RunAgent) => void): void {
+  const visited = new Set<string>();
+  const pending = [...agents];
+  for (const agent of pending) {
+    if (!agent?.id || visited.has(agent.id)) continue;
+    visited.add(agent.id);
+    visit(agent);
+    // Only initialized children and graph members have a tool surface for this run.
+    enqueueSubagentChildren(agent, pending, visited, false, false);
   }
 }
 
@@ -4616,15 +4626,7 @@ export async function createRun({
 
   // Independently initialized agents must reserve the same live paths before advertising uploads.
   const codeFileAgents = new Map<string, RunAgent>();
-  const visitedCodeFileAgents = new Set<string>();
-  const pendingCodeFileAgents: Array<RunAgent | null | undefined> = [...agents];
-  for (let index = 0; index < pendingCodeFileAgents.length; index++) {
-    const agent = pendingCodeFileAgents[index];
-    if (!agent?.id || codeFileAgents.has(agent.id)) continue;
-    codeFileAgents.set(agent.id, agent);
-    visitedCodeFileAgents.add(agent.id);
-    enqueueSubagentChildren(agent, pendingCodeFileAgents, visitedCodeFileAgents, false, false);
-  }
+  forEachLoadedAgent(agents, (agent) => codeFileAgents.set(agent.id, agent));
   for (const agent of codeFileAgents.values()) {
     /** The turn context already announced the paths planned at initialization in the message. */
     prepareQueuedCodeFileContext(
@@ -5820,7 +5822,11 @@ export async function createRun({
   runHandlers = reportCauses(runHandlers, toolHandler, signal, sessionSpend ? undefined : rater);
   runHandlers = redactSubagentFailures(runHandlers);
   if (inputs) endRefusedCalls(hooks, toolHandler);
-  runHandlers = applyRulesToCode(runHandlers, hooks, hitl != null || a2aChildHost.canAsk);
+  runHandlers = applyRulesToCode(
+    runHandlers,
+    hooks,
+    approvalWiring != null || grantPolicy != null || a2aChildHost.canAsk,
+  );
   if (protection != null) {
     runHandlers = {
       ...runHandlers,
