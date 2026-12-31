@@ -22,14 +22,15 @@ inductive Principal where
   | pub
   deriving DecidableEq, Repr
 
-/-- `PermissionBits`: six flags packed into a number, as `permBits` stores them. -/
-abbrev Bits := BitVec 6
-def VIEW : Bits := 1#6
-def EDIT : Bits := 2#6
-def DELETE : Bits := 4#6
-def SHARE : Bits := 8#6
-def VIEW_INSIGHTS : Bits := 16#6
-def COMMENT : Bits := 32#6
+/-- `PermissionBits`: seven flags packed into a number, as `permBits` stores them. -/
+abbrev Bits := BitVec 7
+def VIEW : Bits := 1
+def EDIT : Bits := 2
+def DELETE : Bits := 4
+def SHARE : Bits := 8
+def VIEW_INSIGHTS : Bits := 16
+def COMMENT : Bits := 32
+def CONTRIBUTE : Bits := 64
 
 /-- One ACL row: `principal` holds `bits` on `resource` of `resourceType`, owned by `tenant`. -/
 structure AclEntry where

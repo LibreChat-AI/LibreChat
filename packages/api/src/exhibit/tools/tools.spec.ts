@@ -1908,6 +1908,30 @@ describe('an agent that has the marker', () => {
     expect(await names(offered.toolRegistry)).toEqual(NAMES);
   });
 
+  it('offers shared records only on creation and keeps the guide in step with the offer', async () => {
+    const user = member();
+    const without = await offer(user);
+    const names = ({ toolDefinitions }: { toolDefinitions: LCTool[] }) =>
+      toolDefinitions
+        .filter(({ parameters }) => parameters?.properties?.records)
+        .map(({ name }) => name);
+    expect(names(without)).toEqual([]);
+    settings = { ...settings, records: { enabled: true } };
+    const enabled = await offer(user);
+    expect(names(enabled)).toEqual(['create_artifact']);
+    const [plain] = await load(without.toolRegistry, user, ['artifact_guide']);
+    const [guide] = await load(enabled.toolRegistry, user, ['artifact_guide']);
+    expect(await plain?.invoke({ topic: 'html' })).not.toContain('add_record');
+    expect(await guide?.invoke({ topic: 'html' })).toContain('add_record');
+    expect(await guide?.invoke({ topic: 'document' })).not.toContain('add_record');
+    const args = { ...page('<h1>Shipments</h1>'), records: true };
+    const created = await answerOf(user, { id: 'new', name: 'create_artifact', args });
+    expect(created).toMatchObject({ version: 1, records: true });
+    const result = await read(as(user.id), { artifact_id: created.artifact_id });
+    expect(result).toMatchObject({ records: true });
+    expect(result).not.toHaveProperty('live');
+  });
+
   it('is told of artifacts inside others only where they are on, also with everything else', async () => {
     const user = member();
     const report: LCTool = { name: 'run_report_mcp_warehouse', description: 'Runs a report' };

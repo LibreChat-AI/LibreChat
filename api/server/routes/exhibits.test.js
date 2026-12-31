@@ -1,6 +1,7 @@
 const express = require('express');
 const request = require('supertest');
 const mongoose = require('mongoose');
+const { randomUUID } = require('node:crypto');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { ErrorController } = require('@librechat/api');
 const { createModels } = require('@librechat/data-schemas');
@@ -112,6 +113,8 @@ describe('/api/artifacts', () => {
       ['patch', `${url}/versions/1`, { label: 'Final' }],
       ['post', `${url}/versions/1/report`, report],
       ['post', `${url}/versions/1/markup`, drawing],
+      ['get', `${url}/versions/1/records?viewer=${user}`],
+      ['post', `${url}/versions/1/records?viewer=${user}`, {}],
       ['get', `${url}/versions/1/files/index.html`],
       ['get', `${url}/versions/1/consent`],
       ['post', `${url}/versions/1/consent`, { stamp: 'a', allow: [] }],
@@ -154,6 +157,8 @@ describe('/api/artifacts', () => {
       ['post', '', page],
       ['get', `${url}/versions/1/view`],
       ['get', `${url}/versions/1/files/index.html`],
+      ['get', `${url}/versions/1/records?viewer=${user}`],
+      ['post', `${url}/versions/1/records?viewer=${user}`, {}],
       ['post', `${url}/versions`, { baseVersion: 1 }],
       ['delete', url],
     ]) {
@@ -215,6 +220,24 @@ describe('/api/artifacts', () => {
     user = owner;
     await allow({ [Permissions.USE]: false, [Permissions.CREATE]: true });
     expect((await call('get', `${url}/1/view`)).status).toBe(403);
+  });
+
+  it('limits record changes per person, independently of reads and uploads', async () => {
+    const records = { enabled: true, maxPerMinute: 1 };
+    mockExhibits = exhibitsConfigSchema.parse({ enabled: true, records });
+    const make = async () => {
+      const { body } = await call('post', '', { ...page, records: true }).expect(201);
+      return `/${body.artifact.artifactId}/versions/1/records?viewer=${user}`;
+    };
+    const change = { action: 'add', id: randomUUID(), values: { shipment: 'A' } };
+    const first = await make();
+    await call('get', first).expect(200);
+    await call('post', first, change).expect(200);
+    const second = await make();
+    await call('post', second, change).expect(429, { error: { code: 'too_many_record_changes' } });
+    expect((await call('get', second)).body.rows).toEqual([]);
+    user = new mongoose.Types.ObjectId().toString();
+    await call('post', await make(), change).expect(200);
   });
 
   it('takes as many drawings in a minute as the settings say', async () => {

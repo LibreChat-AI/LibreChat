@@ -15,6 +15,8 @@ export type TArtifact = {
   currentVersion: number;
   /** The page of the current version reads live data. */
   isLive?: true;
+  /** The signed-in viewer may open this app's shared records. */
+  records?: true;
   /** Somebody has kept notes on it. */
   isNoted?: true;
   /** Notes on it are shown without names. */
@@ -198,7 +200,27 @@ export type TArtifactFileInput = {
   encoding?: 'utf8' | 'base64';
 };
 
+export type TArtifactRecord = {
+  id: string;
+  revision: string;
+  values: Record<string, string | boolean | number>;
+};
+
+export type TArtifactRecordChange =
+  | ({ action: 'add' } & Pick<TArtifactRecord, 'id' | 'values'>)
+  | ({ action: 'replace' } & TArtifactRecord)
+  | ({ action: 'remove' } & Pick<TArtifactRecord, 'id' | 'revision'>);
+
+export type TArtifactRecords = {
+  revision: string;
+  /** Omitted when the client already has this revision. */
+  rows?: TArtifactRecord[];
+  canAdd: boolean;
+  canEdit: boolean;
+};
+
 export type TCreateArtifact = {
+  records?: true;
   title: string;
   description?: string;
   kind: TArtifactKind;
@@ -496,6 +518,11 @@ export type TArtifactErrorCode =
   | 'too_many_markups'
   /** This person, or everybody together, has kept as many notes on the artifact as it can have. */
   | 'notes_full'
+  | 'records_disabled'
+  | 'records_full'
+  | 'too_many_record_changes'
+  | 'record_conflict'
+  | 'record_too_large'
   /** Names are shown and the person was told that they are not, or the other way round. */
   | 'names_changed'
   /** Deleted already, or never one that this person may delete. */

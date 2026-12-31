@@ -25,6 +25,7 @@ export function toArtifact(artifact: LeanArtifact, permissions: number): TArtifa
     author: artifact.author.toString(),
     currentVersion,
     /** Says something about the content, which who only manages artifacts is not told. */
+    ...(artifact.records && (permissions & PermissionBits.VIEW) !== 0 && { records: true }),
     ...(artifact.isLive && (permissions & PermissionBits.VIEW) !== 0 && { isLive: true }),
     ...(artifact.notedAt && (permissions & PermissionBits.VIEW) !== 0 && { isNoted: true }),
     ...(artifact.hidesNames && (permissions & PermissionBits.VIEW) !== 0 && { hidesNames: true }),

@@ -2715,6 +2715,25 @@ export function saveArtifactMarkup(
   return request.post(endpoints.artifactMarkup(id, number), markup);
 }
 
+export function getArtifactRecords(
+  id: string,
+  number: number,
+  viewer: string,
+  since?: string,
+  signal?: AbortSignal,
+): Promise<ex.TArtifactRecords> {
+  return request.get(endpoints.artifactRecords(id, number, viewer, since), { signal });
+}
+
+export function changeArtifactRecord(
+  id: string,
+  number: number,
+  viewer: string,
+  change: ex.TArtifactRecordChange,
+): Promise<null> {
+  return request.post(endpoints.artifactRecords(id, number, viewer), change);
+}
+
 export function getArtifactNotes(id: string): Promise<ex.TArtifactNoteList> {
   return request.get(endpoints.artifactNotes(id));
 }

@@ -63,6 +63,9 @@ rateLimits:
 # `localhost` to this machine. exhibit.spec.ts opens one in a chat.
 exhibits:
   enabled: true
+  records:
+    enabled: true
+    refreshSeconds: 2
   react:
     enabled: true
   publicLinks:
