@@ -56,6 +56,18 @@ export function interceptWrites(
   };
 }
 
+/** Applies the next insert of a config document, then reports the error a dropped connection gives. */
+export function loseNextConfigCreate(mongoose: typeof import('mongoose')): void {
+  const collection = mongoose.models.Config.collection;
+  const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
+  jest.spyOn(collection, 'findOneAndUpdate').mockImplementationOnce((async (
+    ...args: Parameters<typeof findOneAndUpdate>
+  ) => {
+    await findOneAndUpdate(...args);
+    throw new mongoose.mongo.MongoNetworkError('connection reset after the write was applied');
+  }) as unknown as typeof collection.findOneAndUpdate);
+}
+
 /** Leaves out of duplicate-key errors what Amazon DocumentDB does not send: the clashing fields. */
 export function hideClashingFields(mongoose: typeof import('mongoose')): () => void {
   const { prototype } = mongoose.mongo.MongoServerError;
