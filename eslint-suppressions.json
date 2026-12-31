@@ -93,7 +93,7 @@
   },
   "client/src/components/Chat/ProjectLandingChip.tsx": {
     "shadcn/no-restyle": {
-      "count": 14
+      "count": 13
     }
   },
   "client/src/components/Chat/SubagentThreadLink.tsx": {

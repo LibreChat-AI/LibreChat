@@ -87,7 +87,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
             onClick={handleFavoriteClick}
             aria-label={isFavorite ? localize('com_ui_unpin') : localize('com_ui_pin')}
             className={cn(
-              'hover:bg-surface-hover focus-visible:ring-focus-control text-text-secondary rounded-md p-1 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+              'hover:bg-surface-hover focus-visible:ring-focus-control text-text-secondary -me-1 rounded-sm p-1.5 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
               isFavorite
                 ? 'visible'
                 : // Visible by default so it's tappable on touch (no hover to

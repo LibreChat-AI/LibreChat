@@ -795,12 +795,13 @@ html[data-input-modality='keyboard']
   flex-direction: column;
   overflow: auto;
   overscroll-behavior: contain;
-  border-radius: var(--theme-menu-radius, 0.7rem);
+  border-radius: var(--theme-menu-radius, 1rem);
   border-width: 1px;
   border-style: solid;
   border-color: rgb(var(--border-menu) / var(--border-menu-alpha, var(--border-light-alpha, 1)));
   background-color: rgb(var(--surface-popover));
-  padding: 0.5rem;
+  /* With the 1px border, 0.5rem to the rows, whose corner is then the panel's less that gap. */
+  padding: calc(0.5rem - 1px);
   color: rgb(var(--text-primary));
   /* The `menuShadow` role, whose light default is this literal. */
   box-shadow: var(
