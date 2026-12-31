@@ -24,6 +24,21 @@ describe('getActionErrorMessage', () => {
     expect(getActionErrorMessage(refuse({ message: 'Invalid OpenAPI spec' }), localize)).toBe(
       'Invalid OpenAPI spec',
     );
+    const config = { headers: new AxiosHeaders() };
+    const oversized = new AxiosError(
+      'Request failed with status code 413',
+      'ERR_BAD_REQUEST',
+      config,
+      null,
+      {
+        data: { message: 'Request body is too large' },
+        config,
+        status: 413,
+        statusText: 'Payload Too Large',
+        headers: {},
+      },
+    );
+    expect(getActionErrorMessage(oversized, localize)).toBe('Request body is too large');
     expect(getActionErrorMessage(undefined, localize)).toBe('localized:com_ui_update_action_error');
   });
 });

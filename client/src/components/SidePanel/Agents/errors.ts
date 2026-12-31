@@ -1,5 +1,5 @@
 import type { TranslationKeys } from '~/hooks';
-import { getResponseErrorCode } from '~/utils';
+import { getApiErrorMessage, getResponseErrorCode } from '~/utils';
 
 type Localize = (key: TranslationKeys) => string;
 
@@ -12,6 +12,6 @@ const MESSAGE_KEYS: Record<string, TranslationKeys> = {
 export function getActionErrorMessage(error: unknown, localize: Localize): string {
   const key = MESSAGE_KEYS[getResponseErrorCode(error) ?? ''];
   if (key) return localize(key);
-  const message = error instanceof Error ? error.message : '';
-  return message || localize('com_ui_update_action_error');
+  const fallback = error instanceof Error ? error.message : '';
+  return getApiErrorMessage(error, fallback) || localize('com_ui_update_action_error');
 }

@@ -1401,6 +1401,23 @@ describe('editing the text', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it('says so when the server refuses a save as too large', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Large</h1>');
+    const config = { headers: new AxiosHeaders() };
+    const response: AxiosResponse = {
+      status: 413,
+      data: { message: 'Request body is too large' },
+      config,
+      headers: {},
+      statusText: 'Payload Too Large',
+    };
+    publish.mockRejectedValueOnce(new AxiosError('failed', undefined, config, undefined, response));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/too large to send at once/)).toBeInTheDocument();
+  });
+
   const refusal = (status: number, error: TArtifactError['error']): AxiosError => {
     const config = { headers: new AxiosHeaders() };
     const response: AxiosResponse = {

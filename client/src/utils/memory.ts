@@ -1,6 +1,7 @@
 import { isValidMemoryKey } from 'librechat-data-provider';
 import type { MemoriesResponse, TUserMemory, MemoryArtifact } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
+import { getApiErrorMessage } from './errors';
 
 type HandleMemoryArtifactParams = {
   memoryArtifact: MemoryArtifact;
@@ -12,10 +13,6 @@ type MemoryKeyErrorParams = {
   memories?: TUserMemory[];
   agentId?: string;
   originalKey?: string;
-};
-
-type MemoryApiError = {
-  response?: { data?: { error?: string } };
 };
 
 /** Usage totals track the shared personal pool only; agent-partition
@@ -65,12 +62,7 @@ export function getMemoryValueError(value: string): TranslationKeys | null {
 }
 
 export function getMemoryApiErrorMessage(error: Error, fallback: string): string {
-  if (!('response' in error)) {
-    return fallback;
-  }
-
-  const message = (error as Error & MemoryApiError).response?.data?.error;
-  return typeof message === 'string' && message.trim() ? message : fallback;
+  return getApiErrorMessage(error, fallback);
 }
 
 /**

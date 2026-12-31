@@ -74,6 +74,12 @@ describe('getMemoryApiErrorMessage', () => {
     expect(getMemoryApiErrorMessage(error, 'Error')).toBe(
       'Value exceeds the configured character limit.',
     );
+
+    const payloadTooLarge = Object.assign(new Error('Request failed with status code 413'), {
+      response: { status: 413, data: { message: 'Request body is too large' } },
+    });
+
+    expect(getMemoryApiErrorMessage(payloadTooLarge, 'Error')).toBe('Request body is too large');
   });
 
   it('falls back when the server does not provide an error', () => {

@@ -42,6 +42,47 @@ function isMongoServerError(err: unknown): err is MongoServerError {
   return err !== null && typeof err === 'object' && 'code' in err && err.code === 11000;
 }
 
+const BODY_PARSER_ERRORS: Record<string, { status: number; message: string }> = {
+  'entity.too.large': { status: 413, message: 'Request body is too large' },
+  'parameters.too.many': { status: 413, message: 'Too many request parameters' },
+  'charset.unsupported': { status: 415, message: 'Unsupported charset' },
+  'encoding.unsupported': { status: 415, message: 'Unsupported content encoding' },
+  'request.aborted': { status: 400, message: 'Request aborted' },
+  'request.size.invalid': { status: 400, message: 'Request size did not match content length' },
+  'querystring.parse.rangeError': { status: 400, message: 'Request body nesting is too deep' },
+  'entity.parse.failed': { status: 400, message: 'Invalid request body' },
+  'entity.verify.failed': { status: 403, message: 'Request verification failed' },
+};
+
+function getBodyParserStatus(err: object): number | undefined {
+  const status = 'status' in err && typeof err.status === 'number' ? err.status : undefined;
+  const statusCode =
+    'statusCode' in err && typeof err.statusCode === 'number' ? err.statusCode : undefined;
+  if (status !== undefined && statusCode !== undefined && status !== statusCode) {
+    return undefined;
+  }
+  return status ?? statusCode;
+}
+
+/** Matches client-error objects emitted by body-parser / raw-body without echoing raw input. */
+function getBodyParserError(err: unknown): { status: number; message: string } | undefined {
+  if (err === null || typeof err !== 'object' || !('type' in err) || typeof err.type !== 'string') {
+    return undefined;
+  }
+  if (!Object.prototype.hasOwnProperty.call(BODY_PARSER_ERRORS, err.type)) {
+    return undefined;
+  }
+  const status = getBodyParserStatus(err);
+  if (status === undefined || status < 400 || status >= 500) {
+    return undefined;
+  }
+  const entry = BODY_PARSER_ERRORS[err.type];
+  if (err.type !== 'entity.verify.failed' && status !== entry.status) {
+    return undefined;
+  }
+  return { status, message: entry.message };
+}
+
 /** Type guard for CustomError with statusCode and body */
 function isCustomError(err: unknown): err is CustomError {
   return err !== null && typeof err === 'object' && 'statusCode' in err && 'body' in err;
@@ -118,6 +159,15 @@ export const ErrorController = (
         message: err.message,
         retryable: err.retryable,
       });
+    }
+
+    /**
+     * Matched before `isCustomError`: parse, parameter-limit, depth, and verify errors from
+     * `body-parser` attach the raw request payload in `error.body`, which must never be sent back.
+     */
+    const bodyError = getBodyParserError(error);
+    if (bodyError) {
+      return res.status(bodyError.status).send({ message: bodyError.message });
     }
 
     if (isCustomError(error) && error.statusCode && error.body) {
