@@ -17,6 +17,7 @@ import type { CreateArtifactArgs, LiveArgs, UpdateArtifactArgs } from './schema'
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
 import type { CheckOptions, CheckerResult } from '../checker';
 import type { DraftFile, UncheckedFile } from '../syntax';
+import type { ImportedFile } from '../import/types';
 import type { ToolError } from './format';
 import type { DraftJob } from '../draft';
 import {
@@ -29,6 +30,7 @@ import {
 } from './format';
 import { isLiveOn, listCalls, findUnused, reviewCalls, declareCalls, describeUnused } from './live';
 import { displayWaitOf, limitsOf, settingsOf } from '../service';
+import { countCopies, copyFiles } from './copies';
 import { refuseCalls } from '../live/explain';
 import { declareEmbeds } from './embeds';
 import { awaitDisplay } from './display';
@@ -38,6 +40,8 @@ import { answer } from './run';
 const KB = 1024;
 /** Files whose scripts the rules of a live page can refuse. */
 const PAGE = /\.(?:html?|mjs)$/i;
+/** Files whose syntax is checked when the call writes them. */
+const CHECKED = /\.(?:html?|m?js|json|svg)$/i;
 
 /** Of each kind of problem. Often one mistake causes all of them. */
 const MAX_PROBLEMS = 5;
@@ -52,6 +56,8 @@ interface Written {
   content?: { written: DraftFile[]; read?: OpenArtifact['read'] };
   /** Only for an update. */
   update?: { previous_version: number; changed?: string[]; removed?: string[] };
+  /** Paths of files that were copied. */
+  copied?: string[];
 }
 
 /** Waits a moment for the person's client to display what has just been saved. */
@@ -85,7 +91,7 @@ function awaitChange(
 async function formatWritten(
   deps: ArtifactToolDeps,
   run: ArtifactToolRun,
-  { change, audience, unchecked = [], content, update }: Written,
+  { change, audience, unchecked = [], content, update, copied = [] }: Written,
 ): Promise<string> {
   const { artifact, version, replayed } = change;
   /** An artifact keeps its calls while live data is off. Nobody is told of them then. */
@@ -110,6 +116,7 @@ async function formatWritten(
     entry: version.entry,
     ...listFiles(describeFiles(version)),
     ...update,
+    ...(copied.length > 0 && { copied }),
     shared_with: audience,
     ...(replayed && { replayed }),
     ...(unchecked.length > 0 && { unchecked }),
@@ -150,6 +157,50 @@ async function check(
         unchecked: job.files.map(({ path }) => ({ path, reason: 'no_verdict' })),
       }
     : draft;
+}
+
+/**
+ * Copied files stay as they are, so a mistake in one is not refused, only named as unchecked. But a
+ * live page has to be one that can run, and like an old page it does not pass without a verdict.
+ * `loadKept` brings the old pages that stay, which are known only when it is known what is copied.
+ */
+async function checkCopies(
+  checker: ArtifactToolDeps['checker'],
+  copies: readonly ImportedFile[],
+  { isBuilt, isLive, fileSize }: Pick<DraftJob, 'isBuilt' | 'isLive' | 'fileSize'>,
+  { loadKept, ...options }: CheckOptions & { loadKept?: CheckOptions['loadSources'] },
+): Promise<CheckerResult> {
+  if (isBuilt) {
+    return { ok: true, files: [], unchecked: [] };
+  }
+  const pages = copies.filter(({ path }) => PAGE.test(path));
+  if (isLive && (pages.length > 0 || loadKept)) {
+    const sources = new Map(
+      pages.map(({ path, content }) => [
+        path,
+        typeof content === 'string' ? content : content.toString('latin1'),
+      ]),
+    );
+    const draft = await checker.run(
+      { files: [], edits: [], sources, fileSize, isLive },
+      {
+        ...options,
+        ...(loadKept && {
+          loadSources: async (signal: AbortSignal) => {
+            const kept = await loadKept(signal);
+            return { ...kept, sources: new Map([...kept.sources, ...sources]) };
+          },
+        }),
+      },
+    );
+    if (!draft.ok) {
+      return draft;
+    }
+  }
+  const unchecked = copies.flatMap(({ path }): UncheckedFile[] =>
+    CHECKED.test(path) ? [{ path, reason: 'copied' }] : [],
+  );
+  return { ok: true, files: [], unchecked };
 }
 
 /** The first path that the call names more than once. Several edits of one file are one change. */
@@ -221,13 +272,13 @@ async function formatCreated(
   deps: ArtifactToolDeps,
   run: ArtifactToolRun,
   change: ArtifactChange,
-  { unchecked, content }: Pick<Written, 'unchecked' | 'content'> = {},
+  more: Pick<Written, 'unchecked' | 'content' | 'copied'> = {},
 ): Promise<string> {
   /** Only an artifact from an earlier attempt can have been shared by now. */
   const opened =
     change.replayed && (await deps.service.open(run.caller, change.artifact.artifactId, 'content'));
   const audience = opened && opened.ok ? opened.value.audience : 'owner';
-  return formatWritten(deps, run, { change, audience, unchecked, content });
+  return formatWritten(deps, run, { change, audience, ...more });
 }
 
 /** The service names a path twice the same way as two spellings of one path. */
@@ -236,6 +287,10 @@ const describe = ({ code, path, errors }: ArtifactFailed['error']): ToolError =>
   ...(path !== undefined && { path }),
   ...(errors && describeBuildErrors(errors, MAX_BUILD_ERRORS)),
 });
+
+/** Copied text counts as written where a page is searched for the calls that it makes. */
+const textsOf = (copies: readonly ImportedFile[]): DraftFile[] =>
+  copies.flatMap(({ path, content }) => (typeof content === 'string' ? [{ path, content }] : []));
 
 const NO_LIVE_COPY =
   'Nothing was copied. The page reads live data, and you can only copy it if you have the tools for that yourself. The person can copy it with the button in the artifact panel.';
@@ -254,10 +309,11 @@ export const createArtifact = (
     kind,
     description,
     entry,
-    files,
+    files: written,
     copy_of: source,
     live: given,
     embeds: shown,
+    ...copies
   }: CreateArtifactArgs,
 ): Promise<string> => {
   const { service, checker, logger } = deps;
@@ -270,6 +326,8 @@ export const createArtifact = (
         : 'A copy shows what its source shows. Copy it first, then change embeds with update_artifact.';
       return formatFailure({ code: 'invalid_request', message });
     }
+    const copyCount = countCopies(copies);
+    const files = written ?? (copyCount > 0 ? [] : undefined);
     if (source && !files) {
       const { artifact_id: id, version } = source;
       /** The calls of a copy are the agent's as much as any other that it declares. */
@@ -288,8 +346,8 @@ export const createArtifact = (
       return formatFailure({
         code: 'invalid_request',
         message: source
-          ? 'Pass either files or copy_of, not both.'
-          : 'Pass files, or copy_of to copy an artifact.',
+          ? 'Pass either files or copy_of, not both. Add files to the copy with update_artifact.'
+          : 'Pass files, from_attachments, or copy_of to copy an artifact.',
       });
     }
     const refusal =
@@ -300,6 +358,13 @@ export const createArtifact = (
       );
     if (refusal) {
       return formatFailure(refusal);
+    }
+    /** A call that is run again gives what it made, whatever has become of the files since. */
+    const repeated = copyCount > 0 ? await service.findMade(caller, call) : undefined;
+    if (repeated) {
+      return repeated.ok
+        ? formatCreated(deps, run, repeated.value)
+        : formatFailure(describe(repeated.error));
     }
     const { fileSize } = limitsOf(caller);
     const startMs = settingsOf(caller).tools.checkStartMs;
@@ -327,13 +392,29 @@ export const createArtifact = (
     if (!draft.ok) {
       return formatFailure(draft.error);
     }
-    const input = { title, kind, description, entry, files, live, embeds };
+    const imported = await copyFiles(deps, run, copies);
+    if (!imported.ok) {
+      return formatFailure(imported.error);
+    }
+    const all = [...files, ...imported.files];
+    const twice = findRepeated(all.map(({ path }) => path));
+    if (twice) {
+      return formatFailure(twice);
+    }
+    const checked = await checkCopies(checker, imported.files, job, { startMs, signal });
+    if (!checked.ok) {
+      return formatFailure(checked.error);
+    }
+    const input = { title, kind, description, entry, files: all, live, embeds };
     const created = await service.create(caller, input, call);
     if (!created.ok) {
       return formatFailure(describe(created.error));
     }
-    const { unchecked } = draft;
-    return formatCreated(deps, run, created.value, { unchecked, content: { written: files } });
+    return formatCreated(deps, run, created.value, {
+      unchecked: [...draft.unchecked, ...checked.unchecked],
+      copied: imported.files.map(({ path }) => path),
+      content: { written: [...files, ...textsOf(imported.files)] },
+    });
   });
 };
 
@@ -352,7 +433,7 @@ export const updateArtifact = (
     const { artifact_id: id, base_version: baseVersion, title, entry, reason } = args;
     const { edits = [], files = [], remove = [] } = args;
     const edited = [...new Set(edits.map(({ path }) => path))];
-    const hasFiles = edits.length + files.length + remove.length > 0;
+    const hasFiles = edits.length + files.length + remove.length + countCopies(args) > 0;
     if (!hasFiles && !title && !entry && !args.live && !args.embeds) {
       return formatFailure({ code: 'no_changes' });
     }
@@ -436,7 +517,7 @@ export const updateArtifact = (
     const isLive = hasCalls || showsLive(embeds ?? base.embeds);
     const replaced = new Set([...edited, ...files.map(({ path }) => path), ...remove]);
     /** Pages that were saved before the artifact had calls, under looser rules. */
-    const pages =
+    const oldPages =
       isLive && !base.live
         ? base.files
             .map(({ path }) => path)
@@ -445,10 +526,11 @@ export const updateArtifact = (
 
     const { fileSize } = limitsOf(caller);
     const startMs = settingsOf(caller).tools.checkStartMs;
-    const loadSources = async (loadSignal: AbortSignal) => {
+    const pages = countCopies(args) > 0 ? [] : oldPages;
+    const loaderOf = (texts: string[], pages: string[]) => async (loadSignal: AbortSignal) => {
       const sources = new Map<string, string>();
       const binary = new Set<string>();
-      for (const [path, content] of await read([...edited, ...pages], loadSignal)) {
+      for (const [path, content] of await read([...texts, ...pages], loadSignal)) {
         if (isUtf8(content)) {
           sources.set(path, content.toString('utf8'));
         } else if (pages.includes(path)) {
@@ -463,25 +545,52 @@ export const updateArtifact = (
       }
       return { sources, binary };
     };
-    const draft = await check(
-      checker,
-      {
-        files,
-        edits,
-        fileSize,
-        sources: new Map(),
-        isBuilt: artifact.kind === 'react',
-        isLive,
-      },
-      { startMs, signal, ...(edited.length + pages.length > 0 && { loadSources }) },
-    );
+    const job = {
+      files,
+      edits,
+      fileSize,
+      sources: new Map(),
+      isBuilt: artifact.kind === 'react',
+      isLive,
+    };
+    const draft = await check(checker, job, {
+      startMs,
+      signal,
+      ...(edited.length + pages.length > 0 && { loadSources: loaderOf(edited, pages) }),
+    });
     if (!draft.ok) {
       return formatFailure(draft.error, current);
+    }
+    const imported = await copyFiles(deps, run, args);
+    if (!imported.ok) {
+      return formatFailure(imported.error, current);
+    }
+    const copied = imported.files.map(({ path }) => path);
+    const twice = findRepeated(copied, [...replaced]);
+    if (twice) {
+      return formatFailure(twice, current);
+    }
+    const kept = pages.length > 0 ? [] : oldPages.filter((path) => !copied.includes(path));
+    const checked = await checkCopies(checker, imported.files, job, {
+      startMs,
+      signal,
+      ...(kept.length > 0 && { loadKept: loaderOf([], kept) }),
+    });
+    if (!checked.ok) {
+      return formatFailure(checked.error, current);
     }
     const published = await service.publish(
       caller,
       id,
-      { baseVersion, files: draft.files, remove, entry, title, live, embeds },
+      {
+        baseVersion,
+        files: [...draft.files, ...imported.files],
+        remove,
+        entry,
+        title,
+        live,
+        embeds,
+      },
       call,
     );
     if (!published.ok) {
@@ -490,11 +599,12 @@ export const updateArtifact = (
     return formatWritten(deps, run, {
       change: published.value,
       audience,
-      unchecked: draft.unchecked,
-      content: { written: draft.files, read },
+      unchecked: [...draft.unchecked, ...checked.unchecked],
+      copied,
+      content: { written: [...draft.files, ...textsOf(imported.files)], read },
       update: {
         previous_version: baseVersion,
-        changed: draft.files.map(({ path }) => path),
+        changed: [...draft.files.map(({ path }) => path), ...copied],
         removed: remove,
       },
     });

@@ -238,6 +238,29 @@ exhibits:
       callsPerMinutePerServer: 600 # (optional) all people together
 ```
 
+## Files that exist already
+
+An agent can copy a file into an artifact instead of writing its content again. That is the only way
+for pictures and other binary files. It can copy:
+
+- Files of the chat: what the person attached, and what the agent's code produced there. Files that
+  the person has left out of the chat are not copied.
+- Files of the chat's project, also those that other members have added, as long as the person may
+  open the project and project files are on.
+- Files of the sandbox that the agent works in, if it runs code in the sandbox of your deployment.
+  Files on a connected computer are not copied.
+
+The artifact gets a copy. Everybody who may open the artifact sees it, and it stays when the
+original is changed or deleted. Files that belong only to the agent are not copied, because the
+person cannot open them either. The content rules under `filters` hold for each copied file. If one
+file cannot be copied, nothing is saved.
+
+Copying a workspace file into an artifact follows the rules for reading that file: what
+`endpoints.agents.toolApproval` and hooks say of `read_file` also holds for the copy. The person is
+asked once for the whole call.
+
+One call copies at most `tools.maxReferences` files, within `fileSizeLimit` and `versionSizeLimit`.
+
 ## Limits
 
 | Setting                 | Default |                                                                   |
@@ -248,6 +271,7 @@ exhibits:
 | `maxVersions`           | 200     | Older versions are removed, unless they have a label              |
 | `maxPerUser`            | 1000    | Artifacts one person may create                                   |
 | `tools.inlineLimit`     | 128 KB  | Text a model may write in one call                                |
+| `tools.maxReferences`   | 50      | Files that one call may copy into an artifact                     |
 | `reports.retentionDays` | 30      | How long is kept what went wrong when a person opened an artifact |
 
 One request to the artifact API carries at most 3 MB, whatever these settings allow. A

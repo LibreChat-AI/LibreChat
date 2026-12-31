@@ -29,8 +29,10 @@ import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { CheckOptions, CheckerError, CheckerResult } from '../checker';
 import type { UpdateArtifactArgs, ReadArtifactArgs } from './schema';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
+import type { CodeExecutionContext } from '~/agents/execution';
 import type { ArtifactService } from '../service';
 import type { ArtifactBuilder } from '../builder';
+import type { ArtifactImporter } from '../import';
 import type { VersionMessage } from './display';
 import type { ServerRequest } from '~/types';
 import type { DraftJob } from '../draft';
@@ -73,6 +75,7 @@ let db: AllMethods;
 let config: AppConfig;
 let service: ArtifactService;
 let deps: ArtifactToolDeps;
+let importer: jest.Mocked<ArtifactImporter>;
 let settings: Record<string, unknown>;
 let filters: FiltersConfig | undefined;
 let calls = 0;
@@ -134,7 +137,8 @@ beforeAll(async () => {
       }),
     }),
   });
-  deps = { service, checker: { run: checks }, logger: { error: errors } };
+  importer = { readAttachments: jest.fn(), readWorkspace: jest.fn() };
+  deps = { service, importer, checker: { run: checks }, logger: { error: errors } };
 });
 
 afterAll(async () => {
@@ -314,7 +318,11 @@ const newReview = () =>
   }));
 
 describe('artifacts inside a page', () => {
-  const schema = withExtras(createBuiltArtifactSchema, { live: false, embeds: true });
+  const schema = withExtras(createBuiltArtifactSchema, {
+    workspace: false,
+    live: false,
+    embeds: true,
+  });
   const files = [
     { path: 'index.html', content: '<librechat-artifact name="sales"></librechat-artifact>' },
   ];
@@ -327,7 +335,11 @@ describe('artifacts inside a page', () => {
       ),
     );
   const change = async (run: ArtifactToolRun, input: object) => {
-    const parsed = withExtras(updateArtifactSchema, { live: false, embeds: true }).parse(input);
+    const parsed = withExtras(updateArtifactSchema, {
+      workspace: false,
+      live: false,
+      embeds: true,
+    }).parse(input);
     return JSON.parse(await updateArtifact(deps, run, parsed));
   };
   beforeEach(() => {
@@ -575,6 +587,74 @@ describe('live data', () => {
     expect(review.mock.lastCall?.[1]).not.toHaveProperty('kept');
   });
 
+  it('does not get by a copied page whose scripts would not run', async () => {
+    const user = newUser();
+    const run = () => own(user, 'run_report_mcp_warehouse');
+    const from_attachments = [{ file: 'copied.html' }];
+    const copyOf = (content: string | Buffer) =>
+      importer.readAttachments.mockResolvedValue({
+        ok: true,
+        files: [{ path: 'copied.html', content }],
+      });
+    const { artifact_id } = await createLive(run());
+    const count = await versions();
+    const change = { artifact_id, base_version: 1, from_attachments };
+    const refused = { code: 'live_script', errors: [{ path: 'copied.html' }] };
+
+    for (const page of [PAGE, Buffer.from('<script>alert(1)</script>\u00e9', 'latin1')]) {
+      copyOf(page);
+      expect((await createLive(run(), { from_attachments })).error).toMatchObject(refused);
+      expect((await updateLive(run(), change)).error).toMatchObject(refused);
+    }
+    copyOf('<script src="app.js"></script>');
+    checks.mockImplementationOnce(async (job) => prepareDraft(job));
+    checks.mockResolvedValueOnce({ ok: false, error: { code: 'busy' } });
+    expect((await updateLive(run(), change)).error.code).toBe('busy');
+    expect(await versions()).toBe(count);
+
+    expect(await updateLive(run(), change)).toMatchObject({ version: 2, copied: ['copied.html'] });
+    expect(await createLive(run(), { from_attachments })).toMatchObject({ version: 1 });
+  });
+
+  it.each([
+    ['name', { file: 'old.html' }],
+    ['id', { file: 'file-id' }],
+  ])(
+    'looks at the old pages that stay, not at one that a copy by %s replaces',
+    async (_by, from) => {
+      const user = newUser();
+      const run = () => own(user, 'run_report_mcp_warehouse');
+      const start = async (...old: string[]) => {
+        const files = [
+          { path: 'index.html', content: '<script src="app.js"></script>' },
+          { path: 'app.js', content: '' },
+          ...old.map((path) => ({ path, content: PAGE })),
+        ];
+        const { artifact_id } = await create(run(), { files });
+        return { artifact_id, base_version: 1, live: [SALES], from_attachments: [from] };
+      };
+      importer.readAttachments.mockResolvedValue({
+        ok: true,
+        files: [{ path: 'old.html', content: '<p>Clean</p>' }],
+      });
+
+      const replaced = await updateLive(run(), await start('old.html'));
+      expect(replaced).toMatchObject({ version: 2, copied: ['old.html'] });
+
+      const two = await start('old.html', 'other.html');
+      const count = await versions();
+      const { error } = await updateLive(run(), two);
+      expect(error).toMatchObject({ code: 'live_script' });
+      expect(new Set(error.errors.map(({ path }: { path: string }) => path))).toEqual(
+        new Set(['other.html']),
+      );
+      checks.mockImplementationOnce(async (job) => prepareDraft(job));
+      checks.mockResolvedValueOnce({ ok: false, error: { code: 'busy' } });
+      expect((await updateLive(run(), two)).error.code).toBe('busy');
+      expect(await versions()).toBe(count);
+    },
+  );
+
   it('does not get by an old page that cannot be checked', async () => {
     const user = newUser();
     const run = () => own(user, 'run_report_mcp_warehouse');
@@ -680,13 +760,170 @@ describe('copy_of', () => {
         { files: undefined, copy_of: { artifact_id, version: 9 } },
         { code: 'version_not_found' },
       ],
-      [user, { copy_of }, invalid('Pass either files or copy_of, not both.')],
-      [user, { files: undefined }, invalid('Pass files, or copy_of to copy an artifact.')],
+      [
+        user,
+        { copy_of },
+        invalid(
+          'Pass either files or copy_of, not both. Add files to the copy with update_artifact.',
+        ),
+      ],
+      [
+        user,
+        { files: undefined },
+        invalid('Pass files, from_attachments, or copy_of to copy an artifact.'),
+      ],
     ];
     for (const [id, input, error] of cases) {
       expect(await create(as(id), input)).toMatchObject({ saved: false, error });
     }
     expect(await versions()).toBe(1);
+  });
+});
+
+describe('files that are copied', () => {
+  const workspace = { baseUrl: 'http://code', executionProfile: 'default' } as const;
+  const chart = { path: 'chart.png', content: PNG };
+  const from_attachments = [{ file: 'chart.png' }];
+  const inSandbox = (run: ArtifactToolRun): ArtifactToolRun => ({
+    ...run,
+    scope: { conversationId: 'chat', sentFileIds: [], workspace },
+  });
+  const change = async (run: ArtifactToolRun, input: object) => {
+    const has = { workspace: true, live: false, embeds: false };
+    const parsed = withExtras(updateArtifactSchema, has).parse(input);
+    return JSON.parse(await updateArtifact(deps, run, parsed));
+  };
+  beforeEach(() => {
+    importer.readAttachments.mockReset().mockResolvedValue({ ok: true, files: [chart] });
+    importer.readWorkspace.mockReset().mockResolvedValue({
+      ok: true,
+      files: [{ path: 'data.js', content: 'const rows = [1];' }],
+    });
+  });
+
+  it('are saved beside those that were written, and the answer names them', async () => {
+    const user = newUser();
+    const answer = await create(as(user), { from_attachments });
+    expect(answer).toMatchObject({ version: 1, copied: ['chart.png'] });
+    const { files } = await read(as(user), { artifact_id: answer.artifact_id });
+    expect(files.map(({ path }: { path: string }) => path).sort()).toEqual([
+      'chart.png',
+      'index.html',
+    ]);
+  });
+
+  it('can be all that an artifact is made of', async () => {
+    const page = { path: 'index.html', content: PAGE };
+    importer.readAttachments.mockResolvedValue({ ok: true, files: [page] });
+    const answer = await create(as(newUser()), {
+      files: undefined,
+      from_attachments: [{ file: 'index.html' }],
+    });
+    expect(answer).toMatchObject({ version: 1, copied: ['index.html'] });
+  });
+
+  it('are named as unchecked where their syntax would be checked otherwise', async () => {
+    const files = [
+      chart,
+      { path: 'broken.js', content: 'const = 1' },
+      { path: 'a.csv', content: '1' },
+    ];
+    importer.readAttachments.mockResolvedValue({ ok: true, files });
+    const unchecked = [{ path: 'broken.js', reason: 'copied' }];
+    const user = newUser();
+    const made = await create(as(user), { from_attachments });
+    expect(made).toMatchObject({ version: 1, unchecked });
+    const again = { artifact_id: made.artifact_id, base_version: 1, from_attachments };
+    expect(await change(as(user), again)).toMatchObject({ version: 2, unchecked });
+
+    importer.readAttachments.mockResolvedValue({ ok: true, files: [chart] });
+    const plain = await create(as(newUser()), { from_attachments });
+    expect(plain).not.toHaveProperty('unchecked');
+  });
+
+  it('reach an existing artifact from both places, within one limit', async () => {
+    const { user, artifact_id } = await setup();
+    const answer = await change(inSandbox(as(user)), {
+      artifact_id,
+      base_version: 1,
+      from_attachments,
+      from_workspace: [{ path: '/mnt/data/data.js' }],
+    });
+    expect(answer).toMatchObject({ version: 2, copied: ['chart.png', 'data.js'] });
+    const [[, , , first]] = importer.readAttachments.mock.calls;
+    const [[, access, , second]] = importer.readWorkspace.mock.calls;
+    expect(access).toEqual(workspace);
+    expect(second).toBe(first);
+  });
+
+  it('are not read again when a call is repeated', async () => {
+    const user = newUser();
+    const run = as(user);
+    const first = await create(run, { from_attachments });
+    importer.readAttachments.mockResolvedValue({
+      ok: false,
+      faults: [{ from: 'attachment', file: 'chart.png', code: 'file_not_found' }],
+    });
+    const second = await create(run, { from_attachments });
+    expect(second.artifact_id).toBe(first.artifact_id);
+
+    const change = { artifact_id: first.artifact_id, base_version: 1, from_attachments };
+    const again = as(user);
+    importer.readAttachments.mockResolvedValueOnce({ ok: true, files: [chart] });
+    expect(await update(again, change)).toMatchObject({ version: 2 });
+    expect(await update(again, change)).toMatchObject({ version: 2 });
+    expect(importer.readAttachments).toHaveBeenCalledTimes(2);
+  });
+
+  it('keep everything from being saved when one of them cannot be copied', async () => {
+    const { user, artifact_id } = await setup();
+    const faults = [{ from: 'attachment', file: 'chart.png', code: 'file_not_found' } as const];
+    importer.readAttachments.mockResolvedValue({ ok: false, faults });
+    const refused = { saved: false, error: { code: 'import_failed', files: faults } };
+    const change = { artifact_id, base_version: 1, from_attachments };
+    expect(await update(as(user), change)).toMatchObject({ ...refused, live_version: 1 });
+    expect(await create(as(user), { from_attachments })).toMatchObject(refused);
+    expect(await versions()).toBe(1);
+  });
+
+  it('are read only for somebody who may change the artifact as it is now', async () => {
+    const { user, artifact_id } = await setup();
+    const change = { artifact_id, base_version: 1, from_attachments };
+    expect(await update(as(newUser()), change)).toMatchObject({ error: { code: 'not_found' } });
+    await update(as(user), { artifact_id, base_version: 1, title: 'Newer' });
+    expect(await update(as(user), change)).toMatchObject({ saved: false });
+    expect(importer.readAttachments).not.toHaveBeenCalled();
+  });
+
+  it('need a path of their own', async () => {
+    const page = { path: 'index.html', content: PAGE };
+    importer.readAttachments.mockResolvedValue({ ok: true, files: [page] });
+    const { user, artifact_id } = await setup();
+    const conflict = { saved: false, error: { code: 'path_conflict' } };
+    expect(await create(as(user), { from_attachments })).toMatchObject(conflict);
+    const edits = [edit('Sales', 'Costs')];
+    const change = { artifact_id, base_version: 1, edits, from_attachments };
+    expect(await update(as(user), change)).toMatchObject(conflict);
+  });
+
+  it('are counted against the limit of the deployment', async () => {
+    settings = { tools: { maxReferences: 1 } };
+    const two = [{ file: 'a' }, { file: 'b' }];
+    expect(await create(as(newUser()), { from_attachments: two })).toMatchObject({
+      saved: false,
+      error: { code: 'too_many_references', limit: 1, size: 2 },
+    });
+    expect(importer.readAttachments).not.toHaveBeenCalled();
+  });
+
+  it('are not taken from a sandbox that is not there or gives no answer', async () => {
+    const { user, artifact_id } = await setup();
+    const input = { artifact_id, base_version: 1, from_workspace: [{ path: 'data.js' }] };
+    const refused = { saved: false, error: { code: 'workspace_unavailable' } };
+    expect(await change(as(user), input)).toMatchObject(refused);
+    expect(importer.readWorkspace).not.toHaveBeenCalled();
+    importer.readWorkspace.mockResolvedValue({ ok: false });
+    expect(await change(inSandbox(as(user)), input)).toMatchObject(refused);
   });
 });
 
@@ -1948,6 +2185,149 @@ describe('an agent that has the marker', () => {
       expect(await guide?.invoke({ topic: 'html' })).toContain('<librechat-artifact name="sales">');
       expect(await guide?.invoke({ topic: 'diagram' })).not.toContain('librechat-artifact');
     }
+  });
+
+  describe('that works in a sandbox', () => {
+    const code: CodeExecutionContext = {
+      baseUrl: 'http://code',
+      codeSessionKey: 'key',
+      executionProfile: 'stateful',
+      statefulSessions: true,
+    };
+    const offerIn = async (user: IUser, hasWorkspace: boolean) => {
+      const toolRegistry: LCToolRegistry = new Map();
+      await registerArtifactTools({
+        user,
+        toolRegistry,
+        hasWorkspace,
+        config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
+        getRoleByName: db.getRoleByName,
+        logger: deps.logger,
+      });
+      return toolRegistry;
+    };
+    const copy = async (
+      user: IUser,
+      request: { codeExecutionContext?: CodeExecutionContext; sharesRunFiles?: boolean },
+      checkCapability = async (_req: ServerRequest, _capability: string) => true,
+      references: object = { from_workspace: [{ path: 'data.js' }] },
+    ) => {
+      const resolve = createArtifactToolResolver({
+        ...deps,
+        getRoleByName: db.getRoleByName,
+        checkCapability,
+      });
+      const req = {
+        user,
+        body: { files: [{ file_id: 'sent' }], chatProjectId: 'project' },
+        config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
+      } as unknown as ServerRequest;
+      const toolRegistry = await offerIn(user, true);
+      const tool = 'create_artifact';
+      const agent = { id: agentId, model: 'some-model' };
+      const loaded = await resolve({ tool, req, agent, toolRegistry, ...request })?.();
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({ loadedTools: loaded ? [loaded] : [] }),
+      });
+      const [result] = await new Promise<ToolExecuteResult[]>((done, reject) => {
+        const args = { ...page(), ...references };
+        const files = [
+          {
+            id: 'f',
+            name: 'data.js',
+            storage_session_id: 's',
+            kind: 'user',
+            resource_id: user.id,
+          } as const,
+        ];
+        const codeSessionContext = { session_id: 'session', files };
+        const ids = { run_id: 'message', thread_id: 'chat' };
+        void handler.handle('on_tool_execute', {
+          toolCalls: [{ id: `call_${calls++}`, name: tool, args, codeSessionContext }],
+          configurable: ids,
+          metadata: ids,
+          resolve: done,
+          reject,
+        });
+      });
+      return JSON.parse(String(result.content));
+    };
+    beforeEach(() => {
+      importer.readWorkspace.mockReset().mockResolvedValue({
+        ok: true,
+        files: [{ path: 'data.js', content: 'const rows = [1];' }],
+      });
+    });
+
+    it('is offered its files, and no other agent is', async () => {
+      const user = member();
+      for (const name of ['create_artifact', 'update_artifact']) {
+        const offered = JSON.stringify((await offerIn(user, true)).get(name));
+        const other = JSON.stringify((await offerIn(user, false)).get(name));
+        expect(offered).toContain('from_workspace');
+        expect(other).not.toContain('from_workspace');
+        expect(other).toContain('from_attachments');
+      }
+    });
+
+    it('copies from the session that its other tools use', async () => {
+      const answer = await copy(member(), { codeExecutionContext: code });
+      expect(answer).toMatchObject({ version: 1, copied: ['data.js'] });
+      const [[, access]] = importer.readWorkspace.mock.calls;
+      expect(access).toMatchObject({
+        baseUrl: 'http://code',
+        sessionId: 'session',
+        executionProfile: 'stateful',
+        files: [{ id: 'f', name: 'data.js', storage_session_id: 's' }],
+      });
+    });
+
+    it('cannot copy where its code may not run, or runs on a computer of a person', async () => {
+      const refused = { saved: false, error: { code: 'workspace_unavailable' } };
+      const attached: CodeExecutionContext = { ...code, environmentType: 'attached' };
+      const withoutCode = async (_req: ServerRequest, capability: string) =>
+        capability !== 'execute_code';
+      expect(await copy(member(), {})).toMatchObject(refused);
+      expect(await copy(member(), { codeExecutionContext: attached })).toMatchObject(refused);
+      expect(
+        await copy(member(), { codeExecutionContext: code, sharesRunFiles: true }),
+      ).toMatchObject(refused);
+      expect(await copy(member(), { codeExecutionContext: code }, withoutCode)).toMatchObject(
+        refused,
+      );
+      expect(importer.readWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('copies from the workspace only while the role may run code', async () => {
+      const mayRunCode = (USE: boolean) =>
+        db.updateAccessPermissions(SystemRoles.USER, { [PermissionTypes.RUN_CODE]: { USE } });
+      const attached = { from_attachments: [{ file: 'data.js' }] };
+      const copyBoth = async () => {
+        importer.readWorkspace.mockClear();
+        return {
+          workspace: await copy(member(), { codeExecutionContext: code }),
+          attachment: await copy(member(), { codeExecutionContext: code }, undefined, attached),
+        };
+      };
+      const copied = { version: 1, copied: ['data.js'] };
+      importer.readAttachments.mockResolvedValue({
+        ok: true,
+        files: [{ path: 'data.js', content: 'const rows = [1];' }],
+      });
+
+      await mayRunCode(false);
+      const refused = await copyBoth();
+      expect(importer.readWorkspace).not.toHaveBeenCalled();
+      await mayRunCode(true);
+      expect(refused.workspace).toMatchObject({
+        saved: false,
+        error: { code: 'workspace_unavailable' },
+      });
+      expect(refused.attachment).toMatchObject(copied);
+
+      expect(await copyBoth()).toMatchObject({ workspace: copied, attachment: copied });
+      expect(importer.readWorkspace).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('with live data', () => {

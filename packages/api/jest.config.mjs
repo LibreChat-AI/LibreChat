@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import markdown from '../../config/jest.markdown.cjs';
 import { maxWorkers, workerIdleMemoryLimit } from '../../config/jest.workers.cjs';
 
 const swcTransformer = fileURLToPath(new URL('../../config/jest.swc.cjs', import.meta.url));
@@ -27,19 +28,7 @@ const esModules = [
   'parse5',
   'sanitize-html',
   'uuid',
-  // The Markdown parser, and what it is made of.
-  'mdast-util-[^/]+',
-  'micromark[^/]*',
-  'unist-util-[^/]+',
-  'character-(?:entities|reference)[^/]*',
-  'is-(?:alphanumerical|alphabetical|decimal|hexadecimal)',
-  'decode-named-character-reference',
-  'escape-string-regexp',
-  'longest-streak',
-  'markdown-table',
-  'ccount',
-  'devlop',
-  'zwitch',
+  ...markdown,
 ].join('|');
 
 export default {

@@ -225,6 +225,9 @@ export type ToolErrorCode =
   | 'blocked_content'
   | 'invalid_cursor'
   | 'path_conflict'
+  | 'import_failed'
+  | 'too_many_references'
+  | 'workspace_unavailable'
   | 'no_changes'
   | 'unavailable';
 
@@ -269,7 +272,12 @@ const MESSAGES: Readonly<
   audience_changed: 'Other people can see this artifact than you assumed. Check before you repeat.',
   blocked_content: 'The content rules of this server do not allow this content.',
   invalid_cursor: 'Start again without a cursor.',
-  path_conflict: 'Name each path once, in only one of files, edits and remove.',
+  path_conflict:
+    'Name each path once, in only one of files, edits, remove and the files that are copied. as gives a copy another path.',
+  import_failed: 'No file was copied. Correct every file listed here and send the change again.',
+  too_many_references: 'Copy a part first and add the rest with updates.',
+  workspace_unavailable:
+    'The sandbox did not give the files. Nothing is known to be wrong with them. Send the same change again shortly.',
   no_changes: 'Give at least one change.',
   not_found: 'There is no such artifact, or the person has no access to it.',
   file_not_found: 'This version has no such file. Read the artifact to see its files.',
