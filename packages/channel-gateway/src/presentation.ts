@@ -91,6 +91,7 @@ const dataTable = z
     type: z.literal('data_table'),
     caption: characters(150),
     rows: z.array(z.array(tableCell).min(1).max(20)).min(2).max(201),
+    page_size: z.number().int().min(1).max(100).optional(),
   })
   .refine(
     (table) =>
@@ -270,7 +271,10 @@ export const channelPresentationSchema = z.strictObject({
     .max(40),
 });
 export type Presentation = z.infer<typeof channelPresentationSchema>;
-type Component = Presentation['blocks'][number];
+export type Component = Presentation['blocks'][number];
+/** A chart or a table alone, within what Slack takes. */
+export const dataComponentSchema = z.union([semanticChart, semanticTable]);
+export type DataComponent = z.infer<typeof dataComponentSchema>;
 
 const textObject = (value: string): z.infer<ReturnType<typeof plain>> => ({
   type: 'plain_text',
@@ -477,6 +481,21 @@ export function richBlockCount(block: NativeBlock): number {
 
 /** How a formatted view begins in an answer. */
 export const presentationFence = '```librechat-presentation';
+const viewFence = /```librechat-presentation|(?:`{3,}|~{3,})[ \t]*visual(?=\s)/;
+const lastWord = /(?:`{3,}|~{3,})([ \t]*[a-z-]*)$/;
+
+/** Where the first formatted view or visual begins, or -1. */
+export const viewStart = (value: string): number => value.search(viewFence);
+
+/** How many characters at the end of an unfinished answer could still become the start of one. */
+export function openViewLength(value: string): number {
+  const last = lastWord.exec(value);
+  if (!last) return /(?:`{1,2}|~{1,2})$/.exec(value)?.[0].length ?? 0;
+  const [fence, word] = last;
+  const couldBe =
+    'visual'.startsWith(word.trimStart()) || presentationFence.startsWith('```' + word);
+  return couldBe ? fence.length : 0;
+}
 
 /**
  * A stopped answer without the formatted view it had begun; a view cut short is only raw JSON.

@@ -17,17 +17,19 @@ import type {
   ResponseAccounting,
 } from 'librechat-data-provider';
 import type { Nodes, Root, Definition } from 'mdast';
+import type { Component, DataComponent } from './presentation';
 import {
   richSlackBlockSchema,
   isBrokenPresentation,
   parsePresentation,
-  presentationFence,
   presentComponent,
   richBlockCount,
+  viewStart,
   withoutOpenPresentation,
 } from './presentation';
 import { PREVIEW_MAX_CHARS } from './preview';
 import { safePrivateURL } from './identity';
+import { splitVisuals } from './visual';
 
 export const rendererVersion = 'slack-structured-v1';
 export const presentationFormat = 'slack-blocks-v1';
@@ -643,32 +645,52 @@ export function renderAgentAnswer(value: string): RenderedMessage[] {
   ];
 }
 
+/** Slack shows five rows at a time. The last values of a visual are often the ones that matter. */
+const VISUAL_ROWS = 25;
+
+function renderVisual(component: DataComponent): RenderedMessage[] {
+  const messages = renderComponent(component);
+  const block = messages[0].blocks?.[0];
+  if (block?.type === 'data_table') block.page_size = VISUAL_ROWS;
+  return messages;
+}
+
+function renderComponent(component: Component): RenderedMessage[] {
+  const rendered = presentComponent(component);
+  const message = {
+    text: escapeSlackText(rendered.plain),
+    plain: rendered.plain,
+    blocks: [rendered.block],
+    view: true,
+  };
+  // Oversized nested layouts, JSON escaping and multibyte text all share the durable boundary.
+  // Keep every datum in the text renderer when a component cannot fit in one rich message.
+  if (Buffer.byteLength(message.text) <= chunkLimit && presentationFor(message)) return [message];
+  return plainChunks(rendered.plain, chunkLimit)
+    .filter(Boolean)
+    .map((chunk) => ({ ...plainMessage(chunk), degraded: true }));
+}
+
 /** Render explicit semantic output independently of the native Agent session feature. */
 export function renderRichAnswer(value: string, native = false, notice = ''): RenderedMessage[] {
   const parsed = parsePresentation(value);
   const prose = native ? renderAgentAnswer : renderSlackDocument;
+  /** Text and the visuals in it, in the order they were written, and what is said at the end. */
+  const written = (source: string, end = ''): RenderedMessage[] => {
+    const parts = splitVisuals(source);
+    const last = parts[parts.length - 1];
+    if (typeof last === 'string') parts[parts.length - 1] = last + end;
+    else if (end) parts.push(end.trim());
+    return parts.flatMap((part) => (typeof part === 'string' ? prose(part) : renderVisual(part)));
+  };
   if (!parsed) {
-    const messages = prose(value + notice);
-    messages[0].degraded = isBrokenPresentation(value);
+    const messages = written(value, notice);
+    if (messages.length === 0) return prose('');
+    messages[0].degraded ||= isBrokenPresentation(value);
     return messages;
   }
-  const messages = parsed.text.trim() ? prose(parsed.text) : [];
-  for (const component of parsed.presentation.blocks) {
-    const rendered = presentComponent(component);
-    const message = {
-      text: escapeSlackText(rendered.plain),
-      plain: rendered.plain,
-      blocks: [rendered.block],
-      view: true,
-    };
-    // Oversized nested layouts, JSON escaping and multibyte text all share the durable boundary.
-    // Keep every datum in the text renderer when a component cannot fit in one rich message.
-    if (Buffer.byteLength(message.text) <= chunkLimit && presentationFor(message))
-      messages.push(message);
-    else
-      for (const chunk of plainChunks(rendered.plain, chunkLimit).filter(Boolean))
-        messages.push({ ...plainMessage(chunk), degraded: true });
-  }
+  const messages = parsed.text.trim() ? written(parsed.text) : [];
+  messages.push(...parsed.presentation.blocks.flatMap(renderComponent));
   if (notice) messages.push(...prose(notice.trim()));
   return messages;
 }
@@ -1504,7 +1526,7 @@ export function streamFinalization(
   const finalSource = snapshot.text + notice;
   if (
     finalSource.length > PREVIEW_MAX_CHARS ||
-    finalSource.includes(presentationFence) ||
+    viewStart(finalSource) >= 0 ||
     /<[@!#]/.test(finalSource) ||
     parsePresentation(snapshot.text) ||
     isBrokenPresentation(snapshot.text)

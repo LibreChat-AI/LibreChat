@@ -1,7 +1,6 @@
+import { formatNumber, formatTick } from 'librechat-data-provider';
+import type { ChartVisual, VisualSeries, VisualWords } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
-import type { ChartVisual, VisualWords } from '../../core/visual';
-import type { VisualSeries } from '../../core/visual/format';
-import { formatNumber, formatTick } from '../../core/visual/number';
 import { EDGE, inkOf, measuredUntil, ticksOf } from './series';
 import { Legend, needsLegend } from './Legend';
 import { Explorer } from './Explorer';

@@ -1,5 +1,5 @@
-import { VISUAL_LIMITS, readVisual } from '../format';
-import { readJson } from '../json';
+import { VISUAL_LIMITS, readVisual } from './format';
+import { readJson } from './json';
 
 const line = {
   v: 1,

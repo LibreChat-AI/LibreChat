@@ -1,4 +1,10 @@
-export { VISUAL_LANGUAGE, VISUAL_LIMITS, VISUAL_VERSION, readVisual } from './format';
+export {
+  VISUAL_LANGUAGE,
+  VISUAL_LIMITS,
+  VISUAL_VERSION,
+  describeVisual,
+  readVisual,
+} from 'librechat-data-provider';
 export type {
   CalculatorVisual,
   ChartVisual,
@@ -8,7 +14,8 @@ export type {
   Visual,
   VisualKind,
   VisualReading,
-} from './format';
-export { describeVisual, visualsToSpeech, visualsToText } from './text';
-export type { VisualText, VisualWords } from './text';
+  VisualText,
+  VisualWords,
+} from 'librechat-data-provider';
+export { visualsToSpeech, visualsToText } from './text';
 export { visualWords } from './words';

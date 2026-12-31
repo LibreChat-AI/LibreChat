@@ -354,14 +354,17 @@ export class ChannelClient extends ServiceClient {
     this.assertRun(result.run, fence.runId);
     return result;
   }
-  /** With `refused`, asks to end a run whose start was refused for good. */
+  /**
+   * With `refused`, asks to end a run whose start was refused for good. `draws` tells the server
+   * that this gateway shows the visuals of an answer, so the agent may be told how to write them.
+   */
   async prepare(
     fence: ChannelRunFence,
     signal?: AbortSignal,
     options?: { threadContext?: string; ownThreadText?: boolean; refused?: ChannelRunRefusal },
   ): Promise<ResponsePreparation> {
     const result = await this.runs<ResponsePreparation>(
-      `/${encodeURIComponent(fence.runId)}/response/prepare`,
+      `/${encodeURIComponent(fence.runId)}/response/prepare?draws=visuals`,
       {
         fence,
         ...(options?.threadContext ? { threadContext: options.threadContext } : {}),

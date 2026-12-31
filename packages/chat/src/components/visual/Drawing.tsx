@@ -1,6 +1,6 @@
 import { Suspense, lazy } from 'react';
 import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
-import type { Visual, VisualWords } from '../../core/visual';
+import type { Visual, VisualWords } from 'librechat-data-provider';
 import type { LazyImport } from '../../react/lazy';
 import type { FlowProps } from './Flow';
 import { useLazyImport } from '../../react/lazy';

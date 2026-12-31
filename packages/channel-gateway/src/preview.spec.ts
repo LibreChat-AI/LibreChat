@@ -6,6 +6,8 @@ describe('previewText', () => {
     'Plain words that keep growing.',
     'Ask <@U123> or <!here> or <#C1|general> about it.',
     'Before the view\n```librechat-presentation\n{"blocks":[]}\n```\nafter',
+    'Before the chart\n```visual\n{"v":1}\n```\nafter',
+    'Not one:\n```visual-basic\nDim x\n```\n~~~ vi\n~~~\nand `one` more',
     'Inline `code` and a fence:\n```ts\nconst a = 1;\n```\nDone 🎉 here',
     'x'.repeat(PREVIEW_MAX_CHARS + 40),
   ];
@@ -35,6 +37,14 @@ describe('previewText', () => {
       note: '\n\n_Preparing a formatted view…_',
     });
     expect(previewText('Here:\n```librechat-pre').text).toBe('Here:\n');
+    for (const opening of ['```visual\n', '~~~~ visual\n{"v"']) {
+      expect(previewText(`Here:\n${opening}`)).toEqual({
+        text: 'Here:\n',
+        note: '\n\n_Preparing a formatted view…_',
+      });
+    }
+    expect(previewText('Here:\n```visual')).toEqual({ text: 'Here:\n' });
+    expect(previewText('Here:\n```visual-basic\nDim').text).toBe('Here:\n```visual-basic\nDim');
   });
 
   it('stops at the stream limit with a note, never splitting a character', () => {

@@ -69,6 +69,8 @@ export interface ChannelExecutionContext {
   timezone?: string;
   /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
   viewedChannelId?: string | null;
+  /** The gateway draws the visuals of an answer. */
+  visuals?: true;
 }
 
 export interface ChannelInboundFileLimits {
@@ -1062,6 +1064,7 @@ export function createChannelRunStorage(
             ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
             ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
             ...(context?.timezone ? { timezone: context.timezone } : {}),
+            ...(context?.visuals ? { visuals: true as const } : {}),
           },
         };
       });

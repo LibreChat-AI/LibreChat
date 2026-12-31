@@ -408,6 +408,8 @@ export interface ChannelResponseGrant {
     store: true;
     previous_response_id?: string;
     timezone?: string;
+    /** The gateway of this run draws visuals. */
+    visuals?: true;
   };
 }
 export type ChannelResponsePreparation =

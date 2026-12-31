@@ -4,9 +4,9 @@ import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { mathFromMarkdown } from 'mdast-util-math';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { directive } from 'micromark-extension-directive';
+import { VISUAL_LANGUAGE } from 'librechat-data-provider';
 import { directiveFromMarkdown } from 'mdast-util-directive';
 import { artifactDirective } from '../markdown/artifact';
-import { VISUAL_LANGUAGE } from '../visual/format';
 
 export type MarkdownBlock = {
   /** Exact source slice for this top-level block. */

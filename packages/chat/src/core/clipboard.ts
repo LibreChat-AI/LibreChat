@@ -1,6 +1,10 @@
 import { ContentTypes, withoutFilePlaceholders } from 'librechat-data-provider';
-import type { SearchResultData, StoredContentPart, TMessage } from 'librechat-data-provider';
-import type { VisualWords } from './visual/text';
+import type {
+  SearchResultData,
+  StoredContentPart,
+  TMessage,
+  VisualWords,
+} from 'librechat-data-provider';
 import {
   SPAN_REGEX,
   CLEANUP_REGEX,

@@ -1,9 +1,8 @@
 import { useId, useMemo, useState } from 'react';
 import { Slider, cn } from '@librechat/client';
+import { formatNumber, formatResult, readFormula } from 'librechat-data-provider';
+import type { CalculatorVisual } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
-import type { CalculatorVisual } from '../../core/visual';
-import { formatNumber, formatResult } from '../../core/visual/number';
-import { readFormula } from '../../core/visual/formula';
 import { useWidth } from './size';
 
 /** Below this a slider goes under its name instead of beside it. */

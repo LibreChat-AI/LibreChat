@@ -180,4 +180,6 @@ export * from './types/discord';
 
 export * from './protectionPolicy';
 
+export * from './visual';
+
 export { discordKeyManifest, discordSignedManifest } from './discordEdge';

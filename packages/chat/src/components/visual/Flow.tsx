@@ -1,7 +1,7 @@
 import { useId, useMemo } from 'react';
 import { cn } from '@librechat/client';
+import type { FlowVisual } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
-import type { FlowVisual } from '../../core/visual';
 import type { Measure, PlacedBox } from './layout';
 import { DETAIL, DETAIL_LINE, LABEL_LINE, placeFlow } from './layout';
 import { useWidth } from './size';

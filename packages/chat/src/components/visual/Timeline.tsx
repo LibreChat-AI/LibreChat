@@ -1,6 +1,6 @@
 import { cn } from '@librechat/client';
+import type { TimelineVisual, VisualWords } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
-import type { TimelineVisual, VisualWords } from '../../core/visual';
 import { useWidth } from './size';
 
 /** The least room an event needs beside the others. */

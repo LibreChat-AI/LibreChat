@@ -1,9 +1,8 @@
 import { cn } from '@librechat/client';
 import { Check, X } from 'lucide-react';
+import { formatNumber } from 'librechat-data-provider';
+import type { CompareVisual, VisualCell, VisualWords } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
-import type { CompareVisual, VisualWords } from '../../core/visual';
-import type { VisualCell } from '../../core/visual/format';
-import { formatNumber } from '../../core/visual/number';
 import { useWidth } from './size';
 
 type Option = CompareVisual['options'][number];

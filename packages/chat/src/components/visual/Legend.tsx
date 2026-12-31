@@ -1,6 +1,6 @@
 import { cn } from '@librechat/client';
+import type { VisualSeries } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
-import type { VisualSeries } from '../../core/visual/format';
 import { inkOf } from './series';
 
 /** Names the series of a chart. One series alone needs no name, unless part of it is estimated. */

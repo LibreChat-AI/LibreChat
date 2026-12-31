@@ -1,4 +1,4 @@
-import { MAX_FORMULA_LENGTH, readFormula } from '../formula';
+import { MAX_FORMULA_LENGTH, readFormula } from './formula';
 
 const work = (text: string, scope: Record<string, number> = {}) =>
   readFormula(text, Object.keys(scope))?.(scope);
