@@ -59,7 +59,7 @@ function Picker({
 }) {
   const localize = useLocalize();
   const query = useProjectsInfiniteQuery({ sortBy: 'name', sortDirection: 'asc', limit: 100 });
-  const { data, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { data, isLoading, hasNextPage, isFetching, fetchNextPage } = query;
   const failure = useQueryFailure(query);
   const projects = listedProjects(data);
   if (failure != null && projects.length === 0) {
@@ -103,7 +103,7 @@ function Picker({
           type="button"
           size="sm"
           variant="ghost"
-          disabled={isFetchingNextPage}
+          disabled={isFetching}
           onClick={() => void fetchNextPage({ cancelRefetch: false })}
         >
           {localize('com_ui_load_more')}

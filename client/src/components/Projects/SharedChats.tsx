@@ -109,7 +109,7 @@ export default function SharedChats({
   const chatsKey = useMemo(() => [QueryKeys.projectChats, project._id] as const, [project._id]);
   const failure = useQueryFailure(query, project._id, chatsKey);
   const [stopping, setStopping] = useState<TProjectChatListItem | null>(null);
-  const { chats, isPending, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { chats, isPending, hasNextPage, isFetching, isFetchingNextPage, fetchNextPage } = query;
 
   const { canDelete: isOwner } = projectRights(project);
   const hasMembers = project.owner != null || (project.sharedWith ?? 0) > 0;
@@ -213,7 +213,7 @@ export default function SharedChats({
               type="button"
               size="sm"
               variant="ghost"
-              disabled={isFetchingNextPage}
+              disabled={isFetching}
               onClick={() => void fetchNextPage({ cancelRefetch: false })}
             >
               {isFetchingNextPage && <Spinner className="size-4" />}

@@ -207,10 +207,7 @@ export default function FilePreviewDialog({
   const extractedFailure = useQueryFailure(
     {
       ...extractedQuery,
-      data:
-        extractedPreview?.status === 'ready' && extractedPreview.text != null
-          ? extractedPreview
-          : undefined,
+      data: extractedFailed ? undefined : extractedPreview,
       isError: extractedFailed,
       error: extractionError ?? (extractedFailed ? new Error('preview_failed') : null),
     },

@@ -586,7 +586,7 @@ export default function Viewer({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={recordsQuery.isFetchingNextPage}
+                    disabled={recordsQuery.isFetching}
                     onClick={() => void loadOlder()}
                   >
                     {recordsQuery.isFetchingNextPage && <Spinner className="size-3.5" />}

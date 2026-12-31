@@ -907,7 +907,9 @@ export default function ProjectResources({
               <ScrollSentinel
                 hasMore={hasNextPage === true}
                 loading={isFetchingNextPage}
-                disabled={isFilesError || nextPageFailed || pickerFailure != null}
+                disabled={
+                  isFilesError || nextPageFailed || pickerFailure != null || isFilesFetching
+                }
                 onReach={() => void loadNextPage()}
               />
             )}

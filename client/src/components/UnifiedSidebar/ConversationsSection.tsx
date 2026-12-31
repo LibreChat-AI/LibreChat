@@ -216,7 +216,7 @@ const ConversationsSection = memo(() => {
     if (isFetchingNextPage || !computedHasNextPage) {
       return;
     }
-    void fetchNextPage({ cancelRefetch: false });
+    void fetchNextPage();
   }, [isFetchingNextPage, computedHasNextPage, fetchNextPage]);
 
   const retryConversations = useCallback(() => {

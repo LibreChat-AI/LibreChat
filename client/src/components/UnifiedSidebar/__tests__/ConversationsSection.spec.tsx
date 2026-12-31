@@ -2,8 +2,8 @@ import React from 'react';
 import { getDefaultStore } from 'jotai';
 import { DndProvider } from 'react-dnd';
 import { BrowserRouter } from 'react-router-dom';
-import { QueryKeys } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
+import { QueryKeys, request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { atom, RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { render, act, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -100,10 +100,18 @@ jest.mock('~/hooks', () => ({
   useGetConversation: () => () => null,
 }));
 
+let useRealConversationsQuery = false;
+
 jest.mock('~/data-provider', () => ({
   __esModule: true,
-  useConversationsInfiniteQuery: (params: Record<string, unknown>) => {
+  useConversationsInfiniteQuery: (
+    params: Record<string, unknown>,
+    config?: Record<string, unknown>,
+  ) => {
     mockListParams(params);
+    if (useRealConversationsQuery) {
+      return jest.requireActual('~/data-provider').useConversationsInfiniteQuery(params, config);
+    }
     return mockConversationsResult;
   },
   usePinnedConversationsQuery: () => mockPinnedResult,
@@ -773,6 +781,92 @@ describe('ConversationsSection desktop search and projects loading stability', (
     } finally {
       mockProjectsAccess.current = prevAccess;
       mockUseProjectsInfiniteQuery.mockReset();
+    }
+  });
+
+  it('loads page 2 when loadMoreConversations is requested during an in-flight refetch returning identical data', async () => {
+    const page1 = {
+      conversations: [{ conversationId: 'c1', title: 'Chat 1', isArchived: false }],
+      nextCursor: 'cursor-2',
+    };
+    const page2 = {
+      conversations: [{ conversationId: 'c2', title: 'Chat 2', isArchived: false }],
+      nextCursor: null,
+    };
+    let resolveRefetch!: (value: typeof page1) => void;
+    let page1Calls = 0;
+    const listSpy = jest.spyOn(request, 'get').mockImplementation(async (rawUrl: string) => {
+      const parsed = new URL(rawUrl, 'http://localhost');
+      if (parsed.pathname !== '/api/convos') {
+        return {};
+      }
+      if (parsed.searchParams.get('cursor') === 'cursor-2') {
+        return page2;
+      }
+      page1Calls += 1;
+      if (page1Calls === 1) {
+        return page1;
+      }
+      return new Promise((resolve) => {
+        resolveRefetch = resolve;
+      });
+    });
+
+    useRealConversationsQuery = true;
+    mockUseProjectsInfiniteQuery.mockReturnValue({
+      data: { pages: [{ projects: [], nextCursor: null }], pageParams: [undefined] },
+      isSuccess: true,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData([QueryKeys.searchEnabled], false);
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RecoilRoot>
+            <BrowserRouter>
+              <DndProvider backend={HTML5Backend}>
+                <ConversationsSection />
+              </DndProvider>
+            </BrowserRouter>
+          </RecoilRoot>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText('Chat 1')).toBeInTheDocument();
+
+      let refetchPromise!: Promise<void>;
+      act(() => {
+        refetchPromise = queryClient.refetchQueries([QueryKeys.allConversations]);
+      });
+      await waitFor(() => expect(page1Calls).toBe(2));
+
+      const loadMore = (
+        mockConversationsRender.mock.calls.at(-1)?.[0] as {
+          loadMoreConversations?: () => void;
+        }
+      )?.loadMoreConversations;
+      expect(loadMore).toBeDefined();
+
+      act(() => {
+        loadMore?.();
+      });
+
+      await act(async () => {
+        resolveRefetch({
+          conversations: [{ conversationId: 'c1', title: 'Chat 1', isArchived: false }],
+          nextCursor: 'cursor-2',
+        });
+        await refetchPromise;
+      });
+
+      expect(await screen.findByText('Chat 2')).toBeInTheDocument();
+    } finally {
+      useRealConversationsQuery = false;
+      listSpy.mockRestore();
+      queryClient.clear();
     }
   });
 });

@@ -28,6 +28,7 @@ let mockProjectQueryState = {
 let mockAvailableFilesState = {
   data: { pages: [{ files: [] as TFile[], nextCursor: null }] },
   isLoading: false,
+  isFetching: false,
   isFetchingNextPage: false,
   hasNextPage: false,
   fetchNextPage: jest.fn(),
@@ -173,6 +174,7 @@ describe('ProjectResources', () => {
     mockAvailableFilesState = {
       data: { pages: [{ files: [], nextCursor: null }] },
       isLoading: false,
+      isFetching: false,
       isFetchingNextPage: false,
       hasNextPage: false,
       fetchNextPage: jest.fn(),
@@ -763,5 +765,41 @@ describe('ProjectResources', () => {
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     expect(screen.queryByText('No eligible files')).not.toBeInTheDocument();
+  });
+
+  it('keeps the picker sentinel inactive without a loading row during a refetch, then loads the next page once it settles', async () => {
+    const fetchNextPage = jest.fn(async () => ({ isError: false }));
+    mockAvailableFilesState = {
+      ...mockAvailableFilesState,
+      data: {
+        pages: [
+          {
+            files: [{ ...uploadedFile, file_id: 'first-id', filename: 'first.txt' }] as TFile[],
+            nextCursor: null,
+          },
+        ],
+      },
+      hasNextPage: true,
+      isFetching: true,
+      isFetchingNextPage: false,
+      fetchNextPage,
+    };
+    const view = renderResources();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Add files' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+
+    expect(screen.queryByText('Loading')).not.toBeInTheDocument();
+    await reachListEnd();
+    expect(fetchNextPage).not.toHaveBeenCalled();
+
+    mockAvailableFilesState = {
+      ...mockAvailableFilesState,
+      isFetching: false,
+    };
+    view.rerender(<ProjectResources project={project} />);
+    await reachListEnd();
+    expect(fetchNextPage).toHaveBeenCalledWith({ cancelRefetch: false });
   });
 });
