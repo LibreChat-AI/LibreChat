@@ -1,8 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
-import axios from 'axios';
 import { dataService } from 'librechat-data-provider';
 import {
-  Button,
   Spinner,
   OGDialog,
   OGDialogTitle,
@@ -12,7 +10,9 @@ import {
 } from '@librechat/client';
 import type { LibraryArtifact } from '@librechat/chat/react';
 import type { Follow } from '../follow';
+import useLoadFailure, { canRetryError } from '~/hooks/useLoadFailure';
 import { useSharedArtifactQuery } from '~/data-provider/Exhibits';
+import LoadError from '~/components/ui/LoadError';
 import useLocalize from '~/hooks/useLocalize';
 import Frame from '../Frame';
 
@@ -21,7 +21,10 @@ const ignore = (): void => undefined;
 
 function Content({ shareId, artifactId, version, title }: LibraryArtifact & { shareId: string }) {
   const localize = useLocalize();
-  const { data, error, refetch, isFetching } = useSharedArtifactQuery(shareId, artifactId, version);
+  const query = useSharedArtifactQuery(shareId, artifactId, version);
+  const { data, refetch, isFetching } = query;
+  const scope = JSON.stringify([shareId, artifactId, version]);
+  const failure = useLoadFailure(query, scope);
   const renew = useCallback(async () => (await refetch()).data?.url, [refetch]);
   const slots = useMemo(
     () => ({ open: (ticket: string) => dataService.openSharedEmbed(shareId, ticket) }),
@@ -50,6 +53,19 @@ function Content({ shareId, artifactId, version, title }: LibraryArtifact & { sh
       />
     );
   }
+  if (isEnded || (failure != null && !canRetryError(failure.error))) {
+    return (
+      <div
+        role="status"
+        className="text-text-primary flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center"
+      >
+        <p className="font-medium">{localize('com_ui_exhibit_shared_gone')}</p>
+      </div>
+    );
+  }
+  if (failure != null) {
+    return <LoadError title={localize('com_ui_exhibit_public_failed')} failure={failure} />;
+  }
   if (isFetching) {
     return (
       <div className="flex flex-1 items-center justify-center">
@@ -57,20 +73,12 @@ function Content({ shareId, artifactId, version, title }: LibraryArtifact & { sh
       </div>
     );
   }
-  const isGone = isEnded || (axios.isAxiosError(error) && error.response?.status === 404);
   return (
     <div
       role="status"
       className="text-text-primary flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center"
     >
-      <p className="font-medium">
-        {localize(isGone ? 'com_ui_exhibit_shared_gone' : 'com_ui_exhibit_public_failed')}
-      </p>
-      {!isGone && (
-        <Button variant="outline" onClick={() => void refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
-      )}
+      <p className="font-medium">{localize('com_ui_exhibit_shared_gone')}</p>
     </div>
   );
 }

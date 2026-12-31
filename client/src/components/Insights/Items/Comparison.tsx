@@ -6,7 +6,7 @@ import { QueryKeys, dataService, usageKinds } from 'librechat-data-provider';
 import {
   SectionIcons,
   EmptyState,
-  Alert,
+  ErrorCard,
   Button,
   Dropdown,
   OGDialog,
@@ -21,7 +21,9 @@ import {
 } from '@librechat/client';
 import type { UsagePage, UsageItem, UsagePeriod, UsageKind } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { getResponseStatus } from '~/utils/errors';
 import { formatRecentChatDate } from '../dates';
 import { exact } from '../format';
 import Pager from './Pager';
@@ -50,12 +52,17 @@ export default function Comparison({ period, locale }: Props) {
   const [selected, setSelected] = useAtom(report);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const params = { ...period, kind, page, order };
+  const scope = JSON.stringify([user?.tenantId, user?.id, user?.role, params]);
   const query = useQuery<UsagePage, { response?: { status?: number } }>(
     [QueryKeys.usageComparison, user?.tenantId, user?.id, user?.role, params],
     () => dataService.getUsageComparison(params),
     { enabled: !!user?.id, cacheTime: 0, retry: false, refetchOnMount: 'always' },
   );
-  const status = query.error?.response?.status;
+  const failure = useQueryFailure(query, scope);
+  const error = failure?.error ?? query.error;
+  const status =
+    (error as { response?: { status?: number } } | null)?.response?.status ??
+    getResponseStatus(error);
   if (!user?.id || status === 401 || status === 403 || status === 404) return null;
   const rows = query.data?.items ?? [];
   const Sort = order === 'desc' ? ArrowDown : ArrowUp;
@@ -88,19 +95,20 @@ export default function Comparison({ period, locale }: Props) {
         ) : null
       }
     >
-      {query.isError && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Alert>{localize('com_ui_item_error')}</Alert>
-          <Button size="sm" variant="outline" onClick={() => void query.refetch()}>
-            {localize('com_agents_error_retry')}
-          </Button>
-        </div>
+      {failure && (
+        <ErrorCard
+          inline
+          className={rows.length > 0 ? 'mb-3' : undefined}
+          message={localize('com_ui_item_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
-      {query.isLoading && <Skeleton className="h-48 rounded-lg" />}
-      {query.isSuccess && rows.length === 0 && (
+      {query.isLoading && !failure && <Skeleton className="h-48 rounded-lg" />}
+      {query.isSuccess && !failure && rows.length === 0 && (
         <EmptyState icon={SectionIcons.insights} title={localize('com_ui_item_empty')} />
       )}
-      {query.isSuccess && rows.length > 0 && (
+      {rows.length > 0 && (
         <div className="-mx-4 -mb-4 overflow-x-auto @xl/insights:-mx-5 @xl/insights:-mb-5">
           <Table unwrapped className="table-fixed">
             <TableHeader filled={false}>

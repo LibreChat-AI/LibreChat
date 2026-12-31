@@ -1,4 +1,6 @@
+import { ErrorCard } from '@librechat/client';
 import type { TArtifactVersionRef } from 'librechat-data-provider';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useArtifactHiddenQuery } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
 import reveal from '../live/reveal';
@@ -21,16 +23,19 @@ export default function Hidden({
   version: TArtifactVersionRef;
 }) {
   const localize = useLocalize();
-  const { data, isError } = useArtifactHiddenQuery(artifactId, version);
-  if (isError) {
-    return (
-      <p role="alert" className="text-text-secondary text-sm">
-        {localize('com_ui_exhibit_public_hidden_failed')}
-      </p>
-    );
-  }
+  const query = useArtifactHiddenQuery(artifactId, version);
+  const failure = useQueryFailure(query, `${artifactId}:${version}`);
+  const { data } = query;
   return (
-    <div aria-live="polite" className="text-text-secondary text-sm">
+    <div aria-live="polite" className="text-text-secondary space-y-2 text-sm">
+      {failure && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_exhibit_public_hidden_failed')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
+      )}
       {data && data.places.length > 0 && (
         <>
           <p>{localize('com_ui_exhibit_public_hidden')}</p>

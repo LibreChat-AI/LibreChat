@@ -2,7 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { atom, useAtom } from 'jotai';
 import { createPortal } from 'react-dom';
 import { Highlighter, Trash2, X } from 'lucide-react';
-import { Button, OGDialog, IconButton, useToastContext, OGDialogTemplate } from '@librechat/client';
+import {
+  Button,
+  OGDialog,
+  ErrorCard,
+  IconButton,
+  useToastContext,
+  OGDialogTemplate,
+} from '@librechat/client';
 import type { TArtifactMark, TArtifactNote } from 'librechat-data-provider';
 import type { KeyboardEvent } from 'react';
 import type { Mark, Point, Size } from './model';
@@ -10,6 +17,7 @@ import type { MarkLink } from '../bridge';
 import type { Answer } from './page';
 import { useArtifactNotesQuery, useDeleteArtifactNoteMutation } from './useNotes';
 import { useSaveArtifactMarkupMutation } from '~/data-provider/Exhibits';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { MAX_MARKS, aimOf, driftOf, toSent } from './model';
 import useLocalize from '~/hooks/useLocalize';
 import { useFit, useRoom } from './useFit';
@@ -163,7 +171,9 @@ export default function Kept({
   onClose,
 }: KeptProps) {
   const localize = useLocalize();
-  const { data, isError, refetch } = useArtifactNotesQuery(artifactId);
+  const notesQuery = useArtifactNotesQuery(artifactId);
+  const { data } = notesQuery;
+  const loadFailure = useQueryFailure(notesQuery, artifactId);
   const deletion = useDeleteArtifactNoteMutation(artifactId);
   const save = useSaveArtifactMarkupMutation(artifactId);
   const [chosen, setChosen] = useAtom(chosenAtom);
@@ -375,34 +385,48 @@ export default function Kept({
             <X className="size-4" aria-hidden="true" />
           </IconButton>
         </div>
-        {isError && !data ? (
-          <div className="m-auto flex items-center gap-2 px-4 text-sm">
-            <p role="alert">{localize('com_ui_exhibit_notes_error')}</p>
-            <Button size="sm" type="button" variant="outline" onClick={() => void refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
+        {loadFailure && !data ? (
+          <div className="m-auto px-3">
+            <ErrorCard
+              inline
+              message={localize('com_ui_exhibit_notes_error')}
+              manualRetryFailed={loadFailure.manualRetryFailed}
+              action={retryAction(loadFailure, localize('com_ui_retry'))}
+            />
           </div>
         ) : (
-          <ol className="min-h-0 flex-1 overflow-y-auto px-2" aria-busy={!data}>
-            {data && all.length === 0 && onMark && (
-              <li className="text-text-secondary px-4 py-6 text-center text-sm">
-                {localize('com_ui_exhibit_mark_empty')}
-              </li>
+          <>
+            {loadFailure && (
+              <div className="shrink-0 px-3 py-1">
+                <ErrorCard
+                  inline
+                  message={localize('com_ui_exhibit_notes_error')}
+                  manualRetryFailed={loadFailure.manualRetryFailed}
+                  action={retryAction(loadFailure, localize('com_ui_retry'))}
+                />
+              </div>
             )}
-            {all.map((entry) => (
-              <Row
-                key={entry.note.noteId}
-                note={entry.note}
-                number={entry.number}
-                isShown={shown.includes(entry)}
-                isChosen={entry.note.noteId === chosen}
-                isElsewhere={entry.note.version !== version}
-                canDelete={canEdit || entry.note.isOwn}
-                onChoose={() => choose(entry)}
-                onDelete={() => setAsked(entry)}
-              />
-            ))}
-          </ol>
+            <ol className="min-h-0 flex-1 overflow-y-auto px-2" aria-busy={!data}>
+              {data && all.length === 0 && onMark && (
+                <li className="text-text-secondary px-4 py-6 text-center text-sm">
+                  {localize('com_ui_exhibit_mark_empty')}
+                </li>
+              )}
+              {all.map((entry) => (
+                <Row
+                  key={entry.note.noteId}
+                  note={entry.note}
+                  number={entry.number}
+                  isShown={shown.includes(entry)}
+                  isChosen={entry.note.noteId === chosen}
+                  isElsewhere={entry.note.version !== version}
+                  canDelete={canEdit || entry.note.isOwn}
+                  onChoose={() => choose(entry)}
+                  onDelete={() => setAsked(entry)}
+                />
+              ))}
+            </ol>
+          </>
         )}
         <div className="flex shrink-0 items-center justify-end gap-2 px-2 pt-1 pb-2">
           <p role="status" className="text-text-secondary min-w-0 flex-1 text-xs">

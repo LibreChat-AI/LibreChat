@@ -321,7 +321,9 @@ describe('for a page that shows other artifacts', () => {
   it('says so when it cannot tell, and nothing when visitors see everything', async () => {
     hidden.mockRejectedValueOnce(failure(500, { code: 'server_error' }));
     const { unmount } = show();
-    expect(await screen.findByRole('alert')).toHaveTextContent(/^Could not check/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /^Couldn't load which embedded artifacts stay hidden/,
+    );
     expect(screen.getByRole('button', { name: 'Make public link' })).toBeEnabled();
     unmount();
     hidden.mockResolvedValue({ places: [] });

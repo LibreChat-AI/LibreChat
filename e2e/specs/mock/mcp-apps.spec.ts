@@ -680,7 +680,7 @@ test.describe('MCP Apps full integration', () => {
     });
     const retryContainer = retryOuterFrame.locator('..');
     const retryAlert = retryContainer.getByRole('alert');
-    await expect(retryAlert).toContainText('Interactive view failed to load', {
+    await expect(retryAlert).toContainText("Couldn't load this interactive view in time", {
       timeout: 30_000,
     });
     expect(retrySandboxRequests).toHaveLength(1);

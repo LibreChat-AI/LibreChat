@@ -354,8 +354,10 @@ it('offers another try when the notes could not be loaded', async () => {
       <Host />
     </QueryClientProvider>,
   );
-  await screen.findByText('The notes could not be loaded.');
-  await press('Retry');
+  await screen.findByText("Couldn't load notes");
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  retry.focus();
+  await userEvent.keyboard('{Enter}');
   expect(await screen.findByRole('listitem')).toHaveTextContent('Note a');
 });
 

@@ -40,11 +40,12 @@ const load = jest.mocked(dataService.getToolResults);
 
 function show() {
   const client = new QueryClient({ logger: { log() {}, warn() {}, error() {} } });
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <Tools period={{ days: 30 }} locale="en" />
     </QueryClientProvider>,
   );
+  return { ...view, client };
 }
 
 /** The cells of a tool's row after its name. */
@@ -119,7 +120,7 @@ it('offers a retry after a failure and hides itself without access', async () =>
   load.mockResolvedValueOnce(page([tool('web_search', 40)]));
   const { unmount } = show();
   expect(await screen.findByText(translation.com_ui_tool_results_error)).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: translation.com_agents_error_retry }));
+  await user.click(screen.getByRole('button', { name: translation.com_ui_retry }));
   expect(await screen.findByRole('rowheader', { name: /web_search/ })).toBeInTheDocument();
   unmount();
 
@@ -127,4 +128,59 @@ it('offers a retry after a failure and hides itself without access', async () =>
   const { container } = show();
   expect(screen.getByRole('region', { name: translation.com_ui_tool_results })).toBeVisible();
   await waitFor(() => expect(container).toBeEmptyDOMElement());
+});
+
+it('keeps loaded rows on refresh failure, retries a failed page, hints refresh on failed retry, and clears error on sort change', async () => {
+  const user = userEvent.setup();
+  load
+    .mockResolvedValueOnce(page([tool('web_search', 40)], { hasMore: true }))
+    .mockRejectedValueOnce(new Error('refresh failed'))
+    .mockResolvedValueOnce(page([tool('web_search', 40)], { hasMore: true }))
+    .mockRejectedValueOnce(new Error('page 2 failed'))
+    .mockRejectedValueOnce(new Error('page 2 failed again'))
+    .mockResolvedValueOnce(page([tool('bash_tool', 12)], { page: 2, hasMore: false }));
+  const { client } = show();
+
+  expect(await screen.findByRole('rowheader', { name: /web_search/ })).toBeInTheDocument();
+  await client.refetchQueries();
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_tool_results_error);
+  expect(screen.getByRole('rowheader', { name: /web_search/ })).toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: translation.com_ui_retry }));
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+
+  await user.click(screen.getByRole('button', { name: translation.com_ui_next }));
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_tool_results_error);
+  expect(alert).not.toHaveTextContent(translation.com_ui_retry_refresh_hint);
+
+  const retry = await within(alert).findByRole(
+    'button',
+    { name: translation.com_ui_retry },
+    { timeout: 2500 },
+  );
+  await user.click(retry);
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_retry_refresh_hint),
+  );
+  await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+
+  await user.click(retry);
+  expect(await screen.findByRole('rowheader', { name: /bash_tool/ })).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+  load.mockRejectedValueOnce(new Error('sort failed'));
+  await user.click(screen.getByRole('combobox', { name: translation.com_agents_sort_label }));
+  await user.click(
+    await screen.findByRole('option', { name: translation.com_ui_tool_results_by_share }),
+  );
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+  load.mockReturnValueOnce(new Promise(() => {}));
+  await user.click(screen.getByRole('combobox', { name: translation.com_agents_sort_label }));
+  await user.click(
+    await screen.findByRole('option', { name: translation.com_ui_tool_results_by_count }),
+  );
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
 });

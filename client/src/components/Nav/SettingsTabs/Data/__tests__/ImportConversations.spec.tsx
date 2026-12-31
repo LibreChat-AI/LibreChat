@@ -138,3 +138,61 @@ it('refreshes the open preview when another tab imports and dismisses between po
   expect(client.getQueryState(conversations)?.isInvalidated).toBe(false);
   client.clear();
 });
+
+it('keeps loaded import controls visible on poll error, retries, and omits Retry on 403', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryDelay: 0 } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  const preview: ConversationImportJob = {
+    id: 'preview',
+    state: 'ready',
+    format: 'Claude',
+    total: 3,
+    imported: 0,
+    skipped: 0,
+  };
+  const getSpy = jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({ data: { job: preview } })
+    .mockRejectedValueOnce(new Error('poll down'))
+    .mockRejectedValueOnce(new Error('poll down retry'))
+    .mockResolvedValueOnce({ data: { job: preview } });
+
+  const { unmount } = render(
+    <Provider>
+      <QueryClientProvider client={client}>
+        <ImportConversations />
+      </QueryClientProvider>
+    </Provider>,
+  );
+  expect(await screen.findByRole('button', { name: 'Import' })).toBeInTheDocument();
+
+  await client.refetchQueries([QueryKeys.conversationImport]);
+  expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load import progress");
+  expect(screen.getByRole('button', { name: 'Import' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(screen.getByRole('button', { name: 'Import' })).toBeInTheDocument();
+  unmount();
+  client.clear();
+
+  const forbiddenClient = new QueryClient({
+    defaultOptions: { queries: { retryDelay: 0 } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  const forbidden = { isAxiosError: true, response: { status: 403 } };
+  getSpy.mockRejectedValueOnce(forbidden).mockRejectedValueOnce(forbidden);
+  render(
+    <Provider>
+      <QueryClientProvider client={forbiddenClient}>
+        <ImportConversations />
+      </QueryClientProvider>
+    </Provider>,
+  );
+  expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load import progress");
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  forbiddenClient.clear();
+});

@@ -3,6 +3,7 @@ import { Plus } from 'lucide-react';
 import { MAX_PASSKEYS_PER_USER } from 'librechat-data-provider';
 import {
   EmptyState,
+  ErrorCard,
   Button,
   Label,
   OGDialog,
@@ -27,6 +28,7 @@ import {
   useRenamePasskeyMutation,
 } from '~/data-provider';
 import { isPasswordRejection, usePasskeyRegistration } from '~/hooks/Auth/usePasskey';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize } from '~/hooks';
 import PasskeyItem from './PasskeyItem';
 import '../security.css';
@@ -51,7 +53,9 @@ function Passkeys() {
   const renameAfterCloseRef = useRef<string | null>(null);
   const initialIdsRef = useRef<Set<string> | null>(null);
 
-  const { data, isLoading, isError } = usePasskeysQuery({ enabled: isDialogOpen });
+  const passkeysQuery = usePasskeysQuery({ enabled: isDialogOpen });
+  const { data, isLoading, isError } = passkeysQuery;
+  const loadFailure = useQueryFailure(passkeysQuery, String(isDialogOpen));
   const { data: startupConfig, refetch: refetchStartupConfig } = useGetStartupConfig();
   const { registerPasskey, isRegistering, passwordErrorKey, clearPasswordError } =
     usePasskeyRegistration();
@@ -213,28 +217,24 @@ function Passkeys() {
           <OGDialogDescription>{localize('com_ui_passkeys_description')}</OGDialogDescription>
         </OGDialogHeader>
 
-        <div className="mt-4">
-          {isLoading && (
+        <div className="mt-4 space-y-3">
+          {isLoading && loadFailure == null && (
             <div className="space-y-2" aria-busy="true">
               <Skeleton className="h-16 w-full rounded-xl" />
               <Skeleton className="h-16 w-full rounded-xl" />
             </div>
           )}
-          {!isLoading && isError && (
-            <div
-              role="alert"
-              className="border-border-light flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center"
-            >
-              <span className="text-text-tertiary">
-                <PasskeyIcon className="h-6 w-6" />
-              </span>
-              <p className="text-text-secondary text-sm">{localize('com_ui_passkey_load_error')}</p>
-            </div>
+          {loadFailure != null && (
+            <ErrorCard
+              message={localize('com_ui_passkey_load_error')}
+              manualRetryFailed={loadFailure.manualRetryFailed}
+              action={retryAction(loadFailure, localize('com_ui_retry'))}
+            />
           )}
-          {!isLoading && !isError && passkeys.length === 0 && (
+          {!isLoading && loadFailure == null && data != null && passkeys.length === 0 && (
             <EmptyState icon={PasskeyIcon} title={localize('com_ui_passkey_empty')} />
           )}
-          {!isLoading && passkeys.length > 0 && (
+          {passkeys.length > 0 && (
             <ul className="space-y-1.5">
               {passkeys.map((passkey) => {
                 const isNew =

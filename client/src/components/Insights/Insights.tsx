@@ -3,17 +3,17 @@ import { useSetAtom } from 'jotai';
 import { LockKeyhole } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { Alert, Button, Skeleton, EmptyState, SectionIcons } from '@librechat/client';
+import { ErrorCard, Skeleton, EmptyState, SectionIcons } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useInsightsAccessQuery, useInsightsQuery, useGetStartupConfig } from '~/data-provider';
 import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
+import useLoadFailure, { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize, usePageTitle } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import { Agents, Endpoints, Models } from './Usage';
-import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import { Period, ScopePicker } from './Filters';
 import Conversations from './Conversations';
@@ -166,8 +166,10 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     }
   }, [forbidden, pickedAgent, setFilters]);
 
-  const accessError = useLoadFailure(access);
-  const insightsError = useLoadFailure(insights);
+  const paramsKey = JSON.stringify(params);
+  const accessError = useLoadFailure(access, user?.id);
+  const insightsError = useLoadFailure(insights, paramsKey);
+  const refreshFailure = useQueryFailure(insights, paramsKey);
   const loading =
     (access.isLoading && !accessError) ||
     (scopes.length > 0 && insights.isLoading && !insightsError);
@@ -184,15 +186,13 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
 
   /** A failed refresh keeps the last figures, and says so above whatever they show. */
   const refreshError =
-    insights.isError && !insights.isFetching ? (
-      <Alert variant="error" className={cn('mb-3', panel && 'mx-3')}>
-        <span className="flex flex-wrap items-center justify-between gap-2">
-          {localize('com_insights_refresh_error')}
-          <Button variant="outline" size="sm" onClick={() => void insights.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </span>
-      </Alert>
+    data && refreshFailure ? (
+      <ErrorCard
+        className={cn('mb-3', panel && 'mx-3')}
+        message={localize('com_insights_refresh_error')}
+        manualRetryFailed={refreshFailure.manualRetryFailed}
+        action={retryAction(refreshFailure, localize('com_ui_retry'))}
+      />
     ) : null;
 
   const renderContent = () => {

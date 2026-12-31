@@ -6,13 +6,14 @@ import Passkeys from '../Passkeys';
 const mockClearPasswordError = jest.fn();
 const mockRegisterPasskey = jest.fn();
 const mockRefetchStartupConfig = jest.fn();
+const mockPasskeysQuery = jest.fn();
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({
     data: { maxPasskeysPerUser: 20 },
     refetch: mockRefetchStartupConfig,
   }),
-  usePasskeysQuery: () => ({ data: { passkeys: [] }, isLoading: false, isError: false }),
+  usePasskeysQuery: () => mockPasskeysQuery(),
   useRenamePasskeyMutation: () => ({ mutate: jest.fn() }),
   useDeletePasskeyMutation: () => ({ mutateAsync: jest.fn() }),
 }));
@@ -47,6 +48,13 @@ jest.mock('~/hooks', () => ({
 describe('Passkeys enrollment dialog', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPasskeysQuery.mockReturnValue({
+      data: { passkeys: [] },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: jest.fn(),
+    });
   });
 
   it('refreshes startup configuration on each management dialog open', async () => {
@@ -84,5 +92,55 @@ describe('Passkeys enrollment dialog', () => {
     await waitFor(() => expect(addButton).toHaveFocus());
     expect(screen.queryByRole('dialog', { name: 'Add passkey' })).not.toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Passkeys' })).toBeInTheDocument();
+  });
+
+  it('shows ErrorCard with Retry on load error, omits Retry on 404, and keeps loaded passkeys on refresh error', async () => {
+    const user = userEvent.setup();
+    const refetch = jest.fn();
+    mockPasskeysQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: new Error('500'),
+      refetch,
+    });
+    const { unmount } = render(<Passkeys />);
+    await user.click(screen.getByRole('button', { name: 'Passkeys' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_passkey_load_error');
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+    unmount();
+
+    mockPasskeysQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: { isAxiosError: true, response: { status: 404 } },
+      refetch: jest.fn(),
+    });
+    const second = render(<Passkeys />);
+    await user.click(screen.getByRole('button', { name: 'Passkeys' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_passkey_load_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    second.unmount();
+
+    mockPasskeysQuery.mockReturnValue({
+      data: {
+        passkeys: [
+          { id: 'pk-1', name: 'Work laptop', createdAt: '2026-01-01T00:00:00Z', backedUp: true },
+        ],
+      },
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: new Error('refresh'),
+      refetch: jest.fn(),
+    });
+    render(<Passkeys />);
+    await user.click(screen.getByRole('button', { name: 'Passkeys' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_passkey_load_error');
+    expect(screen.getByText('Work laptop')).toBeInTheDocument();
   });
 });
