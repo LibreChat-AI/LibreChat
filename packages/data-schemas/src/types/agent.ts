@@ -55,6 +55,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   text_only?: boolean;
   allow_parameter_overrides?: boolean | null;
   allow_caller_instructions?: boolean | null;
+  visuals?: boolean | null;
   stateful_code_sessions?: boolean;
   stateful_code_environment?: 'user' | 'agent-user' | 'conversation';
   code_environment_id?: string;

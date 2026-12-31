@@ -77,3 +77,9 @@ export function onlyUnreachable(outcomes: readonly ScheduleMCPOutcome[]): boolea
   const missing = outcomes.filter((item) => item.status !== 'ready');
   return missing.length > 0 && missing.every((item) => item.status === 'mcp_unavailable');
 }
+
+/** Whether the owner's background sign-in is all that is missing. */
+export const needsOnlySignIn = (outcomes: ScheduleMCPOutcome[]): boolean => {
+  const missing = outcomes.filter(({ status }) => status !== 'ready');
+  return missing.length > 0 && missing.every(({ signedOut }) => signedOut === true);
+};

@@ -301,14 +301,17 @@ test.describe('composer redesign contracts', () => {
     await expect(messageInput(page)).toHaveValue('draft remains');
     const queuedRow = page.getByTestId('queued-message-row').filter({ hasText: 'pending steer' });
     await expect(queuedRow).toBeVisible();
-    /** Editing the queued row while that draft is still typed would merge the
-     *  two the same way, so Edit refuses and says what to do instead. */
+    /** The reclaimed text now has its own editor. Saving there must leave the
+     *  unrelated composer draft alone. */
     await queuedRow.getByRole('button', { name: 'More options' }).click();
     await page.getByRole('menuitem', { name: 'Edit message' }).click();
-    await expect(
-      page.getByLabel('Notifications (F8)').getByText(/Clear the message box in this chat/),
-    ).toBeVisible();
-    await expect(queuedRow).toBeVisible();
+    const editor = page.getByRole('textbox', { name: 'Edit message' });
+    await expect(editor).toHaveValue('pending steer');
+    await editor.fill('updated follow-up');
+    await expect(messageInput(page)).toHaveValue('draft remains');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByTestId('queued-message-row')).toHaveText(/updated follow-up/);
+    await expect(queuedRow).toHaveCount(0);
     await expect(messageInput(page)).toHaveValue('draft remains');
   });
 

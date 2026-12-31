@@ -4,7 +4,7 @@ import { Constants, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TMessage, TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import useResumableCache from '~/hooks/SSE/cache';
+import useResumableCache, { clearWaitingJob, removeActiveJob } from '~/hooks/SSE/cache';
 import store from '~/store';
 
 const turn = (conversationId: string): TMessage[] => [
@@ -88,5 +88,37 @@ describe('useResumableCache releaseNewConversation', () => {
     result.current.cache.releaseNewConversation('c-1');
 
     expect(queryClient.getQueryData(newChat())).toBe(other);
+  });
+});
+
+describe('active and waiting job cache helpers', () => {
+  it('clears a chat from waitingJobIds without removing it from activeJobIds', () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData([QueryKeys.activeJobs], {
+      activeJobIds: ['c-1', 'c-2'],
+      waitingJobIds: ['c-1', 'c-2'],
+    });
+
+    clearWaitingJob(queryClient, 'c-1');
+
+    expect(queryClient.getQueryData([QueryKeys.activeJobs])).toEqual({
+      activeJobIds: ['c-1', 'c-2'],
+      waitingJobIds: ['c-2'],
+    });
+  });
+
+  it('removes a finished chat from both activeJobIds and waitingJobIds', () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData([QueryKeys.activeJobs], {
+      activeJobIds: ['c-1', 'c-2'],
+      waitingJobIds: ['c-1'],
+    });
+
+    removeActiveJob(queryClient, 'c-1');
+
+    expect(queryClient.getQueryData([QueryKeys.activeJobs])).toEqual({
+      activeJobIds: ['c-2'],
+      waitingJobIds: [],
+    });
   });
 });

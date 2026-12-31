@@ -144,7 +144,12 @@ import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
 import { getActionPromptCallId, projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
 import { isPrivateScheduleStream } from '~/schedules/private';
-import { sanitizeJobMetadata, isListedChatJob, partialAssistantFields } from './metadata';
+import {
+  sanitizeJobMetadata,
+  isListedChatJob,
+  isBackgroundChildJob,
+  partialAssistantFields,
+} from './metadata';
 
 /** Un-awaited coalesced publications allowed per stream before the emitter
  * awaits a receipt. Healthy settlement keeps outstanding counts in the single
@@ -11829,17 +11834,25 @@ class GenerationJobManagerClass {
   }
 
   /**
-   * What a page shows as running: the chats whose own stream it can follow, and in `answering` the
-   * chats that runs with a stream of their own write into (`writesChat`), each with its runs. Such a
-   * run has an id of its own, which names no chat, so it is not among `activeJobIds`, where a page
+   * What a page shows as running: the chats whose own stream it can follow, in `waitingJobIds` the
+   * subset of those currently paused waiting for this person's answer, and in `answering` the chats
+   * that runs with a stream of their own write into (`writesChat`), each with its runs. Such a run
+   * has an id of its own, which names no chat, so it is not among `activeJobIds`, where a page
    * would ask for a chat of that id. It is named here until its answer is stored, which for a
    * background response is after its job has ended.
    */
   async getActiveChatsForUser(
     userId: string,
     tenantId?: string,
-  ): Promise<{ activeJobIds: string[]; answering: Record<string, string[]> }> {
+  ): Promise<{
+    activeJobIds: string[];
+    waitingJobIds: string[];
+    besideJobIds?: string[];
+    answering: Record<string, string[]>;
+  }> {
     const answering = new Map<string, string[]>();
+    const waiting = new Set<string>();
+    const parents = new Set<string>();
     const isListed = (job: SerializableJobData) =>
       isListedChatJob(job) && !isPrivateScheduleStream(job.streamId);
     const note = (job: SerializableJobData) => {
@@ -11854,11 +11867,42 @@ class GenerationJobManagerClass {
       tenantId,
       (job) => {
         note(job);
-        return isListed(job) && (!job.conversationId || job.conversationId === job.streamId);
+        const parent = job.subagentParentConversationId;
+        if (
+          parent &&
+          isBackgroundChildJob(job) &&
+          !job.agentEventBindingId &&
+          !isPrivateScheduleStream(job.streamId) &&
+          !isPrivateScheduleStream(parent)
+        ) {
+          parents.add(parent);
+        }
+        const listed =
+          isListed(job) && (!job.conversationId || job.conversationId === job.streamId);
+        const retentionMs =
+          typeof job.retentionExpiresAt === 'string'
+            ? Date.parse(job.retentionExpiresAt)
+            : Number.NaN;
+        const retentionExpired = Number.isFinite(retentionMs) && retentionMs <= Date.now();
+        if (
+          listed &&
+          job.isTemporary !== true &&
+          !retentionExpired &&
+          job.status === 'requires_action' &&
+          !isPendingActionStale(job)
+        ) {
+          waiting.add(job.streamId);
+        }
+        return listed;
       },
       note,
     );
-    return { activeJobIds, answering: Object.fromEntries(answering) };
+    return {
+      activeJobIds,
+      waitingJobIds: [...waiting],
+      ...(parents.size && { besideJobIds: [...parents] }),
+      answering: Object.fromEntries(answering),
+    };
   }
 
   /** Returns every generation whose provider can still mutate user-owned data,

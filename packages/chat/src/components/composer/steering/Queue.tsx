@@ -1,8 +1,8 @@
 import { memo, useId, useRef, useMemo, useState, useEffect, useCallback } from 'react';
-import { useAtomValue } from 'jotai';
 import { createPortal } from 'react-dom';
 import * as Ariakit from '@ariakit/react';
 import { useDrag, useDrop } from 'react-dnd';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { isPromotedSteerRequestId } from 'librechat-data-provider';
 import {
   Button,
@@ -10,8 +10,10 @@ import {
   TooltipAnchor,
   DropdownPopup,
   useMediaQuery,
+  useRemScale,
   useLocalize,
   useToastContext,
+  disabledInkClasses,
   cn,
 } from '@librechat/client';
 import {
@@ -19,6 +21,9 @@ import {
   Trash2,
   Pencil,
   Ellipsis,
+  ChevronUp,
+  ChevronDown,
+  ArrowUp,
   TextQuote,
   CirclePlay,
   CirclePause,
@@ -49,7 +54,9 @@ import { isQueuedTurnBlocked } from '../../../core/steer/drain';
 import { useQueuedTurnPortal } from './QueuedTurnPortal';
 import EscalateNowButton from '../EscalateNowButton';
 import { getUnsentText } from '../../errors/unsent';
+import Editor from './Editor';
 
+const disabledRow = `${disabledInkClasses} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`;
 const DRAG_TYPE = 'queued-message';
 const EMPTY_QUEUE: QueuedMessage[] = [];
 const QUEUE_ENTER_ANIMATION = 'composer-queue-enter';
@@ -205,6 +212,7 @@ function QueueRow({
   const { showToast } = useToastContext();
   const rowRef = useRef<HTMLDivElement>(null);
   const gripRef = useRef<HTMLButtonElement>(null);
+  const optionsRef = useRef<HTMLButtonElement>(null);
   const { reorderQueued, restoreQueuedOrder } = steering;
   const [actionPending, setActionPending] = useState(false);
   const isRejected = message.server?.status === 'rejected';
@@ -274,6 +282,9 @@ function QueueRow({
     message.server == null && order.some((_, target) => canMoveTo(index, target, message.id));
   /* HTML5 drag needs a hover-capable pointer; on touch it would take the
      gesture away from scrolling the rail. Arrow keys reorder either way. */
+  const remScale = useRemScale();
+  const wide = useMediaQuery(`(min-width: ${Math.round(640 * remScale)}px)`);
+  const compact = !wide && portalElement == null && !revealed;
   const canDrag = useMediaQuery('(hover: hover)');
   const refuseReorder = useCallback(() => {
     const message = localize('com_ui_queue_reorder_blocked');
@@ -313,7 +324,7 @@ function QueueRow({
   });
 
   const move = useCallback(
-    (offset: number) => {
+    (offset: number, focusGrip = false) => {
       const target = index + offset;
       if (target < 0 || target >= total) {
         return;
@@ -324,9 +335,10 @@ function QueueRow({
       }
       reorderQueued(message.id, target);
       onAnnounce(localize('com_ui_queue_moved', { 0: String(target + 1), 1: String(total) }));
-      /* The row travels with its message, so the handle keeps the focus it
-       * had; the position it reports is what changed. */
-      gripRef.current?.focus();
+      if (focusGrip) {
+        gripRef.current?.focus();
+      }
+      requestAnimationFrame(() => rowRef.current?.scrollIntoView?.({ block: 'nearest' }));
     },
     [canMoveTo, index, total, reorderQueued, message.id, onAnnounce, localize, refuseReorder],
   );
@@ -479,10 +491,30 @@ function QueueRow({
     ],
   );
 
-  const editToComposer = useCallback(
-    () => handToComposer('com_ui_queue_edit_blocked'),
-    [handToComposer],
-  );
+  const setQueue = useSetAtom(queuedMessagesByConvoId(steering.queueKey));
+  const edit = () => {
+    // Changing attachments, skills or a parked turn still needs the full
+    // composer and its guarded, durable handoff.
+    if (
+      message.server ||
+      message.recoverySteerId ||
+      message.refusal ||
+      hasExtras ||
+      message.sendUnchecked ||
+      message.clientRequestId ||
+      (message.needsExplicitSend && !message.heldByUser)
+    ) {
+      return handToComposer('com_ui_queue_edit_blocked');
+    }
+    if (hasQueuedIntent(message.id)) return;
+    setQueue((rows) =>
+      rows.map((row) =>
+        row.id === message.id && row.draft == null && !row.server
+          ? { ...row, draft: row.text }
+          : row,
+      ),
+    );
+  };
 
   const removeToComposer = useCallback(
     () => handToComposer('com_ui_queue_remove_blocked'),
@@ -562,17 +594,68 @@ function QueueRow({
     [handOff, steering, message, onStartNewChat],
   );
 
+  const removeDisabled =
+    portalElement != null
+      ? actionPending ||
+        hasQueuedIntent(message.id) ||
+        (!serverActionable && !(message.server?.id != null && message.server.status === 'claimed'))
+      : actionPending ||
+        (!serverActionable &&
+          !isUnconfirmed &&
+          !(message.server?.id != null && message.server.status === 'claimed' && revealed));
+  const dismiss = isUnconfirmed && portalElement == null;
+  const removeLabel = localize(
+    dismiss ? 'com_ui_dismiss_unconfirmed_delivery' : 'com_ui_remove_queued',
+  );
+  const remove = dismiss ? () => steering.removeQueued(message.id) : removeToComposer;
+  const interruptDisabled =
+    !steering.canSteer ||
+    interruptPending ||
+    actionPending ||
+    reasoningRequiresNewGeneration ||
+    !serverActionable;
+  const interrupt = () => steering.sendQueuedNow(message, { preempt: true });
+
   const menuId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
+  const movement = (offset: -1 | 1): MenuItemProps => {
+    const target = index + offset;
+    const allowed = canMoveTo(index, target, message.id);
+    const boundary = message.server != null || serverOwnedIds.has(order[target]);
+    const Icon = offset < 0 ? ChevronUp : ChevronDown;
+    return {
+      id: `${menuId}-move-${offset}`,
+      label: localize(offset < 0 ? 'com_ui_move_up' : 'com_ui_move_down'),
+      icon: <Icon className="size-4" aria-hidden="true" />,
+      show: compact && total > 1,
+      disabled: actionPending || !allowed,
+      className: boundary ? 'aria-disabled:cursor-not-allowed' : disabledRow,
+      description: boundary ? localize('com_ui_queue_reorder_blocked') : undefined,
+      onClick: () => move(offset),
+    };
+  };
   const menuItems: MenuItemProps[] = [
     {
+      className: disabledRow,
+      id: `${menuId}-interrupt`,
+      label: localize('com_ui_interrupt_steer_now'),
+      icon: <ArrowUp className="size-4" aria-hidden="true" />,
+      show: compact && showEscalate && refusal == null,
+      disabled: interruptDisabled,
+      onClick: interrupt,
+    },
+    movement(-1),
+    movement(1),
+    {
+      className: disabledRow,
       id: `${menuId}-edit`,
       label: localize('com_ui_edit_message'),
       icon: <Pencil className="h-4 w-4" aria-hidden="true" />,
       disabled: actionPending || !serverActionable || hasQueuedIntent(message.id),
-      onClick: () => void editToComposer(),
+      onClick: () => void edit(),
     },
     {
+      className: disabledRow,
       id: `${menuId}-new-chat`,
       label: localize('com_ui_queue_start_new_chat'),
       icon: <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />,
@@ -586,6 +669,7 @@ function QueueRow({
       onClick: () => void startInNewChat(),
     },
     {
+      className: disabledRow,
       id: `${menuId}-hold`,
       label: localize(heldByUser ? 'com_ui_queue_enable' : 'com_ui_queue_disable'),
       icon: heldByUser ? (
@@ -597,12 +681,22 @@ function QueueRow({
       disabled: actionPending || message.server != null || (held && !heldByUser),
       onClick: toggleHold,
     },
+    {
+      className: disabledRow,
+      id: `${menuId}-remove`,
+      label: removeLabel,
+      icon: <Trash2 className="size-4" aria-hidden="true" />,
+      show: compact,
+      disabled: removeDisabled,
+      onClick: remove,
+    },
   ];
   const optionsMenu = (
     <DropdownPopup
       portal
       focusLoop
       unmountOnHide
+      variant="tray"
       menuId={menuId}
       isOpen={menuOpen}
       setIsOpen={setMenuOpen}
@@ -610,11 +704,13 @@ function QueueRow({
       className="z-50"
       trigger={
         <Ariakit.MenuButton
+          ref={optionsRef}
           render={
             <IconButton
               label={localize('com_ui_more_options')}
               size="sm"
               shape="control"
+              variant="ghost"
               data-testid="queued-message-options"
               disabled={actionPending}
             />
@@ -625,30 +721,13 @@ function QueueRow({
       }
     />
   );
-  const removeDisabled =
-    portalElement != null
-      ? actionPending ||
-        hasQueuedIntent(message.id) ||
-        (!serverActionable && !(message.server?.id != null && message.server.status === 'claimed'))
-      : actionPending ||
-        (!serverActionable &&
-          !isUnconfirmed &&
-          !(message.server?.id != null && message.server.status === 'claimed' && revealed));
   const removeButton = (
     <IconButton
-      label={localize(
-        isUnconfirmed && portalElement == null
-          ? 'com_ui_dismiss_unconfirmed_delivery'
-          : 'com_ui_remove_queued',
-      )}
+      label={removeLabel}
       size="sm"
       shape="control"
       disabled={removeDisabled}
-      onClick={
-        isUnconfirmed && portalElement == null
-          ? () => steering.removeQueued(message.id)
-          : removeToComposer
-      }
+      onClick={remove}
       className="group"
       data-testid="queued-message-remove"
     >
@@ -658,6 +737,17 @@ function QueueRow({
       />
     </IconButton>
   );
+
+  if (message.draft != null) {
+    return (
+      <Editor
+        message={message}
+        queueKey={steering.queueKey}
+        running={steering.duringRunActive}
+        onDone={() => requestAnimationFrame(() => optionsRef.current?.focus())}
+      />
+    );
+  }
 
   if (portalElement != null) {
     return createPortal(
@@ -678,18 +768,20 @@ function QueueRow({
       data-queue-row-enter={entering ? 'true' : undefined}
       onAnimationEnd={entering ? handleAnimationEnd : undefined}
       className={cn(
-        'border-border-light min-w-0 border-b text-sm transition-opacity duration-150 ease-out last:border-b-0 motion-reduce:transition-none',
+        'group/queue-row min-w-0 shrink-0 text-sm transition-opacity duration-150 ease-out motion-reduce:transition-none',
         isDragging ? 'opacity-40' : 'opacity-100',
       )}
     >
-      <div className="@container flex min-h-11 items-center gap-1.5 px-2.5 py-1.5">
+      <div className="@container flex min-h-11 items-center gap-1 px-2.75 py-1.75 group-first/queue-row:pt-2.75 max-sm:ps-3.75 @max-[18rem]:gap-0 @max-[18rem]:px-1">
         <IconButton
           ref={gripRef}
           label={localize('com_ui_queue_reorder', {
             0: String(index + 1),
             1: String(total),
           })}
-          size="xs"
+          size="sm"
+          shape="control"
+          title={!reorderable && total > 1 ? localize('com_ui_queue_reorder_blocked') : undefined}
           data-testid="queued-message-grip"
           /* Kept even when there is nowhere to move to, rather than swapped for
            an icon: a queue that drains to one message would otherwise unmount
@@ -706,10 +798,11 @@ function QueueRow({
             /* Both keys scroll the rail's container otherwise, which would
              chase the row the press just moved. */
             event.preventDefault();
-            move(event.key === 'ArrowUp' ? -1 : 1);
+            move(event.key === 'ArrowUp' ? -1 : 1, true);
           }}
           className={cn(
             'group',
+            compact ? 'hidden' : 'max-sm:hidden',
             reorderable ? 'cursor-grab active:cursor-grabbing' : 'cursor-default',
             canDrag && reorderable && 'touch-none',
           )}
@@ -734,7 +827,7 @@ function QueueRow({
         ) : (
           <RefusalIcon className="text-text-destructive size-4 shrink-0" aria-hidden="true" />
         )}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5 @md:flex-row @md:items-center @md:gap-1.5">
+        <span className="ms-1 flex min-w-0 flex-1 flex-col gap-0.5 @md:flex-row @md:items-center @md:gap-1.5">
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="text-text-primary truncate" title={message.text}>
               {message.text}
@@ -811,7 +904,7 @@ function QueueRow({
             size="xs"
             shape="theme"
             disabled={actionPending}
-            onClick={() => void editToComposer()}
+            onClick={() => void edit()}
             className="shrink-0"
           >
             {localize('com_ui_edit')}
@@ -845,35 +938,29 @@ function QueueRow({
           <>
             <Button
               variant="outline"
-              size="xs"
-              shape="theme"
+              size="compact"
               disabled={sendDisabled}
               aria-disabled={sendDisabled}
               title={sendTitle}
+              aria-description={sendTitle}
               onClick={() => steering.sendQueuedNow(message)}
-              className="shrink-0 disabled:pointer-events-auto disabled:cursor-not-allowed"
+              className="mx-1 shrink-0 disabled:pointer-events-auto disabled:cursor-not-allowed"
             >
               <span className="text-text-primary">{localize('com_ui_send_now')}</span>
             </Button>
-            {showEscalate && (
+            {showEscalate && !compact && (
               <EscalateNowButton
                 surface="queued"
                 size="sm"
                 shape="control"
                 messageText={message.text}
-                disabled={
-                  !steering.canSteer ||
-                  interruptPending ||
-                  actionPending ||
-                  reasoningRequiresNewGeneration ||
-                  !serverActionable
-                }
-                onClick={() => steering.sendQueuedNow(message, { preempt: true })}
+                disabled={interruptDisabled}
+                onClick={interrupt}
               />
             )}
           </>
         )}
-        {removeButton}
+        {!compact && removeButton}
         {!revealed && optionsMenu}
       </div>
     </div>
@@ -909,6 +996,10 @@ function QueueRail({
   renderRow,
 }: QueueRailProps) {
   const localize = useLocalize();
+  const remScale = useRemScale();
+  const wide = useMediaQuery(`(min-width: ${Math.round(640 * remScale)}px)`);
+  const count = queued.length - (portaledIndex >= 0 ? 1 : 0);
+  const scrolls = count > (wide ? 5 : 3);
   const railRef = useRef<HTMLDivElement>(null);
   const [initialIds] = useState<ReadonlySet<string>>(
     () => new Set(queued.map((message) => message.id)),
@@ -920,37 +1011,37 @@ function QueueRail({
   );
 
   return (
-    /* Inset by the composer's corner radius (`mx-6`, 1.5rem) so the rail's sides land
-       on the straight part of the composer's top edge instead of running down into
-       its curved corners, and overlapping that edge by its 1px border so the two
-       surfaces meet in one clean joint. */
+    /* The rail lands just inside the curved ends of the composer, overlapping its 1px border. */
     <div
       ref={railRef}
       data-queue-rail="true"
       data-queue-enter={entering ? 'true' : undefined}
       onAnimationEnd={entering ? handleAnimationEnd : undefined}
-      className="mx-6 -mb-px"
+      className="mx-[calc(var(--theme-composer-radius,1.75rem)+0.25rem)] -mb-px @max-[18rem]:mx-1"
     >
-      <div className="border-border-light bg-surface-secondary rounded-t-2xl border border-b-0">
+      <div className="border-border-light bg-surface-secondary rounded-t-theme-composer border border-b-0">
         {compactionQueued && (
           <div
             data-testid="queued-compaction-row"
             aria-hidden="true"
-            className={cn(
-              'text-text-primary flex min-h-11 items-center gap-1.5 px-2.5 py-1.5 text-sm',
-              showMessages && 'border-border-light border-b',
-            )}
+            className="text-text-primary flex min-h-11 items-center gap-1.5 px-3.75 py-1.5 text-sm"
           >
             <ScrollText className="text-text-secondary size-4 shrink-0" />
             <span>{compactionLabel}</span>
           </div>
+        )}
+        {scrolls && (
+          <p className="text-text-secondary flex items-center justify-between px-3.75 py-2 text-xs">
+            {localize('com_ui_queued_messages')}
+            <span className="tabular-nums">{count}</span>
+          </p>
         )}
         <div
           role="list"
           aria-label={localize('com_ui_queued_messages')}
           aria-hidden={!showMessages}
           data-testid={showMessages ? 'composer-queue' : undefined}
-          className="flex flex-col"
+          className="flex max-h-[min(8.875rem,30dvh)] flex-col overflow-y-auto overscroll-contain sm:max-h-[min(14.625rem,30dvh)] @max-[18rem]:max-h-[14dvh]"
         >
           {queued.map((message, index) =>
             index === portaledIndex
@@ -973,17 +1064,8 @@ function QueueRail({
 
 /**
  * Messages waiting for the current reply to finish, as a rail tucked behind
- * the composer's top edge. One row per message, its actions all visible and no
- * overflow menu: the menu is where the old design hid a global preference
- * among item actions. That preference ("steering interrupts generation") lives
- * in Settings now; what stays on the row is only what acts on THAT message.
- *
- * The rail is also the running order: whatever sits at the top is what gets
- * sent when the reply lands, so local rows can be dragged past one another by
- * the handle, or moved with the arrow keys while it holds focus. Acknowledged
- * server rows are durable boundaries and cannot be crossed by either control.
- * Only the drag is pointer-bound, which is why the keys are on the handle
- * rather than under it.
+ * the composer's top edge. Local rows move within their segment by drag,
+ * arrow keys on the grip or menu commands. Acknowledged rows stay in place.
  *
  * Send-now resolves itself: `sendQueuedNow` steers into the live reply when
  * the run accepts it, or sends right away once nothing is running. While a

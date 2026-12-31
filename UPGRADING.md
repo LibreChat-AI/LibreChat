@@ -44,6 +44,39 @@ If an app serves several people with one key, create that key with "Only chats
 this key has taken part in". Such a key is not offered these tools, so the people
 who use the app cannot make its owner get these questions.
 
+## Small visuals in answers
+
+Agents and models can draw a small chart, comparison, flow, timeline or
+calculator inside an answer. This is on by default and adds about 470 tokens of
+instructions to each chat in the browser.
+
+There are two ways to turn it off:
+
+- For everyone: set `endpoints.agents.capabilities` in `librechat.yaml` to a list
+  without `visuals`. If your file already has such a list, visuals stay off until
+  you add `visuals` to it.
+- For one agent: turn off "Small visuals in answers" in its advanced settings.
+
+Visuals that are already in a chat stay visible.
+
+## Two-factor codes after outside sign-ins
+
+An account with two-factor on enters its code after signing in through Google,
+OpenID, SAML, GitHub, Discord, Facebook or Apple too, in LibreChat and in the
+admin panel. Accounts without two-factor notice nothing.
+
+`npm run disable-2fa` lists the accounts of outside providers that have
+two-factor on. For somebody who has neither the authenticator app nor a backup
+code, `npm run disable-2fa <email>` turns two-factor off and signs the account
+out everywhere.
+
+To leave the second step to the provider, set this in `librechat.yaml`:
+
+```yaml
+twoFactor:
+  externalSignIn: false
+```
+
 ## Deleting files from File Search and the Code Interpreter
 
 Back up the database and stop all v0.8.9 and v0.9.0 servers and workers
@@ -140,16 +173,38 @@ requirements.
 
 As of v0.8.9, conversation saves can use transactions on DocumentDB. A missing
 collection can abort the entire save with error 303, even for an update that
-matches no documents. With `readPreference=secondaryPreferred`, Mongoose skips
-automatic collection and index creation. LibreChat now creates registered
-collections before startup completes unless you set `MONGO_AUTO_CREATE=false`.
+matches no documents. With `readPreference=secondaryPreferred`, which the
+connection string in the AWS console contains, Mongoose skips automatic
+collection and index creation. LibreChat then creates the registered collections
+before startup completes, and builds the indexes of collections that are still
+empty.
 
-Before upgrading, verify the schema indexes on the primary, especially unique
-indexes. If you manage collections yourself, create missing collections before
-starting the API. To use Mongoose's automatic setup, remove the secondary read
-preference and leave `MONGO_AUTO_CREATE` and `MONGO_AUTO_INDEX` unset. Check
-the startup logs for failed index builds and resolve duplicate data before
-retrying unique indexes. Setting either option to `true` with
+Up to v0.9.0 most indexes were not built with `secondaryPreferred`. A server that
+ran like this has to build them once. LibreChat does not do that at the start,
+because a build can block a large collection. If indexes are missing, the log
+says so about a minute after the start, with their number and the collections. At
+a quiet time, run:
+
+```bash
+npm run migrate:indexes
+# With Docker:
+docker compose run --rm --no-deps -w /app api npm run migrate:indexes
+```
+
+- The servers can keep running. The command builds one collection after the other
+  with `background: true`, so DocumentDB goes on answering meanwhile.
+- Until the unique indexes exist, two accounts can have the same address. The
+  command names an index that duplicates hold up, with its collection and fields.
+  Remove or change the duplicates and run it again. If an index with other options
+  is in the way, drop that one first.
+- Once their indexes exist, the database removes expired sessions, tokens and
+  temporary chats that are still stored.
+- It can be run again at any time and builds only what is missing.
+
+To manage them yourself, set `MONGO_AUTO_CREATE=false` or
+`MONGO_AUTO_INDEX=false`, and create what is missing before starting the API.
+With `MONGO_AUTO_INDEX=false` the log does not mention missing indexes; the
+command works all the same. Setting either option to `true` with
 `secondaryPreferred` prevents Mongoose from connecting.
 
 ## Native-only web search after v0.8.8-rc2

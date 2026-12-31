@@ -495,6 +495,8 @@ export const scheduleMCPOutcomeSchema = z.object({
   /** The sign-in was not started, because the server's sign-in provider could not be confirmed.
    *  Signing in again does not help until an administrator allows the provider. */
   signInRefused: z.literal(true).optional(),
+  /** The server needs the owner's background sign-in, and there is none. */
+  signedOut: z.literal(true).optional(),
   reason: runGrantFailureReasonSchema.optional(),
   recovery: z.enum(['authorize', 'configure', 'restore_permission', 'retry_later']).optional(),
   automaticReplay: z.literal(false).optional(),

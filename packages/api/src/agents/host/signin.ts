@@ -7,6 +7,7 @@ import type { OboTokenResolver, OboTrustChecker } from '~/mcp/oauth/obo';
 import type { BackgroundSignInTokens } from '~/auth/background/service';
 import type { RemoteTokenSource } from '~/auth/background/http';
 import type { LimitedExchange } from '~/mcp/oauth/exchange';
+import type { ExchangeTarget } from '~/mcp/oauth/request';
 import type { Admitted, RunAnswers } from './question';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RunSignIn, RunTicket } from './ticket';
@@ -15,6 +16,7 @@ import type { RunHostSettings } from './settings';
 import type { TicketLedger } from './ledger';
 import { createRunAsker, RunRefusal, runQuestion } from './question';
 import { createAuthIdentityContext } from '~/utils/identity';
+import { getExchangeTarget } from '~/mcp/oauth/request';
 import { forwardsIdToken } from '~/middleware/openid';
 import { DEFAULT_GRAPH_SCOPES } from '~/utils/oidc';
 import { getOpenIDCredential } from '~/mcp/utils';
@@ -87,14 +89,26 @@ export function createRunSignInClient(
     token,
     source: () => {
       let issued: string | undefined;
+      let next = 0;
+      let recorded = 0;
       let renewal: ReturnType<RunSignInClient['token']> | undefined;
       const read = async (question: { renew?: boolean; signal?: AbortSignal }) => {
+        const turn = ++next;
         const tokens = await token({ issued, ...question });
-        issued = tokens?.access_token ?? issued;
+        if (tokens?.access_token && turn >= recorded) {
+          recorded = turn;
+          issued = tokens.access_token;
+        }
         return tokens;
       };
       return ({ forceRefresh, signal } = {}) => {
-        if (!forceRefresh) return read({ signal });
+        if (!forceRefresh) {
+          if (!renewal) return read({ signal });
+          return detachOnAbort(renewal, signal).catch(() => {
+            signal?.throwIfAborted();
+            return read({ signal });
+          });
+        }
         /**
          * The web process renews a user's tokens at most once a minute, so calls that were
          * refused together wait for one renewal. Stopping one of them does not end it.
@@ -131,16 +145,16 @@ export function createRunSignInSwitch(): RunSignInSwitch {
     client: () => remote,
     exchangeVia:
       (local) =>
-      (user, assertion, scopes, fromCache = true, identityContext, server) =>
+      (user, assertion, target, fromCache = true, identityContext, server) =>
         remote
           ? remote.exchange({ assertion, server, fresh: !fromCache })
-          : local(user, assertion, scopes, fromCache, identityContext, server),
+          : local(user, assertion, target, fromCache, identityContext, server),
     limitedVia: (local) => (retrySeconds) => {
       const exchange = local(retrySeconds);
-      return (user, assertion, scopes, fromCache = true, identityContext, server) =>
+      return (user, assertion, target, fromCache = true, identityContext, server) =>
         remote
           ? remote.exchange({ assertion, server, fresh: !fromCache, limited: true })
-          : exchange(user, assertion, scopes, fromCache, identityContext, server);
+          : exchange(user, assertion, target, fromCache, identityContext, server);
     },
   };
 }
@@ -214,12 +228,14 @@ export function addRunSignInCalls(
     return rest;
   }
 
-  async function scopesOf(user: IUser, name?: string): Promise<string | undefined> {
+  async function targetOf(user: IUser, name?: string): Promise<ExchangeTarget | undefined> {
     if (!name) return deps.env.GRAPH_API_SCOPES?.trim() || DEFAULT_GRAPH_SCOPES;
     const { [name]: server } = await deps.resolveServers(user.id, user);
     if (!server?.obo) return;
     const { source, author, dbId } = server;
-    return (await deps.isTrusted({ source, author, dbId })) ? server.obo.scopes : undefined;
+    return (await deps.isTrusted({ source, author, dbId }))
+      ? getExchangeTarget(server.obo)
+      : undefined;
   }
 
   /** How long a refusal counts is this deployment's setting for the user, as for their pages. */
@@ -235,16 +251,16 @@ export function addRunSignInCalls(
   ): Promise<object> {
     const { runId, userId, tenantId } = run;
     const caller = assertion ? { access_token: assertion } : undefined;
-    const [resolve, scopes, tokens] = await Promise.all([
+    const [resolve, target, tokens] = await Promise.all([
       limited ? limitedFor(user) : deps.exchange,
-      scopesOf(user, server),
+      targetOf(user, server),
       issueRunTokens(deps, run, user, { issued: assertion, caller }),
     ]);
-    if (!scopes) throw new RunRefusal('exchange_not_configured', runId);
+    if (!target) throw new RunRefusal('exchange_not_configured', runId);
     if (!tokens) throw new RunRefusal('no_sign_in', runId);
     logger.info("[agent host] A run exchanges its user's token", { runId, userId, server });
     const context = createAuthIdentityContext({ user, requestUser: user, tenantId });
-    return resolve(user, tokens.access_token, scopes, !fresh, context, server);
+    return resolve(user, tokens.access_token, target, !fresh, context, server);
   }
 
   router.post('/token', answer(tokenRequest, give));

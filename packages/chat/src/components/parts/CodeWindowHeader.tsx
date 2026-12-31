@@ -41,7 +41,7 @@ export default function CodeWindowHeader({
   return (
     <div
       className={classes(
-        'text-text-secondary flex items-center justify-between px-1.5 py-1.5 font-sans text-xs',
+        'text-text-secondary flex items-center justify-between p-1.75 font-sans text-xs',
         NAV_CLEARANCE.pad,
       )}
     >
@@ -73,6 +73,7 @@ export default function CodeWindowHeader({
         onClick={handleCopy}
         disabled={contentPending}
         label={localize('com_ui_copy_code')}
+        className="shrink-0 rounded-lg whitespace-nowrap"
       />
     </div>
   );

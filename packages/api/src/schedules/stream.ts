@@ -15,6 +15,7 @@ import { createFixedPauseReferences } from './reference';
 import { startSseKeepalive } from '~/stream/keepalive';
 import { loadFixedStopTarget } from './occurrence';
 import { FIXED_APPROVAL_HEADER } from './resume';
+import { getReplacer } from '~/cdn/response';
 
 export const FIXED_STREAM_HEADER = 'x-librechat-fixed-stream-token' as const;
 
@@ -187,7 +188,7 @@ export function createFixedStreamHandler(deps: {
       const write = (event: object, name = 'message', final = false, replay = false) => {
         if (!active || res.writableEnded || abort.signal.aborted) return;
         if (backlog.closeIfFull()) return;
-        const frame = `event: ${name}\ndata: ${JSON.stringify(event)}\n\n`;
+        const frame = `event: ${name}\ndata: ${JSON.stringify(event, getReplacer(res))}\n\n`;
         res.write(frame);
         if (!replay) backlog.add(frame);
         sse.recordWrite(frame, { final });

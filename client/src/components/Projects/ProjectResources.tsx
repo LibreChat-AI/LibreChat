@@ -53,6 +53,7 @@ import type {
   TChatProjectsConfig,
 } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import {
   useAddProjectFileMutation,
   useGetStartupConfig,
@@ -100,7 +101,13 @@ const getUploadErrorMessage = (error: unknown, localize: LocalizeFunction): stri
   }
   const responseData = uploadError?.response?.data;
   if (typeof responseData?.message === 'string' && responseData.message.trim().length > 0) {
-    return responseData.message;
+    const serverMessage = responseData.message.trim();
+    const messageParams = responseData.messageParams;
+    return (
+      (messageParams
+        ? localize(serverMessage as TranslationKeys, messageParams)
+        : localize(serverMessage as TranslationKeys)) || serverMessage
+    );
   }
   return localize('com_error_files_upload');
 };
@@ -114,6 +121,9 @@ const getFileLimitMessage = (
   supportedMimeTypes: RegexLike[] | undefined,
   localize: LocalizeFunction,
 ): string | undefined => {
+  if (file.size === 0) {
+    return localize('com_error_files_empty');
+  }
   if (limits?.fileSizeLimit != null && file.size > mbToBytes(limits.fileSizeLimit)) {
     return localize('com_ui_project_file_too_large', { size: limits.fileSizeLimit });
   }

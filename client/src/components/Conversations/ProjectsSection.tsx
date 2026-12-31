@@ -41,6 +41,7 @@ import {
   useActiveJobs,
   useConversationsInfiniteQuery,
 } from '~/data-provider';
+import { runningChats, waitingChats, besideChats } from '~/components/Conversations/running';
 import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
 import { formatSharedBy, getProjectErrorStatus } from '~/components/Projects/format';
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
@@ -50,7 +51,6 @@ import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
-import { runningChats } from '~/components/Conversations/running';
 import { ProjectIcon } from '~/components/Projects/icon';
 import { getSessionPrincipal } from '~/utils/session';
 import { withBasePath } from '~/utils/redirect';
@@ -161,6 +161,8 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
   const localize = useLocalize();
   const { data: activeJobsData } = useActiveJobs();
   const activeJobIds = useMemo(() => runningChats(activeJobsData), [activeJobsData]);
+  const besideIds = useMemo(() => besideChats(activeJobsData), [activeJobsData]);
+  const waitingIds = useMemo(() => waitingChats(activeJobsData), [activeJobsData]);
   /** Collapse keeps its children mounted, so without this every project row in
    *  the sidebar would fetch its chats on load whether or not it is open. */
   const { data, isLoading, isError, refetch } = useConversationsInfiniteQuery(
@@ -233,6 +235,8 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
           retainView={noop}
           toggleNav={toggleNav}
           isGenerating={activeJobIds.has(convo.conversationId ?? '')}
+          isWorking={besideIds.has(convo.conversationId ?? '')}
+          isWaiting={waitingIds.has(convo.conversationId ?? '')}
           draggable
         />
       ))}

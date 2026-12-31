@@ -60,6 +60,7 @@ function setup({
     requestFiles: [],
     agentChain: true,
     backgroundEndsWithRun: false,
+    drawsVisuals: true,
     ...overrides,
   };
   return { run, host, calls };
@@ -150,6 +151,25 @@ describe('prepareAgentRun', () => {
       );
     },
   );
+});
+
+describe('visuals', () => {
+  it.each<[string, AgentCapabilities[], boolean, boolean]>([
+    [
+      'the capability is on and the answer is shown with drawings',
+      [AgentCapabilities.visuals],
+      true,
+      true,
+    ],
+    ['the capability is off', [], true, false],
+    ['whoever shows the answer cannot draw', [AgentCapabilities.visuals], false, false],
+  ])('are offered or not when %s', async (_, capabilities, drawsVisuals, visualsAvailable) => {
+    const { run, host } = setup({ capabilities, drawsVisuals });
+    await prepareAgentRun(run, host);
+    const alike = expect.objectContaining({ visualsAvailable });
+    expect(host.initializeAgent).toHaveBeenCalledWith(alike);
+    expect(host.discoverConnectedAgents).toHaveBeenCalledWith(alike, expect.any(Function));
+  });
 });
 
 describe('createToolLoader and initializeAgent action propagation', () => {

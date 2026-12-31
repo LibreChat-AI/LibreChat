@@ -1,16 +1,25 @@
+import type { Response } from 'express';
+import {
+  capFileName,
+  prefixFileName,
+  sanitizeFilename,
+  sanitizeArtifactPath,
+  flattenArtifactPath,
+  replaceFileExtension,
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+  sendUploadErrorResponse,
+} from './files';
 import {
   EmptyExtractedTextError,
+  InvalidImageError,
+  UploadRefusalError,
   CodeUploadsNotConfiguredError,
   UnsupportedProviderFileError,
   UnsupportedProviderAudioError,
   UnsupportedTextEncodingError,
 } from '~/files/upload/errors';
-import {
-  sanitizeFilename,
-  sanitizeArtifactPath,
-  flattenArtifactPath,
-  resolveUploadErrorMessage,
-} from './files';
 import { wrapCodeApiUploadError } from './axios';
 
 jest.mock('node:crypto', () => {
@@ -543,6 +552,75 @@ describe('resolveUploadErrorMessage', () => {
       ).toBe('com_error_files_no_readable_text');
     },
   );
+  it.each([false, true])('preserves the localized invalid image error (redaction=%s)', (redact) => {
+    const error = new InvalidImageError();
+    expect(resolveUploadErrorStatus(error)).toBe(422);
+    expect(resolveUploadErrorMessage(error, undefined, redact)).toBe(
+      'com_error_files_invalid_image',
+    );
+  });
+  it('returns UploadRefusalError userMessage independently of redaction and falls back to redactedMessage', () => {
+    const localized = new UploadRefusalError('File uploads are disabled for openAI endpoint', 403, {
+      userMessage: 'com_ui_attach_error_disabled',
+    });
+    expect(resolveUploadErrorStatus(localized)).toBe(403);
+    expect(resolveUploadErrorMessage(localized, undefined, false)).toBe(
+      'com_ui_attach_error_disabled',
+    );
+    expect(resolveUploadErrorMessage(localized, undefined, true)).toBe(
+      'com_ui_attach_error_disabled',
+    );
+
+    const contextual = new UploadRefusalError(
+      'Files of type application/octet-stream cannot be saved to an agent on their own.',
+      415,
+      { redactedMessage: 'File type cannot be saved to an agent on its own' },
+    );
+    expect(resolveUploadErrorStatus(contextual)).toBe(415);
+    expect(resolveUploadErrorMessage(contextual, undefined, false)).toBe(
+      'Files of type application/octet-stream cannot be saved to an agent on their own.',
+    );
+    expect(resolveUploadErrorMessage(contextual, undefined, true)).toBe(
+      'File type cannot be saved to an agent on its own',
+    );
+    expect(resolveUploadErrorParams(contextual)).toBeUndefined();
+
+    const parameterized = new UploadRefusalError('File exceeds 15MB parser limit', 413, {
+      userMessage: 'com_error_files_document_parser_limit',
+      userMessageParams: { 0: 15 },
+    });
+    expect(resolveUploadErrorParams(parameterized)).toEqual({ 0: 15 });
+
+    const json = jest.fn();
+    const res = { status: jest.fn(() => ({ json })) } as unknown as Response;
+    sendUploadErrorResponse({
+      error: parameterized,
+      res,
+      message: resolveUploadErrorMessage(parameterized),
+    });
+    expect(res.status).toHaveBeenCalledWith(413);
+    expect(json).toHaveBeenCalledWith({
+      message: 'com_error_files_document_parser_limit',
+      messageParams: { 0: 15 },
+    });
+
+    const sendError = jest.fn();
+    sendUploadErrorResponse({
+      error: parameterized,
+      res,
+      sseStream: { sendError },
+      message: resolveUploadErrorMessage(parameterized),
+      metadata: { temp_file_id: 'tmp-1' },
+    });
+    expect(sendError).toHaveBeenCalledWith({
+      message: 'com_error_files_document_parser_limit',
+      messageParams: { 0: 15 },
+      code: 413,
+      temp_file_id: 'tmp-1',
+      tool_resource: undefined,
+      display_to_user: true,
+    });
+  });
   it.each([false, true])(
     'localizes a missing Code Interpreter without naming server settings (redaction=%s)',
     (redact) => {
@@ -769,5 +847,51 @@ describe('sanitizeFilename with real crypto', () => {
     const hexMatch = result.match(/-([a-f0-9]{6})\.txt$/);
     expect(hexMatch).toBeTruthy();
     expect(hexMatch![1]).toMatch(/^[a-f0-9]{6}$/);
+  });
+});
+
+describe('capFileName, prefixFileName, and replaceFileExtension', () => {
+  const uuidPrefix = '12345678-1234-4321-8123-123456789abc__';
+
+  test('leaves names within 255 UTF-8 bytes unchanged', () => {
+    const shortName = `${'a'.repeat(213)}.txt`;
+    expect(prefixFileName(uuidPrefix, shortName)).toBe(`${uuidPrefix}${shortName}`);
+    expect(capFileName(shortName)).toBe(shortName);
+    expect(replaceFileExtension('photo.png', 'webp')).toBe('photo.webp');
+  });
+
+  test.each([
+    ['Latin 218B', `${'a'.repeat(214)}.txt`],
+    ['Cyrillic 218B', `${'я'.repeat(107)}.txt`],
+    ['Chinese 220B', `${'中'.repeat(72)}.txt`],
+    ['Emoji 224B', `${'😀'.repeat(55)}.txt`],
+  ])('bounds prefixed %s filename to 255 UTF-8 bytes deterministically', (_label, name) => {
+    const first = prefixFileName(uuidPrefix, name);
+    const second = prefixFileName(uuidPrefix, name);
+    expect(first).toBe(second);
+    expect(Buffer.byteLength(first, 'utf8')).toBeLessThanOrEqual(255);
+    expect(first.startsWith(uuidPrefix)).toBe(true);
+    expect(first.endsWith('.txt')).toBe(true);
+    expect(first.length).toBeGreaterThan(uuidPrefix.length);
+  });
+
+  test('disambiguates distinct long names sharing the same prefix', () => {
+    const a = prefixFileName(uuidPrefix, `${'a'.repeat(220)}1.txt`);
+    const b = prefixFileName(uuidPrefix, `${'a'.repeat(220)}2.txt`);
+    expect(a).not.toBe(b);
+    expect(Buffer.byteLength(a, 'utf8')).toBeLessThanOrEqual(255);
+    expect(Buffer.byteLength(b, 'utf8')).toBeLessThanOrEqual(255);
+  });
+
+  test('ignores pathological extensions longer than 16 bytes when capping', () => {
+    const result = prefixFileName(uuidPrefix, `report.${'x'.repeat(220)}`);
+    expect(Buffer.byteLength(result, 'utf8')).toBeLessThanOrEqual(255);
+    expect(result.startsWith(uuidPrefix)).toBe(true);
+  });
+
+  test('replaces extension without exceeding 255 bytes', () => {
+    const result = replaceFileExtension(`${'a'.repeat(252)}.a`, 'webp');
+    expect(Buffer.byteLength(result, 'utf8')).toBeLessThanOrEqual(255);
+    expect(result.endsWith('.webp')).toBe(true);
   });
 });

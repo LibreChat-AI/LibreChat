@@ -362,6 +362,12 @@ file.index(
   { user: 1, filepath: 1 },
   { partialFilterExpression: { source: FileSources.azure_blob } },
 );
+/** The image route finds an owner's S3 record by storage key or legacy stored URL. */
+file.index({ user: 1, storageKey: 1 }, { partialFilterExpression: { source: FileSources.s3 } });
+file.index(
+  { user: 1, source: 1, filepath: 1 },
+  { partialFilterExpression: { source: FileSources.s3 } },
+);
 file.index(
   { filename: 1, conversationId: 1, context: 1, tenantId: 1 },
   { unique: true, partialFilterExpression: { context: FileContext.execute_code } },

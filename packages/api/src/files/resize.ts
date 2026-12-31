@@ -1,3 +1,4 @@
+import path from 'path';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { logger } from '@librechat/data-schemas';
@@ -14,8 +15,27 @@ import { applyImageWatermark, isMcpImageToolName, shouldWatermarkImageTool } fro
 import { changePicture, inspectPicture, isKeepable, verifyPicture } from './pictures';
 import { shouldSignImageTool, signImage, warnUnsigned } from './credentials';
 import { isModelOnlyArtifact } from '~/agents/tools';
+import { InvalidImageError } from './upload/errors';
 import { resolveImageMimeType } from './mime';
 import { fitResolution } from './resolution';
+
+const IMAGE_DECODE_ERROR_PATTERN =
+  /unsupported image format|corrupt header|corrupt|bad dimensions|premature end|bad seek|pixel limit|(?:png|jpeg|jpg|webp|gif|svg|heif|tiff|avif)load|vipsjpeg|invalid image|input buffer/i;
+
+/** Whether a sharp failure reflects unreadable or corrupt image bytes rather than a server fault. */
+export function isImageDecodeError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  if (/^Expected\b/i.test(error.message) || /out of memory|enomem/i.test(error.message)) {
+    return false;
+  }
+  return IMAGE_DECODE_ERROR_PATTERN.test(error.message);
+}
+
+function rethrowImageError(error: unknown): never {
+  throw isImageDecodeError(error) ? new InvalidImageError() : error;
+}
 
 // Bedrock accepts at most 5 MiB of base64 per image, including encoding expansion.
 const MAX_IMAGE_BYTES = Math.floor((5 * 1024 * 1024) / 4) * 3;
@@ -350,7 +370,14 @@ export async function maybeWatermarkGeneratedImage(
 
 /** The size of an image as people see it, with its EXIF rotation applied. */
 export async function readImageSize(buffer: Buffer): Promise<PictureSize> {
-  return (await inspectPicture(buffer)).upright;
+  if (buffer.length === 0) {
+    throw new InvalidImageError();
+  }
+  const { upright } = await inspectPicture(buffer).catch(rethrowImageError);
+  if (!upright.width || !upright.height || upright.width <= 0 || upright.height <= 0) {
+    throw new InvalidImageError();
+  }
+  return upright;
 }
 
 /** Turns an image upright and fits it into the size that `resolution` allows, never enlarging it. */
@@ -360,9 +387,13 @@ export async function resizeImageBuffer(
   endpoint?: string,
   options?: ResizeImageOptions,
 ): Promise<PreparedImageBuffer> {
+  const fit = fitResolution(resolution, endpoint);
+  if (inputBuffer.length === 0) {
+    throw new InvalidImageError();
+  }
   const { buffer, facts } = await changePicture(inputBuffer, [
-    { upright: true, fit: fitResolution(resolution, endpoint), keepExif: options?.keepExif },
-  ]);
+    { upright: true, fit, keepExif: options?.keepExif },
+  ]).catch(rethrowImageError);
   return {
     buffer,
     bytes: buffer.length,
@@ -385,9 +416,12 @@ export async function resizeAndConvert({
   if (!desiredFormat || !isKeepable(desiredFormat)) {
     throw new Error(`Unsupported image output type: ${desiredFormat}`);
   }
+  if (inputBuffer.length === 0) {
+    throw new InvalidImageError();
+  }
   const { buffer, facts } = await changePicture(inputBuffer, [
     { fit: { to: 'exactly', width }, format: desiredFormat },
-  ]);
+  ]).catch(rethrowImageError);
   return { buffer, width: facts.width, height: facts.height, bytes: buffer.length };
 }
 
@@ -639,7 +673,7 @@ export async function writeGeneratedImageFile(options: {
       toolName: options.toolName,
     },
   );
-  const tempPath = `${options.filepath}.${process.pid}.${randomUUID()}.tmp`;
+  const tempPath = path.join(path.dirname(options.filepath), `.${process.pid}.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(tempPath, outputBuffer);
     await fs.rename(tempPath, options.filepath);

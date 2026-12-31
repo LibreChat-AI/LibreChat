@@ -19,7 +19,7 @@ export interface Call {
 
 const PREFIX = 'x-golden-';
 const SERVERS = new Set([
-  ...['plain', 'bound', 'parented', 'locked', 'exchanged'],
+  ...['plain', 'bound', 'parented', 'locked', 'exchanged', 'traded'],
   ...['valued', 'keyed', 'renewed', 'placed'],
 ]);
 /** What `/token` hands out and `/locked` then accepts. */
@@ -144,7 +144,7 @@ export class Mcp {
       return;
     }
 
-    if (name === 'exchanged' || name === 'keyed') {
+    if (['exchanged', 'traded', 'keyed'].includes(name)) {
       const bearer = req.headers.authorization ?? '';
       if (this.refused.has(bearer)) {
         req.resume();

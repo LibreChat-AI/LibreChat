@@ -74,7 +74,7 @@ export const ThinkingContent: FC<{
       : children;
 
   return (
-    <div className="border-border-light bg-surface-secondary text-text-secondary relative rounded-lg border p-3">
+    <div className="border-border-light bg-surface-secondary rounded-theme-call text-text-secondary relative border p-3">
       <p className={classes('leading-6.5 whitespace-pre-wrap', fontSize)}>{content}</p>
     </div>
   );

@@ -6977,7 +6977,7 @@ describe('MCPConnectionFactory', () => {
 
       expect(resolveOboToken).toHaveBeenCalledWith(
         mockUser,
-        { ...oboServerConfig.obo, mcpServer: 'obo-srv' },
+        { target: oboServerConfig.obo?.scopes, mcpServer: 'obo-srv' },
         oboTokenResolver,
         upstreamTokenProvider,
         undefined,
@@ -7028,7 +7028,7 @@ describe('MCPConnectionFactory', () => {
       );
       expect(resolveOboToken).toHaveBeenCalledWith(
         mockUser,
-        { ...oboServerConfig.obo, mcpServer: 'obo-srv' },
+        { target: oboServerConfig.obo?.scopes, mcpServer: 'obo-srv' },
         oboTokenResolver,
         expect.any(Function),
         undefined,
@@ -7321,7 +7321,7 @@ describe('MCPConnectionFactory', () => {
       /** The rejected credential is still inside its cached lifetime, so the cache is bypassed. */
       expect(resolveOboToken).toHaveBeenLastCalledWith(
         mockUser,
-        { ...oboServerConfig.obo, mcpServer: 'obo-srv' },
+        { target: oboServerConfig.obo?.scopes, mcpServer: 'obo-srv' },
         expect.any(Function),
         expect.any(Function),
         undefined,

@@ -526,11 +526,12 @@ const fileDownload = createFileDownload({
   cleanFileName,
   getStrategyFunctions,
   getContentDisposition,
+  env: process.env,
 });
 
 const downloadArchive = createArchiveDownloadHandler({
   getStream: getOpenAIFileStream,
-  getMetadata: getDownloadFileMetadata,
+  getMetadata: (file) => getDownloadFileMetadata(file, process.env),
   getContentDisposition,
   logger,
 });
@@ -559,7 +560,7 @@ router.get(
         url: direct.url,
         filename: direct.filename,
         type: file.type || 'application/octet-stream',
-        metadata: getDownloadFileMetadata(file),
+        metadata: getDownloadFileMetadata(file, process.env),
       });
     } catch (error) {
       logger.error('[DOWNLOAD URL ROUTE] Error generating file download URL:', error);
@@ -591,7 +592,7 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader(
         'X-File-Metadata',
-        encodeURIComponent(JSON.stringify(getDownloadFileMetadata(file))),
+        encodeURIComponent(JSON.stringify(getDownloadFileMetadata(file, process.env))),
       );
       return res.send(textFile.text);
     }

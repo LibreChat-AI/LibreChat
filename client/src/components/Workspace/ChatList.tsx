@@ -8,7 +8,7 @@ import type { ChatTab, ChatSort } from '~/components/Conversations/chatFilters';
 import type { GridMeasurements } from '~/components/ui/VirtualGrid';
 import type { TranslationKeys } from '~/hooks';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from '~/components/Projects/format';
-import { runningChats } from '~/components/Conversations/running';
+import { runningChats, waitingChats, besideChats } from '~/components/Conversations/running';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useRelativeClock } from '~/components/Projects/clock';
 import { useKeptFailure } from '~/hooks/useLoadFailure';
@@ -97,6 +97,8 @@ function ChatList({
   const locale = i18n?.language || undefined;
   const { data: activeJobsData } = useActiveJobs();
   const activeJobIds = useMemo(() => runningChats(activeJobsData), [activeJobsData]);
+  const besideIds = useMemo(() => besideChats(activeJobsData), [activeJobsData]);
+  const waitingIds = useMemo(() => waitingChats(activeJobsData), [activeJobsData]);
   const store = useStore();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const scrollKeyRef = useRef(scrollKey);
@@ -254,6 +256,8 @@ function ChatList({
               retainView={retainView}
               toggleNav={openConversation}
               isGenerating={activeJobIds.has(convo.conversationId ?? '')}
+              isWorking={besideIds.has(convo.conversationId ?? '')}
+              isWaiting={waitingIds.has(convo.conversationId ?? '')}
               date={
                 formatProjectRelativeDate(timestamps[index], {
                   locale,

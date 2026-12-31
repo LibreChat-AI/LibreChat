@@ -86,6 +86,8 @@ export interface ChatCompletionRequest {
   timezone?: string;
   /** Keeps the person's memories out of this run, for reading and writing (LibreChat extension). */
   memory?: 'none';
+  /** The caller draws `visual` blocks, so the agent may write them (LibreChat extension). */
+  visuals?: boolean;
   /** Agent ID to invoke (maps to model in OpenAI spec) */
   model: string;
   /** Conversation messages */

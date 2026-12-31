@@ -20,6 +20,7 @@ import type {
 import type { FunctionCallOutputItem, Response } from '~/agents/responses/types';
 import type { BackgroundResponseResult } from '~/agents/responses/background';
 import type { GenerationJobMetadata } from '~/types';
+import { BACKGROUND_SIGN_IN_REQUIRED_CODE } from '~/auth/background/errors';
 import { sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { responseOutputText } from '~/agents/responses/segments';
 import { NOT_STARTED_IN_TIME } from '~/agents/responses/refusal';
@@ -121,7 +122,11 @@ const passing = new Set<ChannelRunFailureCode>([
   'plugin_check_failed',
 ]);
 
-const reasons = new Set<string>([...CHANNEL_RUN_FAILURES, 'insufficient_quota']);
+const reasons = new Set<string>([
+  ...CHANNEL_RUN_FAILURES,
+  'insufficient_quota',
+  BACKGROUND_SIGN_IN_REQUIRED_CODE,
+]);
 
 /** The stored reason of a failed response, if this server knows it. */
 function failureReason({ status, reason, error }: Response): ChannelRunFailureCode | undefined {

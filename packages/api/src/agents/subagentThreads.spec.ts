@@ -311,6 +311,35 @@ beforeEach(async () => {
 });
 
 describe('SubagentThreadTaskStore', () => {
+  it('lists only the owner while a child without a stream works and clears its failure', async () => {
+    const userId = randomUUID();
+    const parentConversationId = randomUUID();
+    await saveParent(userId, parentConversationId);
+    const store = new SubagentThreadTaskStore(methods);
+    const { scopeId } = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
+    const running = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const started = store.start(
+      taskRequest(scopeId, {
+        run: async () => {
+          running.resolve();
+          await finish.promise;
+          throw new Error('test failure');
+        },
+      }),
+    );
+    try {
+      await running.promise;
+      expect(store.unstreamedChats(userId)).toEqual([parentConversationId]);
+      expect(store.unstreamedChats('other')).toEqual([]);
+      expect(store.unstreamedChats(userId, 'other')).toEqual([]);
+    } finally {
+      finish.resolve();
+      await waitForSettled(store, scopeId, started);
+    }
+    expect(store.unstreamedChats(userId)).toEqual([]);
+  });
+
   it.each<[string, SubagentTaskStartRequest['run'], string | undefined]>([
     ['an answer', async () => ({ content: 'The report is ready.' }), undefined],
     ['no answer', async () => ({ content: 'Task completed' }), 'empty'],

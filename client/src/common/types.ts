@@ -166,6 +166,7 @@ export type AgentModelPanelProps = {
   models: Record<string, string[] | undefined>;
   modelsError: boolean;
   modelsReady: boolean;
+  modelFailure?: LoadFailure | null;
   setActivePanel: React.Dispatch<React.SetStateAction<Panel>>;
 };
 

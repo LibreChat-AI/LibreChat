@@ -285,7 +285,7 @@ test.describe('composer code workspace chips', () => {
       await page.getByText('Temporary chat', { exact: true }).click();
     }
 
-    const surface = page.locator('.rounded-t-theme-surface-lg').first();
+    const surface = page.getByTestId('composer-surface');
     await expect(surface).toBeVisible();
     await expect(chip(page, WORKSPACE)).toBeVisible();
     await expect

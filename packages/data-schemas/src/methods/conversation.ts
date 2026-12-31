@@ -73,6 +73,7 @@ import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { createChatPublicationMethods } from './chatPublication';
 import { allowsLegacyProjection } from '~/common/legacySearch';
+import { tenantRows } from '~/models/plugins/tenantIsolation';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
@@ -593,6 +594,7 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     conversationId: string;
     anchor: IContextEntry[];
   }): Promise<boolean>;
+  getListedChatIds(user: string, ids: string[], tenantId?: string): Promise<string[]>;
   getConvosLaneGit(
     user: string,
     conversationIds: string[],
@@ -4196,6 +4198,32 @@ export function createConversationMethods(
     };
   }
 
+  /** A task may outlive its chat, or belong to a hidden thread. Check all candidates
+   * together and read only their ids, never the embedded message list. */
+  async function getListedChatIds(
+    user: string,
+    ids: string[],
+    tenantId?: string,
+  ): Promise<string[]> {
+    if (!ids.length) return [];
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const rows = await Conversation.find({
+      $and: [
+        {
+          user,
+          conversationId: { $in: ids },
+          isTemporary: { $ne: true },
+        },
+        tenantRows(tenantId),
+        getHumanConversationFilter(),
+        getVisibleConversationRetentionFilter(),
+      ],
+    })
+      .select('conversationId -_id')
+      .lean<Array<{ conversationId: string }>>();
+    return rows.map(({ conversationId }) => conversationId);
+  }
+
   /**
    * The last reported lane state of each of the owner's conversations that has one, in one query.
    * A conversation that is missing, expired, another owner's or has no lane is simply absent, so a
@@ -5853,6 +5881,7 @@ export function createConversationMethods(
     getConvoLaneGit,
     getConvoContextAnchor,
     setConvoContextAnchor,
+    getListedChatIds,
     getConvosLaneGit,
     getConvoLaneContext,
     readScheduleRetryCodeEnvironmentDecision,

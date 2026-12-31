@@ -20,6 +20,7 @@ function createRun({
   prepareGrant,
   input = 'Hi',
   fileConfig,
+  visuals,
   ...params
 }: {
   capabilities?: string[];
@@ -27,6 +28,7 @@ function createRun({
   prepareGrant?: RemoteAgentServices['prepareGrant'];
   input?: ResponsesRunEnvelope['payload']['input'];
   fileConfig?: object;
+  visuals?: boolean;
 } & Pick<Partial<RemoteSetupParams>, 'job'> = {}) {
   const steps: string[] = [];
   const step = <T>(name: string, value: T) =>
@@ -82,7 +84,7 @@ function createRun({
         requestId: 'request-1',
         receivedAt: 1,
         principal,
-        payload: { model: 'agent-1', input },
+        payload: { model: 'agent-1', input, visuals },
       },
       executionContext: createRemoteExecutionContext({
         principal,
@@ -147,6 +149,19 @@ describe('setUpRemoteAgentRun', () => {
         backgroundEndsWithRun: true,
         toolIntentsAvailable: true,
       }),
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    [undefined, false],
+    [false, false],
+    [true, true],
+  ])('offers visuals only to a caller that says it draws them: %p', async (visuals, offered) => {
+    const { run, initialize } = createRun({ capabilities: ['visuals'], visuals });
+    await run;
+    expect(initialize).toHaveBeenCalledWith(
+      expect.objectContaining({ visualsAvailable: offered }),
       expect.anything(),
     );
   });

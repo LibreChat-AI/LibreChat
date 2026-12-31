@@ -282,6 +282,7 @@ const hasDurableControlReceipt = (invocation: ControlInvocationRecord): boolean 
   invocation.receiptPersisted === true;
 
 interface TaskThreadLease {
+  scope: SubagentThreadScope;
   scopeId: string;
   idempotencyKey: string;
   taskId: string;
@@ -1731,6 +1732,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     }
 
     const lease: TaskThreadLease = active ?? {
+      scope,
       scopeId: request.scopeId,
       idempotencyKey,
       taskId: '',
@@ -2026,10 +2028,14 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
                   canDispatchDetached: () => (completed || ownsLease()) && canDetach(),
                 },
                 () =>
-                  runWithDetachedSubagentUsage(detachedUsage, () => {
-                    childStarted = true;
-                    return request.run(activityRuntime, preparedThread.initialMessages);
-                  }),
+                  runWithDetachedSubagentUsage(
+                    detachedUsage,
+                    () => {
+                      childStarted = true;
+                      return request.run(activityRuntime, preparedThread.initialMessages);
+                    },
+                    runtime.signal,
+                  ),
               );
               if (runtime.signal.aborted) {
                 throw runtime.signal.reason ?? new Error('Subagent task was cancelled.');
@@ -2179,6 +2185,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
           settleSubagent((request as HostSubagentTaskStartRequest).turnUsage, execution, {
             signal: runtime.signal,
             started: () => childStarted,
+            agentId: request.parentAgentId,
           });
           if (!releaseContext && !releaseUsage) return execution;
           return execution.finally(() => {
@@ -2994,6 +3001,25 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
       this.activeThreads.delete(lockKey);
     }
     return result;
+  }
+
+  /** When generation jobs are disabled or a stream failed to open, the live
+   * lease is the only local evidence of work. Ignore terminal persistence. */
+  unstreamedChats(userId: string, tenantId?: string): string[] {
+    const ids = new Set<string>();
+    const expectedTenant = tenantId || undefined;
+    for (const { scope, running, settling, generation } of this.activeThreads.values()) {
+      if (
+        running &&
+        !settling &&
+        generation == null &&
+        scope.userId === userId &&
+        (scope.tenantId || undefined) === expectedTenant
+      ) {
+        ids.add(scope.parentConversationId);
+      }
+    }
+    return [...ids];
   }
 
   /** Finds a provisional child lease before its conversation is durable. */

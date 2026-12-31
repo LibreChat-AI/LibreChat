@@ -205,7 +205,7 @@ describe('Connect with a lapsed OpenID session', () => {
     fixture.reinitialize.mockImplementationOnce(async ({ upstreamTokenProvider }) => {
       await resolveOboToken(
         { id: 'user', provider: 'openid' } as unknown as IUser,
-        { scopes: 'api://downstream/.default' },
+        { target: 'api://downstream/.default' },
         jest.fn(),
         upstreamTokenProvider,
       );

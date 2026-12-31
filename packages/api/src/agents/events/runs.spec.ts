@@ -1,4 +1,5 @@
 import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { completedOutcome } from '~/schedules/outcome';
 import { runSettings, RUN_DEFAULTS } from './settings';
 import { A2ARunError } from '~/agents/a2a/errors';
@@ -61,6 +62,9 @@ describe('runReason', () => {
     expect(reasons).toEqual(['stopped', 'preempted', 'step_limit', 'error_response']);
     expect(runReason('Request aborted during initialization')).toBe('initialization_aborted');
     expect(runReason('no_access')).toBe('rbac_denied');
+    expect(runReason(new BackgroundSignInRequiredError('missing').message)).toBe(
+      'background_sign_in_required',
+    );
   });
 
   it('reduces any other text to a generic code, and no text to none', () => {

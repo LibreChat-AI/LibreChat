@@ -15,6 +15,7 @@ import type { QueryFilter, ProjectionType, Types } from 'mongoose';
 import type { TokenIssuance, TwoFactorAccount, TwoFactorTokenCredential } from '~/auth/twoFactor';
 import type { AzureImage, AzureImageAccess } from '~/cdn/azure-images';
 import type { FileViewer, ReadableFile } from '~/files/access';
+import type { S3Image, S3ImageAccess } from '~/cdn/s3-images';
 import {
   isTokenRetired,
   isTwoFactorEnrollmentRequired,
@@ -62,11 +63,19 @@ type OpenIdCookieAuthResult =
   | ({ status: 'authenticated'; userId: string } & TokenIssuance);
 
 export interface ImageAuthorizationDeps {
-  isTrashedImagePath?: (ownerId: string, paths: string[]) => Promise<boolean>;
+  isTrashedImagePath?: (
+    ownerId: string,
+    paths: string[],
+    storageKeys?: string[],
+  ) => Promise<boolean>;
   /** The private Azure blobs an image path can name; empty for every other storage. */
   getAzureImages?: (ownerId: string, filename: string) => Promise<AzureImage[]>;
   /** The owner's file records stored at one of these blob URLs. */
   getAzureFiles?: (ownerId: string, urls: string[]) => Promise<StoredBlobFile[]>;
+  /** The S3 objects an image path can name; empty when S3 is not configured. */
+  getS3Images?: (ownerId: string, filename: string, tenantId?: string | null) => S3Image[];
+  /** The owner's live S3 file records matching these storage keys or legacy URLs. */
+  getS3Files?: (ownerId: string, keys: string[], urls: string[]) => Promise<StoredBlobFile[]>;
   /** The rule file downloads apply, so an image is no easier to read than its file. */
   canReadFile?: (viewer: FileViewer, file: ReadableFile) => Promise<boolean>;
   parseCookies: (cookieHeader: string) => Record<string, string | undefined>;
@@ -288,6 +297,11 @@ async function loadPrincipals(
 const findStoredBlob = (images: AzureImage[], stored?: string | null): string | undefined =>
   images.find((image) => stored != null && matchStoredURL(image.url).test(stored))?.blob;
 
+const findStoredS3Key = (images: S3Image[], stored?: string | null): string | undefined =>
+  stored == null
+    ? undefined
+    : images.find((image) => image.urls.some((url) => matchStoredURL(url).test(stored)))?.key;
+
 /** Runs a read as the viewer, so it sees the records any other request of theirs would. */
 const runAsViewer = <T>(viewerId: string, viewer: ImageUser, read: () => Promise<T>): Promise<T> =>
   viewer.tenantId
@@ -321,16 +335,54 @@ async function findReadableBlob(
   });
 }
 
+/** The S3 key a live file record of the path's owner names, when the viewer may read that file. */
+async function findReadableS3Key(
+  images: S3Image[],
+  ownerId: string,
+  viewerId: string,
+  viewer: ImageUser,
+  deps: ImageAuthorizationDeps,
+): Promise<string | undefined> {
+  const { getS3Files, canReadFile } = deps;
+  const candidates = images.filter((image) => image.folder !== 'avatars');
+  if (!getS3Files || !canReadFile || candidates.length === 0) return undefined;
+  return runAsViewer(viewerId, viewer, async () => {
+    const files = await getS3Files(
+      ownerId,
+      candidates.map(({ key }) => key),
+      candidates.flatMap(({ urls }) => urls),
+    );
+    const reader = { id: viewerId, role: viewer.role ?? undefined, tenantId: viewer.tenantId };
+    for (const file of files) {
+      const fileTenant = file.tenantId?.toString() ?? null;
+      const matched = candidates.find(
+        (c) =>
+          (c.tenantId == null || c.tenantId === fileTenant) &&
+          (file.storageKey
+            ? c.key === file.storageKey
+            : c.urls.some((u) => matchStoredURL(u).test(file.filepath))),
+      );
+      if (matched && (await canReadFile(reader, file))) return matched.key;
+    }
+    return undefined;
+  });
+}
+
 function findAvatarAgent(
   imagePath: ImagePath,
   paths: string[],
   images: AzureImage[],
+  s3Images: S3Image[],
   deps: ImageAuthorizationDeps,
 ): Promise<Pick<IAgent, '_id' | 'avatar'> | null> {
+  const remoteMatchers = [
+    ...images.map(({ url }) => matchStoredURL(url)),
+    ...s3Images.flatMap(({ urls }) => urls.map(matchStoredURL)),
+  ];
   return deps.getAgent(
     {
       id: imagePath.agentId,
-      'avatar.filepath': { $in: [...paths, ...images.map(({ url }) => matchStoredURL(url))] },
+      'avatar.filepath': { $in: [...paths, ...remoteMatchers] },
     },
     { _id: 1, 'avatar.filepath': 1 },
   );
@@ -394,6 +446,7 @@ async function resolveImageConfig(
 function isStoredUserAvatar(
   imagePath: ImagePath,
   images: AzureImage[],
+  s3Images: S3Image[],
   owner: ImageUser,
   deps: ImageAuthorizationDeps,
 ): boolean {
@@ -404,22 +457,15 @@ function isStoredUserAvatar(
     parseImagePath(owner.avatar, deps.getBasePath()) ?? parseImagePath(owner.avatar, '');
   return storedAvatar
     ? storedAvatar.canonicalPath === imagePath.canonicalPath
-    : findStoredBlob(images, owner.avatar) != null;
+    : findStoredBlob(images, owner.avatar) != null ||
+        findStoredS3Key(s3Images, owner.avatar) != null;
 }
 
-/** Leaves the Azure handler a blob to stream, or the answer for a request that may not have one. */
-function getAzureAccess(
-  blob: string | undefined,
-  allowed: boolean,
-  auth: ImageAuthResult,
-): AzureImageAccess {
-  if (blob != null) {
-    return { blob };
-  }
+function deniedStatus(allowed: boolean, auth: ImageAuthResult): 401 | 403 | 404 {
   if (allowed) {
-    return { status: 404 };
+    return 404;
   }
-  return { status: auth.status === 'missing' ? 401 : 403 };
+  return auth.status === 'missing' ? 401 : 403;
 }
 
 function denyRequest(res: Response, auth: ImageAuthResult): void {
@@ -517,13 +563,23 @@ export function createImageAuthorizationMiddleware(
       const paths = getStoredPathCandidates(imagePath);
       const basePath = deps.getBasePath();
       const imagesPromise = deps.getAzureImages?.(imagePath.ownerId, imagePath.filename);
+      const baseS3Images = deps.getS3Images?.(imagePath.ownerId, imagePath.filename) ?? [];
       const isTrashed = async (): Promise<boolean | undefined> => {
         if (!deps.isTrashedImagePath) {
           return undefined;
         }
         const localPaths = basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths;
-        const urls = (await imagesPromise)?.map(({ url }) => url) ?? [];
-        return deps.isTrashedImagePath(imagePath.ownerId, [...localPaths, ...urls]);
+        const azureUrls = (await imagesPromise)?.map(({ url }) => url) ?? [];
+        const s3FileImages = baseS3Images.filter((image) => image.folder !== 'avatars');
+        const s3Urls = s3FileImages.flatMap(({ urls }) => urls);
+        const s3Keys = s3FileImages.map(({ key }) => key);
+        return s3Keys.length > 0
+          ? deps.isTrashedImagePath(
+              imagePath.ownerId,
+              [...localPaths, ...azureUrls, ...s3Urls],
+              s3Keys,
+            )
+          : deps.isTrashedImagePath(imagePath.ownerId, [...localPaths, ...azureUrls]);
       };
       const [owner, trashed, images = []] = await runAsSystem(() =>
         Promise.all([readUser(imagePath.ownerId), isTrashed(), imagesPromise]),
@@ -542,6 +598,11 @@ export function createImageAuthorizationMiddleware(
         return;
       }
 
+      const s3Images = owner.tenantId
+        ? (deps.getS3Images?.(imagePath.ownerId, imagePath.filename, owner.tenantId) ?? [])
+        : baseS3Images;
+      const hasRemote = images.length > 0 || s3Images.length > 0;
+
       // The bearer middleware has already verified this identity. Recheck the
       // fresh viewer record below, just as for a cookie-authenticated request.
       const bearer =
@@ -557,15 +618,33 @@ export function createImageAuthorizationMiddleware(
       void authPromise.catch(() => undefined);
       const loadImageConfig = (): Promise<{ secureImageLinks: boolean }> =>
         resolveImageConfig(imagePath.ownerId, owner, options, deps);
-      const imageConfig = owner.tenantId
-        ? await tenantStorage.run(
-            { tenantId: owner.tenantId, userId: imagePath.ownerId },
-            loadImageConfig,
-          )
-        : await runAsSystem(loadImageConfig);
+      const tenantS3 = owner.tenantId
+        ? s3Images.filter((image) => image.tenantId != null && image.folder !== 'avatars')
+        : [];
+      const [imageConfig, tenantTrashed] = await Promise.all([
+        owner.tenantId
+          ? tenantStorage.run(
+              { tenantId: owner.tenantId, userId: imagePath.ownerId },
+              loadImageConfig,
+            )
+          : runAsSystem(loadImageConfig),
+        tenantS3.length > 0 && deps.isTrashedImagePath
+          ? runAsSystem(() =>
+              deps.isTrashedImagePath!(
+                imagePath.ownerId,
+                tenantS3.flatMap(({ urls }) => urls),
+                tenantS3.map(({ key }) => key),
+              ),
+            )
+          : false,
+      ]);
+      if (tenantTrashed) {
+        res.sendStatus(404);
+        return;
+      }
       const { secureImageLinks } = imageConfig;
-      // Open links cover local files only: a private container's blob always needs a grant.
-      if (!secureImageLinks && images.length === 0) {
+      // Open links cover local files only: private cloud objects always need a grant.
+      if (!secureImageLinks && !hasRemote) {
         next();
         return;
       }
@@ -604,40 +683,53 @@ export function createImageAuthorizationMiddleware(
       }
       const viewerId = auth.status === 'authenticated' ? auth.userId : undefined;
       const isOwner = viewerId === imagePath.ownerId;
-      if (isOwner && images.length === 0) {
+      if (isOwner && !hasRemote) {
         next();
         return;
       }
 
       let allowed = isOwner;
       let blob: string | undefined;
-      if (viewerId && viewer && images.length > 0) {
-        blob = await findReadableBlob(images, imagePath.ownerId, viewerId, viewer, deps);
-        allowed ||= blob != null;
+      let s3Key: string | undefined;
+      if (viewerId && viewer && hasRemote) {
+        const [azureMatch, s3Match] = await Promise.all([
+          images.length > 0
+            ? findReadableBlob(images, imagePath.ownerId, viewerId, viewer, deps)
+            : undefined,
+          s3Images.length > 0
+            ? findReadableS3Key(s3Images, imagePath.ownerId, viewerId, viewer, deps)
+            : undefined,
+        ]);
+        blob = azureMatch;
+        s3Key = s3Match;
+        allowed ||= blob != null || s3Key != null;
       }
 
+      const s3AvatarImages = s3Images.filter((image) => image.folder !== 'uploads');
       const authorizeSpecialAvatar = async (): Promise<void> => {
         if (imagePath.agentId) {
-          const agent = await findAvatarAgent(imagePath, paths, images, deps);
+          const agent = await findAvatarAgent(imagePath, paths, images, s3AvatarImages, deps);
           if (
             agent &&
             (isOwner || (await canViewAgentAvatar(agent, viewerId, viewer, owner, deps)))
           ) {
             allowed = true;
             blob = findStoredBlob(images, agent.avatar?.filepath);
+            s3Key = findStoredS3Key(s3AvatarImages, agent.avatar?.filepath);
           }
           return;
         }
         if (
           viewer != null &&
           viewer.tenantId === owner.tenantId &&
-          isStoredUserAvatar(imagePath, images, owner, deps)
+          isStoredUserAvatar(imagePath, images, s3AvatarImages, owner, deps)
         ) {
           allowed = true;
           blob = findStoredBlob(images, owner.avatar);
+          s3Key = findStoredS3Key(s3AvatarImages, owner.avatar);
         }
       };
-      if (blob == null) {
+      if (blob == null && s3Key == null) {
         await (owner.tenantId
           ? tenantStorage.run(
               { tenantId: owner.tenantId, userId: viewerId ?? imagePath.ownerId },
@@ -646,8 +738,14 @@ export function createImageAuthorizationMiddleware(
           : runAsSystem(authorizeSpecialAvatar));
       }
 
-      if (images.length > 0) {
-        res.locals.azureImage = getAzureAccess(blob, allowed, auth);
+      if (blob != null) {
+        res.locals.azureImage = { blob } satisfies AzureImageAccess;
+      } else if (s3Key != null) {
+        res.locals.s3Image = { key: s3Key } satisfies S3ImageAccess;
+      } else if (images.length > 0) {
+        res.locals.azureImage = { status: deniedStatus(allowed, auth) } satisfies AzureImageAccess;
+      } else if (s3Images.length > 0) {
+        res.locals.s3Image = { status: deniedStatus(allowed, auth) } satisfies S3ImageAccess;
       }
       if (allowed || !secureImageLinks) {
         next();

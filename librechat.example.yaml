@@ -820,6 +820,9 @@ interface:
 #   # sent to /api/agents/v1/events with a user's API key. Adding `apiKeys` covers the other
 #   # Agents API calls, and stops them for every user who has not signed in this way.
 #   runs: ["channels", "automations"]
+#   # `always` refuses these runs without it. `whenNeeded` lets them go on, and refuses one only
+#   # when an MCP server or a header in it asks for the user's token.
+#   require: always
 #   # Whoever asks a channel agent for a link can have somebody else accept it. Their messages
 #   # then run as the person who accepted and carry that person's stored sign-in. With this on,
 #   # a link carries it only while the chat platform's confirmed email for the sender equals the
@@ -832,11 +835,15 @@ interface:
 #   requireEmailMatch: false
 
 # Two-factor credential lifetimes in seconds (positive integers).
+# externalSignIn: accounts with two-factor on enter their code after Google, OpenID, SAML and the
+# other outside sign-ins too. `false` leaves the second step to the provider.
+# `npm run disable-2fa` lists these accounts, and turns two-factor off for an email you add.
 # twoFactor:
 #   setupTtlSeconds: 600
 #   acknowledgementTtlSeconds: 300
 #   finalizationTtlSeconds: 300
 #   loginChallengeTtlSeconds: 300
+#   externalSignIn: true
 
 # Passkey (WebAuthn) enrollment limits.
 # Omitted, perUserMax falls back to MAX_PASSKEYS_PER_USER, then 20.
@@ -1199,6 +1206,18 @@ actions:
 #     # calling the server. Helps when models pad unused optional fields with "" and the server
 #     # rejects empty values. Defaults to false (pass-through).
 #     # omitEmptyOptionalArgs: false
+#   company-files:
+#     type: streamable-http
+#     url: https://files.example.com/mcp
+#     # The server gets a token made for it from the person's OpenID sign-in to LibreChat.
+#     obo:
+#       # Microsoft Entra: the scopes name the server.
+#       scopes: 'api://<mcp-server-id>/Mcp.Tools.ReadWrite'
+#       # Keycloak, Okta and other providers with the standard token exchange (RFC 8693), instead:
+#       # grant_type: token-exchange
+#       # audience: files-mcp            # what the provider knows the server as
+#       # resource: https://files.example.com/mcp   # only if the provider asks for it
+#       # scopes: files.read             # optional
 #   coordinated-oauth:
 #     type: streamable-http
 #     url: https://mcp.example.com/mcp
@@ -1609,7 +1628,9 @@ endpoints:
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
   #   # web_search controls only LibreChat's external pipeline, not provider-native search.
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
-  #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr", "secrets"]
+  #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr", "secrets", "visuals"]
+  #   # "visuals" tells agents how to draw small charts, comparisons, flows, timelines and calculators
+  #   # inside an answer. It adds about 470 tokens to the instructions of each chat.
   #   # The following capabilities are opt-in and must be added explicitly:
   #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule", "subscribe"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.

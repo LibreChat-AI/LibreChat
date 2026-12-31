@@ -230,9 +230,11 @@ export default function useSkillActiveState() {
   const isError = getQuery.isError || configQuery.isError;
   const refetchStates = getQuery.refetch;
   const refetchConfig = configQuery.refetch;
-  const refetch = useCallback(async () => {
-    await Promise.all([refetchStates(), refetchConfig()]);
-  }, [refetchStates, refetchConfig]);
+  const refetch = useCallback(
+    (options?: { cancelRefetch?: boolean }) =>
+      Promise.all([refetchStates(options), refetchConfig(options)]),
+    [refetchStates, refetchConfig],
+  );
 
   return {
     skillStates,

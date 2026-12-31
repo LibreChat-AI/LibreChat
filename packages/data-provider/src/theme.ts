@@ -424,10 +424,16 @@ const appearanceValidators = {
   roundControlRadius: isLength,
   surfaceRadius: isLength,
   largeSurfaceRadius: isLength,
+  /** The message field's and a tool call's corner. */
+  composerRadius: isLength,
+  callRadius: isLength,
   /** A menu panel's, a tooltip's and a tab trigger's corner. */
   menuRadius: isLength,
   popoverRadius: isLength,
   menuPanelRadius: isLength,
+  hoverCardRadius: isLength,
+  comboboxRadius: isLength,
+  comboboxItemRadius: isLength,
   compactPanelRadius: isLength,
   composerActionRadius: isLength,
   inlineCodeWeight: isFontWeight,

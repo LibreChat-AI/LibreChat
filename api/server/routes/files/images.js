@@ -16,6 +16,7 @@ const {
   hasActiveFilePolicy,
   sanitizeFilename,
   checkToolResourceUploadPermission,
+  assertImageUploadAllowed,
 } = require('@librechat/api');
 const {
   hasActivePiiPatterns,
@@ -114,15 +115,12 @@ router.post('/', async (req, res) => {
       useResponsesApi: isResponsesApiUpload(metadata.useResponsesApi),
       sttConfigured: isSpeechProviderConfigured(req.config?.speech?.stt),
     });
-    if (
-      deliveryPath === 'none' &&
-      effectiveToolResource == null &&
-      metadata.endpoint !== 'agents'
-    ) {
-      throw new Error(
-        `Files of type ${req.file.mimetype} are not sent to the model here, and this conversation has no agent whose tools could read them.`,
-      );
-    }
+    assertImageUploadAllowed({
+      deliveryPath,
+      effectiveToolResource,
+      endpoint: metadata.endpoint,
+      mimeType: req.file.mimetype,
+    });
 
     /** The Code Files UI routes image uploads here instead of `/files`, so the
      * same role gate has to run before any content inspection — otherwise an

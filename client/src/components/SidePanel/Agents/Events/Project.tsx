@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Button, ControlCombobox } from '@librechat/client';
+import { ControlCombobox, ErrorCard } from '@librechat/client';
 import { useChatProjectPicker } from '~/components/SidePanel/Schedules/useScheduleProjects';
 import { ProjectIcon } from '~/components/Projects/icon';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { useProjectQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
@@ -62,23 +63,17 @@ export default function Project({
       <p id={`${id}-hint`} className="text-text-secondary text-xs">
         {localize('com_ui_events_project_note')}
       </p>
-      {(picker.isError || isError) && (
-        <p role="alert" className="text-text-secondary flex items-center gap-2 text-xs">
-          {localize(
-            picker.isError ? 'com_ui_projects_load_error' : 'com_ui_events_project_unavailable',
+      {(picker.failure != null || isError) && (
+        <ErrorCard
+          inline
+          message={localize(
+            picker.failure != null
+              ? 'com_ui_projects_load_error'
+              : 'com_ui_events_project_unavailable',
           )}
-          {picker.isError && (
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              onClick={picker.retry}
-              disabled={picker.isFetchingNextPage}
-            >
-              {localize('com_ui_retry')}
-            </Button>
-          )}
-        </p>
+          manualRetryFailed={picker.failure?.manualRetryFailed}
+          action={retryAction(picker.failure, localize('com_ui_retry'))}
+        />
       )}
     </fieldset>
   );

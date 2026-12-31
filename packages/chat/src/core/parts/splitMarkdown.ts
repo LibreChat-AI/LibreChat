@@ -6,6 +6,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { directive } from 'micromark-extension-directive';
 import { directiveFromMarkdown } from 'mdast-util-directive';
 import { artifactDirective } from '../markdown/artifact';
+import { VISUAL_LANGUAGE } from '../visual/format';
 
 export type MarkdownBlock = {
   /** Exact source slice for this top-level block. */
@@ -30,7 +31,7 @@ export type MdastNode = {
 /**
  * Mirror the `code` component's decision for whether a fenced block renders as a
  * runnable CodeBlock (and therefore consumes a block index). Every fenced code
- * block does, except `math` and `mermaid` fences, which have dedicated
+ * block does, except `math`, `mermaid` and `visual` fences, which have dedicated
  * renderers. mdast strips a fenced block's trailing newline, but
  * react-markdown/remark-rehype re-add it, so the `code` component never treats a
  * fenced block as single-line inline code regardless of its language — only true
@@ -44,11 +45,11 @@ const renderedCodeLang = (lang: string): string =>
  * reads the language from `className` via `/language-(\w+)/`, so only the leading
  * word characters survive (`mermaid-js` → `mermaid`, `math-tex` → `math`). A
  * fence is executable (consumes a CodeBlock index) unless it normalizes to
- * `math` or `mermaid`, which have dedicated renderers.
+ * `math` or `mermaid`, or is exactly `visual`, which have dedicated renderers.
  */
 const isExecutableCode = (lang: string): boolean => {
   const normalized = renderedCodeLang(lang);
-  return normalized !== 'math' && normalized !== 'mermaid';
+  return normalized !== 'math' && normalized !== 'mermaid' && lang !== VISUAL_LANGUAGE;
 };
 
 const containsDefinition = (node: MdastNode): boolean => {

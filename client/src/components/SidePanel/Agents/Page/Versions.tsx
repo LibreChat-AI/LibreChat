@@ -1,12 +1,14 @@
 import { useId, useState, useRef, useLayoutEffect, useContext, useMemo, createRef } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Check, ChevronDown } from 'lucide-react';
-import { Button, DropdownPopup, OGDialog, OGDialogTemplate } from '@librechat/client';
+import { Button, DropdownPopup, ErrorCard, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { VersionContext, VersionRecord, VersionWithId } from '../Version/types';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { MenuItemProps } from '~/common/menus';
 import type { TranslationKeys } from '~/hooks';
 import { ClockContext } from '~/components/Workspace/presentation';
 import { sameField } from '../Version/isActiveVersion';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { useLocalize } from '~/hooks';
 
 const fields: [TranslationKeys, string[]][] = [
@@ -36,6 +38,7 @@ const fields: [TranslationKeys, string[]][] = [
   ['com_ui_support_contact', ['support_contact']],
   ['com_ui_agent_recursion_limit', ['recursion_limit']],
   ['com_ui_agent_callers', ['allow_parameter_overrides', 'allow_caller_instructions']],
+  ['com_ui_agent_visuals', ['visuals']],
 ];
 
 function changes(
@@ -113,15 +116,13 @@ export default function Versions({
   context,
   count,
   pending,
-  failed,
-  retry,
+  failure,
   restore,
 }: {
   context: VersionContext;
   count: string | null;
   pending: boolean;
-  failed: boolean;
-  retry: () => void;
+  failure: LoadFailure | null;
   restore: (index: number) => void;
 }) {
   const localize = useLocalize();
@@ -177,17 +178,19 @@ export default function Versions({
     },
   ].filter(({ value }) => value != null && value !== '');
 
-  if (failed) {
-    return (
-      <div role="alert" className="flex items-center justify-between gap-2 text-sm">
-        {localize('com_ui_agent_version_error')}
-        <Button type="button" variant="outline" size="sm" onClick={retry}>
-          {localize('com_ui_retry')}
-        </Button>
-      </div>
-    );
-  }
+  const errorNotice = failure ? (
+    <ErrorCard
+      inline
+      message={localize('com_ui_agent_version_error')}
+      manualRetryFailed={failure.manualRetryFailed}
+      action={retryAction(failure, localize('com_ui_retry'))}
+    />
+  ) : null;
+
   if (!versionIds.length) {
+    if (errorNotice) {
+      return errorNotice;
+    }
     return (
       <p role="status" className="text-text-secondary text-sm">
         {localize(pending ? 'com_ui_loading' : 'com_ui_agent_version_empty')}
@@ -269,6 +272,7 @@ export default function Versions({
           </Ariakit.MenuButton>
         }
       />
+      {errorNotice}
       <OGDialog
         open={chosen != null}
         triggerRef={chosen ? triggers[chosen.originalIndex] : trigger}

@@ -11,19 +11,21 @@ import type { UseFormReturn } from 'react-hook-form';
 import type { useModelCatalog } from '~/data-provider/Endpoints/models';
 import type { AgentForm, AgentModelPanelProps } from '~/common';
 import type { InstructionsPromptStatus } from './Instructions';
+import { HOLD } from '~/components/ui/Refresh';
 import en from '~/locales/en/translation.json';
 
 // Mock toast context - define this after all mocks
 let mockShowToast: jest.Mock;
 type EndpointQuery = Pick<
   ReturnType<typeof useModelCatalog>['endpointQueries'][string],
-  'isFetchedAfterMount' | 'isFetching' | 'isSuccess' | 'isError' | 'refetch'
->;
+  'isFetchedAfterMount' | 'isFetching' | 'isSuccess' | 'isError'
+> & { error?: unknown; refetch: jest.Mock };
 const createEndpointQuery = (overrides: Partial<EndpointQuery> = {}): EndpointQuery => ({
   isFetchedAfterMount: true,
   isFetching: false,
   isSuccess: true,
   isError: false,
+  error: undefined,
   refetch: jest.fn(),
   ...overrides,
 });
@@ -43,7 +45,7 @@ const mockUseModelCatalog = jest.fn<
 >(() => mockModelsQuery);
 let mockModelPanelProps: Pick<
   AgentModelPanelProps,
-  'providers' | 'modelsError' | 'modelsReady'
+  'providers' | 'modelsError' | 'modelsReady' | 'modelFailure'
 > | null = null;
 let mockFormDefaults: Partial<AgentForm> = {};
 let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
@@ -149,6 +151,7 @@ jest.mock('~/utils', () => ({
     .getInitialAgentSelection,
   getApiErrorAgentIds: jest.requireActual('~/utils/errors').getApiErrorAgentIds,
   getApiErrorMessage: jest.requireActual('~/utils/errors').getApiErrorMessage,
+  getResponseStatus: jest.requireActual('~/utils/errors').getResponseStatus,
   validateEmail: jest.requireActual('~/utils/email').validateEmail,
   getDefaultAgentFormValues: jest.fn(() => ({
     id: '',
@@ -268,12 +271,14 @@ jest.mock('./Page/Form', () => ({
     automations?: React.ReactNode;
     history?: boolean;
     modelPanel: React.ReactNode;
+    modelError?: React.ReactNode;
   }) => (
     <div>
       {`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}
       {props.channels}
       {props.automations}
       {props.history && <button type="button">{`History`}</button>}
+      {props.modelError}
       {mockAgentPanelContext.activePanel === 'model' && props.modelPanel}
     </div>
   ),
@@ -287,13 +292,33 @@ jest.mock('./AgentSelect', () => ({
   },
 }));
 
-jest.mock('./ModelPanel', () => ({
-  __esModule: true,
-  default: (props: Pick<AgentModelPanelProps, 'providers' | 'modelsError' | 'modelsReady'>) => {
-    mockModelPanelProps = props;
-    return <div>{`Model Panel`}</div>;
-  },
-}));
+jest.mock('./ModelPanel', () => {
+  const { ErrorCard } = jest.requireActual('@librechat/client');
+  const { retryAction } = jest.requireActual('~/hooks/useLoadFailure');
+  return {
+    __esModule: true,
+    default: (
+      props: Pick<
+        AgentModelPanelProps,
+        'providers' | 'modelsError' | 'modelsReady' | 'modelFailure'
+      >,
+    ) => {
+      mockModelPanelProps = props;
+      return (
+        <div>
+          {`Model Panel`}
+          {props.modelFailure != null && (
+            <ErrorCard
+              message="com_error_models_not_loaded"
+              manualRetryFailed={props.modelFailure.manualRetryFailed}
+              action={retryAction(props.modelFailure, 'com_ui_retry')}
+            />
+          )}
+        </div>
+      );
+    },
+  };
+});
 
 // Mock AgentFooter to provide a save button
 let mockFooterProps: { save?: string; onStartChat?: () => void } | null = null;
@@ -795,9 +820,123 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
           modelsError: false,
         }),
       );
-      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry (anthropic)' }));
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
       expect(mockModelsQuery.endpointQueries.anthropic.refetch).toHaveBeenCalledTimes(1);
       expect(mockModelsQuery.endpointQueries.openai.refetch).not.toHaveBeenCalled();
+    });
+
+    it('keeps the model error visible while retrying, shows refresh hint only after manual failure, and recovers on success', async () => {
+      jest.useFakeTimers();
+      try {
+        const { mockUseGetAgentByIdQuery } = setupMocks();
+        mockAgentQuery(mockUseGetAgentByIdQuery, {});
+        mockAgentPanelContext = {
+          ...mockAgentPanelContext,
+          activePanel: 'model',
+          endpointsConfig: { anthropic: {} },
+        };
+        let resolveRetry: ((value: unknown) => void) | undefined;
+        const refetch = jest.fn(
+          () =>
+            new Promise((resolve) => {
+              resolveRetry = resolve;
+            }),
+        );
+        mockModelsQuery = createModelsQuery({});
+        mockModelsQuery.endpointQueries.anthropic = createEndpointQuery({
+          isSuccess: false,
+          isError: true,
+          error: { isAxiosError: true, response: { status: 503 } },
+          refetch,
+        });
+
+        const Wrapper = createWrapper();
+        const { rerender } = render(<AgentPanel />, { wrapper: Wrapper });
+
+        expect(screen.getByRole('alert')).toHaveTextContent('com_error_models_not_loaded');
+        expect(screen.getByRole('alert')).not.toHaveTextContent(en.com_ui_retry_refresh_hint);
+
+        // Start manual retry while data-less React Query drops isError during refetch.
+        const retryButton = screen.getByRole('button', { name: 'com_ui_retry' });
+        fireEvent.click(retryButton);
+        mockModelsQuery = createModelsQuery({});
+        mockModelsQuery.endpointQueries.anthropic = createEndpointQuery({
+          isSuccess: false,
+          isError: false,
+          isFetching: true,
+          refetch,
+        });
+        rerender(<AgentPanel />);
+
+        expect(screen.getByRole('alert')).toHaveTextContent('com_error_models_not_loaded');
+        const busyButton = screen.getByRole('button', { name: en.com_agents_error_retrying });
+        expect(busyButton).toHaveAttribute('aria-busy', 'true');
+        fireEvent.click(busyButton);
+        expect(refetch).toHaveBeenCalledTimes(1);
+
+        // Manual retry fails: refresh hint now appears after the hold releases.
+        mockModelsQuery = createModelsQuery({});
+        mockModelsQuery.endpointQueries.anthropic = createEndpointQuery({
+          isSuccess: false,
+          isError: true,
+          isFetching: false,
+          error: { isAxiosError: true, response: { status: 503 } },
+          refetch,
+        });
+        await act(async () => {
+          resolveRetry?.({
+            isError: true,
+            isSuccess: false,
+            error: { isAxiosError: true, response: { status: 503 } },
+          });
+        });
+        act(() => {
+          jest.advanceTimersByTime(HOLD);
+        });
+        rerender(<AgentPanel />);
+
+        expect(screen.getByRole('alert')).toHaveTextContent(en.com_ui_retry_refresh_hint);
+
+        // Subsequent manual retry succeeds: error clears and hint resets.
+        fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+        expect(refetch).toHaveBeenCalledTimes(2);
+        mockModelsQuery = createModelsQuery({ anthropic: ['claude-sonnet'] });
+        mockModelsQuery.endpointQueries.anthropic = createEndpointQuery({
+          isSuccess: true,
+          isError: false,
+          isFetching: false,
+          refetch,
+        });
+        await act(async () => {
+          resolveRetry?.({ isError: false, isSuccess: true });
+        });
+        rerender(<AgentPanel />);
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it.each([403, 404])('offers no Retry for HTTP %i model catalog failures', (status) => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        activePanel: 'model',
+        endpointsConfig: { anthropic: {} },
+      };
+      mockModelsQuery = createModelsQuery({});
+      mockModelsQuery.endpointQueries.anthropic = createEndpointQuery({
+        isSuccess: false,
+        isError: true,
+        error: { isAxiosError: true, response: { status } },
+      });
+
+      render(<AgentPanel />, { wrapper: createWrapper() });
+
+      expect(screen.getByRole('alert')).toHaveTextContent('com_error_models_not_loaded');
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
     });
 
     it.each([

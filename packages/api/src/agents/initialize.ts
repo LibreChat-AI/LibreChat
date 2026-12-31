@@ -195,6 +195,7 @@ import { prepareQueuedFileSearchContext } from '~/files/rag/queued';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { ContextPartKeys, contributeContext } from './systemParts';
+import { generateArtifactsPrompt, visualsPrompt } from '~/prompts';
 import { filterDirectMcpToolAttachments } from './authorizeTools';
 import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
@@ -222,7 +223,6 @@ import { applyDeferredToolLoading } from './deferral';
 import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
 import { markProjectFile } from '~/files/rag/owner';
-import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
 import { nameRunProject } from './host/context';
@@ -1112,6 +1112,9 @@ export interface InitializeAgentParams {
    * property, rendered by the client as the call's live status label.
    */
   toolIntentsAvailable?: boolean;
+  /** Whether the agent is told how to draw visuals: the `visuals` capability is on, and whoever
+   *  shows this run's answer draws them. */
+  visualsAvailable?: boolean;
   /** Whether stateful code sessions are available (stateful_code_sessions capability enabled) */
   statefulSessionsAvailable?: boolean;
   /** Explicit deployment allowlist for request types that do not carry LibreChat config on req. */
@@ -3134,6 +3137,11 @@ export async function initializeAgent(
       recordConfiguredInstructions(agent, artifactsPromptResult);
       contributeContext(agent, ContextPartKeys.artifacts, artifactsPromptResult);
     }
+  }
+
+  if (params.visualsAvailable === true && agent.visuals !== false) {
+    recordConfiguredInstructions(agent, visualsPrompt);
+    contributeContext(agent, ContextPartKeys.visuals, visualsPrompt);
   }
 
   let skillCount = 0;

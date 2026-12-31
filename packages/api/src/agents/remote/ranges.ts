@@ -41,6 +41,9 @@ export function describeInvalidParameter(
   if (request.memory !== undefined && request.memory !== 'none') {
     return 'memory must be none, or left out';
   }
+  if (request.visuals !== undefined && typeof request.visuals !== 'boolean') {
+    return 'visuals must be true or false';
+  }
   const { name, value } = effort;
   if (value != null && (typeof value !== 'string' || !EFFORTS.includes(value))) {
     return `${name} must be one of ${EFFORTS.join(', ')}`;

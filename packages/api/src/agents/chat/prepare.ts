@@ -50,6 +50,7 @@ import { createToolLoader, prepareAgentRun } from '~/agents/prepare';
 import { isRunFileSharingRequested } from '~/agents/files/session';
 import { createAgentTokenConfigResolver } from '~/agents/usage';
 import { resolveRunConversation } from '~/agents/conversation';
+import { hasOtherReaders, updateChatTurnState } from './state';
 import { grantExecution } from '~/agents/authority/execution';
 import { mergeDeploymentSkillIds } from '~/skills/deployment';
 import { withContextAnchorRead } from '~/agents/turnContext';
@@ -62,7 +63,7 @@ import { joinSkillScopes } from '~/agents/plugins';
 import { findModelSpecByName } from '~/modelSpecs';
 import { resolveSender } from '~/agents/sender';
 import { prepareSubagents } from './subagents';
-import { updateChatTurnState } from './state';
+import { readEventBinding } from './origin';
 import { createChatTools } from './tools';
 
 type MCPAuthMap = Record<string, Record<string, string>>;
@@ -493,6 +494,9 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       conversationId,
       agentChain: true,
       backgroundEndsWithRun: false,
+      /** Where others read the answer, as in Discord, it is shown as text, and the answer of a
+       *  bound thread goes to the agent it belongs to. */
+      drawsVisuals: !hasOtherReaders(scope) && readEventBinding(scope) == null,
       user: { id: user.id, role: user.role },
     },
     {
@@ -526,6 +530,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     pluginServers,
     fileSearchAvailable,
     toolIntentsAvailable,
+    visualsAvailable,
     defaultActiveOnShare,
     ephemeralSkillsToggle,
     skillsCapabilityEnabled,
@@ -561,6 +566,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     recordLinkedPromptUsage,
     backgroundToolsAvailable,
     toolIntentsAvailable,
+    visualsAvailable,
     statefulSessionsAvailable,
     memoryAvailable,
     signal,

@@ -30,6 +30,8 @@ export interface ErrorCardProps {
   variant?: 'error' | 'warning' | 'info' | 'success';
   /** Inside an existing panel or list, omit the second frame. */
   inline?: boolean;
+  /** Omit `role="alert"` when the host announces the message itself or keeps it quiet. */
+  quiet?: boolean;
   /** Set by the request owner only after an explicit retry has failed. */
   manualRetryFailed?: boolean;
   action?: ErrorCardAction;
@@ -94,6 +96,7 @@ export function ErrorCard({
   actions,
   variant = 'error',
   inline,
+  quiet,
   manualRetryFailed,
   onDismiss,
   className,
@@ -103,10 +106,11 @@ export function ErrorCard({
   return (
     <Alert
       variant={variant}
+      quiet={quiet}
       className={cn(inline && 'gap-2 rounded-none border-0 bg-transparent p-0', className)}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-[min(100%,10rem)] flex-1 wrap-anywhere">
+        <div className="min-w-[min(100%,8rem)] flex-1 wrap-anywhere">
           {message}
           {manualRetryFailed && <div>{localize('com_ui_retry_refresh_hint')}</div>}
         </div>

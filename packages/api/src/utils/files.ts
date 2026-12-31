@@ -12,6 +12,8 @@ import {
   UnsupportedTextEncodingError,
   DocumentReadError,
   DocumentServiceError,
+  InvalidImageError,
+  UploadRefusalError,
 } from '~/files/upload/errors';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
@@ -131,9 +133,16 @@ export function resolveUploadErrorMessage(
     error instanceof EmptyExtractedTextError ||
     error instanceof DocumentReadError ||
     error instanceof DocumentServiceError ||
+    error instanceof InvalidImageError ||
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;
+  }
+  if (error instanceof UploadRefusalError) {
+    if (error.userMessage) {
+      return error.userMessage;
+    }
+    return redactDetails ? (error.redactedMessage ?? error.message) : redactKeys(error.message);
   }
   /* The Code API adapter wraps this one; its own message names server settings for the log. */
   if (
@@ -188,6 +197,16 @@ export function resolveUploadErrorStatus(error: unknown): number {
   return 500;
 }
 
+/** Resolves safe interpolation parameters for a localized file upload error key. */
+export function resolveUploadErrorParams(
+  error: unknown,
+): Record<string, string | number> | undefined {
+  if (error instanceof UploadRefusalError && error.userMessage && error.userMessageParams) {
+    return error.userMessageParams;
+  }
+  return undefined;
+}
+
 /** Writes a file upload error over SSE or HTTP JSON, preserving 401 OpenID reauth responses. */
 export function sendUploadErrorResponse({
   error,
@@ -203,9 +222,11 @@ export function sendUploadErrorResponse({
   metadata?: { temp_file_id?: string; tool_resource?: string };
 }): void {
   const code = resolveUploadErrorStatus(error);
+  const messageParams = resolveUploadErrorParams(error);
   if (sseStream) {
     sseStream.sendError({
       message,
+      ...(messageParams && { messageParams }),
       code,
       temp_file_id: metadata?.temp_file_id,
       tool_resource: metadata?.tool_resource,
@@ -216,7 +237,7 @@ export function sendUploadErrorResponse({
   if (sendOpenIDReauthResponse(error, res)) {
     return;
   }
-  res.status(code).json({ message });
+  res.status(code).json({ message, ...(messageParams && { messageParams }) });
 }
 
 /**
@@ -520,6 +541,69 @@ export function flattenArtifactPath(safePath: string, maxLength?: number): strin
   return utf8ByteLength(truncated) <= maxLength
     ? truncated
     : truncateUtf8Bytes(truncated, maxLength);
+}
+
+/**
+ * Caps a single filename component to `maxBytes` UTF-8 bytes without splitting
+ * multi-byte characters, preserving a short trailing extension and embedding a
+ * deterministic 6-hex hash suffix when truncation occurs.
+ */
+export function capFileName(
+  fileName: string,
+  maxBytes: number = FILENAME_SEGMENT_MAX_BYTES,
+): string {
+  if (maxBytes <= 0) {
+    return '';
+  }
+  if (utf8ByteLength(fileName) <= maxBytes) {
+    return fileName;
+  }
+  const suffix = '-' + deterministicHexSuffix(fileName);
+  const rawExt = path.extname(fileName);
+  const ext = rawExt.length > 0 && utf8ByteLength(rawExt) <= FLAT_KEY_MAX_EXT_BYTES ? rawExt : '';
+  const stem = ext ? fileName.slice(0, -ext.length) : fileName;
+  const suffixBytes = utf8ByteLength(suffix);
+  const extBytes = utf8ByteLength(ext);
+  if (extBytes + suffixBytes > maxBytes) {
+    return truncateWithSuffix(fileName, suffix, maxBytes);
+  }
+  const stemBudget = maxBytes - extBytes - suffixBytes;
+  const truncated = truncateUtf8Bytes(stem, stemBudget) + suffix + ext;
+  return utf8ByteLength(truncated) <= maxBytes ? truncated : truncateUtf8Bytes(truncated, maxBytes);
+}
+
+/**
+ * Joins `prefix` and `fileName` into a single storage filename component bounded to
+ * `maxBytes` UTF-8 bytes, keeping `prefix` intact and trimming only `fileName` when needed.
+ */
+export function prefixFileName(
+  prefix: string,
+  fileName: string,
+  maxBytes: number = FILENAME_SEGMENT_MAX_BYTES,
+): string {
+  if (utf8ByteLength(prefix) + utf8ByteLength(fileName) <= maxBytes) {
+    return `${prefix}${fileName}`;
+  }
+  const budget = maxBytes - utf8ByteLength(prefix);
+  if (budget <= 0) {
+    return capFileName(`${prefix}${fileName}`, maxBytes);
+  }
+  return `${prefix}${capFileName(fileName, budget)}`;
+}
+
+/**
+ * Replaces (or appends) the extension on `fileName` with `extension` and caps the result
+ * to `maxBytes` UTF-8 bytes while preserving the new extension.
+ */
+export function replaceFileExtension(
+  fileName: string,
+  extension: string,
+  maxBytes: number = FILENAME_SEGMENT_MAX_BYTES,
+): string {
+  const normalizedExt = extension.startsWith('.') ? extension : `.${extension}`;
+  const currentExt = path.extname(fileName);
+  const base = currentExt ? fileName.slice(0, -currentExt.length) : fileName;
+  return capFileName(`${base}${normalizedExt}`, maxBytes);
 }
 
 /**

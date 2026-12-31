@@ -8,6 +8,7 @@ import {
   mcpRefusalStatus,
   noteMCPLoadFailure,
 } from './readiness';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { OAuthPromptUnattendedError } from '~/mcp/oauth/unattended';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { MCPOAuthDeferredError } from '~/mcp/errors';
@@ -50,6 +51,13 @@ describe('mcpFailure', () => {
     expect(mcpFailure({ error })).toEqual({
       status: 'mcp_configuration_missing',
       detail: 'unattended_auth_required',
+    });
+  });
+
+  it('says of a missing background sign-in that it is one', () => {
+    expect(mcpFailure({ error: new BackgroundSignInRequiredError('missing') })).toEqual({
+      status: 'mcp_reauth_required',
+      signedOut: true,
     });
   });
 

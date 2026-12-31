@@ -27,7 +27,7 @@ export async function readTwoFactorConfig(read?: TwoFactorConfigReader): Promise
   return read ? (await read({ baseOnly: true })).twoFactor : undefined;
 }
 
-function tokenLifetime(
+export function tokenLifetime(
   purpose: keyof typeof defaultTwoFactorLifetimes,
   config?: Lifetimes,
 ): number {
@@ -137,6 +137,8 @@ export interface TokenIssuance {
 /** Identity plus the mint time that lets a later account event retire the credential. */
 export interface TwoFactorTokenCredential extends TokenIssuance {
   userId: string;
+  /** Names the outside sign-in that waits for this challenge; see `./external`. */
+  signIn?: string;
   /** The method `createLoginController` recorded for the login this credential continues, so the
    *  session it eventually mints can record the same method instead of defaulting to `'local'`.
    *  Absent on a credential minted outside a login (for example, enrollment forced onto an already
@@ -474,9 +476,16 @@ function generateDatedTwoFactorToken(
   purpose: string,
   expiresIn: jwt.SignOptions['expiresIn'],
   authMethod?: AuthMethod,
+  signIn?: string,
 ): string {
   return jwt.sign(
-    { userId, purpose, issuedAtMs: Date.now(), ...(authMethod ? { authMethod } : {}) },
+    {
+      userId,
+      purpose,
+      issuedAtMs: Date.now(),
+      ...(authMethod ? { authMethod } : {}),
+      ...(signIn ? { signIn } : {}),
+    },
     jwtSecret,
     { expiresIn },
   );
@@ -502,6 +511,7 @@ export function generateTwoFactorLoginChallengeToken(
   jwtSecret: string,
   config?: Lifetimes,
   authMethod?: AuthMethod,
+  signIn?: string,
 ): string {
   return generateDatedTwoFactorToken(
     userId,
@@ -509,6 +519,7 @@ export function generateTwoFactorLoginChallengeToken(
     TWO_FACTOR_TOKEN_PURPOSE.LOGIN_CHALLENGE,
     tokenLifetime('loginChallengeTtlSeconds', config),
     authMethod,
+    signIn,
   );
 }
 
@@ -537,6 +548,7 @@ function verifyDatedTwoFactorToken(
       issuedAt: payload.iat,
       issuedAtMs: typeof payload.issuedAtMs === 'number' ? payload.issuedAtMs : undefined,
       authMethod: readAuthMethodClaim(payload.authMethod),
+      ...(typeof payload.signIn === 'string' ? { signIn: payload.signIn } : {}),
     };
   } catch {
     return undefined;

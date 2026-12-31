@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
-import { useQueryClient } from '@tanstack/react-query';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { OptionWithIcon } from '~/common';
 import { listedProjects } from '~/data-provider/Projects/lists';
 import { useProjectsInfiniteQuery } from '~/data-provider';
+import { useQueryFailure } from '~/hooks/useLoadFailure';
 import { ProjectIcon } from '~/components/Projects/icon';
 
 /** Shared with `useProjectMenuItem`, so every project surface reads one cached page set
@@ -15,22 +16,15 @@ const PROJECT_LIST_PARAMS = {
 } as const;
 
 function useLoadedProjects(enabled: boolean) {
-  const { data, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch } =
-    useProjectsInfiniteQuery(PROJECT_LIST_PARAMS, { enabled });
+  const query = useProjectsInfiniteQuery(PROJECT_LIST_PARAMS, { enabled });
+  const { data, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch } = query;
   const projects = useMemo(() => listedProjects(data), [data]);
   const hasNextPage = data?.pages[data.pages.length - 1]?.nextCursor != null;
-  const queryClient = useQueryClient();
-  /** Asks again for what failed: the next page, or the pages already shown when it was a
-   *  refresh of them that failed. */
-  const retry = () => {
-    const meta: { fetchMore?: { direction?: string } } | undefined = queryClient.getQueryState([
-      QueryKeys.projects,
-      PROJECT_LIST_PARAMS,
-    ])?.fetchMeta;
-    void (meta?.fetchMore?.direction === 'forward' ? fetchNextPage() : refetch());
-  };
+  const failure = useQueryFailure(query, undefined, [QueryKeys.projects, PROJECT_LIST_PARAMS]);
+  const retry = () => (failure ? failure.retry() : void refetch({ cancelRefetch: false }));
   return {
     projects,
+    failure,
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
@@ -65,6 +59,7 @@ export interface ChatProjectPicker {
   items: OptionWithIcon[];
   /** Names of the projects paged in so far; a stored id outside them needs its own read. */
   namesById: Map<string, string>;
+  failure: LoadFailure | null;
   hasNextPage: boolean;
   fetchNextPage: () => void;
   isFetchingNextPage: boolean;
@@ -76,8 +71,16 @@ export interface ChatProjectPicker {
 
 /** Picker-shaped projects for the schedule dialog's single combobox. */
 export function useChatProjectPicker(enabled = true): ChatProjectPicker {
-  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError, retry } =
-    useLoadedProjects(enabled);
+  const {
+    projects,
+    failure,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isError,
+    retry,
+  } = useLoadedProjects(enabled);
 
   /** One pass builds both the option list and the name lookup the display value reads. */
   const { items, namesById } = useMemo(() => {
@@ -97,6 +100,7 @@ export function useChatProjectPicker(enabled = true): ChatProjectPicker {
   return {
     items,
     namesById,
+    failure,
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,

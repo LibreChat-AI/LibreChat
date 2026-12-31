@@ -19,6 +19,9 @@ const {
   getBlockedUninspectableFileField,
   getBlockedUninspectableSTTErrorField,
   handleSTTServiceError,
+  extractSTTResponseText,
+  assertUsableSTTTranscript,
+  STTRefusalError,
   removeStagedUpload,
 } = require('@librechat/api');
 const {
@@ -208,7 +211,7 @@ class STTService {
     const apiKey = sttSchema.apiKey ? resolveConfigSecret(sttSchema.apiKey) || '' : '';
 
     if (audioBuffer.byteLength > 25 * 1024 * 1024) {
-      throw new Error('The audio file size exceeds the limit of 25MB');
+      throw new STTRefusalError(413, 'The audio file size exceeds the limit of 25MB');
     }
 
     const acceptedFormats = ['flac', 'mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'ogg', 'wav', 'webm'];
@@ -220,7 +223,7 @@ class STTService {
       !acceptedFormats.includes(normalizedFormat) &&
       !(isAudioMime && acceptedFormats.includes(rawFormat))
     ) {
-      throw new Error(`The audio file format ${rawFormat} is not accepted`);
+      throw new STTRefusalError(415, `The audio file format ${rawFormat} is not accepted`);
     }
 
     const formData = new FormData();
@@ -285,16 +288,7 @@ class STTService {
 
     try {
       const response = await axios.post(url, data, options);
-
-      if (response.status !== 200) {
-        throw new Error('Invalid response from the STT API');
-      }
-
-      if (!response.data || !response.data.text) {
-        throw new Error('Missing data in response from the STT API');
-      }
-
-      return response.data.text.trim();
+      return extractSTTResponseText(response);
     } catch (error) {
       logger.error(`[STT] Request failed for provider ${provider}:`, getSafeErrorMetadata(error));
       throw error;
@@ -363,6 +357,7 @@ class STTService {
         res.status(400).json(contentFilterUninspectableResponse('transcript'));
         return;
       }
+      assertUsableSTTTranscript(text);
       if (hasActiveFileFieldPolicy(req.config?.filters, ['transcript'])) {
         const finding = inspectContent(extractFileContent({ transcript: text }), {
           filters: req.config.filters,

@@ -2,14 +2,14 @@ import { useRef, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Spinner, InfoHoverCard } from '@librechat/client';
+import { Alert, Button, Spinner, ErrorCard, InfoHoverCard } from '@librechat/client';
 import type { TListingInstall } from 'librechat-data-provider';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { getMCPControlState } from '~/components/MCP/mcpServerUtils';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
 import { useLocalize, useMCPServerManager } from '~/hooks';
 import { useMCPServersQuery } from '~/data-provider';
-import Retry from './Retry';
 
 /**
  * The Connect step for an installed MCP server that needs the user's own credentials: the same
@@ -20,7 +20,8 @@ import Retry from './Retry';
 function Server({ serverName, onConnected }: { serverName?: string; onConnected?: () => void }) {
   const localize = useLocalize();
   const manager = useMCPServerManager({});
-  const { isError, isFetching, refetch } = useMCPServersQuery();
+  const serversQuery = useMCPServersQuery();
+  const failure = useQueryFailure(serversQuery, serverName);
   const { availableMCPServers } = manager;
   const [open, setOpen] = useState(false);
   const queryClient = useQueryClient();
@@ -48,12 +49,13 @@ function Server({ serverName, onConnected }: { serverName?: string; onConnected?
       void queryClient.invalidateQueries([QueryKeys.listing]);
     }
   }, [connected, queryClient]);
-  if (server == null && isError) {
+  if (server == null && failure != null) {
     return (
-      <Alert variant="error">
-        <span>{localize('com_marketplace_error_load')}</span>
-        <Retry className="ms-3" working={isFetching} onClick={() => refetch()} />
-      </Alert>
+      <ErrorCard
+        message={localize('com_ui_mcp_servers_load_error')}
+        manualRetryFailed={failure.manualRetryFailed}
+        action={retryAction(failure, localize('com_ui_retry'))}
+      />
     );
   }
   if (server == null) {

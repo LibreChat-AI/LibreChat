@@ -14,6 +14,7 @@ import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { ChatCompletionRunEnvelope } from './envelope';
 import type { GenerationJob } from '~/types/stream';
 import type { KeyRunRequest } from './keyRuns';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { PreflightError } from './authority/preflight';
 import { keepMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
@@ -551,6 +552,11 @@ describe('API key event run records', () => {
 
   it.each([
     ['error', 'boom', { state: 'failed', reason: 'boom' }],
+    [
+      'error',
+      new BackgroundSignInRequiredError('missing').message,
+      { state: 'failed', reason: 'background_sign_in_required' },
+    ],
     ['error', 'Free text with spaces', { state: 'failed', reason: 'run_failed' }],
     ['interrupted', undefined, { state: 'cancelled' }],
     ['skipped_balance', undefined, { state: 'failed', reason: 'insufficient_quota' }],

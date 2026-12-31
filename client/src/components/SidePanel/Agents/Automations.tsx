@@ -18,6 +18,7 @@ import {
 } from '~/data-provider/Events';
 import { automationsAgentFilterAtom, automationsTargetAtom } from '~/components/Automations/state';
 import { eventItem, groupItems, scheduleItem } from '~/components/Automations/items';
+import { joinFailures, retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
 import { ClockContext, useWorkspace } from '~/components/Workspace/presentation';
 import { AgentEditorContext } from '~/components/Automations/useAgentEditor';
@@ -43,6 +44,7 @@ function EventNotices({
   recorded,
   canCreate,
   canManage,
+  scope,
 }: {
   subscriptions: ReturnType<typeof useEventSubscriptions>;
   connections: ReturnType<typeof useEventConnections>;
@@ -50,25 +52,21 @@ function EventNotices({
   recorded: boolean;
   canCreate: boolean;
   canManage: boolean;
+  scope?: string;
 }) {
   const localize = useLocalize();
+  const failure = joinFailures(
+    useQueryFailure(subscriptions, scope),
+    useQueryFailure(connections, scope),
+  );
   let notice;
-  if (subscriptions.isError || connections.isError) {
+  if (failure) {
     notice = (
-      <div className="flex flex-col items-start gap-2">
-        <Alert variant="error">{localize('com_ui_events_list_error')}</Alert>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            void subscriptions.refetch();
-            void connections.refetch();
-          }}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      </div>
+      <ErrorCard
+        message={localize('com_ui_events_list_error')}
+        manualRetryFailed={failure.manualRetryFailed}
+        action={retryAction(failure, localize('com_ui_retry'))}
+      />
     );
   } else if (subscriptions.isLoading || connections.isLoading) {
     notice = (
@@ -161,6 +159,17 @@ export default function Automations({
 
   const schedules = useSchedulesQuery({ enabled: canSchedules });
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
+  const scheduleFailure = useQueryFailure(
+    canSchedules && agentId != null ? schedules : {},
+    agentId,
+  );
+  const subscriptionsFailure = useQueryFailure(eventAgent != null ? subscriptions : {}, agentId);
+  const connectionsFailure = useQueryFailure(eventAgent != null ? connections : {}, agentId);
+  const setupFailure = useQueryFailure(eventAgent != null ? setup : {}, agentId);
+  const pageFailure =
+    page && agentId != null
+      ? joinFailures(scheduleFailure, subscriptionsFailure, connectionsFailure, setupFailure)
+      : null;
 
   const listed = schedules.data?.schedules;
   const mine = useMemo(
@@ -244,19 +253,13 @@ export default function Automations({
 
   let scheduleNotice;
   if (canSchedules && agentId != null) {
-    if (schedules.isError) {
+    if (scheduleFailure) {
       scheduleNotice = (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">{localize('com_ui_automations_schedule_error')}</Alert>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void schedules.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+        <ErrorCard
+          message={localize('com_ui_automations_schedule_error')}
+          manualRetryFailed={scheduleFailure.manualRetryFailed}
+          action={retryAction(scheduleFailure, localize('com_ui_retry'))}
+        />
       );
     } else if (schedules.isLoading) {
       scheduleNotice = (
@@ -469,10 +472,9 @@ export default function Automations({
   );
 
   if (page) {
-    const eventsFailed =
-      eventAgent != null && (subscriptions.isError || connections.isError || setup.isError);
-    const failed = agentId != null && ((canSchedules && schedules.isError) || eventsFailed);
+    const failed = pageFailure != null;
     const loading =
+      !failed &&
       agentId != null &&
       ((canSchedules && schedules.isLoading) ||
         (eventAgent != null && (subscriptions.isLoading || connections.isLoading)));
@@ -494,26 +496,11 @@ export default function Automations({
         {unavailable && (
           <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
         )}
-        {failed && (
+        {pageFailure && (
           <ErrorCard
             message={localize('com_ui_automations_load_error')}
-            action={{
-              label: localize('com_ui_retry'),
-              onClick: () => {
-                if (schedules.isError) {
-                  void schedules.refetch();
-                }
-                if (eventsFailed && subscriptions.isError) {
-                  void subscriptions.refetch();
-                }
-                if (eventsFailed && connections.isError) {
-                  void connections.refetch();
-                }
-                if (eventsFailed && setup.isError) {
-                  void setup.refetch();
-                }
-              },
-            }}
+            manualRetryFailed={pageFailure.manualRetryFailed}
+            action={retryAction(pageFailure, localize('com_ui_retry'))}
           />
         )}
         {eventAgent != null && !recorded && (
@@ -563,6 +550,7 @@ export default function Automations({
           recorded={recorded}
           canCreate={canCreateEvents}
           canManage={canManage}
+          scope={agentId}
         />
       )}
       {scheduleNotice}

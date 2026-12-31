@@ -368,4 +368,66 @@ describe('PublishDialog', () => {
     expect(await screen.findByRole('textbox', { name: /name/i })).toBeInTheDocument();
     expect(screen.queryByText('notes/guide.md')).not.toBeInTheDocument();
   });
+
+  it('omits Retry preview on 403/404, shows refresh hint after a failed retry, and clears error on Back', async () => {
+    for (const status of [403, 404]) {
+      previewListing.mockRejectedValueOnce(
+        Object.assign(new Error(`HTTP ${status}`), { isAxiosError: true, response: { status } }),
+      );
+      const view = renderDialog();
+      await userEvent.click(await screen.findByRole('button', { name: 'com_ui_continue' }));
+      expect(await screen.findByText('com_marketplace_preview_error')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'com_marketplace_retry_preview' }),
+      ).not.toBeInTheDocument();
+      view.unmount();
+    }
+
+    previewListing
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockResolvedValueOnce(preview());
+    renderDialog();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_continue' }));
+    const retry = await screen.findByRole('button', { name: 'com_marketplace_retry_preview' });
+    expect(screen.queryByText('Try refreshing the page')).not.toBeInTheDocument();
+
+    await userEvent.click(retry);
+    expect(await screen.findByText('Try refreshing the page')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'com_marketplace_retry_preview' }),
+    ).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+    expect(screen.queryByText('com_marketplace_preview_error')).not.toBeInTheDocument();
+  });
+
+  it('keeps the dialog open and draft intact when publishing fails', async () => {
+    publishListing.mockRejectedValueOnce(new Error('server error'));
+    const onOpenChange = jest.fn();
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PublishDialog
+            kind="skill"
+            sourceId="skill-1"
+            name="Helper"
+            open
+            onOpenChange={onOpenChange}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    await userEvent.type(await screen.findByLabelText('com_ui_category'), 'ops');
+    await toVisibility();
+    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_submit_listing' }));
+
+    expect(await screen.findByText('com_marketplace_result_failed')).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByRole('button', { name: 'com_marketplace_submit_listing' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+    expect(screen.getByLabelText('com_ui_category')).toHaveValue('ops');
+  });
 });

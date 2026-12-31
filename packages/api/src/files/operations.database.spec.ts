@@ -672,6 +672,47 @@ it('finds an image in Trash by the URL its remote storage recorded', async () =>
   ]) {
     await expect(methods.isTrashedImagePath(userId, [path])).resolves.toBe(false);
   }
+
+  const s3Url = `https://test-bucket.s3.us-east-1.amazonaws.com/uploads/${userId}/chart.png`;
+  await File.create([
+    {
+      ...remote,
+      source: 's3',
+      file_id: 's3-trashed-tenant',
+      filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/t/tenant-a/images/${userId}/photo.png?X-Amz-Signature=old`,
+      storageKey: `t/tenant-a/images/${userId}/photo.png`,
+      trashedAt: new Date(),
+    },
+    {
+      ...remote,
+      source: 's3',
+      file_id: 's3-trashed-upload',
+      filepath: `${s3Url}?X-Amz-Signature=old`,
+      trashedAt: new Date(),
+    },
+  ]);
+  await expect(
+    methods.isTrashedImagePath(
+      userId,
+      [`/images/${userId}/photo.png`],
+      [`t/tenant-a/images/${userId}/photo.png`],
+    ),
+  ).resolves.toBe(true);
+  await expect(
+    methods.isTrashedImagePath(
+      userId,
+      [`/images/${userId}/photo.png`],
+      [`t/tenant-b/images/${userId}/photo.png`],
+    ),
+  ).resolves.toBe(false);
+  await expect(methods.isTrashedImagePath(userId, [s3Url])).resolves.toBe(true);
+  await expect(
+    methods.isTrashedImagePath(
+      userId,
+      [`/images/${userId}/other.png`],
+      [`images/${userId}/other.png`],
+    ),
+  ).resolves.toBe(false);
 });
 
 it('preserves a shared legacy image when purging one cache-busted file record', async () => {

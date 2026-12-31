@@ -4,6 +4,7 @@ import type { OboTokenResolver, OboTrustChecker, UpstreamTokenProvider } from '.
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { ParsedServerConfig } from '../types';
+import type { ExchangeTarget } from './request';
 import type { MCPOAuthTokens } from './types';
 import {
   fillGraphToken,
@@ -16,6 +17,7 @@ import { OboTokenResolutionError, resolveOboToken } from '~/mcp/oauth';
 import { getSafeErrorMetadata, isAbortError } from '~/utils/errors';
 import { applyRequestHeaders, isUserSourced } from '../utils';
 import { isPluginSourced } from '~/utils/env';
+import { getExchangeTarget } from './request';
 
 /** Whoever configured the exchange may no longer do that. */
 export class OboNotTrustedError extends Error {
@@ -30,7 +32,8 @@ export interface ServerTokenRequest {
   /** The server the token is for. Undefined for Microsoft Graph. */
   serverName?: string;
   server: { source?: string; author?: string; dbId?: string };
-  scopes: string;
+  /** What the token is made for. */
+  target: ExchangeTarget;
   resolver: OboTokenResolver;
   trustChecker?: OboTrustChecker;
   upstreamTokenProvider?: UpstreamTokenProvider;
@@ -48,7 +51,7 @@ export interface ServerTokenRequest {
 export async function getServerToken({
   user,
   server,
-  scopes,
+  target,
   signal,
   resolver,
   serverName,
@@ -70,7 +73,7 @@ export async function getServerToken({
   return awaitOboOperation(
     resolveOboToken(
       user,
-      { scopes, mcpServer: serverName },
+      { target, mcpServer: serverName },
       resolver,
       upstreamTokenProvider,
       identityContext,
@@ -80,10 +83,10 @@ export async function getServerToken({
   );
 }
 
-/** What a server is given in place of the sign-in itself, by the scopes it is made with. */
+/** What a server is given in place of the sign-in itself, by what it is made for. */
 export interface ExchangedScopes {
   /** For the `Authorization` header. */
-  obo?: string;
+  obo?: ExchangeTarget;
   /** For the headers that ask for a token of Microsoft Graph. */
   graph?: string;
 }
@@ -107,7 +110,7 @@ export function getExchangedScopes(
     return 'refused';
   }
   return {
-    ...(config.obo && { obo: config.obo.scopes }),
+    ...(config.obo && { obo: getExchangeTarget(config.obo) }),
     ...(hasGraph && { graph: getGraphScopes() }),
   };
 }
@@ -120,11 +123,11 @@ export interface ExchangedTokens {
 
 export async function exchangeAll(
   { obo, graph }: ExchangedScopes,
-  request: Omit<ServerTokenRequest, 'scopes'>,
+  request: Omit<ServerTokenRequest, 'target'>,
 ): Promise<ExchangedTokens> {
   const [forServer, forGraph] = await Promise.all([
-    obo ? getServerToken({ ...request, scopes: obo }) : undefined,
-    graph ? getServerToken({ ...request, serverName: undefined, scopes: graph }) : undefined,
+    obo ? getServerToken({ ...request, target: obo }) : undefined,
+    graph ? getServerToken({ ...request, serverName: undefined, target: graph }) : undefined,
   ]);
   const held = forGraph?.access_token;
   return {

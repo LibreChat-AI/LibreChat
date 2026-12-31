@@ -113,6 +113,9 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
     allow_caller_instructions: {
       type: Boolean,
     },
+    visuals: {
+      type: Boolean,
+    },
     stateful_code_sessions: {
       type: Boolean,
     },

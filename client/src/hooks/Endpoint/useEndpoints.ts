@@ -17,6 +17,7 @@ import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIco
 import { resolveProviderIcon, resolveFallbackProvider } from './useProviderIcon';
 import { useModelCatalog, useGetEndpointsQuery } from '~/data-provider';
 import { useHasAccess, useShowMarketplace } from '~/hooks';
+import { canRetryError } from '~/hooks/useLoadFailure';
 import useLocalize from '~/hooks/useLocalize';
 import { mapEndpoints } from '~/utils';
 
@@ -68,7 +69,7 @@ export const useEndpoints = ({
   agentsQuery?: Pick<
     AgentCatalogQueryResult<Agent[]>,
     'isLoading' | 'isError' | 'isFetching' | 'hasNextPage' | 'refetch'
-  >;
+  > & { error?: unknown };
   endpointsConfig: TEndpointsConfig;
   startupConfig: TStartupConfig | undefined;
   /** A host that stores its own endpoint, such as the agent builder, lists exactly these: what
@@ -120,13 +121,21 @@ export const useEndpoints = ({
 
   const mappedEndpoints: Endpoint[] = useMemo(() => {
     return filteredEndpoints.reduce<Endpoint[]>((acc, ep) => {
-      let query: { isLoading: boolean; isError: boolean; refetch: () => unknown } | undefined =
-        modelsQuery.endpointQueries[ep];
+      let query:
+        | {
+            isLoading: boolean;
+            isError: boolean;
+            isFetching?: boolean;
+            error?: unknown;
+            refetch: (options?: { cancelRefetch?: boolean }) => unknown;
+          }
+        | undefined = modelsQuery.endpointQueries[ep];
       if (ep === EModelEndpoint.agents) query = agentsQuery;
       const isLoading =
         query?.isLoading ??
         (ep === EModelEndpoint.agents ? agents == null : modelsQuery.data[ep] === undefined);
       const isUnavailable = query?.isError ?? false;
+      const canRetry = query != null && canRetryError(query.error);
       const isBlocked = getEndpointField(endpointsConfig, ep, 'addressBlocked') === true;
       const modelLabels = getEndpointField(endpointsConfig, ep, 'modelLabels');
       const hasModels =
@@ -151,11 +160,15 @@ export const useEndpoints = ({
         isLoading,
         isUnavailable,
         ...(isBlocked && { isBlocked }),
-        onRetry: query
-          ? () => {
-              void query.refetch();
-            }
-          : undefined,
+        onRetry:
+          query != null && canRetry
+            ? () => {
+                if (query.isFetching) {
+                  return;
+                }
+                void query.refetch({ cancelRefetch: false });
+              }
+            : undefined,
         modelLabels,
         icon: createEndpointIcon(
           ep,

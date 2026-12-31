@@ -4,6 +4,7 @@ const {
   isEnabled,
   GenerationJobManager,
   createActiveJobsHandler,
+  backgroundTaskRegistry,
   handleQueuedCompactionRequest,
   createBackgroundChildAbortGuard,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
@@ -459,11 +460,17 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
  * @desc Get all active generation job IDs for the current user; with `?scheduled=<conversationId>`
  * also what schedules plan for that chat
  * @access Private
- * @returns { activeJobIds: string[], scheduled?: TScheduledChat }
+ * @returns { activeJobIds: string[], waitingJobIds?: string[], besideJobIds?: string[], answering?: Record<string, string[]>, scheduled?: TScheduledChat }
  */
 router.get(
   '/chat/active',
-  createActiveJobsHandler({ jobs: GenerationJobManager, getScheduledChat }),
+  createActiveJobsHandler({
+    jobs: GenerationJobManager,
+    getScheduledChat,
+    background: backgroundTaskRegistry,
+    getChildren: () => require('~/server/services/Endpoints/agents/subagentThreadStore'),
+    getListedChatIds: db.getListedChatIds,
+  }),
 );
 
 /**

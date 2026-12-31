@@ -1,3 +1,4 @@
+import { isRunStopError } from '~/insights/stop';
 import { createRun } from './run';
 
 type Graph = Parameters<typeof createRun>[0];
@@ -39,12 +40,12 @@ export async function createRunLoop(
         await start(run);
         outcome = 'completed';
       } catch (error) {
-        if (graph.signal.aborted) {
+        if (isRunStopError(error, graph.signal)) {
           outcome = 'stopped';
         }
         throw error;
       } finally {
-        graph.agentUsage?.finish(outcome !== 'completed');
+        graph.agentUsage?.finish(outcome === 'failed', outcome === 'stopped');
         graph.rater?.finish(outcome === 'stopped');
         settle?.(outcome);
       }

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import {
   CODE_WORKSPACE_ID_PATTERN,
+  FileSources,
   MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
@@ -67,6 +68,24 @@ export const agentAvatarSchema: z.ZodObject<{
   filepath: z.string(),
   source: z.string(),
 });
+
+type AgentAvatar = { filepath: string; source: string };
+
+const REMOTE_AVATAR_SOURCES = new Set<string>([
+  FileSources.s3,
+  FileSources.azure_blob,
+  FileSources.cloudfront,
+  FileSources.firebase,
+]);
+
+/** Drops non-http(s) remote avatars (such as rewritten `/images/` paths) on create so copied agents succeed without a picture. */
+const createAgentAvatarSchema: z.ZodType<AgentAvatar | undefined, AgentAvatar> = agentAvatarSchema
+  .transform((avatar) =>
+    REMOTE_AVATAR_SOURCES.has(avatar.source) && !/^https?:\/\//i.test(avatar.filepath)
+      ? undefined
+      : avatar,
+  )
+  .pipe(agentAvatarSchema.optional());
 
 /** Persisted resource schema. Full file records are populated only after database authorization. */
 export const agentBaseResourceSchema: z.ZodObject<{
@@ -331,6 +350,7 @@ type AgentBaseShape = {
   text_only: z.ZodOptional<z.ZodBoolean>;
   allow_parameter_overrides: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   allow_caller_instructions: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+  visuals: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
   memory_access: z.ZodOptional<z.ZodNullable<z.ZodEnum<typeof MemoryAccess>>>;
   /** @deprecated Use edges instead */
@@ -375,6 +395,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   /** `null` goes back to the default, `CALLER_DEFAULTS`. */
   allow_parameter_overrides: z.boolean().nullable().optional(),
   allow_caller_instructions: z.boolean().nullable().optional(),
+  visuals: z.boolean().nullable().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
   /** `null` goes back to what the entry point does. */
   memory_access: z.nativeEnum(MemoryAccess).nullable().optional(),
@@ -403,12 +424,14 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
 
 /** Create schema extends base with required fields for creation */
 export const agentCreateSchema: z.ZodObject<
-  Omit<AgentBaseShape, 'tools'> & {
+  Omit<AgentBaseShape, 'avatar' | 'tools'> & {
+    avatar: z.ZodOptional<z.ZodNullable<typeof createAgentAvatarSchema>>;
     provider: z.ZodString;
     model: z.ZodNullable<z.ZodString>;
     tools: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString>>>;
   }
 > = agentBaseSchema.extend({
+  avatar: createAgentAvatarSchema.nullable().optional(),
   provider: z.string().min(1),
   model: z.string().min(1).nullable(),
   tools: z.array(z.string()).optional().default([]),

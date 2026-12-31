@@ -312,6 +312,7 @@ export type TError = {
   response?: {
     data?: {
       message?: string;
+      messageParams?: Record<string, string | number>;
       code?: string;
     };
     status?: number;
@@ -1104,6 +1105,8 @@ export type TVerify2FATempRequest = TOTPVerificationPayload & {
 export type TVerify2FATempResponse = {
   token?: string;
   user?: TUser;
+  /** Where an outside sign-in goes on: this app or the admin panel. Comes without a token. */
+  redirectTo?: string;
   message?: string;
 };
 

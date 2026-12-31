@@ -81,6 +81,7 @@ export default function useQueueDrain(
    * slot: the rail's "Send now" reaches the same `ask` through the composer. */
   const sendLockKey = String(index);
   const sendLockRef = useRef<QueueSendLock | null>(null);
+  const blockedByEditRef = useRef<{ id: string; end: RunEnd } | null>(null);
   const revealLockRef = useRef(false);
   const host = useSteerHost();
   const markFilesUsage = host.useMarkFilesUsage();
@@ -104,6 +105,8 @@ export default function useQueueDrain(
   const hasUncertainQueue = ownQueue.some((item) => item.deliveryUncertain === true);
   // A held head can leave the queue without changing the terminal signal.
   // Observe its identity so that dismissal wakes the parked boundary.
+  // Finishing an edit wakes the same terminal boundary even when the id did not change.
+  const editing = [...ownQueue, ...newConvoQueue].filter((row) => row.draft != null).length;
   const ownHeadId = ownQueue[0]?.id ?? null;
   const newConvoHeadId = newConvoQueue[0]?.id ?? null;
   /** The row the reveal would pick, and whether one is already revealed: a
@@ -273,6 +276,7 @@ export default function useQueueDrain(
     const pendingEnqueueIds = jotaiStore.get(pendingQueuedTurnEnqueueIdsByConvoId(conversationId));
     const consumedByServerAdmission = isBoundaryAdmitted(settledReceipts, end.generationCreatedAt);
     const consumeEnd = () => {
+      blockedByEditRef.current = null;
       if (fromParked && activeConversationId) {
         jotaiStore.set(pendingRunEndByConvoId(activeConversationId), null);
       } else {
@@ -341,6 +345,29 @@ export default function useQueueDrain(
       }
       return null;
     }
+    // Cancelling or holding offline an edit that paused this run end must not
+    // let a later queued row send itself on Escape or Save.
+    const blockedByEdit = blockedByEditRef.current;
+    if (blockedByEdit != null) {
+      if (blockedByEdit.end !== end) {
+        blockedByEditRef.current = null;
+      } else {
+        const editedRow = merged.find((item) => item.id === blockedByEdit.id);
+        if (editedRow == null) {
+          blockedByEditRef.current = null;
+        } else if (editedRow.draft == null) {
+          blockedByEditRef.current = null;
+          if (editedRow.needsExplicitSend === true) {
+            consumeEnd();
+            if (shouldMigrate && newConvoQueue.length > 0) {
+              jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
+              jotaiStore.set(queuedMessagesByConvoId(conversationId), merged);
+            }
+            return null;
+          }
+        }
+      }
+    }
     /** A row the rail is mid-edit or mid-remove on is spoken for: its words
      * are already on their way to the composer, and sending them from here
      * would deliver the message the user is in the middle of taking back.
@@ -363,6 +390,16 @@ export default function useQueueDrain(
         )
       : { next: null, remainder: merged, origin: undefined };
 
+    // Unlike a handoff, the row is keeping its place. Don't spend this run end
+    // or let the next row pass it. A first turn may have just acquired its id.
+    if (next?.draft != null) {
+      blockedByEditRef.current = { id: next.id, end };
+      if (shouldMigrate && newConvoQueue.length > 0) {
+        jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
+        jotaiStore.set(queuedMessagesByConvoId(conversationId), merged);
+      }
+      return null;
+    }
     // The receipt can leave the queue before the reveal releases `ask`.
     // Read the live guard: reveal settlement may already have run in this commit.
     if (next != null && jotaiStore.get(revealedQueuedTurnFamily(conversationId)) != null) {
@@ -505,6 +542,7 @@ export default function useQueueDrain(
   }, [
     runEnd,
     parkedRunEnd,
+    editing,
     ownHeadId,
     newConvoHeadId,
     isSubmitting,

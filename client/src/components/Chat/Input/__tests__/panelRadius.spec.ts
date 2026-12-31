@@ -31,7 +31,8 @@ const PANEL_TAG =
   /<(?:(?:Ariakit\.)?(?:Popover|SelectPopover|ComboboxPopover|Hovercard)|(?:Ariakit|Menu)\.Menu|(?:Popover\.|PopoverPrimitive\.)?Content)(?![.\w])(?:[^\n]*>$|[\s\S]*?\n\s*\/?>)/gm;
 const PANEL_CLASS = /className="popover\b[^"]*"/g;
 const PANEL_CONSTANT = /const (?:menuClasses|panelClasses|popoverClasses)\b[^;]*;/g;
-const PANEL_ROLE = /\b(?:rounded-theme-(?:menu-panel|compact-panel|popover|surface)|popover-ui)\b/;
+const PANEL_ROLE =
+  /\b(?:rounded-theme-(?:menu-panel|hover-card|compact-panel|popover|surface)|popover-ui)\b/;
 const DELEGATED = /className=\{[A-Za-z.]+\}/;
 /** The shared `Popover` draws nothing itself: its `PopoverContent` is the panel, scanned above. */
 const SHARED_ROOT = /^<Popover[\s>]/;

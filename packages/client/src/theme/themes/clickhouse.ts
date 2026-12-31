@@ -457,10 +457,15 @@ const clickHouseShape = {
   controlRadius: '0.25rem',
   surfaceRadius: '0.5rem',
   largeSurfaceRadius: '0.75rem',
+  composerRadius: '0.75rem', // border.radii.3
+  callRadius: '0.25rem', // border.radii.1
   roundControlRadius: '0.25rem', // button.radii.all, Click UI draws no pill controls; the default theme keeps its circles
   menuRadius: '0.25rem', // genericMenu.panel.radii.all
   popoverRadius: '0.25rem', // genericMenu.panel.radii.all, the panel the composer popovers are
   menuPanelRadius: '0.25rem', // genericMenu.panel.radii.all
+  hoverCardRadius: '0.25rem', // genericMenu.panel.radii.all
+  comboboxRadius: '0.25rem', // genericMenu.panel.radii.all
+  comboboxItemRadius: '0.25rem', // border.radii.1
   compactPanelRadius: '0.25rem', // genericMenu.panel.radii.all
   composerActionRadius: '0.25rem', // button.radii.all, Click UI draws its icon buttons square
   inlineCodeWeight: '500', // typography.font.weights.2

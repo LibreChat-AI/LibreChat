@@ -14,6 +14,7 @@ import type { TurnGeneration } from './context';
 import type { TicketLedger } from './ledger';
 import type { RunTicket } from './ticket';
 import {
+  nameRefusal,
   getRefusalCode,
   getProviderRefusal,
   getOboFailureReason,
@@ -249,7 +250,7 @@ export function createRunAnswers(
       logger.warn('[agent host] A run was refused', { code, runId });
       return refuse(res, 403, { code: error.code });
     }
-    logger.error('[agent host] A run got no answer', {
+    logger.error(`[agent host] A run got no answer${nameRefusal(error)}`, {
       ...getSafeErrorMetadata(error),
       ...getProviderRefusal(error),
     });

@@ -2,6 +2,7 @@ const client = require('openid-client');
 const {
   isEnabled,
   getDirectoryValues,
+  createExchangeRequest,
   createGraphClientOptions,
   createDirectoryTokenRunner,
   runDirectoryOperation,
@@ -85,11 +86,7 @@ const exchangeTokenForGraphAccess = async (config, accessToken, sub, signal) => 
       .join(' ');
 
     const grantResponse = await runDirectoryTokenExchange(config, signal, () =>
-      client.genericGrantRequest(config, 'urn:ietf:params:oauth:grant-type:jwt-bearer', {
-        scope: scopeString,
-        assertion: accessToken,
-        requested_token_use: 'on_behalf_of',
-      }),
+      client.genericGrantRequest(config, ...createExchangeRequest(scopeString, accessToken)),
     );
 
     await runDirectoryOperation(signal, () =>

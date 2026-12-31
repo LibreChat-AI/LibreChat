@@ -14,7 +14,12 @@ export const AUDIENCE = 'golden-api';
 /** What the token for the `exchanged` MCP server is asked for. */
 export const EXCHANGE_SCOPES = 'golden-server/.default';
 
+/** What the provider knows the `traded` MCP server as, for the standard token exchange. */
+export const TRADED = 'golden-traded';
+
 const EXCHANGE = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+const TRADE = 'urn:ietf:params:oauth:grant-type:token-exchange';
+const ACCESS_TOKEN = 'urn:ietf:params:oauth:token-type:access_token';
 const PERSON = { sub: 'golden-subject', email: 'signed-in@example.com', name: 'Golden' };
 
 /** One request for a token, as it arrived. */
@@ -22,6 +27,7 @@ export interface Grant {
   type: string;
   assertion?: string;
   scope?: string;
+  audience?: string;
 }
 
 /**
@@ -36,6 +42,8 @@ export class Identity {
   grants: Grant[] = [];
   /** Seconds an access token of a sign-in is valid. */
   lifetime = 3600;
+  /** It gives no tokens for now. */
+  down = false;
   private nonces = new Map<string, string>();
   /** When each access token of a sign-in runs out. */
   private access = new Map<string, number>();
@@ -97,6 +105,12 @@ export class Identity {
     this.access.clear();
   }
 
+  /** Ends every sign-in there is, as when the person is switched off. */
+  endAll(): void {
+    this.endAccess();
+    this.refresh.clear();
+  }
+
   /** A signed token of the person, as an API caller sends it. */
   sign(audience: string, claims: Json = {}): Promise<string> {
     if (!this.keys) throw new Error('The provider has not started');
@@ -155,16 +169,39 @@ export class Identity {
     );
   }
 
+  /** RFC 8693. A token it does not take is an invalid request there, and not an invalid grant. */
+  private async trade(form: URLSearchParams): Promise<[Json, number?]> {
+    const subject = form.get('subject_token') ?? '';
+    const isAccess = form.get('subject_token_type') === ACCESS_TOKEN;
+    if (!isAccess || !(await this.takes(subject))) return [{ error: 'invalid_request' }, 400];
+    if (form.get('audience') !== TRADED) return [{ error: 'invalid_target' }, 400];
+    return [
+      {
+        access_token: tradedFor(subject),
+        issued_token_type: ACCESS_TOKEN,
+        token_type: 'Bearer',
+        expires_in: 3600,
+      },
+    ];
+  }
+
   private async token(req: IncomingMessage): Promise<[Json, number?]> {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const form = new URLSearchParams(Buffer.concat(chunks).toString());
     const type = form.get('grant_type') ?? '';
+    if (this.down) return [{ error: 'temporarily_unavailable' }, 503];
     if (!knows(req, form)) return [{ error: 'invalid_client' }, 401];
 
     const assertion = form.get('assertion') ?? undefined;
     const scope = form.get('scope') ?? undefined;
-    this.grants.push({ type: type === EXCHANGE ? 'exchange' : type, assertion, scope });
+    const audience = form.get('audience') ?? undefined;
+    this.grants.push({
+      type: { [EXCHANGE]: 'exchange', [TRADE]: 'trade' }[type] ?? type,
+      assertion: assertion ?? form.get('subject_token') ?? undefined,
+      scope,
+      ...(audience && { audience }),
+    });
     const refused: [Json, number] = [{ error: 'invalid_grant' }, 400];
     if (type === EXCHANGE) {
       if (!(await this.takes(assertion ?? ''))) return refused;
@@ -172,6 +209,7 @@ export class Identity {
         { access_token: exchangedFor(assertion ?? ''), token_type: 'Bearer', expires_in: 3600 },
       ];
     }
+    if (type === TRADE) return this.trade(form);
     const code = form.get('code') ?? '';
     const nonce = this.nonces.get(code);
     const isKnown =
@@ -197,6 +235,8 @@ export class Identity {
 
 /** The token that an exchange of `assertion` ends with. */
 export const exchangedFor = (assertion: string): string => `exchanged(${assertion})`;
+/** The same for the standard token exchange. */
+export const tradedFor = (subject: string): string => `traded(${subject})`;
 
 /** Whether the app proved who it is, in either of the two ways a client may. */
 function knows(req: IncomingMessage, form: URLSearchParams): boolean {

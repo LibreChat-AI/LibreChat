@@ -154,9 +154,12 @@ export default function OutputRenderer({
           iconOnly
           compact
           label={localize('com_ui_copy')}
-          /** Pinned to the top corner, 4px out from the text box, so it sits an
-           *  even distance from the panel's top and end edges at any length. */
-          className={cn('bg-presentation absolute -inset-e-1 -top-1 z-[1]', PANE_COPY_REVEAL)}
+          /** Pinned to the top corner, 5px out from the text box, so it sits 0.5rem from
+           *  the panel's top and end edges, its 1px border included, at any length. */
+          className={cn(
+            'bg-presentation absolute -inset-e-1.25 -top-1.25 z-[1] rounded-lg',
+            PANE_COPY_REVEAL,
+          )}
         />
       </div>
       {error && rawError && rawError !== displayText && (

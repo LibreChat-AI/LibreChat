@@ -6,8 +6,8 @@ import { probeStyle } from './style.helpers';
 
 /**
  * The account menu and its help submenu are `.popover-ui` panels, whose rule draws the menu radius
- * role, so the `rounded-lg` they also carried never painted. The default theme keeps the menu
- * corner they have always shown, ClickHouse brings them onto its menu corner, and a reference theme
+ * role, so the `rounded-lg` they also carried never painted. The default theme gives them the corner
+ * of every other menu, ClickHouse brings them onto its menu corner, and a reference theme
  * that names only `menuRadius` reshapes them, with no rule written for the account menu itself.
  * Every expected corner is resolved by the browser from a probe.
  */
@@ -76,7 +76,7 @@ test.describe('account menu panel shape', () => {
     const menuCorner = await probeStyle(page, 'popover-ui', 'border-top-left-radius');
     const corners = await accountPanelCorners(page);
 
-    expect(menuCorner).toBe('11.2px');
+    expect(menuCorner).toBe('16px');
     expect(corners).toEqual({ account: menuCorner, help: menuCorner });
   });
 

@@ -79,6 +79,10 @@ export const titleStreamUrl = (conversationId: string) =>
 /** Response type for active jobs query */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
+  /** Chats paused for this person to answer a request or question. */
+  waitingJobIds?: string[];
+  /** A helper or background tool is working here independently of the answer. */
+  besideJobIds?: string[];
   /** The chats that runs without a stream the page can follow write into, with their ids. */
   answering?: Record<string, string[]>;
 }
@@ -590,12 +594,39 @@ export function useAnsweringRun(conversationId?: string | null): string | undefi
   return data ?? undefined;
 }
 
+/** How many chats other than `excludeId` wait for this person's answer, read passively from cache. */
+export function useOtherWaitingCount(excludeId?: string): number {
+  const { data = 0 } = useQuery<ActiveJobsResponse, unknown, number>({
+    queryKey: [QueryKeys.activeJobs],
+    enabled: false,
+    select: (jobs) => {
+      const ids = jobs.waitingJobIds;
+      if (ids == null || ids.length === 0) {
+        return 0;
+      }
+      let count = 0;
+      for (const id of ids) {
+        if (id !== excludeId) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+  });
+  return data;
+}
+
 export function getActiveJobsRefetchInterval(
   data?: ActiveJobsResponse,
   expectsSuccessor = false,
 ): number | false {
   /** A run whose job has ended is still among `answering` while its answer is stored. */
-  if ((data?.activeJobIds?.length ?? 0) > 0 || Object.keys(data?.answering ?? {}).length > 0) {
+  if (
+    (data?.activeJobIds?.length ?? 0) > 0 ||
+    (data?.waitingJobIds?.length ?? 0) > 0 ||
+    (data?.besideJobIds?.length ?? 0) > 0 ||
+    Object.keys(data?.answering ?? {}).length > 0
+  ) {
     lastListedActiveJobsAt = Date.now();
     return ACTIVE_JOBS_POLL_MS;
   }

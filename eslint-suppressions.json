@@ -93,7 +93,7 @@
   },
   "client/src/components/Chat/ProjectLandingChip.tsx": {
     "shadcn/no-restyle": {
-      "count": 14
+      "count": 13
     }
   },
   "client/src/components/Chat/SubagentThreadLink.tsx": {
@@ -425,7 +425,7 @@
   },
   "client/src/components/SidePanel/Agents/Tools/SkillsSection.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 6
+      "count": 5
     }
   },
   "client/src/components/SidePanel/Agents/Tools/ToolRow.tsx": {

@@ -25,6 +25,7 @@ const DEFAULT_MAX_ENTRY_BYTES = 25 * megabyte;
  */
 export class ZipBombError extends Error {
   readonly code = 'ZIP_BOMB';
+  readonly userErrorStatusCode = 413;
   constructor(message: string) {
     super(message);
     this.name = 'ZipBombError';

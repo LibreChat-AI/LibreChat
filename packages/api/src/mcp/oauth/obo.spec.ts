@@ -10,6 +10,7 @@ import {
   resolveOboToken,
   selectMCPUpstreamTokenProvider,
 } from './obo';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
@@ -20,6 +21,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/utils/oidc', () => ({
+  ...jest.requireActual('~/utils/oidc'),
   isOpenIDTokenValid: jest.fn(),
   extractOpenIDTokenInfo: jest.fn(),
 }));
@@ -80,7 +82,7 @@ describe('resolveOboToken', () => {
     name: 'Test User',
   };
 
-  const oboConfig = { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' };
+  const oboConfig = { target: 'api://mcp-server-id/Mcp.Tools.ReadWrite' };
 
   const mockResolver: OboTokenResolver = jest.fn().mockResolvedValue({
     access_token: 'exchanged-mcp-token',
@@ -695,6 +697,18 @@ describe('resolveOboToken', () => {
       },
     );
 
+    it('says that the stored sign-in has ended when it cannot be renewed', async () => {
+      const ended = new BackgroundSignInRequiredError('missing');
+      const source: UpstreamTokenProvider = async (options) => {
+        if (options?.forceRefresh) throw ended;
+        return { ...liveTokens, access_token: 'stored-token-that-ended' };
+      };
+      const resolver: OboTokenResolver = jest.fn().mockRejectedValue(invalidGrant());
+      await expect(resolveOboToken(mockUser as IUser, oboConfig, resolver, source)).rejects.toBe(
+        ended,
+      );
+    });
+
     it('logs the codes of a refusal and nothing else the provider wrote', async () => {
       const refusal = Object.assign(new Error('AADSTS65001 for someone@example.com'), {
         error: 'invalid_grant',
@@ -713,7 +727,8 @@ describe('resolveOboToken', () => {
       ).rejects.toMatchObject({ reason: 'setup_required' });
 
       const { logger } = jest.requireMock('@librechat/data-schemas');
-      expect(logger.error).toHaveBeenCalledWith('[OBO] Failed to exchange token:', {
+      const message = '[OBO] Failed to exchange token: invalid_grant, consent_required, 65001';
+      expect(logger.error).toHaveBeenCalledWith(message, {
         type: 'Error',
         status: 400,
         error: 'invalid_grant',
@@ -742,7 +757,7 @@ describe('resolveOboToken', () => {
   it('uses the scopes from oboConfig and names the server they are for', async () => {
     const customConfig = {
       mcpServer: 'other-app',
-      scopes: 'api://other-app/Custom.Scope',
+      target: 'api://other-app/Custom.Scope',
     };
     await resolveOboToken(mockUser as IUser, customConfig, mockResolver, liveProvider);
 

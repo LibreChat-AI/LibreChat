@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useEffect } from 'react';
-import { Spinner } from '@librechat/client';
 import { VisuallyHidden } from '@ariakit/react';
-import { CheckCircle2, SettingsIcon } from 'lucide-react';
+import { AlertTone, Button, Spinner } from '@librechat/client';
+import { AlertCircle, CheckCircle2, SettingsIcon } from 'lucide-react';
 import { EModelEndpoint, isAgentsEndpoint } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint } from '~/common';
@@ -156,7 +156,8 @@ function EndpointMenuContent({
    * explicitly across the whole listbox — mixing declared and inferred values within one
    * set is worse than either — and leave them off entirely when nothing is virtualized.
    */
-  const precedingOptionCount = (showMarketplace ? 1 : 0) + endpointSpecs.length;
+  const precedingOptionCount =
+    (showMarketplace ? 1 : 0) + endpointSpecs.length + (endpoint.isUnavailable ? 1 : 0);
   const isVirtualized = renderedModels.length > VIRTUALIZE_THRESHOLD;
   const listboxSetSize = isVirtualized ? precedingOptionCount + renderedModels.length : undefined;
 
@@ -180,7 +181,46 @@ function EndpointMenuContent({
         />
       ))}
       {endpoint.isUnavailable && (
-        <MenuItem onClick={endpoint.onRetry}>{localize('com_ui_retry')}</MenuItem>
+        <MenuItem
+          aria-posinset={
+            isVirtualized ? (showMarketplace ? 1 : 0) + endpointSpecs.length + 1 : undefined
+          }
+          aria-setsize={listboxSetSize}
+          aria-disabled={endpoint.onRetry ? undefined : true}
+          hideOnClick={endpoint.onRetry ? undefined : false}
+          className="aria-disabled:opacity-100"
+          onClick={
+            endpoint.onRetry
+              ? (event) => {
+                  if (event.detail > 1) {
+                    event.preventDefault();
+                    return;
+                  }
+                  endpoint.onRetry?.();
+                }
+              : (event) => {
+                  event.preventDefault();
+                }
+          }
+        >
+          <AlertTone.Provider value="error">
+            <span className="text-status-error flex w-full min-w-0 flex-wrap items-center gap-2">
+              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-[min(100%,8rem)] flex-1 wrap-anywhere">
+                {localize(
+                  isAgentsEndpoint(endpoint.value)
+                    ? 'com_ui_agents_load_error'
+                    : 'com_error_models_not_loaded',
+                )}
+              </span>
+              {endpoint.onRetry && (
+                <Button asChild variant="outline" size="sm-touch">
+                  <span>{localize('com_ui_retry')}</span>
+                </Button>
+              )}
+            </span>
+          </AlertTone.Provider>
+        </MenuItem>
       )}
       {endpoint.isLoading && endpoint.models != null && (
         <div

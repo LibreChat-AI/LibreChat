@@ -315,6 +315,15 @@ export default defineConfig(({ command }) => ({
               priority: 1,
             },
             /**
+             * A flow drawn in a reply is laid out with it, as mermaid's own charts are. In mermaid's
+             * chunk one small drawing would download all of mermaid.
+             */
+            {
+              name: 'dagre',
+              test: /node_modules[\\/]dagre-d3-es[\\/]/,
+              priority: 1,
+            },
+            /**
              * The data layer imports zod at boot, and the MCP bridge chunk imports it too. Without
              * this claim the bridge chunk captured zod as a dependency and every page loaded it.
              */

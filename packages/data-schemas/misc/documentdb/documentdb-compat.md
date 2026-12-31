@@ -8,6 +8,10 @@
 > corrections are in "Live verdicts" at the end of this document. Two claims
 > below were wrong: pipeline-form updates had returned in new code, and the
 > transaction probe reported a false negative.
+>
+> **Update 2026-12-30.** Run again against a real DocumentDB **8.0.3** cluster:
+> the live suites, the method sweep, the database tests and the app itself. See
+> "Live verdicts (DocumentDB 8.0.3, 2026-12-30)".
 
 Adjudicated against official AWS documentation on 2026-07-28. Engine columns
 throughout: DocumentDB **3.6 / 4.0 / 5.0 / 8.0 instance-based** and **elastic
@@ -135,7 +139,8 @@ DB-enforced — documented, loud, but not fixable in application code.
 
 ## Deployment requirements (documentation, not code)
 
-- **`retryWrites=false` is mandatory in `MONGO_URI`.** AWS: "Amazon DocumentDB
+- **`retryWrites=false` is mandatory in `MONGO_URI` before 8.0.2.** On 8.0.3
+  writes pass with and without it. For the older versions AWS: "Amazon DocumentDB
   does not currently support retryable writes"; the failure mode is
   `{"ok":0,"errmsg":"Unrecognized field: 'txnNumber'","code":9}`
   ([functional-differences.html](https://docs.aws.amazon.com/documentdb/latest/developerguide/functional-differences.html)).
@@ -158,9 +163,9 @@ in the docs.
 - **The reporter's engine version and cluster type** — still unknown; it
   decides whether the partial-index caveat applies to them (5.0+: it doesn't).
   Worth asking directly on the issue.
-- **DocumentDB 8.0 pipeline-update acceptance** — 8.0 added `$set`/`$unset`
-  aggregation _stages_, but AWS never documents pipeline-form updates; the
-  harness probe answers this live.
+- **DocumentDB 8.0 pipeline-update acceptance** — answered: 8.0.3 accepts
+  `$set`/`$unset` as aggregation _stages_ and still rejects pipeline-form
+  updates.
 - **`collMod` is only "Partial"** on every version — `Model.syncIndexes()`
   may issue `collMod` beyond the documented `expireAfterSeconds`, so the static
   guard rejects it outright.
@@ -242,7 +247,7 @@ is how it survived three audits.
 
 | Capability (LibreChat dependency)        | 3.6 | 4.0 | 5.0 | 8.0 | Elastic |
 | ---------------------------------------- | --- | --- | --- | --- | ------- |
-| Pipeline updates (**no longer used**)    | ✗   | ✗   | ✗   | ?   | ✗       |
+| Pipeline updates (**no longer used**)    | ✗   | ✗   | ✗   | ✗   | ✗       |
 | Plain update operators (all writes now)  | ✓   | ✓   | ✓   | ✓   | ✓       |
 | Unique indexes                           | ✓   | ✓   | ✓   | ✓   | ✗       |
 | Partial unique indexes (OAuth ids)       | ✗   | ✗   | ✓   | ✓   | ✗       |
@@ -296,11 +301,58 @@ tunnel and none were documented before:
 
 - `authSource=admin` — the user lives in `admin`; a database in the URI path
   otherwise becomes the auth source and authentication fails
-- `authMechanism=SCRAM-SHA-1` — DocumentDB rejects SCRAM-SHA-256
-  (`Unsupported mechanism [ -301 ]`)
+- `authMechanism=SCRAM-SHA-1` — that cluster rejected SCRAM-SHA-256
+  (`Unsupported mechanism [ -301 ]`); 8.0.3 accepts both, and needs no
+  `authMechanism`
 - `directConnection=true` — replica-set discovery returns internal cluster
   hostnames that are unreachable through a tunnel
 - `tlsAllowInvalidHostnames` — the tunnel endpoint never matches the certificate
+
+## Live verdicts (DocumentDB 8.0.3, 2026-12-30)
+
+One small instance (2 vCPU, 4 GB). The compatibility suite (16 of 16), the
+audit suite (17 of 17), the config-store conformance suite and the method sweep
+(1102 methods) pass. The app starts on an empty database with all 857 indexes.
+
+| Construct                                                     | Verdict  | Server error or note                      |
+| ------------------------------------------------------------- | -------- | ----------------------------------------- |
+| Aggregation-pipeline update                                   | rejected | 303 `Pipeline based document update`      |
+| `$$REMOVE`, `$$NOW`, `$$CURRENT`                              | rejected | 303 `Feature not supported`               |
+| Two index builds on one collection                            | rejected | 40333                                     |
+| Partial index with `$in` or `$or`                             | rejected | 67                                        |
+| `$where`, `noCursorTimeout`, capped collections, `profile`    | rejected | 303                                       |
+| `MongoClient.bulkWrite`, read concern `linearizable`          | rejected |                                           |
+| `watch`                                                       | rejected | 136, until change streams are switched on |
+| Statement on a missing collection inside a transaction        | rejected | 303                                       |
+| `hint` on a partial or multikey index the query does not fit  | rejected |                                           |
+| `$facet`, `$unionWith`, `$setWindowFields`, `$graphLookup`    | accepted | new since 5.0                             |
+| `$set`/`$unset` stages, `$merge`, `$lookup` with a pipeline   | accepted | new since 5.0                             |
+| Views, collations (after an index uses one), retryable writes | accepted | new since 5.0                             |
+| Transactions, partial unique, TTL, text and wildcard indexes  | accepted |                                           |
+| Logins with custom roles, limited to collections and actions  | accepted | the login of the run process works        |
+
+The static guard stays at the 5.0 level, since 5.0 remains supported.
+
+What differs from MongoDB without being refused:
+
+- **Simultaneous upserts.** MongoDB repeats an upsert inside the server when
+  another writer inserts the same row first. DocumentDB answers 11000.
+  `retryUpserts` (`src/utils/upsert.ts`) repeats it in the driver.
+- **Duplicate-key errors** carry no `keyPattern` and no `keyValue`, only the
+  index name in the message. Code reads them through `duplicateKeyFields`
+  (`src/utils/duplicateKey.ts`).
+- **Error codes.** Errors have no `codeName`. An index that exists with the
+  same name and keys but other options answers 85, where MongoDB answers 86. A missing collection lists
+  no indexes instead of failing with 26.
+- **Two servers that create one index in the same instant** can get 11000
+  `Non-unique` or 86 `internal namespace name`, although the index gets built.
+- **Causally consistent sessions** are refused outside a transaction (303).
+- **Index keys.** An entry above about 2.6 KB is refused with 17280 (AWS
+  documents 2048 bytes); MongoDB has no limit. A chat title of about 880
+  Chinese characters reaches it.
+- **Server time** (`hello.localTime`) has whole seconds.
+- **`explain`** prints counts as strings, which is why tests that compare them
+  with numbers fail there.
 
 ## Method sweep (2026-08-31)
 
@@ -432,6 +484,7 @@ passing on every version):
 | MongoDB 6.0.26 (local)      | supported                | supported                 | stored                 |
 | MongoDB 7.0.14 (local)      | supported                | supported                 | stored                 |
 | MongoDB 8.2.6 (local)       | supported                | supported                 | stored                 |
+| Amazon DocumentDB 8.0.3     | supported                | supported                 | stored                 |
 | Amazon DocumentDB 5.0       | **not yet run**          | **not yet run**           | **not yet run**        |
 | Azure Cosmos DB for MongoDB | **not yet run**          | **not yet run**           | **not yet run**        |
 
@@ -457,7 +510,7 @@ before the token fields existed; on v2 it can use the indexes.
 | ----------------------------------------------------------- | --------------------------------- |
 | 5.0 instance-based, `plannerVersion` 1.0                    | scans the collection              |
 | 5.0 instance-based, `plannerVersion` 2.0 (patch 3.0.15902+) | index-bound per AWS docs, not run |
-| 8.0 (planner v3 by default)                                 | not run                           |
+| 8.0.3 (planner v3 by default)                               | uses the token indexes, run live  |
 | 4.0 and elastic clusters (planner v1 only)                  | scans the collection              |
 
 Remedy: set the cluster parameter `plannerVersion` to 2.0 (apply immediately).

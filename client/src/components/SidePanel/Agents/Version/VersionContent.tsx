@@ -1,6 +1,8 @@
 import { History, UserX } from 'lucide-react';
-import { Alert, Spinner, EmptyState } from '@librechat/client';
+import { EmptyState, ErrorCard, Spinner } from '@librechat/client';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { VersionContext } from './types';
+import { retryAction } from '~/hooks/useLoadFailure';
 import VersionItem from './VersionItem';
 import { useLocalize } from '~/hooks';
 
@@ -8,6 +10,7 @@ type VersionContentProps = {
   selectedAgentId: string;
   isLoading: boolean;
   error: unknown;
+  failure?: LoadFailure | null;
   versionContext: VersionContext;
   onRestore: (index: number) => void;
 };
@@ -35,6 +38,7 @@ export default function VersionContent({
   selectedAgentId,
   isLoading,
   error,
+  failure,
   versionContext,
   onRestore,
 }: VersionContentProps) {
@@ -57,25 +61,38 @@ export default function VersionContent({
     );
   }
 
-  if (error) {
-    return <Alert variant="error">{localize('com_ui_agent_version_error')}</Alert>;
-  }
+  const errorCard =
+    failure != null || error ? (
+      <ErrorCard
+        className={versionIds.length > 0 ? 'mb-3' : undefined}
+        message={localize('com_ui_agent_version_error')}
+        manualRetryFailed={failure?.manualRetryFailed}
+        action={retryAction(failure, localize('com_ui_retry'))}
+      />
+    ) : null;
 
   if (versionIds.length > 0) {
     return (
-      <ul aria-label={localize('com_ui_agent_version_history')} className="flex flex-col">
-        {versionIds.map(({ id, version, isActive }) => (
-          <VersionItem
-            key={id}
-            version={version}
-            index={id}
-            isActive={isActive}
-            versionsLength={versions.length}
-            onRestore={onRestore}
-          />
-        ))}
-      </ul>
+      <>
+        {errorCard}
+        <ul aria-label={localize('com_ui_agent_version_history')} className="flex flex-col">
+          {versionIds.map(({ id, version, isActive }) => (
+            <VersionItem
+              key={id}
+              version={version}
+              index={id}
+              isActive={isActive}
+              versionsLength={versions.length}
+              onRestore={onRestore}
+            />
+          ))}
+        </ul>
+      </>
     );
+  }
+
+  if (errorCard) {
+    return errorCard;
   }
 
   return <EmptyState icon={History} title={localize('com_ui_agent_version_empty')} />;

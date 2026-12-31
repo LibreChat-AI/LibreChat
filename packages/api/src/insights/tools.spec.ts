@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { Constants, GraphEvents, createToolSearch } from '@librechat/agents';
 import { StepEvents, ContentTypes, UNKNOWN_TOOL } from 'librechat-data-provider';
 import type {
@@ -14,6 +15,8 @@ import { createAttachedWorkspaceBashTool } from '~/code/command';
 import { SteerToolInterrupt } from '~/agents/steering/tools';
 import { createToolExecuteHandler } from '~/agents/handlers';
 import { WorkspaceToolHttpError } from '~/code/workspace';
+import { outboundRequestBudget } from '~/utils/timeouts';
+import { describeActionFailure } from '~/actions/save';
 import { reportCauses, settleSubagent } from './tools';
 import { createBatchLoader } from '~/agents/batch';
 import { stampToolRating } from './rating';
@@ -653,5 +656,215 @@ describe('the cause on the event that closes a step', () => {
     const nested = { phase: 'run_step_closed', subagentRunId: 'child' };
     await emit(GraphEvents.ON_SUBAGENT_UPDATE, { ...nested, data: { id: 'inner' } });
     expect(update).toHaveBeenCalledWith({ ...nested, data: { id: 'inner', cause: 'empty' } });
+  });
+});
+
+describe('action failures and timeouts', () => {
+  const axiosError = (
+    message: string,
+    extra: { status?: number; code?: string; cause?: Error; config?: object } = {},
+  ) => {
+    const error = new axios.AxiosError(
+      message,
+      extra.code,
+      extra.config as never,
+      extra.status ? undefined : {},
+      extra.status ? ({ status: extra.status, headers: {}, data: {} } as never) : undefined,
+    );
+    if (extra.cause) (error as Error & { cause?: unknown }).cause = extra.cause;
+    return error;
+  };
+
+  it('counts HTTP, network, SSRF and actionsMs failures with the right fault without changing model text or affecting other tools', async () => {
+    const { usage, stored, calls } = recorder();
+    const budget = outboundRequestBudget(1_500, 'actionsMs');
+    const timeoutErr = axiosError(budget.timeoutErrorMessage, {
+      code: 'ECONNABORTED',
+      config: { timeoutErrorMessage: budget.timeoutErrorMessage, signal: budget.signal },
+    });
+    const fakeActionText =
+      'API call to example.com failed: The server responded with status 500: quoted in docs';
+
+    const actionErrors: Record<string, Error> = {
+      act_401: axiosError('Request failed with status code 401', { status: 401 }),
+      act_403: axiosError('Request failed with status code 403', { status: 403 }),
+      act_429: axiosError('Request failed with status code 429', { status: 429 }),
+      act_500: axiosError('Request failed with status code 500', { status: 500 }),
+      act_conn: axiosError('connect ECONNREFUSED 127.0.0.1:19419', { code: 'ECONNREFUSED' }),
+      act_dns: axiosError('getaddrinfo ENOTFOUND missing.test', { code: 'ENOTFOUND' }),
+      act_ssrf: axiosError('Private address blocked', { code: 'ESSRF' }),
+      act_timeout: timeoutErr,
+    };
+
+    const tools: Record<string, Invoke> = {
+      act_ok: returns('{"ok":true}'),
+      other_tool: returns(fakeActionText),
+      ...Object.fromEntries(
+        Object.entries(actionErrors).map(([name, error]) => [
+          name,
+          async () => ({
+            content: describeActionFailure('API call to example.com failed:', error),
+          }),
+        ]),
+      ),
+    };
+
+    const execute = handlerFor(usage, tools);
+    const parentResults = await run(
+      execute,
+      ['act_ok', 'act_401', 'act_conn', 'act_timeout'].map((name) => ({ name })),
+      { agentId: 'agent_parent' },
+    );
+    const childResults = await run(
+      execute,
+      ['act_403', 'act_429', 'act_500', 'act_dns', 'act_ssrf', 'other_tool'].map((name) => ({
+        name,
+      })),
+      { agentId: 'agent_child' },
+    );
+
+    // Model-visible output and success status stay completely unchanged.
+    expect(parentResults.map((r) => r.status)).toEqual([
+      'success',
+      'success',
+      'success',
+      'success',
+    ]);
+    expect(childResults.map((r) => r.status)).toEqual([
+      'success',
+      'success',
+      'success',
+      'success',
+      'success',
+      'success',
+    ]);
+    expect(parentResults[1].content).toContain('The server responded with status 401');
+    expect(parentResults[3].content).toContain('Exceeded timeouts.actionsMs (1500 ms)');
+    expect(childResults[5].content).toBe(fakeActionText);
+
+    expect((await stored()).sort()).toEqual([
+      'act_401 1 failed',
+      'act_403 1 failed',
+      'act_429 1 failed',
+      'act_500 1 failed',
+      'act_conn 1 failed',
+      'act_dns 1 failed',
+      'act_ok 1 fine',
+      'act_ssrf 1 failed',
+      'act_timeout 1 timeout',
+      'other_tool 1 fine',
+    ]);
+    expect((await calls()).sort()).toEqual([
+      'agent_child act_403 1 failed denied',
+      'agent_child act_429 1 failed rate',
+      'agent_child act_500 1 failed other',
+      'agent_child act_dns 1 failed network',
+      'agent_child act_ssrf 1 failed denied',
+      'agent_child other_tool 1 fine',
+      'agent_parent act_401 1 failed auth',
+      'agent_parent act_conn 1 failed network',
+      'agent_parent act_ok 1 fine',
+      'agent_parent act_timeout 1 timeout',
+    ]);
+  });
+
+  it('counts a failed background action when it settles and writes nothing when usageStats is off', async () => {
+    const { usage, stored, calls } = recorder();
+    const err401 = axiosError('Request failed with status code 401', { status: 401 });
+    const execute = handlerFor(
+      usage,
+      {
+        bg_act: async () => ({
+          content: describeActionFailure('API call to example.com failed:', err401),
+        }),
+      },
+      {
+        configurable: {
+          user_id: 'user-1',
+          thread_id: 'convo-bg-act',
+          backgroundToolNames: ['bg_act'],
+        },
+      },
+    );
+    await run(execute, [{ name: 'bg_act', args: { run_in_background: true } }], {
+      agentId: 'agent_bg',
+    });
+    expect(await stored()).toEqual(['bg_act 1 fine', 'bg_act 0 failed']);
+    expect(await calls()).toEqual(['agent_bg bg_act 1 fine', 'agent_bg bg_act 0 failed auth']);
+
+    // usageStats off -> no writes at all.
+    const disabled = createTurnUsage({
+      enabled: false,
+      user: { id: 'user-1' },
+      secret: 'key',
+      write: jest.fn(),
+    });
+    expect(disabled).toBeUndefined();
+    const quiet = handlerFor(disabled, {
+      act_401: async () => ({
+        content: describeActionFailure('API call to example.com failed:', err401),
+      }),
+    });
+    const [res] = await run(quiet, [{ name: 'act_401' }], { agentId: 'agent_parent' });
+    expect(res.status).toBe('success');
+  });
+});
+
+describe('subagent call attribution', () => {
+  it('records a call row for the calling agent when known, and omits it when unknown', async () => {
+    const { usage, stored, calls } = recorder();
+    const execute = handlerFor(usage, {});
+    const handlers = reportCauses(
+      {
+        [GraphEvents.ON_RUN_STEP_COMPLETED]: { handle: () => undefined },
+        [GraphEvents.ON_SUBAGENT_UPDATE]: { handle: () => undefined },
+      },
+      execute,
+    )!;
+    const step = (id: string, output: string) => ({
+      result: { id, tool_call: { name: Constants.SUBAGENT, output } },
+    });
+
+    // Top-level parent calling subagent (known via langgraph_node metadata)
+    await handlers[GraphEvents.ON_RUN_STEP_COMPLETED].handle(
+      GraphEvents.ON_RUN_STEP_COMPLETED,
+      step('s1', 'Subagent error: HTTP 401 Unauthorized') as never,
+      { langgraph_node: 'tools=agent_parent' } as never,
+    );
+    // Nested subagent calling another subagent (known via subagentAgentId / memberAgentId)
+    await handlers[GraphEvents.ON_SUBAGENT_UPDATE].handle(GraphEvents.ON_SUBAGENT_UPDATE, {
+      phase: 'run_step_completed',
+      subagentAgentId: 'agent_middle',
+      data: step('s2', 'Done'),
+    } as never);
+    // Unknown caller (no metadata) and ephemeral caller -> tool row only, no call row
+    await handlers[GraphEvents.ON_RUN_STEP_COMPLETED].handle(
+      GraphEvents.ON_RUN_STEP_COMPLETED,
+      step('s3', 'Done') as never,
+    );
+    await handlers[GraphEvents.ON_RUN_STEP_COMPLETED].handle(
+      GraphEvents.ON_RUN_STEP_COMPLETED,
+      step('s4', 'Done') as never,
+      { langgraph_node: 'tools=openAI' } as never,
+    );
+    // Background subagent settlement with known parentAgentId
+    settleSubagent(usage, Promise.reject(new Error('HTTP 429 Too Many Requests')), {
+      signal: new AbortController().signal,
+      started: () => true,
+      agentId: 'agent_parent',
+    });
+
+    expect(await stored()).toEqual([
+      'subagent 1 failed',
+      'subagent 1 fine',
+      'subagent 1 fine',
+      'subagent 1 fine',
+      'subagent 0 failed',
+    ]);
+    expect(await calls()).toEqual([
+      'agent_parent subagent 1 failed auth',
+      'agent_middle subagent 1 fine',
+      'agent_parent subagent 0 failed rate',
+    ]);
   });
 });

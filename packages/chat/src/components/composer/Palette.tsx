@@ -1640,7 +1640,7 @@ function Palette({
             )}
             <div
               ref={listBodyRef}
-              className={cn(rows.length > 0 && 'p-1.5', mobile && 'flex min-h-0 flex-col')}
+              className={cn(rows.length > 0 && 'p-1.75', mobile && 'flex min-h-0 flex-col')}
             >
               {/* Size the virtualizer from the space left after the search bar, not from the
                   unclipped list. Otherwise the last rows can be unreachable when scrolling. */}

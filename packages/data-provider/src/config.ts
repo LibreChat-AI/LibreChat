@@ -154,6 +154,9 @@ export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
 export const TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE =
   'TWO_FACTOR_FEDERATED_LOGIN_BLOCKED' as const;
 
+/** A sign-in that waited for its two-factor code is over: too late, used, or begun elsewhere. */
+export const TWO_FACTOR_SIGN_IN_EXPIRED_CODE = 'TWO_FACTOR_SIGN_IN_EXPIRED' as const;
+
 /** A password login was refused because email login is disabled (`ALLOW_EMAIL_LOGIN=false`). */
 export const EMAIL_LOGIN_DISABLED_CODE = 'EMAIL_LOGIN_DISABLED' as const;
 
@@ -1088,6 +1091,9 @@ export enum AgentCapabilities {
   /** Lets an agent's editors save secrets that its commands use without reading them. Without it,
    * none is saved or used. Limits: `endpoints.agents.secrets`. */
   secrets = 'secrets',
+  /** Tells agents how to draw small visuals inside an answer, such as a chart or a flow. Without it
+   * none is told; a visual that is already in a chat is still drawn. */
+  visuals = 'visuals',
 }
 
 /**
@@ -1295,6 +1301,7 @@ export const defaultAgentCapabilities = [
   AgentCapabilities.tools,
   AgentCapabilities.ocr,
   AgentCapabilities.secrets,
+  AgentCapabilities.visuals,
 ];
 
 const LOCAL_REMOTE_OIDC_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -1553,9 +1560,12 @@ export const backgroundSignInSchema = z.object({
   /** Counted from the last run that used it, so it must be longer than the gap between two runs:
    *  a weekly schedule fits the default, a monthly one does not. */
   idleDays: z.number().int().min(1).max(365).default(14),
-  /** Runs that need it, and are refused without it. `apiKeys` is left out by default, because it
-   *  stops every API key of a user who has not signed in. */
+  /** Runs that carry it. `apiKeys` is left out by default, because with `always` it stops every API
+   *  key of a user who has not signed in. */
   runs: z.array(z.enum(BACKGROUND_SIGN_IN_RUNS)).default(['channels', 'automations']),
+  /** `always` refuses each of these runs without it. `whenNeeded` refuses one only when something
+   *  in it asks for the user's token. */
+  require: z.enum(['always', 'whenNeeded']).default('always'),
   /** A channel link carries the sign-in only while the chat platform's confirmed email for the
    *  person equals the email of the account they linked. Off, any link carries it. */
   requireEmailMatch: z.boolean().default(false),
@@ -7319,6 +7329,12 @@ export const defaultTwoFactorLifetimes = {
   loginChallengeTtlSeconds: 300,
 } as const;
 
+export const defaultTwoFactorConfig = {
+  ...defaultTwoFactorLifetimes,
+  /** Whether Google, OpenID, SAML and the other outside sign-ins ask for the account's code. */
+  externalSignIn: true,
+} as const;
+
 const tokenLifetimeSeconds = z.number().int().positive().safe();
 
 export const nameChangeEnabled = (settings?: { enabled?: boolean }) => settings?.enabled ?? true;
@@ -7716,8 +7732,9 @@ export const configSchema = z.object({
       loginChallengeTtlSeconds: tokenLifetimeSeconds.default(
         defaultTwoFactorLifetimes.loginChallengeTtlSeconds,
       ),
+      externalSignIn: z.boolean().default(defaultTwoFactorConfig.externalSignIn),
     })
-    .default(defaultTwoFactorLifetimes),
+    .default(defaultTwoFactorConfig),
   audit: z
     .object({
       failClosed: z.boolean().optional(),
@@ -8601,6 +8618,10 @@ export enum CacheKeys {
    */
   ADMIN_OAUTH_EXCHANGE = 'ADMIN_OAUTH_EXCHANGE',
   /**
+   * Key for outside sign-ins that wait for the account's two-factor code.
+   */
+  EXTERNAL_SIGN_IN = 'EXTERNAL_SIGN_IN',
+  /**
    * Key for pending WebAuthn (passkey) ceremony challenges (one-time-use, short TTL).
    */
   PASSKEY_CHALLENGE = 'PASSKEY_CHALLENGE',
@@ -9067,6 +9088,14 @@ export enum STTProviders {
    * Provider for Microsoft Azure STT
    */
   AZURE_OPENAI = 'azureOpenAI',
+}
+
+export enum STTErrorCode {
+  EMPTY_TRANSCRIPT = 'EMPTY_EXTRACTED_TEXT',
+  AUDIO_REJECTED = 'STT_AUDIO_REJECTED',
+  AUDIO_TOO_LARGE = 'STT_AUDIO_TOO_LARGE',
+  UNSUPPORTED_AUDIO = 'STT_UNSUPPORTED_AUDIO',
+  RATE_LIMITED = 'STT_RATE_LIMITED',
 }
 
 export enum TTSProviders {
