@@ -85,6 +85,8 @@ export interface ActiveJobsResponse {
   besideJobIds?: string[];
   /** The chats that runs without a stream the page can follow write into, with their ids. */
   answering?: Record<string, string[]>;
+  /** Of those runs, the ones that this person can stop from a page. */
+  stoppableRunIds?: string[];
 }
 
 /** Module-level queue for title generation (survives re-renders).
@@ -592,6 +594,16 @@ export function useAnsweringRun(conversationId?: string | null): string | undefi
       (conversationId != null && jobs.answering?.[conversationId]?.slice().sort().pop()) || null,
   });
   return data ?? undefined;
+}
+
+/** Whether the owner can stop this run from the page. */
+export function useIsStoppable(run?: string): boolean {
+  const { data } = useQuery<ActiveJobsResponse, unknown, boolean>({
+    queryKey: [QueryKeys.activeJobs],
+    enabled: false,
+    select: (jobs) => run != null && jobs.stoppableRunIds?.includes(run) === true,
+  });
+  return data === true;
 }
 
 /** How many chats other than `excludeId` wait for this person's answer, read passively from cache. */

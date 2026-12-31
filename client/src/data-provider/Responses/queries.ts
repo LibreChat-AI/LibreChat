@@ -2,18 +2,23 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import type { ResponseReviewDecision } from 'librechat-data-provider';
 
-export function useResponseReview(responseId: string, userId?: string, tenantId?: string) {
+export function useResponseReview(
+  responseId: string,
+  userId?: string,
+  tenantId?: string,
+  { enabled = true, intervalMs = 2000 }: { enabled?: boolean; intervalMs?: number } = {},
+) {
   return useQuery(
     [QueryKeys.responseReview, userId, tenantId, responseId],
     () => dataService.getResponseReview(responseId),
     {
-      enabled: Boolean(userId && responseId),
+      enabled: Boolean(enabled && userId && responseId),
       retry: false,
       cacheTime: 0,
       refetchInterval: (data, query) =>
         query.state.status === 'error' || (data && !['queued', 'in_progress'].includes(data.status))
           ? false
-          : 2000,
+          : intervalMs,
     },
   );
 }

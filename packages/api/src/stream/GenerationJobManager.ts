@@ -11848,7 +11848,8 @@ class GenerationJobManagerClass {
    * that runs with a stream of their own write into (`writesChat`), each with its runs. Such a run
    * has an id of its own, which names no chat, so it is not among `activeJobIds`, where a page
    * would ask for a chat of that id. It is named here until its answer is stored, which for a
-   * background response is after its job has ended.
+   * background response is after its job has ended. `stoppableRunIds` are those of them that their
+   * owner can stop: background responses, which are the ones with a route for it.
    */
   async getActiveChatsForUser(
     userId: string,
@@ -11858,8 +11859,10 @@ class GenerationJobManagerClass {
     waitingJobIds: string[];
     besideJobIds?: string[];
     answering: Record<string, string[]>;
+    stoppableRunIds?: string[];
   }> {
     const answering = new Map<string, string[]>();
+    const stoppable = new Set<string>();
     const waiting = new Set<string>();
     const parents = new Set<string>();
     const isListed = (job: SerializableJobData) =>
@@ -11870,6 +11873,9 @@ class GenerationJobManagerClass {
         ...(answering.get(job.conversationId) ?? []),
         job.streamId,
       ]);
+      const isUnderWay = job.status === 'running' || job.status === 'requires_action';
+      if (isUnderWay && job.endpoint === 'responses' && job.terminalPersistenceOwner === 'external')
+        stoppable.add(job.streamId);
     };
     const activeJobIds = await this.jobStore.getActiveJobIdsByUser(
       userId,
@@ -11911,6 +11917,7 @@ class GenerationJobManagerClass {
       waitingJobIds: [...waiting],
       ...(parents.size && { besideJobIds: [...parents] }),
       answering: Object.fromEntries(answering),
+      ...(stoppable.size && { stoppableRunIds: [...stoppable] }),
     };
   }
 

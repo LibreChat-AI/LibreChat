@@ -388,6 +388,7 @@ describe('Responses execution binding', () => {
         const jobs = {
           getJob: jest.fn(async () => undefined),
           abortJob: jest.fn(),
+          endWatch: jest.fn(),
           finishProviderTerminalPersistence: jest.fn(async () => false),
         };
         const retire = createChannelResponseRetirement({
@@ -443,6 +444,7 @@ describe('Responses execution binding', () => {
       const jobs = {
         getJob: jest.fn(async () => undefined),
         abortJob: jest.fn(),
+        endWatch: jest.fn(),
         finishProviderTerminalPersistence: jest.fn(async () => false),
       };
       const retire = createChannelResponseRetirement({

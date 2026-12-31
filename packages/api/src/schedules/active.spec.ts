@@ -14,12 +14,14 @@ async function ask(
   read: () => Promise<ScheduledChat>,
   answering: Record<string, string[]> = {},
   waitingJobIds: string[] = [],
+  stoppableRunIds?: string[],
 ) {
   const jobs = {
     getActiveChatsForUser: jest.fn(async () => ({
       activeJobIds: ['chat-2'],
       waitingJobIds,
       answering,
+      stoppableRunIds,
     })),
   };
   const getScheduledChat = jest.fn(read);
@@ -60,6 +62,15 @@ it('names the chats that runs with a stream of their own write into', async () =
   expect(json).toHaveBeenCalledWith({
     activeJobIds: ['chat-2'],
     answering: { 'chat-3': ['resp_1'] },
+  });
+});
+
+it('names the runs that can be stopped from the page', async () => {
+  const { json } = await ask({}, async () => plan, { 'chat-3': ['resp_1'] }, [], ['resp_1']);
+  expect(json).toHaveBeenCalledWith({
+    activeJobIds: ['chat-2'],
+    answering: { 'chat-3': ['resp_1'] },
+    stoppableRunIds: ['resp_1'],
   });
 });
 

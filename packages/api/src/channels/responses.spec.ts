@@ -311,6 +311,7 @@ it.each(['expired', 'closed'] as const)(
       const jobs = {
         getJob: jest.fn(async () => undefined),
         abortJob: jest.fn(),
+        endWatch: jest.fn(),
         finishProviderTerminalPersistence: jest.fn(),
       };
       const retire = createChannelResponseRetirement({
@@ -361,6 +362,7 @@ it('preserves pending retirement when an expired generation has no drain proof',
     const jobs = {
       getJob: jest.fn(async () => undefined),
       abortJob: jest.fn(),
+      endWatch: jest.fn(),
       finishProviderTerminalPersistence: jest.fn(),
     };
     const retire = createChannelResponseRetirement({
