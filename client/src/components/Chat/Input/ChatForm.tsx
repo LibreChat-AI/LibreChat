@@ -72,6 +72,7 @@ import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
 import { registerQueuedPrompt } from '~/hooks/Input/queuedPrompt';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { useWorkspacePlace, WorkspaceNotice } from './Workspace';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import useReturnedDraft from '~/hooks/Input/useReturnedDraft';
@@ -420,7 +421,20 @@ const ChatForm = memo(function ChatForm({
     (conversationId === routeId ||
       ((routeId == null || routeId === Constants.NEW_CONVO) && conversationId === slot?.id)) &&
     startupConfig?.interface?.sessionRail !== false;
+  const { offline, blocked, unsent } = useWorkspacePlace(conversationId, codeWorkspace);
   const composerWorkspace = !workspaceInSession && codeWorkspace.visible;
+  /** Sending waits on this check, so its Retry shows here even where the rail has the menu. */
+  const showsRecovery = codeWorkspace.visible && codeWorkspace.recovery != null;
+  const missingFolders =
+    codeWorkspace.undecided && codeWorkspace.mode === 'without_attached'
+      ? codeWorkspace.environments.filter((e) => e.state === 'choose')
+      : [];
+  const owners = missingFolders
+    .flatMap((e) => e.requiredBy?.map((agent) => agent.name || agent.id) ?? [])
+    .join(', ');
+  const needsFolder =
+    !codeWorkspace.canSubmit && ['choose', 'missing', 'relocatable'].includes(codeWorkspace.state);
+  const workspaceHint = missingFolders.length > 0 || needsFolder;
   const WorkspaceLayer = slot?.sheet ? DialogLayer : Fragment;
 
   /** Queued/steered sends carry their FULL submission context: explicit
@@ -689,7 +703,11 @@ const ChatForm = memo(function ChatForm({
         hasInlinePaste={hasInlinePaste}
         hasReplies={hasReplies}
         sendDisabled={
-          draftBlocked || filesBusy || !target.ready || routePending || !codeWorkspace.canSubmit
+          draftBlocked ||
+          filesBusy ||
+          !target.ready ||
+          routePending ||
+          (!codeWorkspace.canSubmit && !offline)
         }
         duringRunDisabled={filesBusy || isPreparingFromUrl}
         showStopButton={showStopButton}
@@ -717,6 +735,7 @@ const ChatForm = memo(function ChatForm({
       target.ready,
       routePending,
       codeWorkspace.canSubmit,
+      offline,
       showStopButton,
       setShowStopButton,
       handleStopGenerating,
@@ -726,7 +745,12 @@ const ChatForm = memo(function ChatForm({
 
   const approvalSlot = useMemo(
     () => (
-      <div className="flex items-center gap-1.5 empty:hidden">
+      <div
+        className={cn(
+          'flex items-center gap-1.5 empty:hidden',
+          composerWorkspace && 'max-sm:max-w-44 max-sm:flex-wrap max-sm:justify-end',
+        )}
+      >
         <Suspense fallback={null}>
           <CodeApprovalMenu
             conversation={conversation}
@@ -746,6 +770,7 @@ const ChatForm = memo(function ChatForm({
       </div>
     ),
     [
+      composerWorkspace,
       conversation,
       addedConvo,
       codeWorkspace.mode,
@@ -767,7 +792,10 @@ const ChatForm = memo(function ChatForm({
    *  for typed, dictated, and shortcut-bound submissions. */
   const submitComposerText = useCallback(
     (data: { text: string }, options?: Parameters<SubmitComposer>[0]): false | void =>
-      playground || !target.ready || routePending
+      playground ||
+      !target.ready ||
+      routePending ||
+      (!isSubmitting && !answerMode.composerAnswers && blocked())
         ? false
         : submitFromComposer(
             {
@@ -784,7 +812,18 @@ const ChatForm = memo(function ChatForm({
             },
             data,
           ),
-    [answerMode, steering, submitMessage, methods, index, target.ready, routePending, playground],
+    [
+      answerMode,
+      steering,
+      submitMessage,
+      methods,
+      index,
+      target.ready,
+      routePending,
+      playground,
+      isSubmitting,
+      blocked,
+    ],
   );
   /** The card of a message a plugin could not check sends what the box holds now. */
   useEffect(() => {
@@ -865,25 +904,23 @@ const ChatForm = memo(function ChatForm({
         </>
       }
       contextRail={
-        project || composerWorkspace || projectNotice.length > 0 ? (
+        project || projectNotice.length > 0 || showsRecovery ? (
           <>
+            {showsRecovery && (
+              <Suspense fallback={null}>
+                <CodeWorkspaceMenu
+                  setConversation={setConversation}
+                  workspace={codeWorkspace}
+                  disabled={disableInputs || isSubmitting}
+                />
+              </Suspense>
+            )}
             {project ? <ProjectLandingChip project={project} /> : null}
             {projectNotice.map((line) => (
               <p key={line} role="status" className="text-text-secondary min-w-0 px-2.5 text-xs">
                 {line}
               </p>
             ))}
-            {composerWorkspace ? (
-              <div className="min-w-0">
-                <Suspense fallback={null}>
-                  <CodeWorkspaceMenu
-                    setConversation={setConversation}
-                    workspace={codeWorkspace}
-                    disabled={disableInputs || isSubmitting}
-                  />
-                </Suspense>
-              </div>
-            ) : null}
           </>
         ) : undefined
       }
@@ -897,6 +934,7 @@ const ChatForm = memo(function ChatForm({
             isStored={isStored}
           />
           {workspaceInSession &&
+            !codeWorkspace.recovery &&
             slot?.id === conversationId &&
             (codeWorkspace.visible || !!conversation?.codeWorkspaces?.length) &&
             createPortal(
@@ -906,6 +944,7 @@ const ChatForm = memo(function ChatForm({
                     setConversation={setConversation}
                     workspace={codeWorkspace}
                     disabled={disableInputs || isSubmitting}
+                    inspectOnly={isSubmitting && !disableInputs && codeWorkspace.locked}
                     session={conversation?.codeWorkspaces ?? []}
                   />
                 </Suspense>
@@ -1032,8 +1071,7 @@ const ChatForm = memo(function ChatForm({
             onBlur: handleTextareaBlur,
             'aria-describedby': cn(
               composerHintId(index),
-              (codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') &&
-                `code-workspace-hint-${index}`,
+              workspaceHint && `code-workspace-hint-${index}`,
             ),
           }}
         />
@@ -1074,13 +1112,14 @@ const ChatForm = memo(function ChatForm({
             {localize(urlSettingsError ? 'com_ui_url_settings_failed' : 'com_ui_sending')}
           </p>
         )}
-        {(codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') && (
+        {unsent && <WorkspaceNotice machine={unsent} />}
+        {workspaceHint && (
           <p id={`code-workspace-hint-${index}`} className="px-5 pb-2">
-            {localize(
-              workspaceInSession
-                ? 'com_ui_session_workspace_required'
-                : 'com_error_code_workspace_required',
-            )}
+            {needsFolder && localize('com_ui_code_choose_first')}
+            {!needsFolder &&
+              (owners && codeWorkspace.environments.length > 1
+                ? localize('com_ui_code_without_folder_for', { 0: owners })
+                : localize('com_ui_code_without_folder'))}
           </p>
         )}
       </div>
@@ -1119,7 +1158,23 @@ const ChatForm = memo(function ChatForm({
           showSpeech={speechToText}
           speechDisabled={speechDisabled}
           dictation={dictation}
-          approvalSlot={approvalSlot}
+          approvalSlot={
+            composerWorkspace && !codeWorkspace.recovery ? (
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Suspense fallback={null}>
+                  <CodeWorkspaceMenu
+                    setConversation={setConversation}
+                    workspace={codeWorkspace}
+                    disabled={disableInputs || isSubmitting}
+                    inspectOnly={isSubmitting && !disableInputs && codeWorkspace.locked}
+                  />
+                </Suspense>
+                {approvalSlot}
+              </div>
+            ) : (
+              approvalSlot
+            )
+          }
           actionSlot={actionSlot}
           hasAddedConversation={addedConvo != null}
         />

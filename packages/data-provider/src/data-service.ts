@@ -761,9 +761,13 @@ export function getCodeEnvironments(): Promise<t.TCodeEnvironmentsResponse> {
 }
 
 /** A first message waits for this answer, so the request ends even if the server never answers. */
-export function getCodeEnvironmentStatus(id: string): Promise<t.TCodeEnvironmentStatusResponse> {
+export function getCodeEnvironmentStatus(
+  id: string,
+  signal?: AbortSignal,
+): Promise<t.TCodeEnvironmentStatusResponse> {
   return request.get(endpoints.codeEnvironmentStatus(id), {
     timeout: getClientLimit('codeStatusMs'),
+    signal,
   });
 }
 
