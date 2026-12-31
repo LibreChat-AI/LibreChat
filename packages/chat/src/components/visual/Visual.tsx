@@ -1,10 +1,10 @@
 import { Children, Suspense, isValidElement, lazy, useCallback, useId, useMemo } from 'react';
 import { cn, useLocalize } from '@librechat/client';
 import type { ComponentType, LazyExoticComponent, ReactElement, ReactNode } from 'react';
-import type { VisualKind, VisualWords } from '../../core/visual';
+import type { VisualKind } from '../../core/visual';
 import type { LazyImport } from '../../react/lazy';
 import type { DrawingProps } from './Drawing';
-import { VISUAL_LANGUAGE, describeVisual, readVisual } from '../../core/visual';
+import { VISUAL_LANGUAGE, describeVisual, readVisual, visualWords } from '../../core/visual';
 import { useMessagePartsHost } from '../../react/host';
 import { Boundary } from '../clickhouse/Boundary';
 import { useLazyImport } from '../../react/lazy';
@@ -76,18 +76,7 @@ export default function Visual({ children }: { children: ReactNode }): ReactElem
   const Drawing = loadDrawing(useLazyImport());
   const source = sourceOf(children);
   const reading = useMemo(() => readVisual(source), [source]);
-  const words = useMemo<VisualWords>(
-    () => ({
-      yes: localize('com_ui_yes'),
-      no: localize('com_ui_no'),
-      estimate: localize('com_ui_visual_estimate'),
-      hidden: localize('com_ui_visual_hidden'),
-      overlap: localize('com_ui_visual_overlap'),
-      recommended: localize('com_ui_visual_recommended'),
-      now: localize('com_ui_visual_now'),
-    }),
-    [localize],
-  );
+  const words = useMemo(() => visualWords(localize), [localize]);
   const text = useMemo(() => describeVisual(reading, words), [reading, words]);
   const report = useCallback(
     (error: Error) => onBoundaryError?.('visual', error),

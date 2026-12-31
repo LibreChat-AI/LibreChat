@@ -56,13 +56,14 @@ export default function useCopyToClipboard({
   text,
   content,
   searchResults,
+  isCreatedByUser,
   richText,
 }: ClipboardSource) {
   const format = useCallback<ClipboardFormat>(
     (segments) => buildCopyOptions(segments, richText),
     [richText],
   );
-  return useClipboardCopy({ text, content, searchResults }, format);
+  return useClipboardCopy({ text, content, searchResults, isCreatedByUser }, format);
 }
 
 type MessageClipboardSource = TextSource &
@@ -115,5 +116,5 @@ export function useCopyMessageToClipboard({
     variant,
   ]);
 
-  return useCopyToClipboard({ ...source, richText });
+  return useCopyToClipboard({ ...source, isCreatedByUser, richText });
 }

@@ -156,7 +156,11 @@ function blocksOf(node: MdastNode, found: MdastNode[] = []): MdastNode[] {
   return found;
 }
 
-function replaceVisuals(markdown: string, replace: (text: VisualText) => string): string {
+function replaceVisuals(
+  markdown: string,
+  replace: (text: VisualText) => string,
+  words?: VisualWords,
+): string {
   if (!HAS_VISUAL.test(markdown)) {
     return markdown;
   }
@@ -165,7 +169,7 @@ function replaceVisuals(markdown: string, replace: (text: VisualText) => string)
   for (const { value = '', position } of blocksOf(parseToMdast(markdown))) {
     const start = position?.start?.offset;
     const end = position?.end?.offset;
-    const text = describeVisual(readVisual(value));
+    const text = describeVisual(readVisual(value), words);
     if (start === undefined || end === undefined || !text) {
       continue;
     }
@@ -178,8 +182,10 @@ function replaceVisuals(markdown: string, replace: (text: VisualText) => string)
   return result + markdown.slice(from);
 }
 
-/** The same markdown with each visual in words, for a place that cannot draw one. */
-export const visualsToText = (markdown: string): string => replaceVisuals(markdown, toMarkdown);
+/** The same markdown with each visual in words, for a place that cannot draw one. The words beside
+ *  the model's own are English unless `words` has them, as from `visualWords`. */
+export const visualsToText = (markdown: string, words?: VisualWords): string =>
+  replaceVisuals(markdown, toMarkdown, words);
 
 /** The same markdown with each visual as its one sentence, for a voice. */
 export const visualsToSpeech = (markdown: string): string =>
