@@ -4879,7 +4879,7 @@ export async function createRun({
     );
     const observer =
       !registration && !summarizeOnly && messages?.length
-        ? agentUsage?.callback(agent.id, isSubagent)
+        ? agentUsage?.callback(agent.id, isSubagent, signal)
         : undefined;
     const llmConfig = withModelCallbacks(
       Object.assign(
@@ -5819,6 +5819,7 @@ export async function createRun({
       ...runHandlers,
       [GraphEvents.ON_SUBAGENT_UPDATE]: agentUsage.children(
         runHandlers?.[GraphEvents.ON_SUBAGENT_UPDATE],
+        signal,
       ),
     };
   }

@@ -1,8 +1,11 @@
+import { Constants } from '@librechat/agents';
 import type { DeniedProgrammaticCall, ProgrammaticHookContext } from '@librechat/agents';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { PtcToolCallEvent } from 'librechat-data-provider';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
+import type { ProgramCallTracker } from '~/insights/tools';
 import { runProgramTool, withoutProgramChecks } from '~/tools/approval';
+import { withoutActionFailureObservation } from '~/actions/save';
 import { observeToolExecution } from '~/telemetry/tools';
 import { isMCPTool } from '~/tools/classification';
 
@@ -106,6 +109,7 @@ export interface PtcTraceParams {
    * These tools still run with the same approval checks and emit no events.
    */
   traceExclusions?: ReadonlySet<string>;
+  usage?: ProgramCallTracker;
   emit: (event: PtcToolCallEvent) => void;
 }
 
@@ -127,11 +131,14 @@ export function traceRefusedPtcCalls({
   runId,
   includePreviews = true,
   traceExclusions,
+  usage,
   emit,
 }: PtcTraceParams): (call: DeniedProgrammaticCall) => void {
   let sequence = 0;
   return ({ name, input, reason }) => {
-    if (traceExclusions?.has(name)) {
+    const excluded = traceExclusions?.has(name) === true;
+    usage?.refused(name, excluded);
+    if (excluded) {
       return;
     }
     const row = {
@@ -167,6 +174,7 @@ export function instrumentPtcToolMap({
   signal,
   includePreviews = true,
   traceExclusions,
+  usage,
   emit,
 }: InstrumentPtcToolMapParams): Map<string, StructuredToolInterface> {
   let sequence = 0;
@@ -175,14 +183,17 @@ export function instrumentPtcToolMap({
     try {
       emit(event);
     } catch {
-      /* stream closed or transport rejected — the run continues */
+      /* stream closed or transport rejected: the run continues */
     }
   };
 
   const instrumented = new Map<string, StructuredToolInterface>();
   for (const [name, tool] of toolMap) {
     const mcp = isMCPTool(tool);
-    const excluded = traceExclusions?.has(name);
+    const excluded = traceExclusions?.has(name) === true;
+    const contentAndArtifact =
+      (tool as StructuredToolInterface & { responseFormat?: unknown }).responseFormat ===
+      Constants.CONTENT_AND_ARTIFACT;
     instrumented.set(
       name,
       new Proxy(tool, {
@@ -214,7 +225,10 @@ export function instrumentPtcToolMap({
                     signal,
                   )
               : () => withoutProgramChecks(call);
-            if (excluded) return invoke();
+            const run = usage
+              ? () => usage.run(name, invoke, { excluded, contentAndArtifact })
+              : () => withoutActionFailureObservation(invoke);
+            if (excluded) return run();
             const callId = `${toolCallId}:${sequence++}`;
             const startedAt = Date.now();
             safeEmit({
@@ -234,10 +248,10 @@ export function instrumentPtcToolMap({
                       toolCallId: callId,
                       parentToolCallId: toolCallId,
                     },
-                    invoke,
+                    run,
                     { signal },
                   )
-                : await invoke();
+                : await run();
               safeEmit({
                 tool_call_id: toolCallId,
                 call_id: callId,

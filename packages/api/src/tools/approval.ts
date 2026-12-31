@@ -2,6 +2,22 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { digestMCPAuthorityValue } from '@librechat/data-schemas';
 import type { ProgrammaticHookContext, SubagentExecutionContext } from '@librechat/agents';
 import type { ToolApprovalAuthKind } from 'librechat-data-provider';
+import { isAbortError } from '~/utils/errors';
+
+const refusalErrors = new WeakSet<object>();
+
+/** Marks an error thrown before a tool ran because approval or policy refused it. */
+export function markToolRefusal<T>(error: T): T {
+  if (error != null && typeof error === 'object') {
+    refusalErrors.add(error);
+  }
+  return error;
+}
+
+/** Whether an error was thrown because tool approval refused execution before the tool started. */
+export function isToolRefusalError(error: unknown): boolean {
+  return error != null && typeof error === 'object' && refusalErrors.has(error);
+}
 const invocationKey: unique symbol = Symbol('toolApprovalInvocation');
 const bindingKey: unique symbol = Symbol.for('librechat.toolApprovalBinding');
 const nameKey: unique symbol = Symbol.for('librechat.toolApprovalName');
@@ -222,7 +238,14 @@ export async function assertToolApprovalExecution(
 ): Promise<ToolApprovalInvocation> {
   const execution = executionContext.getStore();
   const invocation = getInvocation(config);
-  if (execution) await execution.validateExecution(tool, invocation);
+  if (execution) {
+    try {
+      await execution.validateExecution(tool, invocation);
+    } catch (error) {
+      if (!isAbortError(error)) markToolRefusal(error);
+      throw error;
+    }
+  }
   return invocation;
 }
 

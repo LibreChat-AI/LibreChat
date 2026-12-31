@@ -2028,10 +2028,14 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
                   canDispatchDetached: () => (completed || ownsLease()) && canDetach(),
                 },
                 () =>
-                  runWithDetachedSubagentUsage(detachedUsage, () => {
-                    childStarted = true;
-                    return request.run(activityRuntime, preparedThread.initialMessages);
-                  }),
+                  runWithDetachedSubagentUsage(
+                    detachedUsage,
+                    () => {
+                      childStarted = true;
+                      return request.run(activityRuntime, preparedThread.initialMessages);
+                    },
+                    runtime.signal,
+                  ),
               );
               if (runtime.signal.aborted) {
                 throw runtime.signal.reason ?? new Error('Subagent task was cancelled.');
@@ -2181,6 +2185,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
           settleSubagent((request as HostSubagentTaskStartRequest).turnUsage, execution, {
             signal: runtime.signal,
             started: () => childStarted,
+            agentId: request.parentAgentId,
           });
           if (!releaseContext && !releaseUsage) return execution;
           return execution.finally(() => {
