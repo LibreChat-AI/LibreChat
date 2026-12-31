@@ -32,7 +32,7 @@ const SUFFICIENT_FILL = 0.9;
 const WORD_LOOKBACK = 100;
 
 /** The start of a text, at most `length` long, without half a word or half a surrogate pair. */
-function sliceStart(text: string, length: number): string {
+export function sliceStart(text: string, length: number): string {
   const end = (text.codePointAt(length - 1) ?? 0) > 0xffff ? length - 1 : length;
   const head = text.slice(0, end);
   if (end >= text.length || /\s/.test(text[end])) {

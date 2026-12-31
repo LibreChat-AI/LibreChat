@@ -481,6 +481,18 @@ describe('AutomationsPanel', () => {
     expect(mockDeleteScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
   });
 
+  it.each([true, false])('says that a schedule is finished, workspace: %s', (workspace) => {
+    const [schedule] = mockSchedulesState.data!.schedules;
+    const over = { enabled: false, finishedAt: '2026-12-01T08:00:00Z', maxRuns: 5, runsUsed: 5 };
+    mockSchedulesState = {
+      ...mockSchedulesState,
+      data: { schedules: [{ ...schedule, ...over }], limits: { maxPerUser: 1 } },
+    };
+    renderPanel({ workspace });
+    expect(screen.getByText('com_ui_schedule_finished')).toBeInTheDocument();
+    expect(screen.queryByText('Off')).not.toBeInTheDocument();
+  });
+
   it('offers no way to turn a finished schedule on, and still lets it be deleted', () => {
     const [schedule] = sampleSchedules;
     const finished = { ...schedule, enabled: false, finishedAt: '2026-12-01T08:00:00Z' };

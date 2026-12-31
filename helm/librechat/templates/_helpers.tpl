@@ -343,6 +343,37 @@ resources:
 {{- if (include "librechat.extraction.settings" . | fromYaml).enabled }}true{{ end -}}
 {{- end }}
 
+{{/*
+Public addresses, as peers of a network policy. Left out are private and link-local ranges, the same
+ranges as NAT64 writes them in IPv6 (RFC 6052 and 8215), and the address of Azure's host platform.
+*/}}
+{{- define "librechat.publicAddresses" -}}
+- ipBlock:
+    cidr: 0.0.0.0/0
+    except:
+      - 10.0.0.0/8
+      - 100.64.0.0/10
+      - 127.0.0.0/8
+      - 168.63.129.16/32
+      - 169.254.0.0/16
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+- ipBlock:
+    cidr: ::/0
+    except:
+      - "::1/128"
+      - "64:ff9b::a00:0/104"
+      - "64:ff9b::6440:0/106"
+      - "64:ff9b::7f00:0/104"
+      - "64:ff9b::a83f:8110/128"
+      - "64:ff9b::a9fe:0/112"
+      - "64:ff9b::ac10:0/108"
+      - "64:ff9b::c0a8:0/112"
+      - "64:ff9b:1::/48"
+      - "fc00::/7"
+      - "fe80::/10"
+{{- end }}
+
 {{/* Not empty when the MCP programs run in a Deployment of their own (_mcp-programs.tpl). */}}
 {{- define "librechat.mcpPrograms.enabled" -}}
 {{- if (.Values.mcpPrograms).enabled }}true{{ end -}}

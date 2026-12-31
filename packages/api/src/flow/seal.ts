@@ -1,41 +1,12 @@
 import type { FlowSeal, FlowState } from './types';
 import type { Sealer } from '~/crypto/sealer';
-
-type Part = Record<string, unknown>;
+import { isPart, SEALED, openPart, sealPart } from '~/crypto/part';
 
 interface Parts {
   /** Whether a field of the metadata is a credential. */
   metadata?: (field: string) => boolean;
   /** Whether a field of the result is a credential. */
   result: (field: string) => boolean;
-}
-
-const SEALED = 'sealed';
-
-const isPart = (value: unknown): value is Part =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
-async function sealPart(
-  part: Part,
-  isSecret: (field: string) => boolean,
-  sealer?: Sealer,
-): Promise<Part> {
-  const secrets: Part = {};
-  const rest: Part = {};
-  for (const [field, value] of Object.entries(part)) {
-    if (value === undefined) continue;
-    (field !== SEALED && isSecret(field) ? secrets : rest)[field] = value;
-  }
-  if (Object.keys(secrets).length === 0) return part;
-  if (!sealer) throw new Error('This process cannot seal the credentials of a flow');
-  return { ...rest, [SEALED]: await sealer.seal(JSON.stringify(secrets)) };
-}
-
-async function openPart(part: Part, sealer?: Sealer): Promise<Part> {
-  const { [SEALED]: sealed, ...rest } = part;
-  if (typeof sealed !== 'string' || !sealer) return part;
-  const secrets: unknown = JSON.parse(await sealer.open(sealed));
-  return isPart(secrets) ? { ...rest, ...secrets } : rest;
 }
 
 /**

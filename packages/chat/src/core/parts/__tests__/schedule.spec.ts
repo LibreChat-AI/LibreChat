@@ -20,11 +20,19 @@ describe('readScheduleRequest', () => {
       here: false,
     });
     expect(read({ cron: '0 9 * * *', until: '2099-07-01T09:00' })?.until).toBe('2099-07-01T09:00');
+    expect(read({ cron: '0 9 * * *', from: '2099-01-15T00:00', max_runs: 10 })).toMatchObject({
+      from: '2099-01-15T00:00',
+      maxRuns: 10,
+    });
   });
 
   test.each([
     ['a field it does not know', { in_minutes: 5, mcpStrict: true }],
     ['an end for a single run', { in_minutes: 5, until: '2099-07-01T09:00' }],
+    ['a start for a single run', { in_minutes: 5, from: '2099-07-01T09:00' }],
+    ['a number of runs for a single run', { in_minutes: 5, max_runs: 3 }],
+    ['a number of runs of another type', { cron: '0 9 * * *', max_runs: '3' }],
+    ['a start that hides text', { cron: '0 9 * * *', from: '2099-07-01\u202e' }],
     ['an end that hides text', { cron: '0 9 * * *', until: '2099-07-01\u202e' }],
     ['no time', {}],
     ['two times', { in_minutes: 5, at: '2099-07-01T09:00' }],
@@ -64,6 +72,16 @@ describe('readRepetition', () => {
     expect(readRepetition({ ...until('12:00'), until: '2020-01-01T00:00' }, 'UTC')?.runs).toEqual(
       [],
     );
+  });
+
+  test('begins at the start of the call, and names no more runs than it has', () => {
+    const later = { ...daily, from: '2099-01-15T00:00' };
+    expect(readRepetition(later, 'Asia/Tokyo')?.runs).toEqual([
+      new Date('2099-01-15T00:00:00.000Z'),
+    ]);
+    const often = { ...daily, cron: '*/20 * * * *' };
+    expect(readRepetition({ ...often, maxRuns: 2 }, 'UTC')?.runs).toHaveLength(2);
+    expect(readRepetition({ ...often, maxRuns: 9 }, 'UTC')?.runs).toHaveLength(3);
   });
 
   test('says what an unusual expression amounts to', () => {

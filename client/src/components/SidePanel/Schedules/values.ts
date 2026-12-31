@@ -8,6 +8,9 @@ import type {
 import type { TranslationKeys } from '~/hooks';
 import { resolveLocalTimezone, toDateValue } from './cadence';
 
+/** What ends a repeating schedule. `both` only shows for one stored with a day and a number. */
+export type ScheduleEnds = 'never' | 'date' | 'count' | 'both';
+
 export type ScheduleFormValues = {
   name: string;
   prompt: string;
@@ -22,8 +25,13 @@ export type ScheduleFormValues = {
   daysOfWeek: number[];
   /** The day of a one-time run, as `YYYY-MM-DD` in the schedule's zone. */
   date: string;
-  /** The last day a repeating schedule runs, in its zone; `''` means it has none. */
+  /** The first day a repeating schedule runs, in its zone; `''` means right away. */
+  startDate: string;
+  ends: ScheduleEnds;
+  /** The last day a repeating schedule runs, in its zone. Only read where `ends` names it. */
   endDate: string;
+  /** How many runs it has. Only read where `ends` names it; null while the field is empty. */
+  maxRuns: number | null;
   /** Only read when `frequency` is `cron`; held across a switch away and back so a
    *  user who tries a preset does not lose the expression they typed. */
   expression: string;
@@ -40,6 +48,16 @@ export const FREQUENCY_LABELS: Record<ScheduleFrequency, TranslationKeys> = {
   cron: 'com_ui_schedule_cron',
   once: 'com_ui_schedule_once',
 };
+
+export const ENDS_LABELS: Record<ScheduleEnds, TranslationKeys> = {
+  never: 'com_ui_schedule_ends_never',
+  date: 'com_ui_schedule_ends_date',
+  count: 'com_ui_schedule_ends_count',
+  both: 'com_ui_schedule_ends_both',
+};
+
+/** What the number starts from once it is asked for. */
+export const DEFAULT_MAX_RUNS = 10;
 
 /** Every weekday at 09:00: a recognisable starting point to edit rather than an
  *  empty field the user has to guess the field order from. */
@@ -58,6 +76,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const FORM_ID = 'schedule-form';
 
+const storedEnds = ({ endsAt, maxRuns }: TSchedule): ScheduleEnds => {
+  if (endsAt != null && maxRuns != null) return 'both';
+  if (maxRuns != null) return 'count';
+  return endsAt != null ? 'date' : 'never';
+};
+
 export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFormValues => {
   const localTimezone = resolveLocalTimezone();
   /** Tomorrow, so that the default time of day is still ahead. */
@@ -75,12 +99,17 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
       minute: 0,
       daysOfWeek: DEFAULT_WEEKLY_DAYS,
       date,
+      startDate: '',
+      ends: 'never',
       endDate: '',
+      maxRuns: null,
       expression: DEFAULT_CRON,
       timezone: localTimezone,
       mcpStrict: false,
     };
   }
+  const dayOf = (moment?: string) =>
+    moment == null ? '' : toDateValue(new Date(moment), schedule.timezone || localTimezone);
   const identity = {
     name: schedule.name,
     prompt: schedule.prompt,
@@ -93,10 +122,10 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
     timezone: schedule.timezone || localTimezone,
     mcpStrict: schedule.mcpStrict === true,
     date,
-    endDate:
-      schedule.endsAt == null
-        ? ''
-        : toDateValue(new Date(schedule.endsAt), schedule.timezone || localTimezone),
+    startDate: dayOf(schedule.startsAt),
+    ends: storedEnds(schedule),
+    endDate: dayOf(schedule.endsAt),
+    maxRuns: schedule.maxRuns ?? null,
   };
   const cadence = schedule.cadence;
   if (isOnceCadence(cadence)) {
@@ -147,12 +176,22 @@ type CadenceFormValues = Pick<
 
 const pad = (value: number): string => String(value).padStart(2, '0');
 
-/** The end of the chosen day, so that a run on that day still happens. Null where none is chosen. */
-export const buildEnd = ({
-  endDate,
-  timezone,
-}: Pick<ScheduleFormValues, 'endDate' | 'timezone'>): string | null =>
-  endDate === '' ? null : (localInstant(`${endDate}T23:59`, timezone)?.toISOString() ?? null);
+type BoundValues = Pick<
+  ScheduleFormValues,
+  'startDate' | 'ends' | 'endDate' | 'maxRuns' | 'timezone'
+>;
+
+/** The bounds as the server takes them: the whole of the first and of the last day counts, and
+ *  null is what is not set. */
+export const buildBounds = ({ startDate, ends, endDate, maxRuns, timezone }: BoundValues) => {
+  const moment = (day: string, time: string) =>
+    day === '' ? null : (localInstant(`${day}T${time}`, timezone)?.toISOString() ?? null);
+  return {
+    startsAt: moment(startDate, '00:00'),
+    endsAt: ends === 'date' || ends === 'both' ? moment(endDate, '23:59') : null,
+    maxRuns: ends === 'count' || ends === 'both' ? maxRuns : null,
+  };
+};
 
 /** Null only for a one-time schedule whose date is missing or not a real one. */
 export const buildCadence = (values: CadenceFormValues): TScheduleCadence | null => {

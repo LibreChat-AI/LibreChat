@@ -319,7 +319,7 @@ import {
   type SkillSuggestionOutcome,
 } from './skillRevision';
 import { createExhibitMethods, type ExhibitMethods } from './exhibit';
-import { createPluginMethods, type PluginMethods } from './plugin';
+import { createPluginMethods, type PluginMethods, type PluginToPrune } from './plugin';
 import type {
   SkillSyncStatusInput,
   SkillSyncCredentialSummary,
@@ -964,6 +964,7 @@ export type {
   SkillRevisionMethods,
   SkillSuggestionOutcome,
   PluginMethods,
+  PluginToPrune,
   ExhibitMethods,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,

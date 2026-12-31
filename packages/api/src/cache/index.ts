@@ -11,3 +11,4 @@ export * from './redisTelemetry';
 export * from './audit';
 export * from './lock';
 export * from './violation';
+export * from './sealed';

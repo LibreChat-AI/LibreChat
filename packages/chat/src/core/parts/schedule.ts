@@ -19,6 +19,10 @@ export interface ScheduleRequest {
   at?: string;
   /** Repeated runs. */
   cron?: string;
+  /** The first local time a repeated one may run, as the model wrote it. */
+  from?: string;
+  /** How many runs a repeated one has. */
+  maxRuns?: number;
   /** The last local time a repeated one may run, as the model wrote it. */
   until?: string;
   /** Named by the call. Without it the times are in the zone of whoever is asked. */
@@ -27,8 +31,15 @@ export interface ScheduleRequest {
   here: boolean;
 }
 
-const TEXT_FIELDS = ['at', 'cron', 'until', 'timezone'] as const;
-const FIELDS = new Set<string>(['name', 'prompt', 'in_minutes', 'where', ...TEXT_FIELDS]);
+const TEXT_FIELDS = ['at', 'cron', 'from', 'until', 'timezone'] as const;
+const FIELDS = new Set<string>([
+  'name',
+  'prompt',
+  'in_minutes',
+  'max_runs',
+  'where',
+  ...TEXT_FIELDS,
+]);
 /** A zone or an expression has no need to be long, and a longer one would hide what follows. */
 const MAX_FIELD_CHARS = 100;
 
@@ -43,13 +54,15 @@ export function readScheduleRequest(
 ): ScheduleRequest | undefined {
   if (toolName !== CREATE_SCHEDULE || args == null) return undefined;
   if (Object.keys(args).some((field) => !FIELDS.has(field))) return undefined;
-  const { name, prompt, in_minutes: minutes, where } = args;
+  const { name, prompt, in_minutes: minutes, max_runs: maxRuns, where } = args;
   if (typeof name !== 'string' || typeof prompt !== 'string') return undefined;
   if (prompt.length > SCHEDULE_PROMPT_MAX) return undefined;
   if (where != null && where !== 'new_chat' && where !== 'this_chat') return undefined;
   if (minutes != null && typeof minutes !== 'number') return undefined;
+  if (maxRuns != null && typeof maxRuns !== 'number') return undefined;
   const request: ScheduleRequest = { name, prompt, here: where === 'this_chat' };
   if (minutes != null) request.minutes = minutes;
+  if (maxRuns != null) request.maxRuns = maxRuns;
   for (const field of TEXT_FIELDS) {
     const value = args[field];
     if (value == null) continue;
@@ -59,7 +72,8 @@ export function readScheduleRequest(
     request[field] = value;
   }
   const times = [request.minutes, request.at, request.cron].filter((time) => time != null);
-  if (request.until != null && request.cron == null) return undefined;
+  const { from, until } = request;
+  if ((from != null || until != null || maxRuns != null) && request.cron == null) return undefined;
   return times.length === 1 ? request : undefined;
 }
 
@@ -74,17 +88,19 @@ export interface Repetition {
 
 /** Reads the expression of a call, or nothing for one that never runs. */
 export function readRepetition(
-  { cron, until, timezone }: ScheduleRequest,
+  { cron, from, until, maxRuns = Infinity, timezone }: ScheduleRequest,
   zone: string,
 ): Repetition | undefined {
   const place = timezone ?? zone;
   if (cron == null || !isValidCronExpression(cron, place)) return undefined;
   const cadence = simplifyCron(cron);
-  const end = until == null ? null : localInstant(until.replace(' ', 'T'), place);
+  const at = (time?: string) => (time == null ? null : localInstant(time.replace(' ', 'T'), place));
+  const end = at(until);
+  const shown = Math.min(cadence.frequency === 'cron' ? 3 : 1, maxRuns);
   return {
     cadence,
     gap: cadenceIntervalMinutes(cadence, place),
-    runs: nextRunInstants(cadence, place, cadence.frequency === 'cron' ? 3 : 1).filter(
+    runs: nextRunInstants(cadence, place, shown, at(from) ?? undefined).filter(
       (run) => end == null || run <= end,
     ),
   };

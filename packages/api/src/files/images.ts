@@ -2,13 +2,9 @@ import path from 'path';
 import { v4 } from 'uuid';
 import { inferMimeType } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type {
-  ImageGenerationResolution,
-  ImageGenerationSetting,
-  PreparedImageBuffer,
-  ResizeImageOptions,
-} from './resize';
+import type { ImageGenerationSetting, PreparedImageBuffer, ResizeImageOptions } from './resize';
 import type { DeleteStoredFile, StoredUploadCleanup } from './orphan';
+import type { ImageGenerationResolution } from './resolution';
 import type { ProviderImage } from './credentials';
 import { prepareGeneratedImage, prepareUploadedImageBuffer } from './resize';
 import { getGeneratedFileDeliveryFields } from './upload/routing';
