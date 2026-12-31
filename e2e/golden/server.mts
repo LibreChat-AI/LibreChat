@@ -564,6 +564,16 @@ export class Server {
     return fs.statSync(path.join(this.home, 'hold')).size;
   }
 
+  /** Has the process that serves the app stand still during `work`, so that it takes no run. */
+  async freeze(work: () => Promise<void>): Promise<void> {
+    this.child?.kill('SIGSTOP');
+    try {
+      await work();
+    } finally {
+      this.child?.kill('SIGCONT');
+    }
+  }
+
   /** Ends every process of this server as a crash does. */
   async kill(): Promise<void> {
     await Promise.all([this.child, this.runner, this.service].map(crash));

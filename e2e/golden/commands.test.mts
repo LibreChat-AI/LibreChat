@@ -17,13 +17,12 @@ import { at } from './json.mts';
  * and nothing that they do outlives the response.
  */
 const LIMIT_MS = 4_000;
-const { harness, second } = pair({
-  code: true,
-  redis: true,
-  slack: true,
-  replicated: true,
-  runEndMs: LIMIT_MS,
-});
+/* Any server may take a run that is queued, also after an approval, and the results of its commands
+ * stay with the one that started them. So the second one joins only for the test that needs it. */
+const { harness, second, join } = pair(
+  { code: true, redis: true, slack: true, replicated: true, runEndMs: LIMIT_MS },
+  { late: true },
+);
 const ways = createWays(harness);
 const remote = new Remote(harness);
 const timeout = 120_000;
@@ -327,7 +326,7 @@ async function pause(ms: number, ...turns: Turn[]) {
   assert.ok(question, 'the run waits');
   await slow.started();
   const id = run.response ?? '';
-  const approve = async (client: Client) => {
+  const decide = async (client: Client) => {
     const pending = at(question, 'pendingAction');
     const requests = at(pending, 'payload', 'action_requests');
     assert.ok(Array.isArray(requests), JSON.stringify(question));
@@ -341,19 +340,22 @@ async function pause(ms: number, ...turns: Turn[]) {
         })),
       },
     });
+  };
+  const completes = async () => {
     const { body } = await remote.poll(id, over);
     assert.equal(at(body, 'status'), 'completed', JSON.stringify(body));
   };
-  return { slow, run, approve };
+  return { slow, run, decide, completes };
 }
 
 test('a command goes on while its run waits for an approval', { timeout }, async () => {
-  const { slow, approve } = await pause(
+  const { slow, decide, completes } = await pause(
     1_500,
     { tools: [check(0, { wait_s: 20 })] },
     { text: ['Ok'] },
   );
-  await approve(harness.client);
+  await decide(harness.client);
+  await completes();
   await finished();
   assert.equal(await slow.ended(), 'answered');
   assert.match(read(), /E2E code exec ok/);
@@ -366,9 +368,22 @@ test('a response that is stopped while it waits ends the command', { timeout }, 
   await finished();
 });
 
-test('a run that goes on elsewhere is told whose command it was', { timeout }, async () => {
-  const { slow, approve } = await pause(60_000, { tools: [check(0)] }, { text: ['I cannot tell'] });
-  await approve(second);
+/* Windows cannot make a process stand still. */
+const skip = process.platform === 'win32';
+test('a run that goes on elsewhere is told whose command it was', { timeout, skip }, async () => {
+  const { slow, decide, completes } = await pause(
+    60_000,
+    { tools: [check(0)] },
+    { text: ['I cannot tell'] },
+  );
+  await join();
+  const { attempts } = harness.provider;
+  const asked = attempts.length;
+  await harness.server.freeze(async () => {
+    await decide(second);
+    await until('the rest of the run', async () => attempts.length > asked || undefined);
+  });
+  await completes();
   await finished();
   assert.match(read(), /started by another server process/);
   assert.equal(await slow.count(), 1);
