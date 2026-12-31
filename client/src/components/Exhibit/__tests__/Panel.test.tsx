@@ -90,6 +90,10 @@ jest.mock('~/components/Sharing', () => ({
 }));
 let mockMayCreate: boolean;
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => mockMayCreate }));
+const mockSave = jest.fn();
+jest.mock('~/utils/downloadFile', () => ({
+  triggerDownload: (target: string, name: string) => mockSave(target, name),
+}));
 const mockToast = jest.fn();
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -1390,6 +1394,19 @@ describe('editing the text', () => {
     await edit('<h1>Mine</h1>');
     await userEvent.click(screen.getByRole('button', { name: 'Copy code' }));
     expect(mockCopy).toHaveBeenCalledWith('<h1>Mine</h1>');
+  });
+
+  it('downloads the text as it is shown while editing, without asking the server', async () => {
+    const create = jest.fn((_file: Blob) => 'blob:file');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create });
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    const asked = read.mock.calls.length;
+    await userEvent.click(screen.getByRole('button', { name: 'Download index.html' }));
+    await waitFor(() => expect(mockSave).toHaveBeenCalledWith('blob:file', 'index.html'));
+    expect(create.mock.calls[0][0].size).toBe('<h1>Mine</h1>'.length);
+    expect(read).toHaveBeenCalledTimes(asked);
   });
 
   it('says so before sending more than one request carries', async () => {
