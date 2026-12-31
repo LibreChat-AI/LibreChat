@@ -43,6 +43,7 @@ import useToolLabels from '../../react/parts/labels';
 import { isDeclined } from '../../core/parts/inputs';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
+import { SeatContext } from '../../react/seats';
 import { AttachmentGroup } from './Attachment';
 import AnsweredInputs from './input/Answers';
 import { useFailedReveal } from './reveal';
@@ -372,10 +373,12 @@ export default function ToolCall({
       ((soleTool || loneGroup) && !isMCPToolCall && !isActionCall && intent == null)) &&
     hasInfo &&
     (hasToolParams(args) || hasRenderableOutput(output));
-  const showInfo = bare || expandedInfo;
+  /** The request that waits for this call, which its row opens and closes (`useToolCallState`). */
+  const seat = useContext(SeatContext);
+  const showInfo = seat == null ? bare || expandedInfo : seat.open;
   /** A bare panel is open without the reader expanding it, so it asks for the stored part too. */
   useToolContentRequest(bare);
-  const { style: expandStyle, ref: expandRef } = useExpandCollapse(showInfo);
+  const { style: expandStyle, ref: expandRef } = useExpandCollapse(seat == null && showInfo);
   const rowRef = useRowHandoff(bare);
   const revealBareFailure = useCallback(
     (claimFocus: () => boolean) => {
@@ -389,7 +392,9 @@ export default function ToolCall({
   );
   useFailedReveal(bare && phase === 'failed', revealBareFailure);
 
-  const { shouldRenderBody, mountBody, handleTransitionEnd } = useLazyCollapseBody(showInfo);
+  const { shouldRenderBody, mountBody, handleTransitionEnd } = useLazyCollapseBody(
+    seat == null && showInfo,
+  );
 
   /**
    * Binds when the sign-in prompt appears instead of on tap, so the tap opens the provider
@@ -457,12 +462,16 @@ export default function ToolCall({
   }, [auth, oauthBinding, bindOAuth, localize, openUrl, logError]);
 
   const handleToggleInfo = useCallback(() => {
+    if (seat != null) {
+      seat.toggle();
+      return;
+    }
     mountBody();
     if (!showInfo) {
       onExpand?.();
     }
     setShowInfo(!showInfo);
-  }, [mountBody, onExpand, setShowInfo, showInfo]);
+  }, [mountBody, onExpand, seat, setShowInfo, showInfo]);
 
   /** A failed row spends its subtitle on the error's first line: what went
    *  wrong is the fact the reader needs from that slot, ahead of which server

@@ -48,6 +48,19 @@ export const NAV_CLEARANCE: { readonly pad: string; readonly edge: string } = {
   ].join(' '),
 };
 
+/**
+ * Where a question waits in the chat, the rail gives way and not the question: its controls would
+ * move whenever the column gets narrower, and they are what the reader came for. At the same widths
+ * as `NAV_CLEARANCE`. The rail lies over the chat, so nothing moves when it goes.
+ */
+export const NAV_YIELD: string = [
+  'md:max-xl:@max-[57rem]:invisible',
+  'xl:@max-[65rem]:invisible',
+  'md:max-xl:in-[[data-message-nav]:has(.nav-lanes)]:@max-[67rem]:invisible',
+  'xl:in-[[data-message-nav]:has(.nav-lanes)]:@max-[79rem]:invisible',
+  'md:in-[[data-message-nav]:has(.nav-full)]:invisible',
+].join(' ');
+
 /** The absolutely positioned line inside a tool row, shared by every progress header. */
 export const PROGRESS_TEXT_WRAPPER =
   'progress-text-wrapper text-text-secondary relative -mt-[0.046875rem] h-5 w-full leading-5';

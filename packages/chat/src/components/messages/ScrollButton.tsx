@@ -2,6 +2,7 @@ import { memo, useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { useAtomValue } from 'jotai';
 import type { MemoExoticComponent, MouseEvent, ReactElement, RefObject } from 'react';
 import { composerOverlayCountFamily } from '../../react/overlay';
+import { isMoving } from '../../react/travel';
 import ScrollToBottom from './ScrollToBottom';
 
 /** What the scroll-to-bottom slot needs to watch the end marker and scroll to it. */
@@ -129,7 +130,7 @@ const ScrollButton: MemoExoticComponent<
         onNearBottomChange(entry.isIntersecting);
         clearTimeout(timeoutIdRef.current);
         const settle = () => {
-          if (!entry.isIntersecting && isGliding?.()) {
+          if (!entry.isIntersecting && (isMoving() || isGliding?.())) {
             timeoutIdRef.current = setTimeout(settle, visibilityDebounceRate);
             return;
           }
