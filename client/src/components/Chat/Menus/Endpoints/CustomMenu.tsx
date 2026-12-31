@@ -1,6 +1,6 @@
 import * as React from 'react';
 import * as Ariakit from '@ariakit/react';
-import { useMenuEscape } from '@librechat/client';
+import { useMenuEscape, useRemScale } from '@librechat/client';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { cn } from '~/utils';
 
@@ -27,6 +27,11 @@ export interface CustomMenuProps extends Ariakit.MenuButtonProps<'div'> {
 
 const PopoverClassContext = React.createContext<string | undefined>(undefined);
 
+/** Distance in px at 1x UI scale between a parent menu panel and its submenu.
+ *  Restores the 5px border-box gap from before #22255 and #22308 regardless of
+ *  panel padding, scrollbar width, writing direction, or flip side. */
+const SUBMENU_GUTTER = 5;
+
 export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(function CustomMenu(
   {
     label,
@@ -47,8 +52,65 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
   },
   ref,
 ) {
-  const listRef = React.useRef<HTMLDivElement>(null);
+  const listRef = React.useRef<HTMLDivElement | null>(null);
+  const overflowCleanupRef = React.useRef<(() => void) | null>(null);
+  const [hasOverflowed, setHasOverflowed] = React.useState(false);
+
+  /** Reserve a single-sided scrollbar gutter only once a menu overflows during
+   *  the current open session, keeping it latched until unmount so filtering a
+   *  long list down to a short one never shifts rows sideways. */
+  const setListRef = React.useCallback((node: HTMLDivElement | null) => {
+    overflowCleanupRef.current?.();
+    overflowCleanupRef.current = null;
+    listRef.current = node;
+    if (!node) {
+      setHasOverflowed((prev) => (prev ? false : prev));
+      return;
+    }
+    if (node.scrollHeight > node.clientHeight + 1) {
+      setHasOverflowed(true);
+      return;
+    }
+    let resizeObserver: ResizeObserver | null = null;
+    let mutationObserver: MutationObserver | null = null;
+    const disconnect = () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      resizeObserver = null;
+      mutationObserver = null;
+    };
+    const check = () => {
+      if (node.scrollHeight > node.clientHeight + 1) {
+        disconnect();
+        setHasOverflowed(true);
+      }
+    };
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(check);
+      resizeObserver.observe(node);
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver(check);
+      mutationObserver.observe(node, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style'],
+      });
+    }
+    overflowCleanupRef.current = disconnect;
+  }, []);
+
+  React.useEffect(
+    () => () => {
+      overflowCleanupRef.current?.();
+      overflowCleanupRef.current = null;
+    },
+    [],
+  );
+
   const parent = Ariakit.useMenuContext();
+  const remScale = useRemScale();
   const inheritedPopoverClass = React.useContext(PopoverClassContext);
   const popoverClass = popoverClassName ?? inheritedPopoverClass;
   const searchable = searchValue != null || !!onSearch || !!combobox;
@@ -89,6 +151,33 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     menuStore.hide();
   };
 
+  /** Anchor submenus horizontally to the parent menu's positioning box rather than
+   *  the row so scrollbar gutters, panel padding, and enter-scale transforms do not
+   *  shift the gap, while keeping the row's vertical alignment. */
+  const getAnchorRect = React.useCallback(
+    (anchor: HTMLElement | null) => {
+      if (!anchor) {
+        return null;
+      }
+      const row = anchor.getBoundingClientRect();
+      const panel = parent?.getState().popoverElement ?? parent?.getState().contentElement;
+      if (!panel?.isConnected) {
+        return row;
+      }
+      const bounds = panel.getBoundingClientRect();
+      if (bounds.width <= 0) {
+        return row;
+      }
+      return {
+        x: bounds.left,
+        y: row.top,
+        width: bounds.width,
+        height: row.height,
+      };
+    },
+    [parent],
+  );
+
   const element = (
     <Ariakit.MenuProvider store={menuStore} values={values} setValues={onValuesChange}>
       <Ariakit.MenuButton
@@ -108,20 +197,22 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
         <Ariakit.MenuButtonArrow className="stroke-1 text-base opacity-75" />
       </Ariakit.MenuButton>
       <Ariakit.Menu
+        ref={searchable ? undefined : setListRef}
         hideOnEscape={handleEscape}
         portal
         overlap
         unmountOnHide
-        gutter={parent ? -4 : 4}
+        gutter={parent ? SUBMENU_GUTTER * remScale : 4}
+        getAnchorRect={parent ? getAnchorRect : undefined}
         className={cn(
-          parent ? 'animate-popover-left ms-3' : 'animate-popover',
+          parent ? 'animate-popover-left' : 'animate-popover',
           'z-40 flex max-h-[min(28.125rem,var(--popover-available-height))] w-full outline-hidden!',
           'border-border-menu rounded-theme-menu-panel w-[var(--menu-width,auto)] min-w-[min(18.75rem,90vw)] flex-col border',
           'bg-surface-menu text-text-primary text-sm shadow-lg',
           'max-w-[calc(100vw-4rem)] sm:max-h-[calc(65vh)] sm:max-w-[25rem]',
           searchable
             ? 'overflow-clip p-0'
-            : '[scrollbar-gutter:stable_both-edges] overflow-y-auto p-1.75',
+            : cn('overflow-y-auto p-1', hasOverflowed && '[scrollbar-gutter:stable]'),
           popoverClass,
         )}
       >
@@ -130,7 +221,12 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
             {searchable ? (
               <>
                 <ClearSearch onSearch={onSearch} />
-                <div className="shrink-0 [scrollbar-gutter:stable_both-edges] overflow-hidden p-1.75 pb-1">
+                <div
+                  className={cn(
+                    'shrink-0 overflow-hidden p-1',
+                    hasOverflowed && '[scrollbar-gutter:stable]',
+                  )}
+                >
                   <Ariakit.Combobox
                     autoSelect
                     /** Mounting a new window while dragging the scrollbar must not select
@@ -153,9 +249,12 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
                   />
                 </div>
                 <Ariakit.ComboboxList
-                  ref={listRef}
+                  ref={setListRef}
                   role={listRole}
-                  className="relative min-h-0 [scrollbar-gutter:stable_both-edges] overflow-y-auto p-1.75 pt-0"
+                  className={cn(
+                    'relative min-h-0 overflow-y-auto p-1 pt-0',
+                    hasOverflowed && '[scrollbar-gutter:stable]',
+                  )}
                 >
                   {children}
                 </Ariakit.ComboboxList>
