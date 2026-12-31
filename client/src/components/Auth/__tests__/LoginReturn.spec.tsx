@@ -4,7 +4,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { interfaceSchema } from 'librechat-data-provider';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { SESSION_KEY } from '~/utils/redirect';
 import SocialButton from '../SocialButton';
@@ -67,99 +67,68 @@ it('persists the setup destination before an OAuth provider navigation', async (
   expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
 });
 
-it('persists the same setup destination before automatic OIDC navigation', async () => {
+it.each([
+  ['no policies', undefined],
+  ['terms link @scenario:openid-consent', policy],
+  [
+    'privacy link',
+    interfaceSchema.parse({ privacyPolicy: { externalUrl: 'https://example.com/privacy' } }),
+  ],
+  [
+    'inline terms @scenario:openid-inline-terms',
+    interfaceSchema.parse({
+      termsOfService: {
+        modalAcceptance: true,
+        modalContent: ['First paragraph.', 'Second paragraph.'],
+      },
+    }),
+  ],
+  [
+    'required terms without content',
+    interfaceSchema.parse({ termsOfService: { modalAcceptance: true } }),
+  ],
+] as const)('automatically opens OpenID and keeps the return address with %s', (_, settings) => {
   mockConfig = {
     ...mockConfig,
     openidLoginEnabled: true,
     openidAutoRedirect: true,
     openidLabel: 'OpenID',
+    interface: settings,
   };
   render(
     <MemoryRouter initialEntries={[entry]}>
       <Login />
     </MemoryRouter>,
   );
-  await waitFor(() =>
-    expect(window.location.href).toBe('http://localhost:3080/librechat/oauth/openid'),
-  );
+  expect(window.location.href).toBe('http://localhost:3080/librechat/oauth/openid');
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
 });
 
-it('keeps an explicit redirect opt-out on the login page with policies configured', () => {
+it.each([
+  { reason: 'explicit opt-out', query: '&redirect=false' },
+  { reason: 'provider error', query: '&redirect=false&error=auth_failed' },
+  { reason: 'automatic redirect disabled', query: '', config: { openidAutoRedirect: false } },
+  { reason: 'OpenID disabled', query: '', config: { openidLoginEnabled: false } },
+  { reason: 'missing server domain', query: '', config: { serverDomain: undefined } },
+])('stays on login with policies configured and $reason', ({ query, config }) => {
   mockConfig = {
     ...mockConfig,
     openidLoginEnabled: true,
     openidAutoRedirect: true,
     registrationEnabled: true,
     interface: policy,
+    ...config,
   };
   render(
-    <MemoryRouter initialEntries={[`${entry}&redirect=false`]}>
+    <MemoryRouter initialEntries={[`${entry}${query}`]}>
       <Login />
     </MemoryRouter>,
   );
   expect(screen.getByRole('link', { name: 'com_auth_sign_up' })).toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(window.location.pathname).toBe('/librechat/login');
   expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
-});
-
-it.each(['continue', 'decline'] as const)(
-  'waits for %s before OpenID navigation @scenario:openid-consent',
-  (action) => {
-    mockConfig = {
-      ...mockConfig,
-      openidLoginEnabled: true,
-      openidAutoRedirect: true,
-      interface: policy,
-    };
-    render(
-      <MemoryRouter initialEntries={[entry]}>
-        <Login />
-      </MemoryRouter>,
-    );
-    expect(screen.getByRole('link', { name: 'com_ui_terms_of_service' })).toHaveAttribute(
-      'href',
-      'https://example.com/terms',
-    );
-    expect(window.location.pathname).toBe('/librechat/login');
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: action === 'continue' ? 'com_auth_terms_accept' : 'com_auth_terms_decline',
-      }),
-    );
-    expect(window.location.pathname).toBe(
-      action === 'continue' ? '/librechat/oauth/openid' : '/librechat/login',
-    );
-    expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
-  },
-);
-
-it('shows inline terms before redirecting on modal-acceptance deployments @scenario:openid-inline-terms', () => {
-  mockConfig = {
-    ...mockConfig,
-    openidLoginEnabled: true,
-    openidAutoRedirect: true,
-    interface: interfaceSchema.parse({
-      termsOfService: {
-        modalAcceptance: true,
-        modalContent: ['First paragraph.', 'Second paragraph.'],
-      },
-      privacyPolicy: { externalUrl: 'https://example.com/privacy' },
-    }),
-  };
-  render(
-    <MemoryRouter initialEntries={[entry]}>
-      <Login />
-    </MemoryRouter>,
-  );
-  expect(screen.getByRole('region')).toHaveTextContent('First paragraph.');
-  expect(screen.getByRole('link', { name: 'com_ui_privacy_policy' })).toHaveAttribute(
-    'href',
-    'https://example.com/privacy',
-  );
-  expect(window.location.pathname).toBe('/librechat/login');
-  fireEvent.click(screen.getByRole('button', { name: 'com_auth_terms_accept' }));
-  expect(window.location.pathname).toBe('/librechat/oauth/openid');
 });
 
 it('falls back to OpenIDIcon on auto-redirect image error, recovers on source change, and keeps the img mounted for the same URL', () => {

@@ -5,20 +5,16 @@ import {
   Alert,
   Button,
   Spinner,
-  OGDialog,
   OpenIDIcon,
   InfoHoverCard,
-  OGDialogTemplate,
   useToastContext,
 } from '@librechat/client';
 import type { TLoginLayoutContext } from '~/common';
 import type { TranslationKeys } from '~/hooks';
 import { getLoginError, isLogoutPending, persistRedirectToSession } from '~/utils';
-import MarkdownLite from '~/components/Chat/Messages/Content/MarkdownLite';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { useResendVerificationEmail } from '~/data-provider';
 import SocialButton from '~/components/Auth/SocialButton';
-import { hasPublishedPolicies } from '~/utils/policies';
 import { useAuthContext } from '~/hooks/AuthContext';
 import AuthStatus, { AuthSkeleton } from './Status';
 import SocialLoginRender from './SocialLoginRender';
@@ -26,7 +22,6 @@ import { withBasePath } from '~/utils/redirect';
 import { useAuthImage } from './image';
 import { useLocalize } from '~/hooks';
 import LoginForm from './LoginForm';
-import Footer from './Footer';
 
 const linkClassName =
   'text-accent-primary hover:text-accent-primary-hover font-medium underline decoration-transparent underline-offset-2 transition-colors hover:decoration-current focus-visible:decoration-current';
@@ -144,21 +139,17 @@ function Login() {
     startupConfig?.serverDomain &&
     !isAutoRedirectDisabled;
 
-  const terms = startupConfig?.interface?.termsOfService;
-  const requiresConsent =
-    shouldAutoRedirect && (terms?.modalAcceptance === true || hasPublishedPolicies(startupConfig));
-
   useEffect(() => {
-    if (shouldAutoRedirect && !requiresConsent) {
+    if (shouldAutoRedirect) {
       console.log('Auto-redirecting to OpenID provider...');
       window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
     }
-  }, [shouldAutoRedirect, requiresConsent, startupConfig]);
+  }, [shouldAutoRedirect, startupConfig]);
 
   /** The address the last attempt signed in with, for resending its verification email. */
   const submitted = useRef<string | undefined>(undefined);
 
-  if (shouldAutoRedirect && !requiresConsent) {
+  if (shouldAutoRedirect) {
     return (
       <AuthStatus
         brand
@@ -186,9 +177,6 @@ function Login() {
   if (startupConfig == null && isFetching) {
     return <AuthSkeleton />;
   }
-
-  const content = terms?.modalAcceptance === true ? terms.modalContent : undefined;
-  const termsText = Array.isArray(content) ? content.join('\n') : content;
 
   const notice = () => {
     if (error == null) {
@@ -247,63 +235,6 @@ function Login() {
             {localize('com_auth_sign_up')}
           </a>
         </p>
-      )}
-      {requiresConsent && (
-        <OGDialog open onOpenChange={(open) => !open && setIsAutoRedirectDisabled(true)}>
-          <OGDialogTemplate
-            size="roomy"
-            title={
-              termsText
-                ? terms?.modalTitle || localize('com_ui_terms_of_service')
-                : localize('com_auth_sign_in')
-            }
-            className="max-w-md"
-            showCancelButton={false}
-            description={
-              termsText
-                ? undefined
-                : localize('com_auth_openid_review_policy', {
-                    0: startupConfig.openidLabel || 'OpenID',
-                  })
-            }
-            main={
-              <>
-                {termsText && (
-                  <section
-                    className="text-text-secondary max-h-50 overflow-y-auto mask-b-from-75% pb-4 text-sm leading-5.25"
-                    tabIndex={0}
-                    aria-label={terms?.modalTitle || localize('com_ui_terms_of_service')}
-                  >
-                    <MarkdownLite content={termsText} />
-                  </section>
-                )}
-                <Footer startupConfig={startupConfig} />
-              </>
-            }
-            buttons={
-              <>
-                <Button
-                  variant="outline"
-                  size="auth"
-                  shape="soft"
-                  onClick={() => setIsAutoRedirectDisabled(true)}
-                >
-                  {localize('com_auth_terms_decline')}
-                </Button>
-                <Button
-                  variant="submit"
-                  size="auth"
-                  shape="soft"
-                  onClick={() => {
-                    window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
-                  }}
-                >
-                  {localize('com_auth_terms_accept')}
-                </Button>
-              </>
-            }
-          />
-        </OGDialog>
       )}
     </div>
   );
