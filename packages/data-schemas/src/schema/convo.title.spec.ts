@@ -83,3 +83,38 @@ it('keeps a title that fits as it is', async () => {
   await methods.saveConvo({ userId }, { conversationId, title });
   expect((await read(conversationId)).title).toBe(title);
 });
+
+it.each(['asc', 'desc'] as const)(
+  'lists every chat once by title (%s) when longer titles are stored already',
+  async (sortDirection) => {
+    const user = new mongoose.Types.ObjectId().toString();
+    const titles = ['a', 'b', 'c'].map((end) => 'x'.repeat(3000) + end).concat('w', 'y');
+    /** Past the schema, as an earlier version stored them. */
+    await mongoose.models.Conversation.collection.insertMany(
+      titles.map((title, index) => ({
+        conversationId: `${user}-${index}`,
+        user,
+        title,
+        endpoint: 'openAI',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })),
+    );
+
+    const seen: string[] = [];
+    let cursor: string | null | undefined;
+    do {
+      const page = await methods.getConvosByCursor(user, {
+        limit: 1,
+        sortBy: 'title',
+        sortDirection,
+        cursor,
+      });
+      seen.push(...page.conversations.map(({ title }) => title ?? ''));
+      cursor = page.nextCursor;
+    } while (cursor && seen.length <= titles.length);
+
+    const sorted = [...titles].sort();
+    expect(seen).toEqual(sortDirection === 'asc' ? sorted : sorted.reverse());
+  },
+);

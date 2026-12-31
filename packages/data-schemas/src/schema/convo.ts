@@ -19,6 +19,16 @@ import { contextEntrySchema } from './context';
 import { limitTitle } from '~/utils/string';
 import { IConversation } from '~/types';
 
+/**
+ * Runs for documents and updates alike, so for imports, forks and renames too. Mongoose also runs
+ * it on what a query looks for, which stays as it is: longer titles may be stored already.
+ */
+function setTitle(this: { op?: unknown } | undefined, title: unknown): unknown {
+  const op = this?.op;
+  const isSearch = typeof op === 'string' && !/update|replace/i.test(op);
+  return typeof title === 'string' && !isSearch ? limitTitle(title) : title;
+}
+
 /** The SDK signs the evidence, so what is read back must be exactly what was stored: without
  *  `minimize: false` Mongoose drops empty objects, such as the arguments of a call without any. */
 const eventActorSuspensionSchema = new Schema(
@@ -75,8 +85,7 @@ const convoSchema: Schema<IConversation> = new Schema(
       type: String,
       default: 'New Chat',
       meiliIndex: true,
-      /** Runs for documents and updates alike, so for imports, forks and renames too. */
-      set: (title: unknown) => (typeof title === 'string' ? limitTitle(title) : title),
+      set: setTitle,
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
