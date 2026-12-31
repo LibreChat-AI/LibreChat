@@ -4,6 +4,8 @@ export * from './tokens';
 export * from './detectOAuth';
 export * from './methods';
 export * from './obo';
+export * from './grant';
+export * from './request';
 export * from './pending';
 export * from './seal';
 export * from './events';

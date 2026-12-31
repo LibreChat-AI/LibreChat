@@ -31,6 +31,7 @@ const {
   resolveAppConfigForUser,
   getOpenIdProxyDispatcher,
   getOpenIdRoleSyncOptions,
+  createExchangeRequest,
   preserveAdminOAuthState,
   applyGoogleOfflineAuth,
   getOpenIDAuthorizationAudience,
@@ -204,12 +205,10 @@ const exchangeAccessTokenIfNeeded = async (config, accessToken, sub, fromCache =
     }
     const grantResponse = await client.genericGrantRequest(
       config,
-      'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      {
-        scope: process.env.OPENID_ON_BEHALF_FLOW_USERINFO_SCOPE || 'user.read',
-        assertion: accessToken,
-        requested_token_use: 'on_behalf_of',
-      },
+      ...createExchangeRequest(
+        process.env.OPENID_ON_BEHALF_FLOW_USERINFO_SCOPE || 'user.read',
+        accessToken,
+      ),
     );
     await tokensCache.set(
       sub,
@@ -334,12 +333,7 @@ async function exchangeTokenForOverage(accessToken, sub) {
 
   const grantResponse = await client.genericGrantRequest(
     openidConfig,
-    'urn:ietf:params:oauth:grant-type:jwt-bearer',
-    {
-      scope: 'https://graph.microsoft.com/User.Read',
-      assertion: accessToken,
-      requested_token_use: 'on_behalf_of',
-    },
+    ...createExchangeRequest('https://graph.microsoft.com/User.Read', accessToken),
   );
 
   if (!grantResponse.access_token) {

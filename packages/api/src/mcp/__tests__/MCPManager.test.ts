@@ -4587,7 +4587,7 @@ describe('MCPManager', () => {
 
       expect(mockResolveOboToken).toHaveBeenCalledWith(
         mockUser,
-        { ...serverConfig.obo, mcpServer: serverName },
+        { target: serverConfig.obo?.scopes, mcpServer: serverName },
         mockOboTokenResolver,
         mockUpstreamTokenProvider,
         undefined,
@@ -4669,7 +4669,7 @@ describe('MCPManager', () => {
       );
       expect(mockResolveOboToken).toHaveBeenCalledWith(
         mockUser,
-        { ...serverConfig.obo, mcpServer: serverName },
+        { target: serverConfig.obo?.scopes, mcpServer: serverName },
         mockOboTokenResolver,
         expect.any(Function),
         undefined,
@@ -4976,7 +4976,7 @@ describe('MCPManager', () => {
       expect(mockResolveOboToken).toHaveBeenNthCalledWith(
         2,
         mockUser,
-        { ...serverConfig.obo, mcpServer: serverName },
+        { target: serverConfig.obo?.scopes, mcpServer: serverName },
         mockOboTokenResolver,
         mockUpstreamTokenProvider,
         undefined,

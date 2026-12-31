@@ -6,6 +6,7 @@ import type { IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { TRole } from 'librechat-data-provider';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { OpenIDTokenInfo } from '~/utils/oidc';
+import type { ExchangeTarget } from './request';
 import type { MCPOAuthTokens } from './types';
 import { getSkewedTokenExpiresAtMs, getTokenExpiresAtMs } from '~/oauth/expiry';
 import { extractOpenIDTokenInfo, isOpenIDTokenValid } from '~/utils/oidc';
@@ -14,7 +15,7 @@ import { getSafeErrorMetadata, isAbortError } from '~/utils/errors';
 import { detachOnAbort } from '~/utils/promises';
 
 export interface OboConfig {
-  scopes: string;
+  target: ExchangeTarget;
   /** The server the token is for. */
   mcpServer?: string;
 }
@@ -26,7 +27,7 @@ export interface OboConfig {
 export type OboTokenResolver = (
   user: IUser,
   accessToken: string,
-  scopes: string,
+  target: ExchangeTarget,
   fromCache?: boolean,
   identityContext?: AuthIdentityContext,
   /** Undefined for Microsoft Graph, whose scopes the deployment sets once. */
@@ -55,7 +56,7 @@ export type UpstreamTokenProvider = (options?: {
 /** Target resolved from server configuration after the OBO trust check. Scopes are not an audience. */
 export interface UpstreamTokenTarget {
   readonly mcpServer: string;
-  readonly scopes: string;
+  readonly scopes: ExchangeTarget;
 }
 
 /** Lazily supplies a renewable upstream-token provider when an OBO server actually needs one. */
@@ -242,12 +243,20 @@ const INTERACTIONS = new Set([
 ]);
 const NEEDS_CONSENT = 'consent_required';
 /** What is asked for cannot be given, whoever signs in. Entra has its own word for the target. */
-const SETUP = new Set([NEEDS_CONSENT, 'invalid_scope', 'invalid_target', 'invalid_resource']);
+const SETUP = new Set([
+  NEEDS_CONSENT,
+  'invalid_scope',
+  'invalid_target',
+  'invalid_resource',
+  /** Keycloak, when the sign-in token is not meant for LibreChat's own client. */
+  'access_denied',
+]);
 /** The other codes of RFC 6749 for a refused token request. */
 const REFUSALS = new Set([
   REFUSED_GRANT,
   'invalid_client',
   'invalid_request',
+  'invalid_token',
   'unauthorized_client',
   'unsupported_grant_type',
 ]);
@@ -282,6 +291,12 @@ export function getProviderRefusal(error: unknown): ProviderRefusal {
     ...(isKnown(suberror) && { suberror }),
     ...(codes.length > 0 && { codes }),
   };
+}
+
+/** The provider's codes for the text of a log line, because the console shows nothing else. */
+export function nameRefusal(error: unknown): string {
+  const codes = Object.values(getProviderRefusal(error)).flat();
+  return codes.length > 0 ? `: ${codes.join(', ')}` : '';
 }
 
 /**
@@ -329,6 +344,7 @@ export function isInteractionRequired(error: unknown): boolean {
  * that asks the web process it is what that one passed on.
  */
 export function isRefusedGrant(error: unknown): boolean {
+  if (error && typeof error === 'object' && 'isSignInRefused' in error) return true;
   const { error: code } = getProviderRefusal(error);
   return code === REFUSED_GRANT && !getSetupRefusal(error) && !isInteractionRequired(error);
 }
@@ -514,7 +530,7 @@ export async function resolveOboToken(
     oboTokenResolver(
       user,
       accessToken,
-      oboConfig.scopes,
+      oboConfig.target,
       fromCache,
       identityContext,
       oboConfig.mcpServer,
@@ -590,7 +606,7 @@ export async function resolveOboToken(
     }
 
     /** A provider may repeat the request in its answer, and with it the token of the sign-in. */
-    logger.error('[OBO] Failed to exchange token:', {
+    logger.error(`[OBO] Failed to exchange token${nameRefusal(error)}`, {
       ...getSafeErrorMetadata(error),
       ...getProviderRefusal(error),
     });
@@ -613,7 +629,9 @@ export async function resolveOboToken(
     if (getSetupRefusal(error)) {
       throw new OboTokenResolutionError(
         'setup_required',
-        'The identity provider gives no token for this server: consent is missing, or the name of the scope is wrong.',
+        typeof oboConfig.target === 'string'
+          ? 'The identity provider gives no token for this server: consent is missing, or the name of the scope is wrong.'
+          : 'The identity provider gives no token for this server: it does not allow the exchange, or the audience or scope is wrong.',
         false,
         error,
       );

@@ -605,6 +605,17 @@ describe('redactServerSecrets', () => {
     const redacted = redactServerSecrets(config);
     expect(redacted.obo).toEqual({ scopes: 'api://client-id/.default' });
   });
+
+  it('says that a server has obo, and not which audience its tokens are for', () => {
+    const config: ParsedServerConfig = {
+      type: 'sse',
+      url: 'https://example.com/mcp',
+      title: 'OBO Server',
+      obo: { grant_type: 'token-exchange', audience: 'mcp-files' },
+    };
+    const redacted = redactServerSecrets(config);
+    expect(redacted.obo).toEqual({ scopes: '' });
+  });
 });
 
 describe('redactAllServerSecrets', () => {

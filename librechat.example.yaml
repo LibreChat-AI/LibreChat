@@ -1206,6 +1206,18 @@ actions:
 #     # calling the server. Helps when models pad unused optional fields with "" and the server
 #     # rejects empty values. Defaults to false (pass-through).
 #     # omitEmptyOptionalArgs: false
+#   company-files:
+#     type: streamable-http
+#     url: https://files.example.com/mcp
+#     # The server gets a token made for it from the person's OpenID sign-in to LibreChat.
+#     obo:
+#       # Microsoft Entra: the scopes name the server.
+#       scopes: 'api://<mcp-server-id>/Mcp.Tools.ReadWrite'
+#       # Keycloak, Okta and other providers with the standard token exchange (RFC 8693), instead:
+#       # grant_type: token-exchange
+#       # audience: files-mcp            # what the provider knows the server as
+#       # resource: https://files.example.com/mcp   # only if the provider asks for it
+#       # scopes: files.read             # optional
 #   coordinated-oauth:
 #     type: streamable-http
 #     url: https://mcp.example.com/mcp

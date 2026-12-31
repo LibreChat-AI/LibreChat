@@ -82,7 +82,7 @@ describe('resolveOboToken', () => {
     name: 'Test User',
   };
 
-  const oboConfig = { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' };
+  const oboConfig = { target: 'api://mcp-server-id/Mcp.Tools.ReadWrite' };
 
   const mockResolver: OboTokenResolver = jest.fn().mockResolvedValue({
     access_token: 'exchanged-mcp-token',
@@ -727,7 +727,8 @@ describe('resolveOboToken', () => {
       ).rejects.toMatchObject({ reason: 'setup_required' });
 
       const { logger } = jest.requireMock('@librechat/data-schemas');
-      expect(logger.error).toHaveBeenCalledWith('[OBO] Failed to exchange token:', {
+      const message = '[OBO] Failed to exchange token: invalid_grant, consent_required, 65001';
+      expect(logger.error).toHaveBeenCalledWith(message, {
         type: 'Error',
         status: 400,
         error: 'invalid_grant',
@@ -756,7 +757,7 @@ describe('resolveOboToken', () => {
   it('uses the scopes from oboConfig and names the server they are for', async () => {
     const customConfig = {
       mcpServer: 'other-app',
-      scopes: 'api://other-app/Custom.Scope',
+      target: 'api://other-app/Custom.Scope',
     };
     await resolveOboToken(mockUser as IUser, customConfig, mockResolver, liveProvider);
 

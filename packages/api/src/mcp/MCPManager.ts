@@ -151,6 +151,7 @@ import { createAuthIdentityContext } from '~/utils/identity';
 import { createRedactor } from '~/agents/credentials/redact';
 import { transferMCPToolResources } from './fileTransfer';
 import { guardUnattendedOAuth } from './oauth/unattended';
+import { getExchangeTarget } from '~/mcp/oauth/request';
 import { OAuthLifecycleRelay } from './oauth/pending';
 import { getMCPOAuthLeaseId } from './oauth/tokens';
 import { ListingRefusals } from './catalog/refusal';
@@ -2284,7 +2285,7 @@ export class MCPManager extends UserConnectionManager {
             oboUpstreamTokenProvider = createLazyOboUpstreamTokenProvider(
               upstreamTokenProviderResolver,
               options?.signal,
-              { mcpServer: serverName, scopes: oboConfig.scopes },
+              { mcpServer: serverName, scopes: getExchangeTarget(oboConfig) },
             );
           }
           let oboTokens: MCPOAuthTokens;
@@ -2294,7 +2295,7 @@ export class MCPManager extends UserConnectionManager {
               serverName,
               forceRefresh,
               server: rawConfig,
-              scopes: oboConfig.scopes,
+              target: getExchangeTarget(oboConfig),
               resolver: oboTokenResolver,
               trustChecker: oboTrustChecker,
               identityContext: oboIdentityContext,
