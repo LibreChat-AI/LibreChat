@@ -3199,6 +3199,27 @@ describe('useSteering', () => {
       ]);
     });
 
+    it('does not steer a delivery-uncertain row into a live run', () => {
+      const { result, sendNow } = setupWithState();
+      const item: QueuedMessage = {
+        id: 'q-uncertain-live',
+        text: 'possibly already sent',
+        createdAt: 1_000,
+        deliveryUncertain: true,
+        clientRequestId: 'req-uncertain-live',
+      };
+      act(() => {
+        result.current.setQueue([item]);
+      });
+      expect(result.current.steering.canSteer).toBe(true);
+      act(() => {
+        result.current.steering.sendQueuedNow(item);
+      });
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).not.toHaveBeenCalled();
+      expect(result.current.queue).toEqual([item]);
+    });
+
     it('still steers into a newer run than the one that was stopped', () => {
       const { result } = setupWithState({}, () => {
         getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 40 });

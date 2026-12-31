@@ -1,5 +1,5 @@
 import type { TSchedule } from 'librechat-data-provider';
-import { buildCadence, buildEnd, getDefaultValues } from '../values';
+import { buildBounds, buildCadence, getDefaultValues } from '../values';
 
 const row = (over: Partial<TSchedule>): TSchedule => ({
   id: 'sched-1',
@@ -40,15 +40,54 @@ describe('one-time schedules in the form', () => {
   });
 });
 
-describe('the last day of a repeating schedule', () => {
-  it('includes that whole day in the schedule zone', () => {
-    const end = buildEnd({ endDate: '2099-07-02', timezone: 'Asia/Tokyo' });
-    expect(end).toBe('2099-07-02T14:59:00.000Z');
-    expect(getDefaultValues(row({ endsAt: end ?? undefined })).endDate).toBe('2099-07-02');
+describe('the bounds of a repeating schedule', () => {
+  const zone = 'Asia/Tokyo';
+  const none = { startsAt: null, endsAt: null, maxRuns: null };
+  const values = {
+    startDate: '',
+    ends: 'never',
+    endDate: '',
+    maxRuns: null,
+    timezone: zone,
+  } as const;
+
+  it('include the whole first and last day in the schedule zone', () => {
+    const bounds = buildBounds({
+      ...values,
+      startDate: '2099-07-01',
+      ends: 'date',
+      endDate: '2099-07-02',
+    });
+    expect(bounds).toEqual({
+      startsAt: '2099-06-30T15:00:00.000Z',
+      endsAt: '2099-07-02T14:59:00.000Z',
+      maxRuns: null,
+    });
+    const { startsAt, endsAt } = bounds;
+    expect(
+      getDefaultValues(row({ startsAt: startsAt ?? undefined, endsAt: endsAt ?? undefined })),
+    ).toMatchObject({ startDate: '2099-07-01', ends: 'date', endDate: '2099-07-02' });
   });
 
-  it('is absent when none is chosen', () => {
-    expect(buildEnd({ endDate: '', timezone: 'UTC' })).toBeNull();
-    expect(getDefaultValues(row({})).endDate).toBe('');
+  it('starts at the first moment of a day whose midnight a clock change skips', () => {
+    const bounds = buildBounds({ ...values, startDate: '2026-04-24', timezone: 'Africa/Cairo' });
+    expect(bounds.startsAt).toBe('2026-04-23T22:00:00.000Z');
+  });
+
+  it('leaves out what does not end it, though the field still holds it', () => {
+    const held = { ...values, endDate: '2099-07-02', maxRuns: 5 };
+    expect(buildBounds(held)).toEqual(none);
+    expect(buildBounds({ ...held, ends: 'count' })).toEqual({ ...none, maxRuns: 5 });
+    expect(buildBounds({ ...held, ends: 'both' })).toMatchObject({
+      endsAt: '2099-07-02T14:59:00.000Z',
+      maxRuns: 5,
+    });
+  });
+
+  it('are read back as what ends it', () => {
+    const endsAt = '2099-07-02T14:59:00.000Z';
+    expect(getDefaultValues(row({}))).toMatchObject({ startDate: '', ends: 'never', endDate: '' });
+    expect(getDefaultValues(row({ maxRuns: 3 }))).toMatchObject({ ends: 'count', maxRuns: 3 });
+    expect(getDefaultValues(row({ endsAt, maxRuns: 3 })).ends).toBe('both');
   });
 });

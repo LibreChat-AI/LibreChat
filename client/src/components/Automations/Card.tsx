@@ -29,7 +29,7 @@ function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
       </Chip>
     );
   }
-  if (!item.enabled) {
+  if (!item.enabled && item.finished !== true) {
     return (
       <span className="text-text-tertiary shrink-0 text-xs">
         {localize('com_ui_automations_state_off')}

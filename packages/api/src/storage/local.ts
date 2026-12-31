@@ -1,6 +1,7 @@
 import path from 'path';
 import crypto from 'node:crypto';
 import { EModelEndpoint } from 'librechat-data-provider';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdir, access, copyFile, rename, stat, unlink, writeFile } from 'fs/promises';
 import type { TFileConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -179,6 +180,23 @@ export async function resolveLocalFile(root: string, urlPath: string): Promise<s
   return recorded;
 }
 
+const BUSY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+/** Together far longer than two writers get in each other's way, which is some 40 ms at most. */
+const RENAME_WAITS_MS = [10, 20, 40, 80, 160];
+
+/** Windows refuses to rename onto a file that another writer is replacing at that moment. */
+async function renameOnceFree(from: string, to: string): Promise<void> {
+  for (const ms of RENAME_WAITS_MS) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      if (!BUSY_CODES.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+    await sleep(ms);
+  }
+  return rename(from, to);
+}
+
 /**
  * Fills a sibling temp file and renames it into place, so concurrent writers to one path each
  * land whole (last rename wins) and readers never see a partly written file. The temp name is
@@ -191,7 +209,7 @@ async function replaceAtomically(
   const tempPath = path.join(path.dirname(filePath), `.${crypto.randomUUID()}.tmp`);
   try {
     await fill(tempPath);
-    await rename(tempPath, filePath);
+    await renameOnceFree(tempPath, filePath);
   } catch (error) {
     await unlink(tempPath).catch(() => undefined);
     throw error;

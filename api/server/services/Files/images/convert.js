@@ -1,9 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { logger } = require('@librechat/data-schemas');
-const { getStorageMetadata, convertImageBuffer } = require('@librechat/api');
+const { getStorageMetadata, prepareImageUpload } = require('@librechat/api');
 const { getStrategyFunctions } = require('../strategies');
-const { resizeImageBuffer } = require('./resize');
 
 /**
  * Converts an image file or buffer to target output type with specified resolution.
@@ -30,19 +29,14 @@ async function convertImage(req, file, resolution = 'high', basename = '') {
     }
 
     const {
-      buffer: resizedBuffer,
-      width,
-      height,
-      type,
-    } = await resizeImageBuffer(inputBuffer, resolution);
-
-    const {
       buffer: outputBuffer,
       fileName: newFileName,
+      width,
+      height,
       sha256,
-    } = await convertImageBuffer({
-      buffer: resizedBuffer,
-      type,
+    } = await prepareImageUpload({
+      buffer: inputBuffer,
+      resolution,
       fileName: path.basename(file.path ?? basename),
       outputType: appConfig.imageOutputType,
     });

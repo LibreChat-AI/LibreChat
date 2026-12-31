@@ -171,6 +171,8 @@ function ScheduleTerms({
   agent?: string;
   localize: ApprovalReviewCopy;
 }): ReactElement {
+  const { maxRuns } = schedule;
+  const from = schedule.from?.replace('T', ' ');
   const end =
     schedule.until?.replace('T', ' ') ??
     (days == null ? undefined : localize('com_ui_approval_schedule_days', { count: days }));
@@ -181,7 +183,11 @@ function ScheduleTerms({
       localize={localize}
       rows={[
         ['com_ui_approval_schedule_when', scheduleTime(schedule, localize)],
+        ...(from == null ? [] : [['com_ui_approval_schedule_from', from] as const]),
         ...(end == null ? [] : [['com_ui_approval_schedule_until', end] as const]),
+        ...(maxRuns == null
+          ? []
+          : [['com_ui_approval_schedule_runs', maxRuns.toLocaleString()] as const]),
         ['com_ui_approval_schedule_where', localize(schedulePlace(schedule))],
       ]}
     />

@@ -235,7 +235,7 @@ Setup:
     volumeMounts: *mounts
   ```
 
-**Network.** `agentHost.networkPolicy` allows the web process, other replicas of the run process and `metricsFrom` in, and out to DNS, the web process, those replicas, the bundled services and public addresses on `publicPorts`. A database, model or MCP server on a private address outside this chart needs an entry in `networkPolicy.egress`. It has an effect only if the network plugin of the cluster enforces policies. It applies to the run process only. The web process calls remote A2A agents as well, so a policy of your own for it has to allow the way out to them.
+**Network.** `agentHost.networkPolicy` allows the web process, other replicas of the run process and `metricsFrom` in, and out to DNS, the web process, those replicas, the bundled services and public addresses on `publicPorts`. A database, model or MCP server on a private address outside this chart needs an entry in `networkPolicy.egress`, see [Addresses that count as public](#addresses-that-count-as-public). It has an effect only if the network plugin of the cluster enforces policies. It applies to the run process only. The web process calls remote A2A agents as well, so a policy of your own for it has to allow the way out to them.
 
 **MCP servers of type `stdio`.** The run process starts their programs, also for tool lists and MCP Apps; the web process starts none.
 
@@ -340,7 +340,8 @@ mcpPrograms:
           - port: 5432
 ```
 
-It has an effect only if the network plugin of the cluster enforces policies. LibreChat talks to the service
+[Addresses that count as public](#addresses-that-count-as-public) says what is closed. The policy has an
+effect only if the network plugin of the cluster enforces policies. LibreChat talks to the service
 over plain HTTP inside the cluster, as it does to the agent host.
 
 **Memory.** The service takes about 75 MB. A server started with `npx` or `uvx` takes 130 to 300 MB, and every
@@ -351,6 +352,31 @@ There is one replica, and an update ends the running programs. They start again 
 **Changing the token.** The file may hold several tokens, one per line: all are accepted and the first is
 sent. Add the new one as the second line and restart the service, then move it to the first and restart
 LibreChat and the agent host, then remove the old one and restart the service.
+
+## Addresses that count as public
+
+The network policies of the agent host and of the MCP programs use the same list of public addresses. Private
+and link-local addresses are not on it, in a cluster with NAT64 also not in their translated form, and neither
+is the address of Azure's host platform. The list is `librechat.publicAddresses` in
+`templates/_helpers.tpl`.
+
+If a process needs one of the others, allow it in `agentHost.networkPolicy.egress` or
+`mcpPrograms.networkPolicy.egress`. These rules add to the policy and win over the list. In a cluster with IPv6
+only, name the address the way the pod sees it:
+
+```yaml
+mcpPrograms:
+  networkPolicy:
+    egress:
+      - to:
+          - ipBlock:
+              cidr: 64:ff9b::a00:c07/128 # 10.0.12.7 behind NAT64
+        ports:
+          - port: 5432
+```
+
+A translation prefix of your cluster's own is not known to the chart and counts as public. If that is not what
+you want, turn the policy of the chart off with `networkPolicy.enabled: false` and use one of your own.
 
 ## Generation protocol compatibility
 

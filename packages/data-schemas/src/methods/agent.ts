@@ -1528,6 +1528,8 @@ export function createAgentMethods(
   >;
   /** Every agent with a plugin. */
   getAgentsWithPlugins: () => Promise<AgentPluginSource[]>;
+  /** The version numbers that agents have of this plugin, each once. */
+  listAgentPluginNumbers: (pluginId: string) => Promise<number[]>;
   getAgentModelSummaries: (
     agentIds: Array<Types.ObjectId | string>,
   ) => Promise<AgentModelSummary[]>;
@@ -2007,6 +2009,17 @@ export function createAgentMethods(
       author: String(author),
       resourceId: String(_id),
     }));
+  }
+
+  async function listAgentPluginNumbers(pluginId: string): Promise<number[]> {
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const agents = await Agent.find({ 'plugins.id': pluginId }, { plugins: 1 }).lean<
+      Array<Pick<IAgent, 'plugins'>>
+    >();
+    const numbers = agents.flatMap(({ plugins = [] }) =>
+      plugins.flatMap(({ id, version }) => (id === pluginId ? [version] : [])),
+    );
+    return [...new Set(numbers)];
   }
 
   /** The hash a version entry records for the metadata of the agent's actions, if it has any. */
@@ -4142,6 +4155,7 @@ export function createAgentMethods(
     getAgentsByMCPServerName,
     getAgentsWithMCPServerNames,
     getAgentsWithPlugins,
+    listAgentPluginNumbers,
     getAgentModelSummaries,
     updateAgent,
     updateAgentAvatar,

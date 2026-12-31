@@ -1,9 +1,11 @@
+import type { TMessage } from 'librechat-data-provider';
 import type { QueuedMessage, RunEnd } from '../types';
 import {
   isSameRunEpoch,
   insertQueuedMessage,
   mergeQueuedMessages,
   resolveLostRunOutcome,
+  pruneConfirmedQueuedMessages,
 } from '../queue';
 
 const item = (id: string, createdAt: number, priority?: boolean): QueuedMessage => ({
@@ -69,5 +71,28 @@ describe('resolveLostRunOutcome', () => {
     ['another generation’s status', { status: 'complete', createdAt: 9000 }, true, 'error'],
   ] as const)('%s', (_case, status, read, outcome) => {
     expect(resolveLostRunOutcome(status, 2000, read)).toBe(outcome);
+  });
+});
+
+describe('pruneConfirmedQueuedMessages', () => {
+  const queue: QueuedMessage[] = [
+    {
+      id: 'uncertain',
+      text: 'Possibly sent',
+      createdAt: 1,
+      deliveryUncertain: true,
+      clientRequestId: 'request',
+      sentMessageIds: ['sent'],
+    },
+    { id: 'waiting', text: 'Not sent yet', createdAt: 2, clientRequestId: 'request' },
+  ];
+  const sent = { messageId: 'sent', isCreatedByUser: true } as TMessage;
+
+  it.each([
+    ['the stored turn', { messages: [sent] }],
+    ['the message of a run', { userMessageIds: ['sent'] }],
+    ['the request of a run', { clientRequestIds: ['request'] }],
+  ])('takes out only the message that %s proves sent', (_name, evidence) => {
+    expect(pruneConfirmedQueuedMessages(queue, evidence)).toEqual([queue[1]]);
   });
 });

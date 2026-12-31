@@ -5,6 +5,7 @@ import type {
   PluginInstallRecord,
   PluginVersionRecord,
   PluginServerRecord,
+  StoredPluginVersion,
   PluginVersionEntry,
   PublishPluginInput,
   CreatePluginInput,
@@ -60,9 +61,28 @@ export interface PluginMethods {
   listPluginVersions: (pluginId: string) => Promise<PluginVersionRecord[]>;
   /** The remote servers of all its versions, each once. */
   listPluginServers: (pluginId: string) => Promise<PluginServerRecord[]>;
+  /** Those that may have versions nobody gets any more, the longest waiting first. */
+  listPluginsToPrune: (limit: number) => Promise<PluginToPrune[]>;
+  /** All versions of a plugin, in their order. */
+  listStoredPluginVersions: (pluginId: string) => Promise<StoredPluginVersion[]>;
+  /** The numbers people with this plugin agreed to, each once. */
+  listInstalledNumbers: (pluginId: string) => Promise<number[]>;
+  /** Records since when nobody gets these versions, or `null` for those that somebody gets again. */
+  setPluginVersionsUnused: (
+    pluginId: string,
+    numbers: readonly number[],
+    since: Date | null,
+  ) => Promise<void>;
+  /** Marks a version whose package is gone, and empties what described it. */
+  clearPluginVersion: (pluginId: string, number: number) => Promise<void>;
+  /** When to look again, or `null` for no need to. Does nothing after a change by somebody else. */
+  setPluginPruning: (plugin: PluginToPrune, next: Date | null) => Promise<void>;
   /** Deletes the records of a retired plugin. Its stored packages have to be gone by then. */
   purgePlugin: (pluginId: string) => Promise<void>;
 }
+
+/** A plugin whose old versions are due to be looked at. */
+export type PluginToPrune = Required<Pick<PluginRecord, 'pluginId' | 'currentVersion' | 'pruneAt'>>;
 
 /** The database's own key and version counter stay inside this module. */
 const plain = { _id: 0, __v: 0 } as const;
@@ -113,6 +133,8 @@ export function createPluginMethods(
             name,
             source,
             currentVersion: number,
+            /** It may have replaced a version that nobody gets any more. */
+            ...(base > 0 && number !== base && { pruneAt: new Date() }),
             ...(displayName !== undefined && { displayName }),
             ...(description !== undefined && { description }),
           },
@@ -175,7 +197,7 @@ export function createPluginMethods(
     while (version && version.since > agreed) {
       version = await getPluginVersion(pluginId, version.before);
     }
-    return version;
+    return version?.clearedAt ? null : version;
   }
 
   async function getPluginInstall(
@@ -274,6 +296,70 @@ export function createPluginMethods(
     return [...new Map(servers.map((server) => [server.name, server])).values()];
   }
 
+  async function listPluginsToPrune(limit: number): Promise<PluginToPrune[]> {
+    return plugins()
+      .find(
+        { pruneAt: { $lte: new Date() }, ...present },
+        { pluginId: 1, currentVersion: 1, pruneAt: 1, _id: 0 },
+      )
+      .sort({ pruneAt: 1 })
+      .limit(limit)
+      .lean<PluginToPrune[]>();
+  }
+
+  async function listStoredPluginVersions(pluginId: string): Promise<StoredPluginVersion[]> {
+    return versions()
+      .find({ pluginId }, { ...plain, contents: 0, grants: 0, summary: 0 })
+      .sort({ number: 1 })
+      .lean<StoredPluginVersion[]>();
+  }
+
+  async function listInstalledNumbers(pluginId: string): Promise<number[]> {
+    return installs().distinct('version', { pluginId });
+  }
+
+  async function setPluginVersionsUnused(
+    pluginId: string,
+    numbers: readonly number[],
+    since: Date | null,
+  ): Promise<void> {
+    if (numbers.length === 0) {
+      return;
+    }
+    await versions().updateMany(
+      { pluginId, number: { $in: numbers } },
+      since ? { $set: { unusedAt: since } } : { $unset: { unusedAt: 1 } },
+    );
+  }
+
+  async function clearPluginVersion(pluginId: string, number: number): Promise<void> {
+    await versions().updateOne(
+      { pluginId, number },
+      {
+        $set: {
+          servers: [],
+          clearedAt: new Date(),
+          'contents.skills': [],
+          'contents.servers': [],
+          'contents.hooks': [],
+          'contents.notices': [],
+        },
+      },
+    );
+  }
+
+  async function setPluginPruning(
+    { pluginId, currentVersion, pruneAt }: PluginToPrune,
+    next: Date | null,
+  ): Promise<void> {
+    /** An update in the meantime needs a look of its own. */
+    await plugins().updateOne(
+      { pluginId, currentVersion, pruneAt },
+      next ? { $set: { pruneAt: next } } : { $unset: { pruneAt: 1 } },
+      { timestamps: false },
+    );
+  }
+
   async function purgePlugin(pluginId: string): Promise<void> {
     await Promise.all([
       installs().deleteMany({ pluginId }),
@@ -305,6 +391,12 @@ export function createPluginMethods(
     listRetiredPlugins,
     listPluginVersions,
     listPluginServers,
+    listPluginsToPrune,
+    listStoredPluginVersions,
+    listInstalledNumbers,
+    setPluginVersionsUnused,
+    clearPluginVersion,
+    setPluginPruning,
     purgePlugin,
   };
 }
