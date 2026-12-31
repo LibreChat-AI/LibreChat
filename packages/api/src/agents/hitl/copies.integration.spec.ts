@@ -9,7 +9,7 @@ import {
   executeHooks,
   InMemorySubagentTaskStore,
 } from '@librechat/agents';
-import type { CodeEnvFile, HookCallback } from '@librechat/agents';
+import type { PreToolUseHookOutput, CodeEnvFile, HookCallback } from '@librechat/agents';
 import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
 import { registerPluginHooks } from '~/agents/hooks/runtime';
 import { setPluginHookSource } from '~/agents/hooks/source';
@@ -251,6 +251,64 @@ describe('a person who follows the run', () => {
     expect(turn.ran).toHaveLength(1);
   });
 
+  describe('gets only the answers that the rules for reading allow', () => {
+    type Answers = PreToolUseHookOutput['allowedDecisions'];
+    const all = ['approve', 'reject', 'edit', 'respond'] as const;
+    /** Rules that ask, for each file or for the call itself, and limit the answers. */
+    const play = async (limits: Record<string, Answers>, own?: Answers) => {
+      const read: HookCallback<'PreToolUse'> = async ({ toolInput }) => ({
+        decision: 'ask',
+        allowedDecisions: limits[String(toolInput.path)],
+      });
+      const write: HookCallback<'PreToolUse'> = async () => ({ allowedDecisions: own });
+      const turn = startTurn({
+        attended: true,
+        rules: { mode: 'bypass', allow: [] },
+        args: copying(...Object.keys(limits)),
+        hooks: [
+          { hook: read, matcher: '^read_file$' },
+          { hook: write, matcher: '^create_artifact$' },
+        ],
+      });
+      const payload = (await turn.play()).getInterrupt()?.payload;
+      const offered =
+        payload?.type === 'tool_approval' ? payload.review_configs[0].allowed_decisions : undefined;
+      return { turn, offered };
+    };
+
+    it('and an approval that is sent anyway is refused', async () => {
+      const { turn, offered } = await play({ 'a.txt': ['reject', 'respond'] });
+      expect(offered).toEqual(['reject', 'respond']);
+      await turn.answer({ type: 'approve' });
+      expect(turn.ran).toEqual([]);
+    });
+
+    it('for all files together, and never more than the call itself allows', async () => {
+      const some = { 'a.txt': ['approve', 'reject', 'edit'], 'b.txt': ['approve', 'reject'] };
+      const limits = some as Record<string, Answers>;
+      expect((await play({ ...limits, 'c.txt': undefined })).offered).toEqual([
+        'approve',
+        'reject',
+      ]);
+      expect((await play(limits, ['reject', 'respond'])).offered).toEqual(['reject']);
+    });
+
+    it('and is refused where no answer is left', async () => {
+      const { turn, offered } = await play({ 'a.txt': ['approve'], 'b.txt': ['reject'] });
+      expect(offered).toBeUndefined();
+      expect(turn.ran).toEqual([]);
+      expect((await play({ 'a.txt': ['approve'] }, ['reject'])).offered).toBeUndefined();
+    });
+
+    it('and all of them where nothing is limited', async () => {
+      const { turn, offered } = await play({ 'a.txt': undefined });
+      expect(offered).toEqual(all);
+      await turn.answer({ type: 'approve' });
+      expect(turn.ran).toHaveLength(1);
+      expect((await play({ 'a.txt': undefined }, ['reject'])).offered).toEqual(['reject']);
+    });
+  });
+
   it('cannot change the paths to one that a rule refuses', async () => {
     const guard: HookCallback<'PreToolUse'> = async ({ toolInput }) =>
       toolInput.path === 'secret.txt' ? { decision: 'deny' } : {};
@@ -379,7 +437,7 @@ describe('a hook for reading', () => {
 
 describe('the rules of a run', () => {
   /** A program's calls and those of a subagent are checked against the same registry. */
-  const ask = (registry: HookRegistry) =>
+  const ask = (registry: HookRegistry, toolInput = {}) =>
     executeHooks({
       registry,
       matchQuery: 'create_artifact',
@@ -389,7 +447,7 @@ describe('the rules of a run', () => {
         agentId: 'agent_child',
         executingAgentId: 'agent_child',
         toolName: 'create_artifact',
-        toolInput: copying('a.txt'),
+        toolInput,
         toolUseId: 'inner',
       },
     });
@@ -401,13 +459,27 @@ describe('the rules of a run', () => {
       const read = jest.fn(async () => ({ decision }));
       registry.register('PreToolUse', { pattern: '^read_file$', hooks: [read] });
       applyReadRulesToCopies(registry);
-      expect((await ask(registry)).decision ?? 'allow').toBe(decision);
+      expect((await ask(registry, copying('a.txt'))).decision ?? 'allow').toBe(decision);
       expect(read).toHaveBeenCalledWith(
         expect.objectContaining({ executingAgentId: 'agent_child' }),
         expect.anything(),
       );
     },
   );
+
+  it('say nothing of a call that copies nothing', async () => {
+    const registry = new HookRegistry();
+    const read = jest.fn(async () => ({ decision: 'deny' as const }));
+    registry.register('PreToolUse', { pattern: '^read_file$', hooks: [read] });
+    applyReadRulesToCopies(registry);
+    const answer = await ask(registry);
+    expect([answer.decision, answer.hasHookFailures, answer.errors]).toEqual([
+      undefined,
+      undefined,
+      [],
+    ]);
+    expect(read).not.toHaveBeenCalled();
+  });
 
   it('stay empty when there are none, so that nothing is held up', () => {
     const registry = new HookRegistry();

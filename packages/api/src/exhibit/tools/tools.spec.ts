@@ -587,6 +587,35 @@ describe('live data', () => {
     expect(review.mock.lastCall?.[1]).not.toHaveProperty('kept');
   });
 
+  it('does not get by a copied page whose scripts would not run', async () => {
+    const user = newUser();
+    const run = () => own(user, 'run_report_mcp_warehouse');
+    const from_attachments = [{ file: 'copied.html' }];
+    const copyOf = (content: string | Buffer) =>
+      importer.readAttachments.mockResolvedValue({
+        ok: true,
+        files: [{ path: 'copied.html', content }],
+      });
+    const { artifact_id } = await createLive(run());
+    const count = await versions();
+    const change = { artifact_id, base_version: 1, from_attachments };
+    const refused = { code: 'live_script', errors: [{ path: 'copied.html' }] };
+
+    for (const page of [PAGE, Buffer.from('<script>alert(1)</script>\u00e9', 'latin1')]) {
+      copyOf(page);
+      expect((await createLive(run(), { from_attachments })).error).toMatchObject(refused);
+      expect((await updateLive(run(), change)).error).toMatchObject(refused);
+    }
+    copyOf('<script src="app.js"></script>');
+    checks.mockImplementationOnce(async (job) => prepareDraft(job));
+    checks.mockResolvedValueOnce({ ok: false, error: { code: 'busy' } });
+    expect((await updateLive(run(), change)).error.code).toBe('busy');
+    expect(await versions()).toBe(count);
+
+    expect(await updateLive(run(), change)).toMatchObject({ version: 2, copied: ['copied.html'] });
+    expect(await createLive(run(), { from_attachments })).toMatchObject({ version: 1 });
+  });
+
   it('does not get by an old page that cannot be checked', async () => {
     const user = newUser();
     const run = () => own(user, 'run_report_mcp_warehouse');
@@ -752,6 +781,25 @@ describe('files that are copied', () => {
       from_attachments: [{ file: 'index.html' }],
     });
     expect(answer).toMatchObject({ version: 1, copied: ['index.html'] });
+  });
+
+  it('are named as unchecked where their syntax would be checked otherwise', async () => {
+    const files = [
+      chart,
+      { path: 'broken.js', content: 'const = 1' },
+      { path: 'a.csv', content: '1' },
+    ];
+    importer.readAttachments.mockResolvedValue({ ok: true, files });
+    const unchecked = [{ path: 'broken.js', reason: 'copied' }];
+    const user = newUser();
+    const made = await create(as(user), { from_attachments });
+    expect(made).toMatchObject({ version: 1, unchecked });
+    const again = { artifact_id: made.artifact_id, base_version: 1, from_attachments };
+    expect(await change(as(user), again)).toMatchObject({ version: 2, unchecked });
+
+    importer.readAttachments.mockResolvedValue({ ok: true, files: [chart] });
+    const plain = await create(as(newUser()), { from_attachments });
+    expect(plain).not.toHaveProperty('unchecked');
   });
 
   it('reach an existing artifact from both places, within one limit', async () => {

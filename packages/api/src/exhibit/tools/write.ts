@@ -40,6 +40,8 @@ import { answer } from './run';
 const KB = 1024;
 /** Files whose scripts the rules of a live page can refuse. */
 const PAGE = /\.(?:html?|mjs)$/i;
+/** Files whose syntax is checked when the call writes them. */
+const CHECKED = /\.(?:html?|m?js|json|svg)$/i;
 
 /** Of each kind of problem. Often one mistake causes all of them. */
 const MAX_PROBLEMS = 5;
@@ -155,6 +157,38 @@ async function check(
         unchecked: job.files.map(({ path }) => ({ path, reason: 'no_verdict' })),
       }
     : draft;
+}
+
+/**
+ * Copied files stay as they are, so a mistake in one is not refused, only named as unchecked. But a
+ * live page has to be one that can run, and like an old page it does not pass without a verdict.
+ */
+async function checkCopies(
+  checker: ArtifactToolDeps['checker'],
+  copies: readonly ImportedFile[],
+  { isBuilt, isLive, fileSize }: Pick<DraftJob, 'isBuilt' | 'isLive' | 'fileSize'>,
+  options: CheckOptions,
+): Promise<CheckerResult> {
+  if (isBuilt) {
+    return { ok: true, files: [], unchecked: [] };
+  }
+  const pages = copies.filter(({ path }) => PAGE.test(path));
+  if (isLive && pages.length > 0) {
+    const sources = new Map(
+      pages.map(({ path, content }) => [
+        path,
+        typeof content === 'string' ? content : content.toString('latin1'),
+      ]),
+    );
+    const draft = await checker.run({ files: [], edits: [], sources, fileSize, isLive }, options);
+    if (!draft.ok) {
+      return draft;
+    }
+  }
+  const unchecked = copies.flatMap(({ path }): UncheckedFile[] =>
+    CHECKED.test(path) ? [{ path, reason: 'copied' }] : [],
+  );
+  return { ok: true, files: [], unchecked };
 }
 
 /** The first path that the call names more than once. Several edits of one file are one change. */
@@ -355,14 +389,17 @@ export const createArtifact = (
     if (twice) {
       return formatFailure(twice);
     }
+    const checked = await checkCopies(checker, imported.files, job, { startMs, signal });
+    if (!checked.ok) {
+      return formatFailure(checked.error);
+    }
     const input = { title, kind, description, entry, files: all, live, embeds };
     const created = await service.create(caller, input, call);
     if (!created.ok) {
       return formatFailure(describe(created.error));
     }
-    const { unchecked } = draft;
     return formatCreated(deps, run, created.value, {
-      unchecked,
+      unchecked: [...draft.unchecked, ...checked.unchecked],
       copied: imported.files.map(({ path }) => path),
       content: { written: [...files, ...textsOf(imported.files)] },
     });
@@ -495,18 +532,19 @@ export const updateArtifact = (
       }
       return { sources, binary };
     };
-    const draft = await check(
-      checker,
-      {
-        files,
-        edits,
-        fileSize,
-        sources: new Map(),
-        isBuilt: artifact.kind === 'react',
-        isLive,
-      },
-      { startMs, signal, ...(edited.length + pages.length > 0 && { loadSources }) },
-    );
+    const job = {
+      files,
+      edits,
+      fileSize,
+      sources: new Map(),
+      isBuilt: artifact.kind === 'react',
+      isLive,
+    };
+    const draft = await check(checker, job, {
+      startMs,
+      signal,
+      ...(edited.length + pages.length > 0 && { loadSources }),
+    });
     if (!draft.ok) {
       return formatFailure(draft.error, current);
     }
@@ -518,6 +556,10 @@ export const updateArtifact = (
     const twice = findRepeated(copied, [...replaced]);
     if (twice) {
       return formatFailure(twice, current);
+    }
+    const checked = await checkCopies(checker, imported.files, job, { startMs, signal });
+    if (!checked.ok) {
+      return formatFailure(checked.error, current);
     }
     const published = await service.publish(
       caller,
@@ -539,7 +581,7 @@ export const updateArtifact = (
     return formatWritten(deps, run, {
       change: published.value,
       audience,
-      unchecked: draft.unchecked,
+      unchecked: [...draft.unchecked, ...checked.unchecked],
       copied,
       content: { written: [...draft.files, ...textsOf(imported.files)], read },
       update: {
