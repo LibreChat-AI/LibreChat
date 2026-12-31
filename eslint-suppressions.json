@@ -549,9 +549,6 @@
     }
   },
   "client/src/components/Web/SourceHovercard.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
       "count": 2
     }
@@ -559,9 +556,6 @@
   "client/src/components/Web/Sources.tsx": {
     "design/disabled-recipe": {
       "count": 2
-    },
-    "shadcn/no-arbitrary-values": {
-      "count": 1
     },
     "shadcn/no-restyle": {
       "count": 23
