@@ -33,7 +33,7 @@ const PICTURE =
  * - `/plain`: no values from the run in its headers
  * - `/bound` and `/parented`: headers made from the request (see `config.mts`)
  * - `/locked`: answers 401 without the token that `/token` gives for a sign-in
- * - `/exchanged` and `/keyed`: take any token and note it in `bearers`
+ * - `/exchanged` and `/keyed`: take any token but the `refused` ones and note it in `bearers`
  * - `/valued`: a header made from a value the person saved
  * - `/placed`: an address made from one
  * - `/renewed`: answers 401 without the latest token that `/grant` gave, until `expire`
@@ -53,6 +53,8 @@ export class Mcp {
   holdTool: Gate | undefined;
   /** What `/exchanged` and `/keyed` were sent as authorization. */
   bearers: string[] = [];
+  /** Tokens that `/exchanged` and `/keyed` answer with 401. */
+  refused = new Set<string>();
   /** How `/grant` was asked for tokens. */
   grants: string[] = [];
   private latest: string | undefined;
@@ -97,6 +99,7 @@ export class Mcp {
   clear(): void {
     this.calls = [];
     this.bearers = [];
+    this.refused.clear();
     this.hold = undefined;
     this.together = 0;
     this.waiting = [];
@@ -141,8 +144,15 @@ export class Mcp {
       return;
     }
 
-    if (name === 'exchanged' || name === 'keyed')
-      this.bearers.push(req.headers.authorization ?? '');
+    if (name === 'exchanged' || name === 'keyed') {
+      const bearer = req.headers.authorization ?? '';
+      if (this.refused.has(bearer)) {
+        req.resume();
+        res.writeHead(401, { 'WWW-Authenticate': 'Bearer error="invalid_token"' }).end();
+        return;
+      }
+      this.bearers.push(bearer);
+    }
     const body = req.method === 'POST' ? await readJson(req) : undefined;
     this.note(name, req, body);
     if (this.hold) await this.hold.opened;

@@ -1,21 +1,13 @@
 import { useState } from 'react';
+import { useToastContext } from '@librechat/client';
 import { CopyButton } from '@librechat/chat/components';
-import { Input, useToastContext } from '@librechat/client';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import { useLiveAnnouncer } from '~/Providers';
 
 /** An ID shown in full with the app's copy button beside it. Its tooltip shows the whole value,
  *  but only once the row is too narrow to show it all. */
-export default function Identifier({
-  value,
-  label,
-  field,
-}: {
-  value: string;
-  label: string;
-  field?: string;
-}) {
+export default function Identifier({ value, label }: { value: string; label: string }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { announcePolite } = useLiveAnnouncer();
@@ -34,43 +26,23 @@ export default function Identifier({
   };
 
   return (
-    <div
-      className={
-        field
-          ? 'flex min-w-0 items-center gap-1'
-          : '-me-1 flex max-w-full min-w-0 items-center gap-1'
-      }
-    >
-      {field ? (
-        <Input
-          readOnly
-          value={value}
-          aria-label={field}
-          dir="ltr"
-          onFocus={(event) => event.target.select()}
-          variant="code"
-          className="min-w-0"
-        />
-      ) : (
-        <OverflowTooltip
-          description={value}
-          focusableWhenOverflowing
-          render={
-            <code className="min-w-0 truncate font-mono text-xs" dir="ltr">
-              {value}
-            </code>
-          }
-        />
-      )}
+    <div className="-me-1 flex max-w-full min-w-0 items-center gap-1">
+      <OverflowTooltip
+        description={value}
+        focusableWhenOverflowing
+        render={
+          <code className="min-w-0 truncate font-mono text-xs" dir="ltr">
+            {value}
+          </code>
+        }
+      />
       <CopyButton
         iconOnly
-        compact={!field}
+        compact
         label={label}
         isCopied={copied}
         onClick={onCopy}
-        className={
-          field ? 'size-9 shrink-0 max-md:size-11' : 'shrink-0 max-md:min-h-11 max-md:min-w-11'
-        }
+        className="shrink-0 max-md:min-h-11 max-md:min-w-11"
       />
     </div>
   );

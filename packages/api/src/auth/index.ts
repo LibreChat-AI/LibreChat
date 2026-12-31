@@ -38,6 +38,7 @@ export * from './emailChangeStore';
 export * from './passwordReset';
 export * from './reuse';
 export * from './openid/index';
+export { sealSessionStore } from './openid/seal';
 export * from './totp';
 export * from './twoFactor';
 export * from './user';

@@ -135,6 +135,7 @@ import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
 import { hasEmptyStringArg, omitEmptyOptionalToolArgs } from './arguments';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
+import { OBO_SETUP_HINT, OboTokenResolutionError } from '~/mcp/oauth';
 import { createLazyOboUpstreamTokenProvider } from '~/mcp/oauth/obo';
 import { MCPServerCatalogRecoveryTracker } from './catalog/recovery';
 import { createMCPAppScope, isToolInAppScope } from './apps/scope';
@@ -150,7 +151,6 @@ import { createAuthIdentityContext } from '~/utils/identity';
 import { createRedactor } from '~/agents/credentials/redact';
 import { transferMCPToolResources } from './fileTransfer';
 import { guardUnattendedOAuth } from './oauth/unattended';
-import { OboTokenResolutionError } from '~/mcp/oauth';
 import { OAuthLifecycleRelay } from './oauth/pending';
 import { getMCPOAuthLeaseId } from './oauth/tokens';
 import { ListingRefusals } from './catalog/refusal';
@@ -180,6 +180,8 @@ function createOboToolCallErrorMessage(
     failureSuffix = 'Re-authenticate the user or verify the configured OBO scopes and retry.';
   } else if (error.reason === 'session_refresh_failed') {
     failureSuffix = 'Please sign in again.';
+  } else if (error.reason === 'setup_required') {
+    failureSuffix = OBO_SETUP_HINT;
   } else if (error.reason === 'missing_upstream_provider') {
     failureSuffix = 'Configure a renewable upstream credential provider before retrying.';
   }

@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import sharp from 'sharp';
 import { logger } from '@librechat/data-schemas';
 import type { IUser } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
@@ -11,14 +10,11 @@ import type {
   ProcessAvatarParams,
 } from '~/storage/types';
 import { AVATAR_BASE_PATH, DEFAULT_BASE_PATH as defaultBasePath } from '~/storage/constants';
-import { convertImageBuffer } from '~/files/format';
+import { prepareImageUpload } from '~/files/format';
+import { sniffImageMimeType } from '~/files/mime';
+import { avatarFileName } from './avatar';
 
 export interface ImageServiceDeps {
-  resizeImageBuffer: (
-    buffer: Buffer,
-    resolution: string,
-    endpoint: string,
-  ) => Promise<{ buffer: Buffer; width: number; height: number; type?: string }>;
   updateUser: (userId: string, update: { avatar: string }) => Promise<IUser | null>;
   updateFile: (params: { file_id: string }) => Promise<TFile>;
 }
@@ -37,7 +33,7 @@ export interface ImageServiceConfig {
 export class ImageService {
   /**
    * @param saveBuffer - Strategy-specific function that persists a buffer and returns a download URL.
-   * @param deps - External dependencies (resize, user/file update callbacks).
+   * @param deps - External dependencies (user/file update callbacks).
    * @param config - Optional per-strategy configuration.
    */
   constructor(
@@ -68,20 +64,19 @@ export class ImageService {
       const inputBuffer = await fs.promises.readFile(inputFilePath);
 
       const {
-        buffer: resizedBuffer,
+        buffer: processedBuffer,
+        fileName,
         width,
         height,
-        type,
-      } = await this.deps.resizeImageBuffer(inputBuffer, resolution, endpoint);
-
-      const userId = req.user.id;
-      const { buffer: processedBuffer, fileName } = await convertImageBuffer({
-        buffer: resizedBuffer,
-        type,
+      } = await prepareImageUpload({
+        buffer: inputBuffer,
+        resolution,
+        endpoint,
         fileName: `${file_id}__${path.basename(inputFilePath)}`,
-        outputType: appConfig?.imageOutputType ?? 'webp',
+        outputType: appConfig?.imageOutputType,
       });
 
+      const userId = req.user.id;
       const downloadURL = await this.saveBuffer({
         userId,
         buffer: processedBuffer,
@@ -132,13 +127,8 @@ export class ImageService {
     tenantId = null,
   }: ProcessAvatarParams): Promise<string> {
     try {
-      const metadata = await sharp(buffer).metadata();
-      const extension = metadata.format ?? 'png';
-      const timestamp = new Date().getTime();
-
-      const fileName = agentId
-        ? `agent-${agentId}-avatar-${timestamp}.${extension}`
-        : `avatar-${timestamp}.${extension}`;
+      const extension = sniffImageMimeType(buffer)?.split('/')[1] ?? 'png';
+      const fileName = avatarFileName(agentId, extension);
 
       const downloadURL = await this.saveBuffer({ userId, buffer, fileName, basePath, tenantId });
 

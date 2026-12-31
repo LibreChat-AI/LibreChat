@@ -546,6 +546,21 @@ it('calls action update success once with absent list caches', async () => {
   client.clear();
 });
 
+it('shows the sharing state that a save answers with, not the one from before', async () => {
+  const client = new QueryClient();
+  const key = [QueryKeys.agent, 'owned'];
+  client.setQueryData(key, { ...createAgent('owned'), isPublic: false });
+  jest
+    .mocked(dataService.updateAgent)
+    .mockResolvedValue({ ...createAgent('owned'), isPublic: true });
+  const { result } = renderHook(() => useUpdateAgentMutation(), { wrapper: createWrapper(client) });
+  await act(async () => {
+    await result.current.mutateAsync({ agent_id: 'owned', data: { name: 'Renamed' } });
+  });
+  expect(client.getQueryData(key)).toMatchObject({ isPublic: true });
+  client.clear();
+});
+
 describe('invalidateAgentMarketplaceQueries', () => {
   it('marks paged agent lists stale, such as the workspace list, and leaves the selector lists alone', () => {
     const queryClient = new QueryClient();

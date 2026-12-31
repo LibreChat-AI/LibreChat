@@ -184,12 +184,16 @@ export class Chat {
       method: 'POST',
       token,
     });
-    const query = new URL(link).searchParams;
+    const { origin, searchParams: query } = new URL(link);
+    const { identity } = this.harness;
     const back = new URL(query.get('redirect_uri') ?? '');
     back.searchParams.set('code', 'golden-code');
     back.searchParams.set('state', query.get('state') ?? '');
+    /* The identity provider takes only a code it gave out. The MCP servers' own one takes any. */
+    const path =
+      origin === identity.issuer ? identity.agree(link) : `${back.pathname}${back.search}`;
     const cookies = bound.headers.getSetCookie().map((cookie) => cookie.split(';')[0]);
-    const returned = await this.harness.client.request(`${back.pathname}${back.search}`, {
+    const returned = await this.harness.client.request(path, {
       headers: { Cookie: cookies.join('; ') },
     });
     return { status: returned.status, location: returned.headers.get('location') };

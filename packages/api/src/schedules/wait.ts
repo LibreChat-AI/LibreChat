@@ -1,6 +1,6 @@
 import type { ScheduleMCPOutcome, ScheduleWaitAction } from 'librechat-data-provider';
 import type { FireableSchedule, ScheduleLimits } from './types';
-import { computeNextRunAt, onceAt } from './cadence';
+import { nextRunOf, onceAt } from './cadence';
 
 const MINUTE_MS = 60_000;
 
@@ -39,15 +39,7 @@ export function recheckAt(
   const once = onceAt(schedule.cadence) != null;
   const late = once ? limits.once.lateMinutes : limits.startWithinMinutes;
   const latest = scheduledFor.getTime() + Math.min(minutes, late / 2) * MINUTE_MS;
-  const next = once
-    ? null
-    : computeNextRunAt({
-        cadence: schedule.cadence,
-        timezone: schedule.timezone,
-        scheduleId: schedule.id,
-        endsAt: schedule.endsAt,
-        after: scheduledFor,
-      });
+  const next = once ? null : nextRunOf(schedule, scheduledFor);
   const until = next == null ? latest : Math.min(latest, next.getTime() - RECHECK_MS);
   if (now.getTime() >= until) return null;
   // The last check is at the end of the wait, which is the time its owner is told.

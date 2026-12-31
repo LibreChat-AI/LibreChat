@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { Button, buttonVariants } from './Button';
 import OGDialogTemplate from './OGDialogTemplate';
 import { OGDialog } from './OriginalDialog';
+import { Alert } from './Alert';
 import { cn } from '~/utils';
 
 jest.mock('react-i18next', () => ({
@@ -10,6 +11,16 @@ jest.mock('react-i18next', () => ({
 }));
 
 describe('Button', () => {
+  it('keeps a neutral action inside an alert usable as a link', () => {
+    render(
+      <Alert variant="info">
+        <Button asChild variant="outline">
+          <a href="/files">View files</a>
+        </Button>
+      </Alert>,
+    );
+    expect(screen.getByRole('link', { name: 'View files' })).toHaveAttribute('href', '/files');
+  });
   it('keeps fold headers in inherited typography with their original hover and focus geometry', () => {
     render(<Button variant="fold-header">Tool activity</Button>);
     const header = screen.getByRole('button', { name: 'Tool activity' });

@@ -548,6 +548,13 @@ describe('reviewing a schedule', () => {
     expect(terms[2]).toHaveTextContent('2099-07-01 09:00');
   });
 
+  test('says from when a repeating one runs, and how many times', async () => {
+    const terms = await review({ cron: '0 9 * * *', from: '2099-01-15T00:00', max_runs: 1500 });
+    expect(terms).toHaveLength(5);
+    expect(terms[2]).toHaveTextContent('2099-01-15 00:00');
+    expect(terms[3]).toHaveTextContent((1500).toLocaleString());
+  });
+
   test('says when the server ends one that names no end itself', async () => {
     const terms = await review({ cron: '0 9 * * *' }, 90);
     expect(terms).toHaveLength(4);

@@ -16,7 +16,7 @@ import { configuredRequestBudget } from '~/utils/timeouts';
 import { animatedWebP, areaStorageError } from './stream';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveDownloadPath } from '~/storage/path';
-import { coversPixels } from './draw';
+import { coversPixels } from '../pictures/draw';
 
 /** Provider limits of the source image, checked before anything decodes it. */
 export const MAX_AREA_SOURCE_BYTES: number = 50 * 1024 * 1024;

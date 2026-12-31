@@ -1,5 +1,4 @@
 import { EToolResources, isSvgMimeType } from 'librechat-data-provider';
-import type { Metadata } from 'sharp';
 
 /**
  * Media types for the image formats sharp encodes. `heif` covers both AVIF and HEIC, which share
@@ -18,7 +17,7 @@ const SHARP_FORMAT_MIME_TYPES: Readonly<Record<string, string>> = {
   webp: 'image/webp',
 };
 
-export type EncodedImageMetadata = Pick<Metadata, 'format' | 'compression'>;
+export type EncodedImageMetadata = { format?: string; compression?: string };
 
 /**
  * Resolves the media type of an encoded image from what sharp read back out of it.

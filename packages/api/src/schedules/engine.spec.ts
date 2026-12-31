@@ -95,6 +95,7 @@ function makeMethods(...schedules: FireableSchedule[]) {
     getDeletingSchedules: jest.fn(async () => []),
     markEraseAttempted: jest.fn(async () => undefined),
     recordRunOutcome: jest.fn(async () => undefined),
+    returnRun: jest.fn(async () => undefined),
     getUnarmedSchedules: jest.fn(async () => []),
     armSchedule: jest.fn(async () => undefined),
     eraseScheduleIfDrained: jest.fn(async () => true),
@@ -1263,7 +1264,7 @@ describe('one-time schedules', () => {
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { ...lateBy(60), agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', 'missed');
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', 'missed', undefined);
     expect(methods.disableSchedule).not.toHaveBeenCalled();
     // Its history says so too, from the note that the same write left.
     const [, next, scheduledFor, , missed] = methods.advanceSchedule.mock.calls[0];
@@ -1332,7 +1333,7 @@ describe('one-time schedules', () => {
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined, undefined);
     expect(methods.recordPendingMissed).not.toHaveBeenCalled();
   });
 
@@ -1466,7 +1467,7 @@ describe('repeating schedules that end', () => {
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined, undefined);
     expect(methods.recordPendingMissed).toHaveBeenCalledWith('sched-1');
     expect(methods.disableSchedule).not.toHaveBeenCalled();
   });
@@ -1485,7 +1486,7 @@ describe('repeating schedules that end', () => {
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined, undefined);
     expect(methods.recordPendingMissed).not.toHaveBeenCalled();
   });
 
@@ -1495,7 +1496,7 @@ describe('repeating schedules that end', () => {
     const methods = makeMethods(late);
     await tickOnce(makeDeps(methods));
     expect(methods.advanceSchedule.mock.calls.map(([, next]) => next)).toEqual([null]);
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined, undefined);
   });
 
   it('are finished by the sweep once no run is left, and armed where one is', async () => {

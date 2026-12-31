@@ -263,6 +263,8 @@ jest.mock('~/server/utils/queue', () => ({
   LB_QueueAsyncCall: jest.fn(),
 }));
 
+jest.mock('./pictures', () => ({ clean: () => jest.fn() }));
+
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(),
 }));

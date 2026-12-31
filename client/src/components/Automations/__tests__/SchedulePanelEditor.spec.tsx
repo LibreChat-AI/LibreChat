@@ -442,34 +442,150 @@ describe('SchedulePanelEditor', () => {
     expect(screen.getByText('com_ui_schedule_target_locked')).toBeInTheDocument();
   });
 
-  it('gives a repeating schedule a last day, and refuses one with no run left', async () => {
-    service.getSchedules.mockResolvedValue({
-      schedules: [],
-      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, ends: true },
+  describe('what a repeating schedule is bound by', () => {
+    const limits = { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false };
+    const serve = (known: { ends?: boolean; starts?: boolean }) =>
+      service.getSchedules.mockResolvedValue({ schedules: [], limits: { ...limits, ...known } });
+    const endBy = async (option: 'never' | 'date' | 'count') => {
+      fireEvent.click(await screen.findByRole('combobox', { name: /^com_ui_schedule_ends_when/ }));
+      fireEvent.click(
+        await screen.findByRole('option', { name: `com_ui_schedule_ends_${option}` }),
+      );
+    };
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const saved = async (): Promise<object> => {
+      await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(1));
+      return service.updateSchedule.mock.calls[0][1];
+    };
+
+    it('is a last day, refused while it is empty or leaves no run', async () => {
+      serve({ ends: true });
+      renderEditor();
+      await endBy('date');
+      const end = await screen.findByLabelText('com_ui_schedule_ends');
+      expect(end).toHaveAccessibleDescription('com_ui_schedule_date_required');
+      fireEvent.change(end, { target: { value: '2020-01-01' } });
+      expect(await screen.findByText('com_ui_schedule_no_run_left')).toHaveAttribute(
+        'role',
+        'alert',
+      );
+      expect(end).toBeInvalid();
+      expect(end).toHaveAccessibleDescription('com_ui_schedule_no_run_left');
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+      fireEvent.change(end, { target: { value: '2099-07-01' } });
+      await waitFor(() => expect(end).toBeValid());
+      save();
+      expect(await saved()).toMatchObject({ endsAt: '2099-07-01T23:59:00.000Z' });
     });
-    renderEditor();
-    const end = await screen.findByLabelText('com_ui_schedule_ends');
-    fireEvent.change(end, { target: { value: '2020-01-01' } });
-    expect(await screen.findByText('com_ui_schedule_no_run_left')).toHaveAttribute('role', 'alert');
-    expect(end).toBeInvalid();
-    expect(end).toHaveAccessibleDescription('com_ui_schedule_no_run_left');
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 
-    fireEvent.change(end, { target: { value: '2099-07-01' } });
-    await waitFor(() => expect(end).toBeValid());
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() =>
-      expect(service.updateSchedule).toHaveBeenCalledWith(
-        'sched-1',
-        expect.objectContaining({ endsAt: expect.stringMatching(/^2099-07-0[12]T/) }),
-      ),
-    );
-  });
+    it('is a first day and a number of runs, sent without the end that was not chosen', async () => {
+      serve({ ends: true, starts: true });
+      renderEditor();
+      const start = await screen.findByLabelText('com_ui_schedule_starts');
+      fireEvent.change(start, { target: { value: '2099-01-15' } });
+      await endBy('count');
+      const runs = await screen.findByRole('spinbutton', { name: 'com_ui_schedule_max_runs' });
+      expect(runs).toHaveValue('10');
+      fireEvent.change(runs, { target: { value: '' } });
+      expect(await screen.findByText('com_ui_schedule_runs_required')).toBeInTheDocument();
+      expect(runs).toHaveAccessibleDescription('com_ui_schedule_runs_required');
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 
-  it('offers no last day where the server would drop it', async () => {
-    renderEditor();
-    expect(await screen.findByTestId('schedule-summary')).toBeInTheDocument();
-    expect(screen.queryByLabelText('com_ui_schedule_ends')).not.toBeInTheDocument();
+      fireEvent.change(runs, { target: { value: '4' } });
+      save();
+      const payload = await saved();
+      expect(payload).toMatchObject({ startsAt: '2099-01-15T00:00:00.000Z', maxRuns: 4 });
+      expect(payload).not.toHaveProperty('endsAt');
+      expect(payload).not.toHaveProperty('cadence');
+    });
+
+    it('refuses a first day after the last one', async () => {
+      serve({ ends: true, starts: true });
+      renderEditor({ schedule: { ...sampleSchedule, endsAt: '2099-07-01T23:59:00.000Z' } });
+      const start = await screen.findByLabelText('com_ui_schedule_starts');
+      fireEvent.change(start, { target: { value: '2099-07-02' } });
+      expect(await screen.findByText('com_ui_schedule_start_after_end')).toBeInTheDocument();
+      expect(start).toBeInvalid();
+      expect(screen.getByLabelText('com_ui_schedule_ends')).toBeValid();
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    });
+
+    it('runs again once a finished schedule is given a higher number', async () => {
+      serve({ ends: true, starts: true });
+      renderEditor({
+        schedule: {
+          ...sampleSchedule,
+          enabled: false,
+          finishedAt: '2026-12-20T08:00:00.000Z',
+          maxRuns: 5,
+          runsUsed: 5,
+        },
+      });
+      const runs = await screen.findByRole('spinbutton', { name: 'com_ui_schedule_max_runs' });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      fireEvent.change(runs, { target: { value: '4' } });
+      expect(await screen.findByText('com_ui_schedule_runs_used_up')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+      fireEvent.change(runs, { target: { value: '8' } });
+      save();
+      expect(await saved()).toMatchObject({ maxRuns: 8, enabled: true });
+    });
+
+    it('keeps out of a rename, also when the number was changed elsewhere meanwhile', async () => {
+      serve({ ends: true, starts: true });
+      const bound = { ...sampleSchedule, startsAt: '2099-01-15T00:00:00.000Z', maxRuns: 5 };
+      const { rerender, onBack, onDeleted } = renderEditor({ schedule: bound });
+      expect(await screen.findByLabelText('com_ui_schedule_starts')).toHaveValue('2099-01-15');
+      rerender(
+        <SchedulePanelEditor
+          schedule={{ ...bound, maxRuns: 8 }}
+          consentEnabled={false}
+          onBack={onBack}
+          onDeleted={onDeleted}
+        />,
+      );
+      fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Renamed' } });
+      save();
+      const payload = await saved();
+      expect(payload).toMatchObject({ name: 'Renamed' });
+      for (const field of ['startsAt', 'endsAt', 'maxRuns', 'enabled']) {
+        expect(payload).not.toHaveProperty(field);
+      }
+    });
+
+    it('is cleared as a whole by an end that never comes', async () => {
+      serve({ ends: true, starts: true });
+      const endsAt = '2099-07-01T23:59:00.000Z';
+      renderEditor({ schedule: { ...sampleSchedule, endsAt, maxRuns: 5, runsUsed: 1 } });
+      expect(await screen.findByLabelText('com_ui_schedule_ends')).toHaveValue('2099-07-01');
+      expect(screen.getByRole('spinbutton', { name: 'com_ui_schedule_max_runs' })).toHaveValue('5');
+      await endBy('never');
+      save();
+      expect(await saved()).toMatchObject({ endsAt: null, maxRuns: null });
+    });
+
+    it('is not offered where the server would drop it', async () => {
+      renderEditor();
+      expect(await screen.findByTestId('schedule-summary')).toBeInTheDocument();
+      expect(screen.queryByLabelText('com_ui_schedule_starts')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('combobox', { name: /^com_ui_schedule_ends_when/ }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('offers only a last day where the server knows no more', async () => {
+      serve({ ends: true });
+      renderEditor();
+      fireEvent.click(await screen.findByRole('combobox', { name: /^com_ui_schedule_ends_when/ }));
+      const options = await screen.findAllByRole('option');
+      expect(options.map((option) => option.textContent)).toEqual([
+        'com_ui_schedule_ends_never',
+        'com_ui_schedule_ends_date',
+      ]);
+      expect(screen.queryByLabelText('com_ui_schedule_starts')).not.toBeInTheDocument();
+    });
   });
 
   it('creates a schedule that runs once, and refuses a time that has passed', async () => {

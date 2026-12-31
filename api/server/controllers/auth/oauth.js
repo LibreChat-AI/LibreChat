@@ -14,6 +14,7 @@ const { setAuthTokens } = require('~/server/services/AuthService');
 const { onSignIn } = require('~/server/services/SignIn');
 const { sendOpenIDAuthResponse } = require('~/server/services/OpenIDRefreshRecovery');
 const getLogStores = require('~/cache/getLogStores');
+const { getSealer } = require('~/cache/sealer');
 const { checkBan } = require('~/server/middleware');
 const { generateToken } = require('~/models');
 
@@ -67,6 +68,7 @@ function createOAuthHandler(redirectUri = domains.client) {
           callbackUrl.origin,
           req.pkceChallenge,
           expiresAt,
+          getSealer(),
         );
         callbackUrl.searchParams.set('code', exchangeCode);
         logger.info(`[OAuth] Admin panel redirect with exchange code for user: ${req.user._id}`);

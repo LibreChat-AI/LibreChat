@@ -1325,6 +1325,8 @@ export const AUDIT_ACTIONS = [
   'acl.public_changed',
   /** A chat project deleted with its grants; target `{ type: 'project', id }`. */
   'project.deleted',
+  /** A chat project given another owner, both named in `metadata`; target as above. */
+  'project.handed_over',
   'mcp_server.created',
   'mcp_server.updated',
   'mcp_server.deleted',
@@ -1437,6 +1439,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'acl.revoked': 'acl',
   'acl.public_changed': 'acl',
   'project.deleted': 'acl',
+  'project.handed_over': 'acl',
   'mcp_server.created': 'mcp',
   'mcp_server.updated': 'mcp',
   'mcp_server.deleted': 'mcp',

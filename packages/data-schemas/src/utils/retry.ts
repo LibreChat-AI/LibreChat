@@ -12,12 +12,28 @@ interface RetryOptions {
   logPermanentFailure?: boolean;
 }
 
+/**
+ * What Amazon DocumentDB answers when two servers create the same index in the same instant.
+ * The second text can also mean a lasting name clash, so both get the limited attempts of
+ * `retryWithBackoff` rather than the open wait for a running build.
+ */
+const SAME_INDEX_RACES = [
+  'Non-unique',
+  'internal namespace name generated from requested index is same',
+];
+
 const DEFAULT_OPTIONS: Required<Omit<RetryOptions, 'onRetry'>> = {
   maxAttempts: 5,
   baseDelayMs: 100,
   maxDelayMs: 10_000,
   jitter: true,
-  retryableErrors: ['deadlock', 'lock timeout', 'write conflict', 'ECONNRESET'],
+  retryableErrors: [
+    'deadlock',
+    'lock timeout',
+    'write conflict',
+    'ECONNRESET',
+    ...SAME_INDEX_RACES,
+  ],
   logPermanentFailure: true,
 };
 
@@ -176,6 +192,13 @@ export function isIndexBuildInProgress(error: unknown): boolean {
     return true;
   }
   return (candidate?.message ?? '').toLowerCase().includes(INDEX_BUILD_IN_PROGRESS_MESSAGE);
+}
+
+/** Whether another server's work on the same collection refused this build, so that it is worth another try. */
+export function isIndexBuildOvertaken(error: Error): boolean {
+  return (
+    isIndexBuildInProgress(error) || SAME_INDEX_RACES.some((text) => error.message.includes(text))
+  );
 }
 
 /**

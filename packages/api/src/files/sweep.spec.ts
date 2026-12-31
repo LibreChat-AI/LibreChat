@@ -5,6 +5,7 @@ import {
   startExpiredFileSweep,
   createClusteredFileSweep,
   getExpiredFileRetryDelay,
+  createOwnerConfigResolver,
   getFileRetentionMaxAttempts,
   getFileRetentionSweepInterval,
   createExpiredFileSweepRequest,
@@ -85,6 +86,24 @@ describe('expired file sweep helpers', () => {
         userId: 'user-123',
       }).user.tenantId,
     ).toBe('');
+  });
+
+  it('uses the settings of each owner, and none in their place', async () => {
+    const appConfig = {} as AppConfig;
+    const stored: Record<string, AppConfig> = { a: {} as AppConfig, b: {} as AppConfig };
+    const loadAppConfig = jest.fn(async ({ tenantId = '' }) => stored[tenantId]);
+    const resolve = createOwnerConfigResolver({ appConfig, loadAppConfig });
+
+    for (const tenantId of ['a', 'b', 'a']) {
+      expect(await resolve({ user: 'user-1', tenantId })).toBe(stored[tenantId]);
+    }
+    expect(loadAppConfig.mock.calls).toEqual([
+      [expect.objectContaining({ userId: 'user-1', tenantId: 'a', failClosed: true })],
+      [expect.objectContaining({ userId: 'user-1', tenantId: 'b', failClosed: true })],
+    ]);
+    await expect(resolve({ user: 'user-1', tenantId: 'unknown' })).rejects.toThrow(
+      'App configuration could not be loaded',
+    );
   });
 
   it('counts files without owners as failed without deleting them', async () => {
