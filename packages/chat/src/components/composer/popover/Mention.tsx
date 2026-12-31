@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
+import { DEFAULT_COMPOSER_TRIGGERS } from 'librechat-data-provider';
 import type { KeyboardEvent, MutableRefObject } from 'react';
 import type { ChatMentionSource, MentionRow } from '../../../react/mentions';
 import type { CommandDismissReason, CommandRow } from './Command';
@@ -9,8 +10,10 @@ import CommandPopover from './Command';
 
 export interface MentionPopoverProps {
   textAreaRef: MutableRefObject<HTMLTextAreaElement | null>;
-  /** The character that opened the popover; `+` adds a conversation instead of switching. */
+  /** The character that opened the popover. */
   commandChar?: string;
+  /** Whether the picker switches models or adds a parallel response. */
+  mode?: 'mention' | 'add-convo';
   /** Localized placeholder for the search field. */
   placeholder: string;
   /** What the popover searches, in one list without headings. Keep the array itself from render to
@@ -32,7 +35,10 @@ type Row = CommandRow & { row: MentionRow };
  *  An option that opens another source lists that one in place. */
 export default function MentionPopover({
   textAreaRef,
-  commandChar = '@',
+  mode,
+  commandChar = mode !== 'add-convo'
+    ? DEFAULT_COMPOSER_TRIGGERS.modelSwitch
+    : DEFAULT_COMPOSER_TRIGGERS.parallelResponse,
   placeholder,
   sources,
   resolve,
@@ -124,7 +130,7 @@ export default function MentionPopover({
 
   return (
     <CommandPopover
-      type={commandChar !== '@' ? 'add-convo' : 'mention'}
+      type={mode ?? (commandChar === '@' ? 'mention' : 'add-convo')}
       placeholder={placeholder}
       inputRef={initInputRef}
       searchValue={searchValue}
