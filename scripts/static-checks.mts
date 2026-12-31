@@ -34,7 +34,7 @@
  *
  * Flags: --staged, --full, --fast, --only <ids>, --skip <ids>, --concurrency <n>,
  * --serial, --verbose, --list. Check ids: eslint, prettier, imports, eslint-config, json,
- * suppressions, css-colors, casing, circular-deps, typecheck, config-tests, i18n, depcheck.
+ * suppressions, css-colors, error-cards, casing, circular-deps, typecheck, config-tests, i18n, depcheck.
  */
 
 import { fileURLToPath } from 'node:url';
@@ -61,6 +61,7 @@ import { crashMessage, findCrash, resolveTypecheck } from './typecheck.mts';
 import { isTranslationReferenced, referenceIn } from './i18n.mts';
 import { introducedViolations, isDesignRule } from './diagnostics.mts';
 import { findCasingCollisions, trackedPaths } from './casing.mts';
+import { newErrorCards } from './error-cards.mts';
 import { importedPackages } from './imports.mts';
 import type { BuildResult } from './static-checks-pool.mts';
 import {
@@ -122,6 +123,15 @@ const FILTERS = {
     'scripts/diagnostics*.mts',
     '.github/workflows/static-checks.yml',
     '!**.md',
+  ],
+  error_cards: [
+    'client/src/**',
+    'packages/client/src/**',
+    'packages/chat/src/**',
+    'scripts/error-cards.mts',
+    'scripts/error-cards.test.mts',
+    'scripts/static-checks.mts',
+    '.github/workflows/static-checks.yml',
   ],
   // Stylesheets are outside the design lint, which reads JSX.
   css_colors: [
@@ -1545,18 +1555,7 @@ async function introducedWithinAllowance(
   if (subjects.length === 0) return [];
 
   const baseRef = baseCommit();
-  /** Where each file came from: a rename carries its violations with it, and
-   *  asking for the new path at the base would call every one of them new. */
-  const renames = new Map<string, string>();
-  const renamed = runCommand(GIT, ['diff', '--name-status', '-M', baseRef, '--']);
-  if (renamed.status === 0) {
-    for (const line of renamed.stdout.split('\n')) {
-      /** Trimmed: git's output carries CRLF on some checkouts, and a `\r` would
-       *  key the map on a path no report ever names. */
-      const [status, from, to] = line.trim().split('\t');
-      if (status?.startsWith('R') && from && to) renames.set(to, from);
-    }
-  }
+  const renames = renamedPaths(baseRef);
 
   /** Whether a file existed at the base, and under which name — asked of git,
    *  not inferred from its contents: a tracked empty file reads the same as a
@@ -1980,6 +1979,51 @@ async function findUnusedI18nKeys(): Promise<CheckOutcome> {
     output: `Found ${unused.length} unused i18n key(s):\n${unused.map((key) => `  ${key}`).join('\n')}`,
     hints: [`Remove them from ${I18N_FILE} or reference them in the source.`],
   };
+}
+
+function renamedPaths(baseRef: string) {
+  /** Where each file came from: a rename carries its violations with it, and
+   *  asking for the new path at the base would call every one of them new. */
+  const renames = new Map<string, string>();
+  const renamed = runCommand(GIT, ['diff', '--name-status', '-M', baseRef, '--']);
+  if (renamed.status === 0) {
+    for (const line of renamed.stdout.split('\n')) {
+      /** Trimmed: git's output carries CRLF on some checkouts, and a `\r` would
+       *  key the map on a path no report ever names. */
+      const [status, from, to] = line.trim().split('\t');
+      if (status?.startsWith('R') && from && to) renames.set(to, from);
+    }
+  }
+
+  return renames;
+}
+
+async function checkErrorCards(context: CheckContext): Promise<CheckOutcome> {
+  const tests = await runCommandAsync(
+    { command: process.execPath, args: ['--test', resolve(ROOT, 'scripts/error-cards.test.mts')] },
+    [],
+  );
+  if (tests.status !== 0) return { ok: false, output: tests.output };
+  const base = baseCommit();
+  const renames = renamedPaths(base);
+  const errors: string[] = [];
+  for (const path of context.sourceFiles) {
+    if (
+      !/\.[jt]sx$/.test(path) ||
+      DESIGN_TEST_SOURCE.test(path) ||
+      path.includes('/__tests__/') ||
+      !DESIGN_ROOTS.some((root) => path.startsWith(root + '/'))
+    )
+      continue;
+    const previous = runCommand(GIT, ['show', base + ':' + (renames.get(path) ?? path)]);
+    const after = await readFile(resolve(ROOT, path), 'utf8');
+    for (const line of newErrorCards(path, previous.status === 0 ? previous.stdout : '', after)) {
+      errors.push(
+        path + ':' + line + ' Use ErrorCard from @librechat/client for this error or recovery row.',
+      );
+    }
+  }
+  return { ok: errors.length === 0, output: errors.join('\n') };
 }
 
 // --------------------------------------------------------------- CSS colours
@@ -2410,6 +2454,13 @@ const CHECKS: Check[] = [
     tier: 'fast',
     group: 'css_colors',
     run: checkCssColors,
+  },
+  {
+    id: 'error-cards',
+    title: 'Shared error cards',
+    tier: 'fast',
+    group: 'error_cards',
+    run: checkErrorCards,
   },
   { id: 'casing', title: 'Path casing', tier: 'fast', group: 'casing', run: checkCasing },
   {

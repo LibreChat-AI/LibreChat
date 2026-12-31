@@ -11,6 +11,7 @@ import type { UseFormReturn } from 'react-hook-form';
 import type { useModelCatalog } from '~/data-provider/Endpoints/models';
 import type { AgentForm, AgentModelPanelProps } from '~/common';
 import type { InstructionsPromptStatus } from './Instructions';
+import en from '~/locales/en/translation.json';
 
 // Mock toast context - define this after all mocks
 let mockShowToast: jest.Mock;
@@ -2360,7 +2361,7 @@ describe('AgentPanel - full page', () => {
     expect(mockFooterProps?.save).toBe('failed');
     expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute('type', 'submit');
 
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_dismiss' }));
+    fireEvent.click(screen.getByRole('button', { name: en.com_ui_dismiss }));
     await waitFor(() => {
       expect(screen.queryByText('com_agents_editor_save_failed')).not.toBeInTheDocument();
     });

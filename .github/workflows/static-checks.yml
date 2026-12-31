@@ -118,6 +118,14 @@ jobs:
               - 'scripts/diagnostics*.mts'
               - '.github/workflows/static-checks.yml'
               - '!**.md'
+            error_cards:
+              - 'client/src/**'
+              - 'packages/client/src/**'
+              - 'packages/chat/src/**'
+              - 'scripts/error-cards.mts'
+              - 'scripts/error-cards.test.mts'
+              - 'scripts/static-checks.mts'
+              - '.github/workflows/static-checks.yml'
             # Stylesheets are outside the design lint, which reads JSX.
             css_colors:
               - 'client/src/**/*.css'
@@ -274,6 +282,7 @@ jobs:
           RUN_ESLINT: ${{ steps.paths.outputs.eslint }}
           RUN_ESLINT_CONFIG: ${{ steps.paths.outputs.eslint_config }}
           RUN_SUPPRESSIONS: ${{ steps.paths.outputs.suppressions }}
+          RUN_ERROR_CARDS: ${{ steps.paths.outputs.error_cards }}
           RUN_CSS_COLORS: ${{ steps.paths.outputs.css_colors }}
           RUN_CONFIG: ${{ steps.paths.outputs.config }}
           RUN_I18N: ${{ steps.paths.outputs.i18n }}
@@ -461,6 +470,10 @@ jobs:
               fi
             fi
             node scripts/static-checks.mts --against "$BASE_SHA" --only suppressions
+          }
+
+          run_error_cards() {
+            node scripts/static-checks.mts --against "$BASE_SHA" --only error-cards
           }
 
           run_css_colors() {
@@ -701,6 +714,9 @@ jobs:
           fi
           if [[ "$RUN_I18N" == "true" ]]; then
             start "Unused i18n keys" run_i18n
+          fi
+          if [[ "$RUN_ERROR_CARDS" == "true" ]]; then
+            start "Shared error cards" run_error_cards
           fi
           if [[ "$RUN_CSS_COLORS" == "true" ]]; then
             start "CSS colour literals" run_css_colors

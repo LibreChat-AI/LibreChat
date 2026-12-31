@@ -1,61 +1,46 @@
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
-import { convertImageBuffer, generatedImageNames } from './format';
+import { generatedImageNames, prepareImageUpload } from './format';
+import { resizeImageBuffer } from './resize';
 
-const jpeg = async (): Promise<Buffer> =>
-  sharp({ create: { width: 8, height: 8, channels: 3, background: '#d22' } })
+const jpeg = async (width = 8, height = 8): Promise<Buffer> =>
+  sharp({ create: { width, height, channels: 3, background: '#d22' } })
     .jpeg()
     .toBuffer();
 
-describe('convertImageBuffer', () => {
-  it('converts JPEG bytes with a PNG filename into an actual PNG', async () => {
-    const input = await jpeg();
-    const image = await convertImageBuffer({
-      buffer: input,
-      type: 'image/jpeg',
+const hash = (buffer: Buffer): string => createHash('sha256').update(buffer).digest('hex');
+
+describe('prepareImageUpload', () => {
+  it('turns JPEG bytes with a PNG filename into an actual PNG', async () => {
+    const image = await prepareImageUpload({
+      buffer: await jpeg(),
       fileName: 'photo.png',
       outputType: 'png',
     });
 
     expect(image.fileName).toBe('photo.png');
     expect((await sharp(image.buffer).metadata()).format).toBe('png');
-    expect(image.sha256).toBe(createHash('sha256').update(image.buffer).digest('hex'));
-    expect(image.sha256).not.toBe(createHash('sha256').update(input).digest('hex'));
+    expect(image.sha256).toBe(hash(image.buffer));
   });
 
-  it('preserves the buffer when both its type and filename match', async () => {
+  it('encodes a picture once when its bytes already have the target format', async () => {
     const buffer = await jpeg();
-    const image = await convertImageBuffer({
+    const image = await prepareImageUpload({
       buffer,
-      type: 'image/jpeg',
       fileName: 'photo.JPEG',
       outputType: 'jpeg',
     });
+    const resized = await resizeImageBuffer(buffer, 'high');
 
-    expect(image).toEqual({
-      buffer,
-      fileName: 'photo.JPEG',
-      sha256: createHash('sha256').update(buffer).digest('hex'),
-    });
-    expect(image.buffer).toBe(buffer);
-  });
-
-  it('converts when the resized format is unknown', async () => {
-    const image = await convertImageBuffer({
-      buffer: await jpeg(),
-      fileName: 'photo.png',
-      outputType: 'png',
-    });
-
-    expect((await sharp(image.buffer).metadata()).format).toBe('png');
+    expect(image.fileName).toBe('photo.JPEG');
+    expect(image.buffer.equals(resized.buffer)).toBe(true);
   });
 
   it.each(['photo.jpg', 'photo', 'photo.png.jpg'])(
-    'normalizes the filename %s',
+    'gives the filename %s the extension of the format',
     async (fileName) => {
-      const image = await convertImageBuffer({
+      const image = await prepareImageUpload({
         buffer: await jpeg(),
-        type: 'image/jpeg',
         fileName,
         outputType: 'webp',
       });
@@ -65,14 +50,29 @@ describe('convertImageBuffer', () => {
     },
   );
 
-  it('propagates unexpected conversion failures', async () => {
+  it('fits the picture into the size for the resolution and the endpoint', async () => {
+    const buffer = await jpeg(4000, 1000);
+    const size = async (options: Partial<Parameters<typeof prepareImageUpload>[0]>) => {
+      const { width, height } = await prepareImageUpload({
+        buffer,
+        fileName: 'a.webp',
+        ...options,
+      });
+      return [width, height];
+    };
+
+    expect(await size({})).toEqual([2000, 500]);
+    expect(await size({ endpoint: 'anthropic' })).toEqual([1568, 392]);
+    expect(await size({ resolution: 'low' })).toEqual([512, 128]);
+  });
+
+  it('refuses bytes that are no picture and formats that browsers do not show', async () => {
     await expect(
-      convertImageBuffer({
-        buffer: Buffer.from('invalid'),
-        fileName: 'photo.png',
-        outputType: 'png',
-      }),
+      prepareImageUpload({ buffer: Buffer.from('invalid'), fileName: 'a.png', outputType: 'png' }),
     ).rejects.toThrow();
+    await expect(
+      prepareImageUpload({ buffer: await jpeg(), fileName: 'a.tiff', outputType: 'tiff' }),
+    ).rejects.toThrow('Unsupported image output type: tiff');
   });
 });
 

@@ -1190,6 +1190,24 @@ describe('Agent Management authentication config', () => {
     expect(result.success).toBe(true);
   });
 
+  it('leaves `any` token use to the remote API', () => {
+    const oidc = {
+      enabled: true,
+      issuer: 'https://identity.example.com',
+      audience: 'agents-api',
+      tokenUse: 'any',
+    };
+    const parse = (agents: object) =>
+      configSchema.safeParse({ version: '1.0', endpoints: { agents } });
+
+    expect(parse({ managementApi: { auth: { oidc, clients: [binding] } } }).success).toBe(false);
+    const remote = parse({ remoteApi: { auth: { oidc } } });
+    expect(remote.data?.endpoints?.agents?.remoteApi?.auth?.oidc?.tokenUse).toBe('any');
+    expect(parse({ remoteApi: { auth: { oidc: { ...oidc, tokenUse: 'id' } } } }).success).toBe(
+      false,
+    );
+  });
+
   it('accepts audience-bound access-token validation without required scopes', () => {
     const result = configSchema.safeParse({
       version: '1.0',

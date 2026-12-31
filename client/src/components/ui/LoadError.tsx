@@ -1,13 +1,12 @@
 import { useLayoutEffect } from 'react';
 import { TriangleAlert } from 'lucide-react';
-import { Button, RetryableError } from '@librechat/client';
+import { RetryableError } from '@librechat/client';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
 import { usePanelShown } from '~/Providers/ActivePanelContext';
 import { isTransientError } from '~/utils/errors';
 import { useLocalize } from '~/hooks';
 import ErrorCard from './ErrorCard';
 import useAnchor from './anchor';
-import Refresh from './Refresh';
 import { cn } from '~/utils';
 
 interface LoadErrorProps {
@@ -82,24 +81,12 @@ export default function LoadError({
         <ErrorCard
           className={cn('shrink-0', className)}
           message={title}
-          actions={
-            /* The wrapper dims a retry in flight. The button itself is never `disabled`, which
-               would drop the focus it holds while it asks. */
-            <span className={cn('flex shrink-0', isRetrying && 'pointer-events-none opacity-50')}>
-              <Button
-                id={id}
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={retry}
-                aria-disabled={isRetrying}
-                aria-busy={isRetrying}
-              >
-                <Refresh spinning={isRetrying} />
-                {localize('com_ui_retry')}
-              </Button>
-            </span>
-          }
+          action={{
+            id,
+            label: localize('com_ui_retry'),
+            onClick: retry,
+            'aria-busy': isRetrying,
+          }}
         />
       ) : (
         <RetryableError

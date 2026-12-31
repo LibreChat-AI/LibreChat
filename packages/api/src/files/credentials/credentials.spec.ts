@@ -11,9 +11,9 @@ import type { AddressInfo } from 'node:net';
 import type { ImageGenerationSetting } from '../resize';
 import type { ProviderImage } from './index';
 import {
-  encodeResizedImageBuffer,
   prepareGeneratedImage,
   saveDirectGeneratedImage,
+  resizeImageBuffer,
   prepareUploadedImageBuffer,
   writeGeneratedImageFile,
 } from '../resize';
@@ -104,7 +104,7 @@ describe('Content Credentials on generated images', () => {
       toolName,
       provider,
       resize: (buffer, _resolution, _endpoint, options) =>
-        encodeResizedImageBuffer(buffer, {}, options),
+        resizeImageBuffer(buffer, 'high', undefined, options),
     });
 
   beforeAll(async () => {
@@ -244,7 +244,7 @@ describe('Content Credentials on generated images', () => {
       configuredSetting: settings({}, false),
       toolName: 'image_edit_oai',
       parent: source,
-      resize: (buffer) => encodeResizedImageBuffer(buffer, {}),
+      resize: (buffer) => resizeImageBuffer(buffer, 'high'),
     });
 
     await expect(readRecord(image.buffer)).resolves.toMatchObject({
@@ -277,7 +277,7 @@ describe('Content Credentials on generated images', () => {
       configuredSetting: setting,
       toolName: 'image_edit_oai',
       parent: source,
-      resize: (buffer) => encodeResizedImageBuffer(buffer, {}),
+      resize: (buffer) => resizeImageBuffer(buffer, 'high'),
     });
 
     await expect(readRecord(image.buffer)).resolves.toMatchObject({
@@ -320,7 +320,7 @@ describe('Content Credentials on generated images', () => {
       toolName,
       parent: area ? imported : undefined,
       resize: (buffer, _resolution, _endpoint, options) =>
-        encodeResizedImageBuffer(buffer, { width: 100 }, options),
+        resizeImageBuffer(buffer, { px: 100 }, undefined, options),
     });
 
     const { state, created, gathered, records } = await readRecord(image.buffer);

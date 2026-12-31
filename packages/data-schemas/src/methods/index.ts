@@ -220,8 +220,10 @@ import {
 } from './conversation';
 import { createChatProjectMethods, type ChatProjectMethods } from './chatProject';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
+import { createChatProjectOwnerMethods } from './chatProjectOwner';
 import { createProjectChatMethods, type ProjectChatMethods } from './projectChats';
 import type { ChatProjectAccessMethods } from './chatProjectAccess';
+import type { ChatProjectOwnerMethods } from './chatProjectOwner';
 import { createConversationMetadataMethods } from './conversationMetadata';
 import type { ConversationMetadataMethods } from './conversationMetadata';
 export type {
@@ -317,7 +319,7 @@ import {
   type SkillSuggestionOutcome,
 } from './skillRevision';
 import { createExhibitMethods, type ExhibitMethods } from './exhibit';
-import { createPluginMethods, type PluginMethods } from './plugin';
+import { createPluginMethods, type PluginMethods, type PluginToPrune } from './plugin';
 import type {
   SkillSyncStatusInput,
   SkillSyncCredentialSummary,
@@ -466,6 +468,7 @@ export type AllMethods = {
   ConversationMethods &
   ConversationMetadataMethods &
   ChatProjectMethods &
+  ChatProjectOwnerMethods &
   ChatProjectAccessMethods &
   ProjectChatMethods &
   TxMethods &
@@ -773,6 +776,7 @@ export function createMethods(
     ...conversationMethods,
     ...createConversationMetadataMethods(mongoose),
     ...createChatProjectMethods(mongoose, projectAccess, aclEntryMethods),
+    ...createChatProjectOwnerMethods(mongoose),
     ...projectAccess,
     ...createProjectChatMethods(mongoose),
     /* Tier 3 */
@@ -932,6 +936,7 @@ export type {
   ConversationMethods,
   AgentEventActorReconciliationStorageMetrics,
   ChatProjectMethods,
+  ChatProjectOwnerMethods,
   ChatProjectAccessMethods,
   ProjectChatMethods,
   TxMethods,
@@ -959,6 +964,7 @@ export type {
   SkillRevisionMethods,
   SkillSuggestionOutcome,
   PluginMethods,
+  PluginToPrune,
   ExhibitMethods,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,

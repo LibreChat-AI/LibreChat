@@ -1,3 +1,4 @@
+/** What LibreChat draws itself: shapes from numbers and its own label, never a picture from outside. */
 import sharp from 'sharp';
 import { brushDiameter } from 'librechat-data-provider';
 import type { TImageEditShape } from 'librechat-data-provider';
@@ -59,4 +60,64 @@ export async function coversPixels(
 ): Promise<boolean> {
   const { pixels } = await rasterizeArea(shapes, width, height);
   return pixels.some((value) => value !== 0);
+}
+
+/** The selected pixels of a `width` by `height` image: one byte each, 255 inside the area. */
+export async function drawArea(
+  shapes: TImageEditShape[],
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  const { pixels, scale, ...size } = await rasterizeArea(shapes, width, height);
+  if (scale === 1) {
+    return pixels;
+  }
+  /* Below half, so scaling never trims the selection; it can grow by under ten source pixels. */
+  return sharp(pixels, { raw: { ...size, channels: 1 } })
+    .resize(width, height, { fit: 'fill', kernel: 'linear' })
+    .threshold(64)
+    .toColourspace('b-w')
+    .raw()
+    .toBuffer();
+}
+
+/** A PNG mask of the image's size whose selected pixels are transparent, as image APIs expect. */
+export async function drawMask(
+  shapes: TImageEditShape[],
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  const raw = { width, height, channels: 1 as const };
+  const alpha = await sharp(await drawArea(shapes, width, height), { raw })
+    .negate()
+    .toColourspace('b-w')
+    .raw()
+    .toBuffer();
+  return sharp({ create: { width, height, channels: 3, background: '#000' } })
+    .joinChannel(alpha, { raw })
+    .png()
+    .toBuffer();
+}
+
+/** A PNG of the image's size that is half red over the selected area and transparent elsewhere. */
+export async function drawTint(
+  shapes: TImageEditShape[],
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  const raw = { width, height, channels: 1 as const };
+  const alpha = await sharp(await drawArea(shapes, width, height), { raw })
+    .linear(0.5, 0)
+    .toColourspace('b-w')
+    .raw()
+    .toBuffer();
+  return sharp({ create: { width, height, channels: 3, background: '#ff0000' } })
+    .joinChannel(alpha, { raw })
+    .png({ compressionLevel: 1 })
+    .toBuffer();
+}
+
+/** Renders an SVG of our own at its own size. */
+export function drawSvg(svg: string): Promise<Buffer> {
+  return sharp(Buffer.from(svg)).png().toBuffer();
 }

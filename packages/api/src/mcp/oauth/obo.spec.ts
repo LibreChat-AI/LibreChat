@@ -1,7 +1,9 @@
+import jwt from 'jsonwebtoken';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import type { OboTokenResolver, UpstreamTokenProvider } from './obo';
 import {
+  getProviderRefusal,
   EARLY_RENEWAL_INTERVAL_MS,
   createLazyOboUpstreamTokenProvider,
   isOboConfigStillTrusted,
@@ -633,11 +635,95 @@ describe('resolveOboToken', () => {
 
       await expect(
         resolveOboToken(mockUser as IUser, oboConfig, resolver, source),
-      ).rejects.toMatchObject({ reason: 'exchange_failed' });
+      ).rejects.toMatchObject({ retryable: false });
       expect(renew).toHaveBeenCalledTimes(times);
     });
 
-    it.each(['invalid_scope', 'invalid_client', 'interaction_required'])(
+    it.each([
+      { error: 'interaction_required' },
+      { error: 'invalid_grant', cause: { suberror: 'basic_action' } },
+      { oboFailureReason: 'interaction_required' },
+    ])('says sign in again when the provider asks for another step: %j', async (answer) => {
+      const refusal = Object.assign(new Error('AADSTS50076 for someone@example.com'), answer);
+      const resolver: OboTokenResolver = jest.fn().mockRejectedValue(refusal);
+
+      await expect(
+        resolveOboToken(mockUser as IUser, oboConfig, resolver, signIn().source),
+      ).rejects.toMatchObject({
+        reason: 'interaction_required',
+        retryable: false,
+        userMessage: expect.stringContaining('sign in again'),
+      });
+    });
+
+    it.each([
+      ['consent is missing', { error: 'invalid_grant', cause: { suberror: 'consent_required' } }],
+      ['the address of the server is unknown', { error: 'invalid_resource' }],
+      ['the scope is wrong', { error: 'invalid_scope' }],
+      ['the web process says so', { oboFailureReason: 'consent_required' }],
+    ])('sends nobody to sign in again when %s', async (_case, answer) => {
+      const { source, renew } = signIn();
+      const resolver: OboTokenResolver = jest
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('refused'), answer));
+
+      const failure = await resolveOboToken(mockUser as IUser, oboConfig, resolver, source).catch(
+        (error: unknown) => error,
+      );
+      expect(failure).toMatchObject({ reason: 'setup_required', retryable: false });
+      expect(String(failure)).not.toMatch(/sign in/i);
+      expect(renew).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Microsoft Graph', '00000003-0000-0000-c000-000000000000', 'setup_required', 'OPENID_SCOPE'],
+      ['LibreChat', 'api://librechat', 'exchange_failed', 'rejected'],
+    ])(
+      'names the missing scope only for a sign-in token that is for %s',
+      async (_case, aud, reason, text) => {
+        let count = 0;
+        const source: UpstreamTokenProvider = async (options) => {
+          if (options?.forceRefresh) count += 1;
+          return { ...liveTokens, access_token: jwt.sign({ aud, count, reason }, 'key') };
+        };
+        const resolver: OboTokenResolver = jest.fn().mockRejectedValue(invalidGrant());
+        await expect(
+          resolveOboToken(mockUser as IUser, oboConfig, resolver, source),
+        ).rejects.toMatchObject({ reason, userMessage: expect.stringContaining(text) });
+        /** One from before the scope was added can be renewed, so that is tried first. */
+        expect(resolver).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('logs the codes of a refusal and nothing else the provider wrote', async () => {
+      const refusal = Object.assign(new Error('AADSTS65001 for someone@example.com'), {
+        error: 'invalid_grant',
+        status: 400,
+        error_description: 'assertion eyJhbGciOi',
+        cause: {
+          error: 'invalid_grant',
+          suberror: 'consent_required',
+          error_codes: [65001, 'eyJhbGciOi'],
+          error_description: 'assertion eyJhbGciOi',
+        },
+      });
+      const resolver: OboTokenResolver = jest.fn().mockRejectedValue(refusal);
+      await expect(
+        resolveOboToken(mockUser as IUser, oboConfig, resolver, liveProvider),
+      ).rejects.toMatchObject({ reason: 'setup_required' });
+
+      const { logger } = jest.requireMock('@librechat/data-schemas');
+      expect(logger.error).toHaveBeenCalledWith('[OBO] Failed to exchange token:', {
+        type: 'Error',
+        status: 400,
+        error: 'invalid_grant',
+        suberror: 'consent_required',
+        codes: [65001],
+      });
+      expect(getProviderRefusal({ error: 'eyJhbGciOi', cause: { suberror: 'x@y.z' } })).toEqual({});
+    });
+
+    it.each(['unauthorized_client', 'invalid_client'])(
       'does not renew it for %s, which a new token would not change',
       async (error) => {
         const { source, renew } = signIn();

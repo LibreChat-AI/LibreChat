@@ -80,6 +80,7 @@ export function syntheticRoot(): string {
     'scripts/typecheck.mts',
     'scripts/imports.mts',
     'scripts/casing.mts',
+    'scripts/error-cards.mts',
     /** The local design rules the config registers and the runner validates against. */
     'scripts/eslint/design.mjs',
     'scripts/eslint/chat.mjs',

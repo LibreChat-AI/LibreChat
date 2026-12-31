@@ -83,6 +83,7 @@ const appHtml = `<!doctype html>
       <button data-testid="list-resources" type="button">List resources</button>
       <button data-testid="send-message" type="button">Send message</button>
       <button data-testid="open-link" type="button">Open permitted link</button>
+      <button data-testid="report-size" type="button">Report the size of its window</button>
       <button data-testid="detach-view" type="button">Send pagehide signal</button>
       <button data-testid="navigate-view" type="button">Navigate away from App</button>
       <output data-testid="operation"></output>
@@ -171,6 +172,10 @@ const appHtml = `<!doctype html>
         });
         return 'message-sent';
       }));
+      byTestId('report-size').addEventListener('click', () => {
+        app.setupSizeChangedNotifications();
+        write('operation', 'reports-size');
+      });
       byTestId('detach-view').addEventListener('click', () =>
         dispatchEvent(new PageTransitionEvent('pagehide')),
       );

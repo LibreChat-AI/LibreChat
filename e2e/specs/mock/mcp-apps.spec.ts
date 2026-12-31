@@ -851,6 +851,17 @@ test.describe('MCP Apps full integration', () => {
       (await readEvents(page)).filter((event) => event.method.startsWith('resources/read:show_')),
     ).toEqual([]);
 
+    // Most Apps report the width of their own window. It must not hold the frame narrow.
+    const viewport = page.viewportSize()!;
+    await app.getByTestId('report-size').evaluate((button) => (button as HTMLElement).click());
+    await expect(app.getByTestId('operation')).toHaveText('reports-size');
+    await page.setViewportSize({ width: 420, height: viewport.height });
+    await expect
+      .poll(() => app.locator('html').evaluate(() => window.innerWidth))
+      .toBeLessThan(420);
+    await page.setViewportSize(viewport);
+    await expect(outerFrame).toHaveCSS('width', '640px');
+
     const target = page.locator('iframe[data-e2e-navigation-target]');
     const tagTarget = () =>
       outerFrame.evaluate((frame) => frame.setAttribute('data-e2e-navigation-target', ''));

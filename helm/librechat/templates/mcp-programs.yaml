@@ -202,12 +202,7 @@ spec:
           protocol: TCP
     # Public addresses, on every port: programs talk to databases and mail servers as well.
     - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
-        - ipBlock:
-            cidr: ::/0
-            except: ['::1/128', 'fc00::/7', 'fe80::/10']
+        {{- include "librechat.publicAddresses" . | nindent 8 }}
     {{- with $programs.networkPolicy.egress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

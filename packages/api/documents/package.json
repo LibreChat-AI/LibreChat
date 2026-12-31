@@ -1,7 +1,7 @@
 {
   "name": "@librechat/documents",
-  "version": "0.1.0",
-  "description": "The document parsers of LibreChat as a program that reads one file and ends",
+  "version": "0.2.0",
+  "description": "The document parsers and picture steps of LibreChat as programs that work on one file and end",
   "license": "MIT",
   "homepage": "https://librechat.ai",
   "repository": {
@@ -14,11 +14,15 @@
   },
   "exports": {
     "./worker": "./dist/worker.cjs",
+    "./pictures": "./dist/pictures.cjs",
     "./package.json": "./package.json"
   },
   "files": [
     "dist"
   ],
+  "dependencies": {
+    "sharp": "0.35.5"
+  },
   "engines": {
     "node": ">=22"
   },

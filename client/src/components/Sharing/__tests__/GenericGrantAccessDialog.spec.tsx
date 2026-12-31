@@ -1,7 +1,8 @@
 import React from 'react';
-import { ResourceType } from 'librechat-data-provider';
+import { PrincipalType, ResourceType } from 'librechat-data-provider';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/extend-expect';
+import type * as PeoplePicker from '../PeoplePicker';
 import GenericGrantAccessDialog from '../GenericGrantAccessDialog';
 import translationEn from '~/locales/en/translation.json';
 
@@ -68,11 +69,30 @@ jest.mock('../PublicSharingToggle', () => ({
 }));
 jest.mock('../PeoplePicker', () => ({
   __esModule: true,
-  SelectedPrincipalsList: ({ principles }: { principles: Array<{ name?: string }> }) => (
+  SelectedPrincipalsList: ({
+    principles,
+    onRemoveHandler,
+    roleAction,
+  }: React.ComponentProps<typeof PeoplePicker.SelectedPrincipalsList>) => (
     <ul data-testid="principals-list">
-      {principles.map((principal) => (
-        <li key={principal.name}>{principal.name}</li>
-      ))}
+      {principles.map((principal) => {
+        const action = roleAction?.(principal);
+        return (
+          <li key={principal.name}>
+            {principal.name}
+            {action && (
+              <button
+                disabled={action.disabled}
+                title={action.description}
+                onClick={() => action.onClick({ current: null })}
+              >{`${action.label} ${principal.name}`}</button>
+            )}
+            <button onClick={() => onRemoveHandler(principal.id ?? '')}>
+              {`remove ${principal.name}`}
+            </button>
+          </li>
+        );
+      })}
     </ul>
   ),
 }));
@@ -507,5 +527,58 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(onGrantAccess).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: translationEn.com_ui_save })).toBeEnabled();
+  });
+});
+
+describe('GenericGrantAccessDialog - another owner', () => {
+  const people = [
+    { type: PrincipalType.USER, id: 'milo', name: 'Milo', accessRoleId: 'viewer' },
+    { type: PrincipalType.USER, id: 'olga', name: 'Olga', accessRoleId: 'owner' },
+    { type: PrincipalType.GROUP, id: 'team', name: 'Team', accessRoleId: 'viewer' },
+  ];
+  const open = (onMakeOwner?: jest.Mock) => {
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({ currentShares: people, permissionsData: { principals: people, public: false } }),
+    );
+    render(
+      <GenericGrantAccessDialog
+        resourceDbId="project-1"
+        resourceName="Alpha"
+        resourceType={ResourceType.PROJECT}
+        onMakeOwner={onMakeOwner}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^com_ui_share_var/ }));
+  };
+  const offers = () => screen.queryAllByRole('button', { name: /^com_ui_project_make_owner/ });
+
+  beforeEach(() => {
+    mockLocalize.mockImplementation((key: string) => key);
+    mockUseAuthContext.mockReturnValue({ user: { id: 'olga', role: 'USER' } });
+    mockUseShareScopes.mockImplementation(allScopes);
+  });
+
+  it('is offered for people it is shared with, not for a group or the owner', () => {
+    const onMakeOwner = jest.fn();
+    open(onMakeOwner);
+    expect(offers().map(({ textContent }) => textContent)).toEqual([
+      'com_ui_project_make_owner Milo',
+    ]);
+    fireEvent.click(offers()[0]);
+    expect(onMakeOwner).toHaveBeenCalledWith(expect.objectContaining({ id: 'milo' }), {
+      current: null,
+    });
+  });
+
+  it('waits until other changes are saved', () => {
+    open(jest.fn());
+    fireEvent.click(screen.getByRole('button', { name: 'remove Team' }));
+    expect(offers()[0]).toBeDisabled();
+    expect(offers()[0]).toHaveAttribute('title', 'com_ui_project_owner_save_first');
+  });
+
+  it('is not offered where a resource has no single owner', () => {
+    open();
+    expect(offers()).toEqual([]);
   });
 });

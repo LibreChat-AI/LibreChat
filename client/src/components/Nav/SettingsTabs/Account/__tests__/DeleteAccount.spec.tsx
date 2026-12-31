@@ -8,6 +8,8 @@ import DeleteAccount from '../DeleteAccount';
 const mockMutate = jest.fn();
 const mockReset = jest.fn();
 let mockError: unknown = null;
+let mockShared: number | undefined;
+const mockCount = jest.fn();
 
 jest.mock('~/hooks', () => ({
   useClockFormat: () => false,
@@ -20,6 +22,10 @@ jest.mock('~/hooks/AuthContext', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
+  useSharedProjectCountQuery: (config: { enabled: boolean }) => {
+    mockCount(config.enabled);
+    return { data: config.enabled ? mockShared : undefined };
+  },
   useDeleteUserMutation: () => ({
     mutate: mockMutate,
     isLoading: false,
@@ -49,6 +55,7 @@ async function openDialog() {
 
 beforeEach(() => {
   mockError = null;
+  mockShared = undefined;
   jest.clearAllMocks();
 });
 
@@ -83,6 +90,19 @@ it.each([
   mockError = error;
   await openDialog();
   expect(screen.getByRole('alert')).toHaveTextContent(message);
+});
+
+it.each([
+  [undefined, null],
+  [0, null],
+  [1, 'com_nav_delete_projects_shared_single 1'],
+  [2, 'com_nav_delete_projects_shared 2'],
+])('with %s shared projects says %s', async (count, line) => {
+  mockShared = count;
+  await openDialog();
+  const lines = screen.getAllByRole('listitem').map(({ textContent }) => textContent);
+  expect(lines.slice(2)).toEqual(line ? [line] : []);
+  expect(mockCount.mock.calls[0]).toEqual([false]);
 });
 
 it('shows no failure at first and forgets one when the dialog closes', async () => {

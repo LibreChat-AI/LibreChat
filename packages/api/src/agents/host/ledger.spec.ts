@@ -68,7 +68,9 @@ it('lets the runs of a user renew early once a minute', async () => {
   expect(await ledger.claimRenewal('user-1')).toBe(true);
   expect(await ledger.claimRenewal('user-1')).toBe(false);
   expect(await ledger.claimRenewal('user-2')).toBe(true);
-  jest.advanceTimersByTime(60_001);
+  jest.advanceTimersByTime(59_000);
+  expect(await ledger.claimRenewal('user-1')).toBe(false);
+  jest.advanceTimersByTime(1_001);
   expect(await ledger.claimRenewal('user-1')).toBe(true);
 });
 
