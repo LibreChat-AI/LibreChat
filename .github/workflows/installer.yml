@@ -48,3 +48,43 @@ jobs:
         run: git fetch --no-tags --depth=1 origin $(sed -nE 's/^(RELEASE|PREVIOUS)_COMMIT=//p' install/pin.env)
       - name: Run Unix behavioral tests (stub docker)
         run: bash install/tests/test-unix.sh '${{ matrix.part }}'
+
+  windows-stub:
+    name: Windows installer and CLI (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Lint PowerShell scripts with PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.23.0 -Scope CurrentUser -Force
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.23.0
+          $txt = [System.IO.File]::ReadAllText('install/install.ps1')
+          $start = $txt.IndexOf("# BEGIN CLI SOURCE`n")
+          $end = $txt.IndexOf("`n# END CLI SOURCE")
+          $block = $txt.Substring($start, $end - $start)
+          $i1 = $block.IndexOf("@'`n") + 3
+          $i2 = $block.LastIndexOf("`n'@")
+          $cliFile = Join-Path $env:RUNNER_TEMP 'librechat-cli.ps1'
+          [System.IO.File]::WriteAllText($cliFile, $block.Substring($i1, $i2 - $i1) + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          # The functions are internal, so none of them needs -WhatIf.
+          $found = @('install/install.ps1', 'install/tests/test-windows.ps1', $cliFile | ForEach-Object {
+              Invoke-ScriptAnalyzer -Path $_ -Severity Warning, Error -ExcludeRule PSUseShouldProcessForStateChangingFunctions
+            })
+          $found | Format-Table ScriptName, RuleName, Severity, Line, Message -AutoSize
+          if ($found.Count -gt 0) { exit 1 }
+      - name: Fetch the pinned release and the one before it, whose files the tests install
+        shell: bash
+        run: git fetch --no-tags --depth=1 origin $(sed -nE 's/^(RELEASE|PREVIOUS)_COMMIT=//p' install/pin.env)
+      - name: Run Windows behavioral tests (stub docker)
+        shell: ${{ matrix.shell }}
+        run: |
+          $PSVersionTable.PSVersion
+          & .\install\tests\test-windows.ps1
