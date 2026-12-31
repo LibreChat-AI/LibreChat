@@ -251,6 +251,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     permissionBit: number,
+    readPrimary?: boolean,
   ) => Promise<boolean>;
   getEffectivePermissions: (
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
@@ -422,21 +423,23 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     permissionBit: number,
+    readPrimary?: boolean,
   ): Promise<boolean> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const principalsQuery = principalClauses(principalsList);
 
-    const entry = await AclEntry.findOne({
+    const query = AclEntry.findOne({
       $or: principalsQuery,
       resourceType,
       resourceId,
       permBits: { $in: permissionBitSupersets(permissionBit) },
       ...activeGrantFilter(),
-    })
-      .select('_id')
-      .lean();
+    }).select('_id');
+    if (readPrimary) {
+      query.read('primary');
+    }
 
-    return !!entry;
+    return !!(await query.lean());
   }
 
   /**

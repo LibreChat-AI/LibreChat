@@ -348,8 +348,8 @@ What differs from MongoDB without being refused:
   `Non-unique` or 86 `internal namespace name`, although the index gets built.
 - **Causally consistent sessions** are refused outside a transaction (303).
 - **Index keys.** An entry above about 2.6 KB is refused with 17280 (AWS
-  documents 2048 bytes); MongoDB has no limit. A chat title of about 880
-  Chinese characters reaches it.
+  documents 2048 bytes); MongoDB has no limit. Chat titles are cut to 1900 bytes
+  (`limitTitle` in `src/utils/string.ts`), which is 633 Chinese characters.
 - **Server time** (`hello.localTime`) has whole seconds.
 - **`explain`** prints counts as strings, which is why tests that compare them
   with numbers fail there.

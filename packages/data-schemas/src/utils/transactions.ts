@@ -62,6 +62,14 @@ export const supportsTransactions = async (
   }
 };
 
+const WRITE_CONFLICT = 112;
+
+/** Whether a transaction was refused because another writer changed the same row meanwhile. */
+export const isWriteConflict = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error != null &&
+  (error as { code?: unknown }).code === WRITE_CONFLICT;
+
 type TransactionClient = ReturnType<Connection['getClient']>;
 const inflightProbes = new WeakMap<Connection, WeakMap<TransactionClient, Promise<boolean>>>();
 

@@ -1,8 +1,10 @@
 import { PrincipalType, ResourceType, getMarketplaceConfig } from 'librechat-data-provider';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { TMarketplaceConfigInput } from 'librechat-data-provider';
+import type { AllMethods } from '@librechat/data-schemas';
 import type { PermissionPlan } from '~/acl/audit';
 import type { ServerRequest } from '~/types';
+import { ResourceAccessDeniedError } from '~/acl/accessControlService';
 import { runAuditedPermissionUpdate } from '~/acl/audit';
 
 /** Finds a resource's ACL id from the id a route names it by, for types that differ. */
@@ -202,6 +204,34 @@ export interface PermissionWriteOptions {
   afterWrite?: () => Promise<void>;
 }
 
+type AccessDeps = Pick<AllMethods, 'getUserPrincipals' | 'hasPermission'>;
+
+/** What the app's resource check leaves on a request that a person's own grant let through. */
+interface ResourceAccess {
+  resourceType: ResourceType;
+  resourceId: string;
+  permission: number;
+  userId: string;
+}
+
+/**
+ * Checks the person's right again when it is the update's turn. Admins pass the route without a
+ * grant and need none here.
+ */
+async function confirmAccess(
+  { resourceAccess, user }: ServerRequest & { resourceAccess?: ResourceAccess },
+  deps: AccessDeps,
+): Promise<void> {
+  if (!resourceAccess) {
+    return;
+  }
+  const { resourceType, resourceId, permission, userId } = resourceAccess;
+  const principals = await deps.getUserPrincipals({ userId, role: user?.role });
+  if (!(await deps.hasPermission(principals, resourceType, resourceId, permission, true))) {
+    throw new ResourceAccessDeniedError(resourceType);
+  }
+}
+
 type AuditDeps = Parameters<typeof runAuditedPermissionUpdate>[0]['deps'];
 
 /**
@@ -214,6 +244,7 @@ export function runPermissionUpdate<T>({
   resourceType,
   resourceId,
   listing,
+  access,
   audit,
   write,
 }: {
@@ -221,6 +252,8 @@ export function runPermissionUpdate<T>({
   resourceType: ResourceType;
   resourceId: string;
   listing: Parameters<typeof createPermissionUpdateHook>[0];
+  /** Given by a route that a person calls: their right is checked again before the first write. */
+  access?: AccessDeps;
   audit: AuditDeps;
   write: (options: PermissionWriteOptions) => Promise<T>;
 }): Promise<T> {
@@ -236,16 +269,23 @@ export function runPermissionUpdate<T>({
       resourceType,
       resourceId,
       deps: audit,
-      update: (beforeWrite, afterWrite) =>
-        write({
+      update: (beforeWrite, afterWrite) => {
+        const before = step.before(beforeWrite);
+        return write({
           maxWriteAttempts: permissions?.maxWriteAttempts,
           leaseTtlMs: permissions?.leaseTtlMs,
           leaseWaitMs: permissions?.leaseWaitMs,
           leasePollMs: permissions?.leasePollMs,
           leaseIndexBuildWaitMs: permissions?.leaseIndexBuildWaitMs,
-          beforeWrite: step.before(beforeWrite),
+          beforeWrite: async (plan) => {
+            if (access) {
+              await confirmAccess(req, access);
+            }
+            await before(plan);
+          },
           afterWrite: step.wrap(afterWrite),
-        }),
+        });
+      },
     }),
   );
 }

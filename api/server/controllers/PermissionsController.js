@@ -138,6 +138,7 @@ const updateResourcePermissions = async (req, res) => {
         preserveInstallGrants: db.preserveInstallGrants,
         lowerListingVisibility: (id, options) => db.lowerListingVisibility(id, options),
       },
+      access: db,
       audit: {
         recordAuditEntries: db.recordAuditEntries,
         recordAuditEntry: db.recordAuditEntry,

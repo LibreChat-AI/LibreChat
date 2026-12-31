@@ -3,6 +3,7 @@ import {
   createMethods,
   getTransactionSupport,
   logger,
+  isWriteConflict,
   runAfterTransaction,
 } from '@librechat/data-schemas';
 import {
@@ -27,6 +28,7 @@ import {
 } from './codes';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { InvalidPrincipalError } from './principals';
+import { accessDenied } from '~/middleware/access';
 import { userPrincipalsCache } from '~/cache';
 
 type BulkPrincipal = Omit<TPrincipal, 'id'> & {
@@ -78,6 +80,15 @@ export class ResourcePermissionsBusyError extends Error {
   }
 }
 
+/** The person may not change this resource's permissions; answered as by the route's own check. */
+export class ResourceAccessDeniedError extends Error {
+  readonly statusCode = 403;
+
+  constructor(readonly resourceType: ResourceType) {
+    super('Insufficient permissions to change this resource');
+  }
+}
+
 const APPROVED_ERROR_CODES = new Set([
   PRINCIPAL_PREPARATION_FAILED,
   DIRECTORY_VERIFICATION_UNAVAILABLE,
@@ -96,7 +107,12 @@ export const permissionErrorCode = (error: unknown): { code: string } | undefine
  * What the HTTP body may say about a failed permission update: the approved code, and the text only
  * of errors whose messages are fixed. Any other message can carry ids, queries or host names.
  */
-export function permissionErrorBody(error: unknown): { code?: string; details?: string } {
+export function permissionErrorBody(
+  error: unknown,
+): { code?: string; details?: string } | ReturnType<typeof accessDenied> {
+  if (error instanceof ResourceAccessDeniedError) {
+    return accessDenied(error.resourceType);
+  }
   const approved = permissionErrorCode(error);
   const details =
     error instanceof InvalidPrincipalError || (approved && error instanceof Error)
@@ -558,10 +574,11 @@ export class AccessControlService {
         throw new Error(`Invalid resource ID: ${resourceId}`);
       }
 
-      if (!supportsTransactions || (localSession && !localSession.inTransaction())) {
+      if (!supportsTransactions || !localSession?.inTransaction()) {
         /**
-         * Without a transaction nothing else orders the audited read and the write, so a
-         * per-resource lease serializes concurrent updates of the same resource.
+         * A per-resource lease serializes concurrent updates of the same resource: each one reads
+         * what the one before it left. A transaction of its own would only refuse the second one,
+         * so it starts under the lease. A caller's open transaction has already begun to read.
          */
         const deadline = Date.now() + leaseWaitMs;
         const tryAcquire = () =>
@@ -907,7 +924,7 @@ export class AccessControlService {
         });
       }
 
-      /** Re-validates and extends the lease before each write; a lost lease writes nothing more. */
+      /** Re-validates and extends the lease; a lost lease writes nothing more. */
       const fence = async () => {
         if (!lockHeld) {
           return;
@@ -924,8 +941,10 @@ export class AccessControlService {
           throw new ResourcePermissionsBusyError();
         }
       };
+      /** The writes of an own transaction are saved by its commit, so only that needs the lease. */
+      const fenceWrite = () => (shouldEndSession ? undefined : fence());
 
-      await fence();
+      await fenceWrite();
       if (roleBitsWrites.length > 0) {
         await this._dbMethods.replaceRoleBits(roleBitsWrites, {
           ...sessionOptions,
@@ -934,13 +953,13 @@ export class AccessControlService {
       }
 
       if (bulkWrites.length > 0) {
-        await fence();
+        await fenceWrite();
         await this._dbMethods.bulkWriteAclEntries(bulkWrites, sessionOptions);
       }
 
       for (const { principal, query } of revokeQueries) {
         if (query) {
-          await fence();
+          await fenceWrite();
           await this._dbMethods.deleteAclEntries(query, sessionOptions);
         }
         results.revoked.push({
@@ -957,6 +976,7 @@ export class AccessControlService {
       }
 
       if (shouldEndSession && supportsTransactions) {
+        await fence();
         await localSession?.commitTransaction();
       }
       /** A caller-owned transaction may still abort, so only a durable write is finalized. */
@@ -987,6 +1007,10 @@ export class AccessControlService {
       logger.error(
         `[AccessControlService.bulkUpdateResourcePermissions] Error: ${error instanceof Error ? error.message : String(error)}`,
       );
+      /** Another writer that does not take the lease, such as a single grant, changed the same row. */
+      if (shouldEndSession && isWriteConflict(error)) {
+        throw new ResourcePermissionsBusyError();
+      }
       throw error;
     } finally {
       if (shouldEndSession && localSession) {
