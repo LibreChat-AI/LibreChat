@@ -147,6 +147,7 @@ export const CHANNEL_RUN_FAILURES = [
   'timed_out',
   'not_started_in_time',
   'tool_sign_in',
+  'tool_company_sign_in',
   'tool_missing',
   'tool_denied',
   'tool_unavailable',

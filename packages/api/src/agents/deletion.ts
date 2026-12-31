@@ -9,6 +9,7 @@ import type { AppConfig, IAgent, IRole, IUser, SystemCapability } from '@librech
 import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import type { AgentManagementProjectionSource } from './management';
+import type { AgentPictures } from '../storage/replaced';
 import type { UnusedFileDeps } from '../files/trash';
 import {
   mapAgentManagementError,
@@ -30,6 +31,7 @@ type DeletionRequest = Request & {
 type AgentSearch = { id: string; tenantId?: string };
 
 export type AgentFileDeletionDeps = UnusedFileDeps & {
+  pictures: Pick<AgentPictures, 'clean'>;
   deleteAgent: (search: AgentSearch) => Promise<IAgent | null>;
   /** The ids among these that this user uploaded for an agent. */
   getAgentUploadIds: (fileIds: string[], userId: string) => Promise<string[]>;
@@ -75,7 +77,10 @@ export async function deleteAgentWithFiles(
   const listed = [agent, ...(agent?.versions ?? [])].flatMap((state) =>
     collectToolResourceFileIds(state?.tool_resources),
   );
-  await trashAgentUploads(req, [...new Set(listed)], deps);
+  await Promise.all([
+    trashAgentUploads(req, [...new Set(listed)], deps),
+    agent && deps.pictures.clean(req.config)([agent]),
+  ]);
   return agent;
 }
 

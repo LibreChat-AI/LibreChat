@@ -4,6 +4,7 @@ import type { AuthIdentityContext } from './identity';
 import {
   resolveOboToken,
   awaitOboOperation,
+  OBO_SETUP_HINT,
   OboTokenResolutionError,
   createLazyOboUpstreamTokenProvider,
 } from '~/mcp/oauth/obo';
@@ -179,6 +180,8 @@ function explain(error: OboTokenResolutionError): OboTokenResolutionError {
     advice = 'Please retry.';
   } else if (error.reason === 'exchange_failed') {
     advice = 'Please sign in again, or check the scopes for Microsoft Graph.';
+  } else if (error.reason === 'setup_required') {
+    advice = OBO_SETUP_HINT;
   }
   return new OboTokenResolutionError(
     error.reason,

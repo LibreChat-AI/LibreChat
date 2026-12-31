@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { parseDraft } from '@librechat/chat/react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
@@ -32,6 +32,7 @@ import useLinked from './public/useLinked';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
+import { hasLostFocus } from './focus';
 import { artifactUrl } from './links';
 import Leaving from './edit/Leaving';
 import useEdit from './edit/useEdit';
@@ -176,6 +177,15 @@ export default function Panel({
         hide();
       }));
   const isMarking = marked !== null && canMark;
+  const marker = useRef<HTMLButtonElement>(null);
+  const wasMarking = useRef(false);
+  /** Closing the notes takes the focus away with them. It goes to the button that opened them. */
+  useEffect(() => {
+    if (wasMarking.current && !isMarking && hasLostFocus()) {
+      marker.current?.focus({ preventScroll: true });
+    }
+    wasMarking.current = isMarking;
+  }, [isMarking]);
   /**
    * The version being edited stays on screen, even when another one is published meanwhile. So does
    * the one that is drawn on.
@@ -406,6 +416,7 @@ export default function Panel({
                     description={markLabel}
                     render={
                       <Button
+                        ref={marker}
                         size="icon"
                         type="button"
                         variant="ghost"

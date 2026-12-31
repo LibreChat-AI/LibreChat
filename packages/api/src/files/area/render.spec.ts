@@ -1,5 +1,6 @@
 import sharp from 'sharp';
-import { drawMask, readAreaImage } from './render';
+import { drawMask } from '../pictures/draw';
+import { readAreaImage } from './render';
 
 /** The alpha of one pixel: 0 is selected for editing, 255 is kept. */
 async function alphaAt(mask: Buffer, x: number, y: number) {

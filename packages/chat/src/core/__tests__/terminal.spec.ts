@@ -158,6 +158,50 @@ describe('handoffToReplacement', () => {
       (host.events.clearStepMaps as jest.Mock).mock.invocationCallOrder[0],
     );
   });
+
+  it.each([
+    ['a sent message', {}, 'Question'],
+    ['a rerun', { isRegenerate: true }, 'Saved question'],
+    ['a compaction', { compact: true }, 'Saved question'],
+  ])('keeps the answer that %s ended with', async (_turn, fields, question) => {
+    const { ctx, host, run } = setup();
+    const row = { conversationId: 'c-1', isCreatedByUser: false };
+    const before: TMessage = { ...row, messageId: 'r-0', parentMessageId: null, text: 'Before' };
+    const asked: TMessage = {
+      ...row,
+      messageId: 'u-1',
+      parentMessageId: 'r-0',
+      text: 'Saved question',
+      isCreatedByUser: true,
+    };
+    const drawn: TMessage = { ...row, messageId: 'u-1_', parentMessageId: 'u-1', text: '' };
+    host.messages.set([before, asked, drawn]);
+    const turn = { ...submission, userMessage: asked, initialResponse: drawn, ...fields };
+    run.submission = turn;
+    const sub = new ResumableSubscription(run, host, {
+      streamId: 'c-1',
+      submission: turn,
+      isResume: true,
+      generationCreatedAt: 2000,
+      generationProtocolVersion: 2,
+    });
+    sub.claim();
+
+    const final = {
+      final: true as const,
+      requestMessage: { messageId: 'u-1', text: 'Question' },
+      responseMessage: { messageId: 'r-1', parentMessageId: 'u-1', text: 'Whole answer' },
+    };
+    await expect(handoffToReplacement({ ...ctx, sub }, 'c-1', replacement, final)).resolves.toBe(
+      true,
+    );
+
+    expect(host.messages.get()).toEqual([
+      before,
+      { ...asked, text: question },
+      { ...drawn, messageId: 'r-1', text: 'Whole answer' },
+    ]);
+  });
 });
 
 describe('reconcileGenerationLifecycle', () => {

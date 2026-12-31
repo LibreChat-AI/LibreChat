@@ -23,6 +23,50 @@ test.describe('model selector search', () => {
   test.afterEach(async ({ page }) => {
     await resetPinnedState(page);
   });
+  test('a short agent submenu scrolls only its entries and reaches the last agent @scenario:model-selector-agent-scroll', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1100, height: 500 });
+    const data = Array.from({ length: 150 }, (_, index) => ({
+      id: `agent_invoice_${index}`,
+      name: `Invoice Guide ${index + 1}`,
+      isPublic: true,
+      provider: 'Mock Provider A',
+      model: 'mock-model-a',
+    }));
+    await page.route(/\/api\/agents\/?(\?.*)?$/, (route) =>
+      route.fulfill({ json: { object: 'list', data, has_more: false } }),
+    );
+    await page.goto(NEW_CHAT_PATH);
+    await modelTrigger(page).click();
+    await page.locator('#endpoint-agents-menu').click();
+    const list = page.getByRole('listbox').filter({ hasText: 'Invoice Guide' });
+    await expect(list).toBeVisible();
+    const menu = page.getByRole('dialog').filter({ has: list });
+    await expect
+      .poll(() =>
+        menu.evaluate(
+          (panel) =>
+            [panel, ...panel.querySelectorAll('*')].filter(
+              (node) =>
+                node.scrollHeight > node.clientHeight &&
+                /auto|scroll/.test(getComputedStyle(node).overflowY),
+            ).length,
+        ),
+      )
+      .toBe(1);
+
+    const search = menu.getByRole('combobox');
+    await search.press('End');
+    const last = list.getByRole('option', { name: /Invoice Guide 150/ });
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(search).toHaveAttribute(
+      'aria-activedescendant',
+      await last.evaluate((row) => row.id),
+    );
+    await expect(search).toBeInViewport({ ratio: 1 });
+  });
+
   test('keyboard navigation reaches every rendered search result @scenario:model-selector-search-keyboard-navigation-reaches-every-rendered-result', async ({
     page,
   }) => {

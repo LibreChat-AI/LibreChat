@@ -21,6 +21,7 @@ import {
   isAdminPanelRedirect,
   verifyCodeChallenge,
 } from './exchange';
+import { createSealer } from '../crypto/sealer';
 
 describe('admin OAuth code exchange', () => {
   const user = {
@@ -33,6 +34,50 @@ describe('admin OAuth code exchange', () => {
   } as unknown as IUser;
 
   const createCache = () => ({ cache: new Keyv() });
+
+  describe('with a sealer', () => {
+    const sealerOf = (key: string) =>
+      createSealer({
+        key,
+        encrypt: async (text) => `${key}:${Buffer.from(text).toString('base64')}`,
+        decrypt: async (sealed) => {
+          if (!sealed.startsWith(`${key}:`)) throw new Error('another key');
+          return Buffer.from(sealed.slice(key.length + 1), 'base64').toString();
+        },
+      });
+    const generate = (cache: Keyv, key: string) =>
+      generateAdminExchangeCode(
+        ...([cache, user, 'jwt-token', 'refresh-token'] as const),
+        ...([undefined, undefined, undefined, sealerOf(key)] as const),
+      );
+    const exchange = (cache: Keyv, code: string, key?: string) =>
+      exchangeAdminCode(cache, code, undefined, undefined, key ? sealerOf(key) : undefined);
+
+    it('keeps the tokens unreadable in the store and gives them out once', async () => {
+      const store = new Map();
+      const cache = new Keyv({ store });
+      const code = await generate(cache, 'key');
+
+      expect(JSON.stringify([...store])).not.toMatch(/jwt-token|refresh-token/);
+      await expect(exchange(cache, code, 'key')).resolves.toMatchObject({
+        token: 'jwt-token',
+        refreshToken: 'refresh-token',
+      });
+      await expect(exchange(cache, code, 'key')).resolves.toBeNull();
+    });
+
+    it('refuses a code cleanly after the key changed and on a server that does not seal', async () => {
+      const { cache } = createCache();
+      await expect(exchange(cache, await generate(cache, 'key'), 'other')).resolves.toBeNull();
+      await expect(exchange(cache, await generate(cache, 'key'))).resolves.toBeNull();
+    });
+
+    it('takes a code that a server without sealing made', async () => {
+      const { cache } = createCache();
+      const code = await generateAdminExchangeCode(cache, user, 'jwt-token');
+      await expect(exchange(cache, code, 'key')).resolves.toMatchObject({ token: 'jwt-token' });
+    });
+  });
 
   describe('origin binding', () => {
     it('exchanges code when request origin matches generated origin', async () => {

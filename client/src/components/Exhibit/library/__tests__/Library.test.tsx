@@ -100,6 +100,9 @@ function refusal(status: number, data: object = {}): AxiosError {
   return new AxiosError('failed', undefined, config, undefined, response);
 }
 
+/** The day of its last change, as the row shows it. */
+const dated = (link: HTMLElement) => link.querySelector('time')?.textContent;
+
 let address: string;
 function Address() {
   const { pathname, search } = useLocation();
@@ -167,7 +170,8 @@ it('lists what the person made, and opens it at its own address', async () => {
   open();
   const link = await screen.findByRole('link', { name: 'Garden' });
   expect(link).toHaveAttribute('href', '/a/Garden');
-  expect(link).toHaveAccessibleDescription('HTML · Version 2');
+  expect(dated(link)).toBeTruthy();
+  expect(link).toHaveAccessibleDescription(`HTML · Version 2 ${dated(link)}`);
   expect(asked()).toEqual({ scope: 'mine', archived: false });
   expect(listed).toHaveBeenCalledTimes(1);
 });
@@ -195,11 +199,14 @@ it('says whose a shared artifact is, and when it is shared with everyone', async
   listed.mockResolvedValue({ data, nextCursor: null });
   open('/workspace/artifacts?tab=shared');
   const link = await screen.findByRole('link', { name: 'Plan' });
-  expect(link).toHaveAccessibleDescription('HTML · Version 2 · Ana');
+  const day = dated(link);
+  expect(link).toHaveAccessibleDescription(`HTML · Version 2 · Ana ${day}`);
   expect(screen.getByRole('link', { name: 'Menu' })).toHaveAccessibleDescription(
-    'HTML · Version 2 · Ben All users',
+    `HTML · Version 2 · Ben All users ${day}`,
   );
-  expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription('HTML · Version 2');
+  expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription(
+    `HTML · Version 2 ${day}`,
+  );
 });
 
 it('marks the ones that a public link opens, except while they are archived', async () => {
@@ -210,13 +217,15 @@ it('marks the ones that a public link opens, except while they are archived', as
   ];
   listed.mockResolvedValue({ data, nextCursor: null });
   open();
-  expect(await screen.findByRole('link', { name: 'Plan' })).toHaveAccessibleDescription(
-    'HTML · Version 2 Public link',
-  );
+  const link = await screen.findByRole('link', { name: 'Plan' });
+  const day = dated(link);
+  expect(link).toHaveAccessibleDescription(`HTML · Version 2 Public link ${day}`);
   expect(screen.getByRole('link', { name: 'Menu' })).toHaveAccessibleDescription(
-    'HTML · Version 2 All users Public link',
+    `HTML · Version 2 All users Public link ${day}`,
   );
-  expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription('HTML · Version 2');
+  expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription(
+    `HTML · Version 2 ${day}`,
+  );
 });
 
 it('searches once after typing, keeps the search in the address and can clear it', async () => {

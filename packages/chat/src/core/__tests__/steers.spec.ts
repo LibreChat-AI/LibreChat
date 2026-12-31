@@ -117,6 +117,19 @@ describe('restoreRefusedStart', () => {
     },
   );
 
+  it('puts a queued message back when its start never left, not when another run took its place', () => {
+    const queued = { conversation: { conversationId: 'thread-1' } } as unknown as TSubmission;
+    const { calls, steers } = record();
+
+    for (const code of ['GENERATION_PREDECESSOR_MISMATCH', 'RUN_REPLACED']) {
+      const replaced = { response: { status: 409, data: { code } } };
+      expect(restoreRefusedStart(steers, queued, replaced)).toBe(false);
+    }
+    expect(calls).toEqual([]);
+    expect(restoreRefusedStart(steers, queued, { code: 'ERR_HEADERS' })).toBe(true);
+    expect(calls).toEqual([['restore', queued]]);
+  });
+
   it('keeps dev 4xx restoration for recovery steers on 408 and 409 replaced conflicts', () => {
     const { calls, steers } = record();
 

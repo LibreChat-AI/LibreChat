@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef } from 'react';
-import type { TMessage } from 'librechat-data-provider';
+import type { TMessage, CodeApprovalMode } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { QueuedMessageContext } from '../../core/steer/types';
 
@@ -38,6 +38,11 @@ export interface ComposerRestoreHost {
   publishSubmit: (submit: SubmitComposer | null) => void;
   /** Resolved at call time like `restore`; `false` with no composer mounted. */
   submit: SubmitComposer;
+  /** The composer publishes the code approval mode it shows, `null` for none. The returned
+   *  function takes back this mode only, never one published since. */
+  publishApprovalMode: (mode: CodeApprovalMode | null) => () => void;
+  /** The mode this pane's composer shows now; `undefined` with no composer mounted. */
+  readApprovalMode: () => CodeApprovalMode | null | undefined;
 }
 
 const refuse: RestoreToComposer = () => false;
@@ -49,6 +54,8 @@ const ComposerRestoreContext = createContext<ComposerRestoreHost>({
   rewakeDrain: () => {},
   publishSubmit: () => {},
   submit: () => false,
+  publishApprovalMode: () => () => {},
+  readApprovalMode: () => undefined,
 });
 
 /**
@@ -87,9 +94,36 @@ export function ComposerRestoreProvider({ children }: { children?: ReactNode }):
     (options) => submitRef.current?.(options) ?? false,
     [],
   );
+  const approvalRef = useRef<{ mode: CodeApprovalMode | null } | null>(null);
+  const publishApprovalMode = useCallback((mode: CodeApprovalMode | null) => {
+    const shown = { mode };
+    approvalRef.current = shown;
+    return () => {
+      if (approvalRef.current === shown) approvalRef.current = null;
+    };
+  }, []);
+  const readApprovalMode = useCallback(() => approvalRef.current?.mode, []);
   const value = useMemo(
-    () => ({ publish, restore, publishRewake, rewakeDrain, publishSubmit, submit }),
-    [publish, restore, publishRewake, rewakeDrain, publishSubmit, submit],
+    () => ({
+      publish,
+      restore,
+      publishRewake,
+      rewakeDrain,
+      publishSubmit,
+      submit,
+      publishApprovalMode,
+      readApprovalMode,
+    }),
+    [
+      publish,
+      restore,
+      publishRewake,
+      rewakeDrain,
+      publishSubmit,
+      submit,
+      publishApprovalMode,
+      readApprovalMode,
+    ],
   );
   return (
     <ComposerRestoreContext.Provider value={value}>{children}</ComposerRestoreContext.Provider>

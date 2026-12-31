@@ -17,6 +17,7 @@ describe('local storage writes', () => {
   });
 
   afterEach(async () => {
+    jest.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 
@@ -38,6 +39,33 @@ describe('local storage writes', () => {
 
     await expect(writeFileAtomic(target, 'data')).rejects.toThrow();
     expect(await fs.readdir(dir)).toEqual(['occupied']);
+  });
+
+  describe('when the file cannot be replaced', () => {
+    const refusal = (code: string) => Object.assign(new Error(code), { code });
+
+    it.each(['EPERM', 'EACCES', 'EBUSY'])('tries again while it is busy (%s)', async (code) => {
+      const rename = jest
+        .spyOn(fs, 'rename')
+        .mockRejectedValueOnce(refusal(code))
+        .mockRejectedValueOnce(refusal(code));
+      await writeFileAtomic(path.join(dir, 'avatar.png'), 'data');
+
+      expect(rename).toHaveBeenCalledTimes(3);
+      expect(await fs.readFile(path.join(dir, 'avatar.png'), 'utf8')).toBe('data');
+      expect(await fs.readdir(dir)).toEqual(['avatar.png']);
+    });
+
+    it.each([
+      ['stays busy', 'EBUSY', 6],
+      ['is refused for another reason', 'ENOSPC', 1],
+    ])('gives up and removes its temp file when it %s', async (_name, code, tries) => {
+      const rename = jest.spyOn(fs, 'rename').mockRejectedValue(refusal(code));
+
+      await expect(writeFileAtomic(path.join(dir, 'avatar.png'), 'data')).rejects.toThrow(code);
+      expect(rename).toHaveBeenCalledTimes(tries);
+      expect(await fs.readdir(dir)).toEqual([]);
+    });
   });
 
   it('saves a buffer under the user directory and returns its URL path', async () => {

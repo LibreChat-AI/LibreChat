@@ -8364,6 +8364,89 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(response.instructionsPrompt).toEqual(instructionsPrompt);
       });
 
+      test('a duplicate and a restored version keep their own readable pictures', async () => {
+        const {
+          saveLocalBuffer,
+          avatarFileName,
+          createLocalFileDeleter,
+        } = require('@librechat/api');
+        const { getLocalFileStream } = require('~/server/services/Files/Local/crud');
+        const publicPath = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pictures-'));
+        const paths = { publicPath, imageOutput: path.join(publicPath, 'images') };
+        mockReq.config = { paths };
+        const processAvatar = ({ userId, agentId, buffer }) =>
+          saveLocalBuffer({ paths, userId, buffer, fileName: avatarFileName(agentId, 'png') });
+        getStrategyFunctions.mockReturnValue({
+          processAvatar,
+          getDownloadStream: getLocalFileStream,
+          deleteFile: createLocalFileDeleter({ deleteRagFile: async () => true, logger: console }),
+        });
+        const read = (url) => fs.promises.readFile(path.join(publicPath, url), 'utf8');
+        try {
+          const id = `agent_${nanoid()}`;
+          const filepath = await processAvatar({
+            userId: mockReq.user.id,
+            agentId: id,
+            buffer: Buffer.from('spring'),
+          });
+          await db.createAgent({
+            id,
+            name: 'Spring',
+            author: mockReq.user.id,
+            provider: 'openAI',
+            model: 'gpt-4',
+            avatar: { source: 'local', filepath },
+          });
+          mockReq.params = { id, agent_id: id };
+          resizeAvatar.mockImplementationOnce(async ({ input }) => input);
+          await duplicateAgentHandler(mockReq, mockRes);
+          const copy = mockRes.json.mock.calls[0][0].agent;
+          expect(copy.avatar.filepath).toContain(`agent-${copy.id}-avatar-`);
+          mockReq.file = { path: createTempAvatarFile(), originalname: 'summer.png' };
+          await uploadAgentAvatarHandler(mockReq, mockRes);
+          const current = await db.getAgent({ id });
+          expect(await read(current.avatar.filepath)).toBe('resized');
+          expect(await read(copy.avatar.filepath)).toBe('spring');
+          mockReq.body = { version_index: 0 };
+          await revertAgentVersionHandler(mockReq, mockRes);
+          const restored = await db.getAgent({ id });
+          expect(restored.avatar.filepath).toBe(filepath);
+          expect(await read(filepath)).toBe('spring');
+
+          await fs.promises.unlink(path.join(publicPath, filepath));
+          mockRes.json.mockClear();
+          await duplicateAgentHandler(mockReq, mockRes);
+          expect(mockRes.status).toHaveBeenLastCalledWith(201);
+          expect(mockRes.json.mock.calls[0][0].agent.avatar).toBeNull();
+        } finally {
+          await fs.promises.rm(publicPath, { recursive: true, force: true });
+        }
+      });
+
+      test('restores other fields when a historical picture has already gone', async () => {
+        const id = `agent_${nanoid()}`;
+        const avatar = { source: 'local', filepath: `/images/user-1/agent-${id}-avatar-2.png` };
+        await Agent.create({
+          id,
+          name: 'Summer',
+          author: mockReq.user.id,
+          provider: 'openAI',
+          model: 'gpt-4',
+          avatar,
+          versions: [
+            {
+              name: 'Spring',
+              avatar: { ...avatar, filepath: avatar.filepath.replace('2.png', '1.png') },
+            },
+          ],
+        });
+        mockReq.config.paths = { publicPath: os.tmpdir() };
+        mockReq.params = { id };
+        mockReq.body = { version_index: 0 };
+        await revertAgentVersionHandler(mockReq, mockRes);
+        expect(await db.getAgent({ id })).toMatchObject({ name: 'Spring', avatar });
+      });
+
       test('keeps the previous avatar and removes the replacement when persisting the agent fails', async () => {
         const db = require('~/models');
         const oldAvatar = {
@@ -8396,7 +8479,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           await uploadAgentAvatarHandler(mockReq, mockRes);
           expect(getAgentSpy).toHaveBeenCalledWith(
             { id: agent.id },
-            { avatar: 1 },
+            { avatar: 1, 'versions.avatar': 1 },
             { primary: true },
           );
         } finally {

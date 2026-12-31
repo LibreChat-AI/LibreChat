@@ -29,6 +29,12 @@ beforeEach(async () => {
     authorName: 'Author',
   });
   production = created.prompt as PromptRecord;
+  /** The database makes the ID of a first revision and this process those of the later ones, so
+   *  IDs do not tell which came first when both are saved in the same millisecond. */
+  await mongoose.models.Prompt.collection.updateOne(
+    { _id: new Types.ObjectId(production._id) },
+    { $set: { createdAt: new Date(0) } },
+  );
   ({ prompt: draft } = await store.savePrompt({
     groupId: production.groupId,
     prompt: { prompt: 'Draft prompt', type: 'chat' },

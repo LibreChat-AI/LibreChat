@@ -18,8 +18,8 @@ import {
   Input,
 } from '@librechat/client';
 import type { TDeleteUserRequest } from 'librechat-data-provider';
+import { useDeleteUserMutation, useSharedProjectCountQuery } from '~/data-provider';
 import BackupCodeInput, { isBackupCode } from '~/components/Auth/BackupCodeInput';
-import { useDeleteUserMutation } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useAccountFailure from './useAccountFailure';
 import Row from '~/components/Nav/Settings/Row';
@@ -41,6 +41,7 @@ const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolea
   });
 
   const [isDialogOpen, setDialogOpen] = useState<boolean>(false);
+  const { data: shared = 0 } = useSharedProjectCountQuery({ enabled: isDialogOpen });
   const [isLocked, setIsLocked] = useState(true);
   const [otpToken, setOtpToken] = useState('');
   const [useBackup, setUseBackup] = useState(false);
@@ -100,6 +101,16 @@ const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolea
             <ul className="text-text-warning font-semibold">
               <li>{localize('com_nav_delete_warning')}</li>
               <li>{localize('com_nav_delete_data_info')}</li>
+              {shared > 0 && (
+                <li>
+                  {localize(
+                    shared === 1
+                      ? 'com_nav_delete_projects_shared_single'
+                      : 'com_nav_delete_projects_shared',
+                    { count: shared },
+                  )}
+                </li>
+              )}
             </ul>
           </div>
           <div className="flex-col items-center justify-center">

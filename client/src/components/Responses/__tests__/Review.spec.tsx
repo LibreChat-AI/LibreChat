@@ -247,6 +247,81 @@ it('shows saved answers to a tool as answers, not as data', () => {
   expect(screen.queryByText(/replies/)).not.toBeInTheDocument();
 });
 
+describe('a decision that was sent', () => {
+  const saved = (decision: Omit<ResponseReviewDecision, 'actionId'>, review: ResponseReviewView) =>
+    mount({
+      ...review,
+      pendingDecision: { intentId: 'intent', decision: { actionId, ...decision } },
+    });
+  const box = () => screen.getByLabelText(translation.com_ui_response_review_saved);
+  const expectNoData = () =>
+    expect(box()).not.toHaveTextContent(/actionId|tool_call_id|responseText|editedArguments/);
+
+  it('shows the question with the picked option by its label', () => {
+    saved({ answer: 'staging' }, question());
+    expect(box()).toHaveTextContent('Which environment?');
+    expect(within(box()).getByText('Staging')).toBeInTheDocument();
+    expectNoData();
+  });
+
+  it('shows each question of a batch with its answer', () => {
+    const review = question();
+    const questions = [
+      { id: 'where', question: 'Which environment?' },
+      { id: 'when', question: 'Which day?' },
+    ];
+    const pendingAction = {
+      ...review.pendingAction!,
+      payload: { type: 'ask_user_question' as const, question: questions[0], questions },
+    };
+    saved({ answers: { where: 'Staging', when: 'Friday' } }, { ...review, pendingAction });
+    expect(box()).toHaveTextContent(/Which environment\?.*Staging.*Which day\?.*Friday/);
+    expectNoData();
+  });
+
+  it.each([
+    [{ decision: 'approve' }, translation.com_ui_response_review_approved, /"query": "test"/],
+    [
+      { decision: 'approve', scope: 'session' },
+      translation.com_ui_approve_always_hint,
+      /"query": "test"/,
+    ],
+    [
+      { decision: 'reject', reason: 'Too broad.' },
+      translation.com_ui_response_review_rejected,
+      /Too broad\./,
+    ],
+    [
+      { decision: 'edit', editedArguments: { query: 'narrow' } },
+      translation.com_ui_response_review_edited,
+      /"query": "narrow"/,
+    ],
+    [
+      { decision: 'respond', responseText: 'Use the last result.' },
+      translation.com_ui_response_review_answered,
+      /Use the last result\./,
+    ],
+  ] as const)('says what was decided about a call: %j', (decision, words, detail) => {
+    saved({ decisions: [{ tool_call_id: 'call-1', ...decision }] }, tools());
+    expect(within(box()).getByText(words)).toBeInTheDocument();
+    expect(within(box()).getByRole('heading', { name: 'search' })).toBeInTheDocument();
+    expect(box()).toHaveTextContent(detail);
+    expect(within(box()).queryByRole('button')).not.toBeInTheDocument();
+    expectNoData();
+  });
+
+  it('stays readable when the request is no longer known', () => {
+    const gone = { ...tools(), pendingAction: undefined };
+    saved(
+      { decisions: [{ tool_call_id: 'call-1', decision: 'reject', reason: 'Too broad.' }] },
+      gone,
+    );
+    expect(box()).toHaveTextContent(translation.com_ui_response_review_rejected);
+    expect(box()).toHaveTextContent('Too broad.');
+    expectNoData();
+  });
+});
+
 it('ignores inherited prototype keys on saved tool input call ids', () => {
   const review = toolInput();
   const { payload } = review.pendingAction!;

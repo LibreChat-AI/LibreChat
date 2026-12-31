@@ -83,6 +83,8 @@ export { default as EmptyState } from './EmptyState';
 export type { EmptyStateProps } from './EmptyState';
 export { default as LoadingDots } from './LoadingDots';
 export type { LoadingDotsProps } from './LoadingDots';
+export { ErrorCard } from './ErrorCard';
+export type { ErrorCardAction, ErrorCardProps } from './ErrorCard';
 export { default as RetryableError } from './RetryableError';
 export type { RetryableErrorProps, RetryableErrorLabels } from './RetryableError';
 export { default as TimePicker, MinutePicker, TimeColumn } from './TimePicker';

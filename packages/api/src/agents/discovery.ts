@@ -199,6 +199,7 @@ export interface DiscoverConnectedAgentsResult {
 }
 
 export type GraphSubagentHostConfig = InitializedAgent & {
+  skippedEditedTeam?: boolean;
   subagentAgentConfigs?: GraphSubagentHostConfig[];
   lazySubagentConfigs?: LazySubagentAgent[];
   subagentGraphConfigs?: Array<{
