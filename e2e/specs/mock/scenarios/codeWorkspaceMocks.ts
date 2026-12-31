@@ -334,8 +334,8 @@ export async function installCodeMocks(page: Page, options: CodeMockOptions): Pr
   });
 }
 
-/** Open a new chat with the mocked coding agent selected and the code rail rendered. */
+/** Open a new chat with the mocked coding agent selected and its workspace control available. */
 export async function openCodeChat(page: Page): Promise<void> {
   await page.goto(`/c/new?endpoint=agents&agent_id=${LIA_ID}`, { timeout: 15000 });
-  await expect(page.getByTestId('composer-context-rail')).toBeVisible({ timeout: 30000 });
+  await expect(page.getByTestId('code-workspace')).toBeVisible({ timeout: 30000 });
 }

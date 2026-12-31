@@ -1,9 +1,11 @@
-import { Fragment, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { MAX_ADDITIONAL_CODE_WORKSPACES } from 'librechat-data-provider';
 import {
   cn,
-  DropdownPopup,
+  Button,
+  IconButton,
+  InfoHoverCard,
   TooltipAnchor,
   disabledFillClasses,
   usePopoverZIndex,
@@ -14,19 +16,20 @@ import {
 import {
   Check,
   Folder,
-  Monitor,
   FolderX,
   GitFork,
-  RefreshCw,
-  FolderSync,
   GitBranch,
+  RefreshCw,
+  FolderCog,
+  FolderPlus,
+  FolderMinus,
   FolderGit2,
   ChevronDown,
   WandSparkles,
   GitBranchPlus,
 } from 'lucide-react';
 import type { TConversation, CodeWorkspaceSelection } from 'librechat-data-provider';
-import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type {
   MoveDraft,
@@ -47,7 +50,6 @@ import {
   reconcileSelection,
   resolveTriggerState,
   isMachineStatusReady,
-  findAlternateMachine,
   stageTransitionChoice,
   resolveTransitionPlan,
   buildCheckoutSelection,
@@ -63,6 +65,7 @@ import {
 } from './places';
 import { isDeniedError } from '../../react/retry';
 import { composerChipClasses } from './chip';
+import More from './More';
 
 export type { WorkspaceLocalize, WorkspaceMachineQuery, CodeWorkspaceMenuWorkspace };
 
@@ -70,6 +73,11 @@ export type CodeWorkspaceMenuProps = {
   setConversation: Dispatch<SetStateAction<TConversation | null>>;
   workspace: CodeWorkspaceMenuWorkspace;
   session?: CodeWorkspaceSelection[];
+  /** Keeps the labelled trigger button in forms such as agent events. */
+  named?: boolean;
+  discover?: () => unknown;
+  /** A running chat may show its saved decision while edits remain disabled. */
+  inspectOnly?: boolean;
   disabled: boolean;
   localize: WorkspaceLocalize;
   showToast: (toast: { message: string; status: 'error' }) => void;
@@ -85,7 +93,7 @@ export type CodeWorkspaceMenuProps = {
     conversationId: string;
     attempted: Pick<TConversation, 'codeEnvironmentMode' | 'codeWorkspaces'>;
   }) => void;
-  /** Called on every render. Reads one machine's workspaces while its menu is open. */
+  /** Each alternative observes its status while the menu is open. */
   useMachineStatus: (id: string | null, enabled: boolean) => WorkspaceMachineQuery;
   /** A failed move's message, already safe to show. */
   moveErrorMessage: (error: unknown) => string;
@@ -100,13 +108,6 @@ const checkoutModes: {
   chip: string;
 }[] = [
   {
-    value: 'auto',
-    icon: WandSparkles,
-    label: 'com_ui_code_checkout_automatic',
-    info: 'com_ui_code_checkout_automatic_info',
-    chip: 'com_ui_code_checkout_automatic_chip',
-  },
-  {
     value: 'isolated',
     icon: GitBranchPlus,
     label: 'com_ui_code_checkout_isolated',
@@ -120,18 +121,14 @@ const checkoutModes: {
     info: 'com_ui_code_checkout_source_info',
     chip: 'com_ui_code_checkout_source',
   },
+  {
+    value: 'auto',
+    icon: WandSparkles,
+    label: 'com_ui_code_checkout_automatic',
+    info: 'com_ui_code_checkout_automatic_info',
+    chip: 'com_ui_code_checkout_automatic_chip',
+  },
 ];
-
-/**
- * Ariakit moves focus into a menu only once the popover is positioned, after the menu is shown.
- * Arrow keys pressed before then already move focus onto an item; that item keeps it, so the
- * deferred focus never sends the reader back to the first one.
- */
-function takesInitialFocus(element: HTMLElement | null): boolean {
-  const menu = element?.closest('[role="menu"]');
-  const focused = element?.ownerDocument.activeElement;
-  return menu == null || focused == null || focused === menu || !menu.contains(focused);
-}
 
 /** A machine's name, with its id beside it when another machine reads the same. The id keeps
  *  its width up to the whole row and the name truncates first, so a long name never hides it. */
@@ -163,286 +160,282 @@ function MachineName({
   );
 }
 
-function EnvironmentWorkspaces({
-  environment,
-  requiredBy,
-  workspaces,
-  emptyLabel,
-  hideOnClick,
-  isSelected,
-  onSelect,
-  checkout,
-  allowCheckoutSelection = false,
-  allowAutoCheckout = false,
-  showId = false,
-  localize,
-}: {
-  environment: CodeWorkspaceEnvironmentResult['environment'];
-  requiredBy?: CodeWorkspaceEnvironmentResult['requiredBy'];
-  workspaces: CodeWorkspaceEnvironmentResult['workspaces'];
-  emptyLabel: string;
-  hideOnClick: boolean;
-  isSelected: (workspaceId: string) => boolean;
-  onSelect: (selection: CodeWorkspaceSelection, inheritCheckout?: boolean) => void;
-  checkout?: CodeWorkspaceSelection['checkout'];
-  allowCheckoutSelection?: boolean;
-  /** Offers Auto, which clears an override back to the worker's policy. */
-  allowAutoCheckout?: boolean;
-  /** Another machine shares this one's name, so the heading carries its id. */
-  showId?: boolean;
+type FolderProps = {
+  target: CodeWorkspaceEnvironmentResult;
   localize: WorkspaceLocalize;
-}) {
-  const { chipMenuHeadingClasses: headingClasses, chipMenuItemClasses: menuItemClasses } =
-    composerChipClasses();
-  const owners = requiredBy?.map(({ id, name }) => name || id).join(', ');
-  const currentCheckout: CheckoutChoice | undefined = allowAutoCheckout
-    ? (checkout ?? 'auto')
-    : checkout;
-  const sharedNames = repeatedNames(workspaces.map(({ id, name }) => name ?? id));
-  /** The group's label names the machine, so assistive technology announces it with the rows. */
+  selected?: string;
+  checkout?: CodeWorkspaceSelection['checkout'];
+  showId: boolean;
+  disabled: boolean;
+  onSelect: (selection: CodeWorkspaceSelection, inheritCheckout?: boolean) => void;
+  draft?: boolean;
+  single?: boolean;
+  locked?: boolean;
+};
+
+function Folders(props: FolderProps) {
+  const { target, localize, selected, showId, disabled, onSelect, draft, single, locked } = props;
+  const { environment, workspaces, requiredBy, state } = target;
+  const { chipMenuHeadingClasses: heading, chipMenuItemClasses: item } = composerChipClasses();
+  const duplicates = repeatedNames(workspaces.map((w) => w.name ?? w.id));
+  const owners = requiredBy?.map((agent) => agent.name || agent.id).join(', ');
   return (
-    <Ariakit.MenuGroup data-code-environment-id={environment.id}>
-      <Ariakit.MenuGroupLabel className={cn(headingClasses, 'flex min-w-0 items-baseline gap-1.5')}>
-        <MachineName machine={environment} showId={showId} />
-        {owners && (
-          <span className="text-text-tertiary min-w-0 truncate font-normal">
-            {localize('com_ui_code_workspace_used_by', { 0: owners })}
+    <Ariakit.MenuGroup className="shrink-0" data-code-environment-id={environment.id}>
+      <Ariakit.MenuGroupLabel
+        data-testid="code-machine-status"
+        className={cn(heading, 'flex min-h-8 items-center gap-1.5 py-0')}
+      >
+        <MachineName machine={environment} showId={showId} truncate />
+        {owners && !single && <span className="min-w-0 truncate font-normal">{owners}</span>}
+        {state === 'choose' && draft && !single && (
+          <span className="text-status-warning ms-auto shrink-0 font-normal">
+            {localize('com_ui_code_choose_folder')}
           </span>
+        )}
+        {state === 'unavailable' && (
+          <span className="text-text-secondary ms-auto">{localize('com_ui_code_offline')}</span>
         )}
       </Ariakit.MenuGroupLabel>
       {workspaces.length === 0 && (
-        <div className="text-text-secondary px-2.5 py-1.5 text-sm">{emptyLabel}</div>
+        <p className="text-text-secondary px-2.5 py-1.5 text-sm">
+          {localize((draft && stateLabels[state]) || 'com_ui_code_workspace_unavailable')}
+        </p>
       )}
-      {workspaces.map((descriptor) => {
-        const selected = isSelected(descriptor.id);
-        /** A sibling with the same name keeps its id visible, so the two rows never read alike. */
+      {workspaces.map((folder) => {
+        const checked = folder.id === selected;
+        if (locked && !checked && !target.selected?.additionalWorkspaceIds?.includes(folder.id))
+          return null;
         const source = [
-          descriptor.environment?.repo,
-          descriptor.environment?.ref,
-          sharedNames.has(descriptor.name ?? descriptor.id) ? descriptor.id : undefined,
+          duplicates.has(folder.name ?? folder.id) ? folder.id : null,
+          !folder.environment?.ref ? folder.environment?.repo : null,
+          folder.environment?.ref,
         ]
           .filter(Boolean)
-          .join(' · ');
-        return (
-          <Fragment key={descriptor.id}>
-            <Ariakit.MenuItemRadio
-              name={`codeWorkspace:${environment.id}`}
-              value={descriptor.id}
-              checked={selected}
-              hideOnClick={hideOnClick}
-              onChange={() =>
-                onSelect({ environmentId: environment.id, workspaceId: descriptor.id })
-              }
-              className={menuItemClasses(selected)}
-            >
-              <Folder className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-              <span className="text-text-primary min-w-0 truncate text-sm font-medium">
-                {descriptor.name ?? descriptor.id}
+          .join(' / ');
+        const contents = (
+          <>
+            <Folder className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-sm">{folder.name ?? folder.id}</span>
+            {folder.environment?.ref && folder.environment.repo && (
+              <span className="sr-only">{folder.environment.repo}</span>
+            )}
+            {source && (
+              <span
+                data-testid="code-branch"
+                className="text-text-secondary max-w-1/2 truncate text-xs"
+              >
+                {source}
               </span>
-              <span className="text-text-tertiary min-w-0 flex-1 truncate text-xs">{source}</span>
-              {selected && (
-                <Check className="text-text-primary size-4 shrink-0" aria-hidden="true" />
-              )}
-            </Ariakit.MenuItemRadio>
-            {selected &&
-              allowCheckoutSelection &&
-              environment.configSchema?.workspaces?.allowCheckoutSelection === true &&
-              checkoutModes
-                .filter(({ value }) =>
-                  availableEnvironmentCheckoutChoices(descriptor, allowAutoCheckout).includes(
-                    value,
-                  ),
-                )
-                .map(({ value, icon: ModeIcon, label }) => (
-                  <Ariakit.MenuItemRadio
-                    key={value}
-                    name={`codeCheckout:${environment.id}`}
-                    value={value}
-                    checked={currentCheckout === value}
-                    hideOnClick={hideOnClick}
-                    className={cn(menuItemClasses(currentCheckout === value), 'ps-8')}
-                    onChange={() =>
-                      value === 'auto'
-                        ? onSelect(
-                            { environmentId: environment.id, workspaceId: descriptor.id },
-                            false,
-                          )
-                        : onSelect({
-                            environmentId: environment.id,
-                            workspaceId: descriptor.id,
-                            checkout: value,
-                          })
-                    }
-                  >
-                    <ModeIcon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                    <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
-                      {localize(label)}
-                    </span>
-                    {currentCheckout === value && (
-                      <Check className="text-text-primary size-4 shrink-0" aria-hidden="true" />
-                    )}
-                  </Ariakit.MenuItemRadio>
-                ))}
-          </Fragment>
+            )}
+            {checked && <Check className="size-4 shrink-0" aria-hidden="true" />}
+          </>
+        );
+        return locked ? (
+          <div key={folder.id} className="flex items-center gap-2.5 px-2.5 py-1.5">
+            {contents}
+          </div>
+        ) : (
+          <Ariakit.MenuItemRadio
+            key={folder.id}
+            name={`codeWorkspace:${environment.id}`}
+            value={folder.id}
+            checked={checked}
+            disabled={disabled}
+            hideOnClick={!!draft}
+            className={cn(item(checked), 'touch:min-h-11 text-start')}
+            onChange={() => onSelect({ environmentId: environment.id, workspaceId: folder.id })}
+          >
+            {contents}
+          </Ariakit.MenuItemRadio>
         );
       })}
+      {(!single || !draft) && <Files {...props} />}
     </Ariakit.MenuGroup>
   );
 }
 
-function GitContext({
+function Files({
   target,
-  disabled,
-  locked,
-  onSelect,
   localize,
-}: {
-  target: CodeWorkspaceEnvironmentResult;
-  disabled: boolean;
-  locked: boolean;
-  onSelect?: (selection: CodeWorkspaceSelection, inheritCheckout?: boolean) => void;
-  localize: WorkspaceLocalize;
-}) {
-  const {
-    chipClasses,
-    infoChipClasses,
-    chipMenuClasses: menuClasses,
-    chipMenuHeadingClasses: headingClasses,
-    chipMenuItemClasses: menuItemClasses,
-  } = composerChipClasses();
-  const zIndex = usePopoverZIndex();
-  const checkoutStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
-  const handleEscape = useMenuEscape(checkoutStore);
-  const portal = useDialogDepth() === 0;
-  useHeldEscape(checkoutStore);
-  const checkoutOpen = checkoutStore.useState('open');
-  const git = resolveGitContext(target, locked);
-  if (git == null) return null;
-  const {
-    descriptor,
-    supportsWorktree,
-    checkout,
-    checkoutEditable,
-    showLinkedWorktrees,
-    currentChoice,
-    availableChoices,
-  } = git;
-  const current = checkoutModes.find(({ value }) => value === currentChoice);
-  const options = checkoutModes.filter(({ value }) => availableChoices.includes(value));
-  const chooseCheckout = (choice: CheckoutChoice) => {
-    if (target.selected == null || !checkoutEditable || disabled) return;
-    onSelect?.(buildCheckoutSelection(target.selected, choice), false);
+  selected,
+  checkout,
+  disabled,
+  onSelect,
+  draft,
+  single,
+  locked,
+}: FolderProps) {
+  const { environment, workspaces } = target;
+  const { chipMenuHeadingClasses: heading, chipMenuItemClasses: item } = composerChipClasses();
+  const descriptor = workspaces.find((w) => w.id === selected);
+  const git = descriptor && draft ? resolveGitContext(target, !!locked) : null;
+  const editable = !locked && environment.configSchema?.workspaces?.allowCheckoutSelection === true;
+  const choices =
+    descriptor && editable ? availableEnvironmentCheckoutChoices(descriptor, !!draft) : [];
+  const mode = checkout ?? (draft ? 'auto' : undefined);
+  const current = checkoutModes.find((c) => c.value === mode);
+  const options = checkoutModes.filter((c) => choices.includes(c.value));
+  const report = !!git && (git.supportsWorktree || git.checkout != null || editable);
+  const choose = (value: CheckoutChoice) => {
+    if (!descriptor || disabled || !editable) return;
+    // A single machine retains the entire stored selection, including its agent owners.
+    if (single && draft && target.selected) {
+      onSelect(buildCheckoutSelection(target.selected, value), false);
+      return;
+    }
+    const folder = { environmentId: environment.id, workspaceId: descriptor.id };
+    if (value === 'auto') onSelect(folder, false);
+    else onSelect({ ...folder, checkout: value });
   };
-  const CurrentIcon = current?.icon ?? WandSparkles;
   return (
     <>
-      {descriptor.environment?.ref && (
-        <TooltipAnchor
-          description={localize('com_ui_code_branch_info')}
-          render={<span className={cn(infoChipClasses, 'max-w-full min-w-0')} />}
+      {' '}
+      {(report || options.length > 0) && (
+        <div
+          className="shrink-0"
+          data-testid={single ? 'code-checkout' : undefined}
+          aria-disabled={!editable || disabled}
+          aria-label={
+            current
+              ? `${localize('com_ui_code_checkout_mode')}: ${localize(current.label)}`
+              : undefined
+          }
+          role="group"
         >
-          <GitBranch className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-          <span
-            data-testid="code-branch"
-            aria-label={`${localize('com_ui_code_branch')}: ${descriptor.environment.ref}`}
-            className="max-w-[12rem] min-w-0 truncate"
-          >
-            {descriptor.environment.ref}
-          </span>
-        </TooltipAnchor>
-      )}
-      {(supportsWorktree || checkout != null || checkoutEditable) && current != null && (
-        <Ariakit.MenuProvider store={checkoutStore}>
-          <TooltipAnchor
-            description={localize(current.info)}
-            showOnHover={!checkoutOpen}
-            render={
-              <Ariakit.MenuButton
-                data-testid="code-checkout"
-                disabled={disabled || !checkoutEditable}
-                accessibleWhenDisabled={true}
-                aria-label={`${localize('com_ui_code_checkout_mode')}: ${localize(current.label)}`}
-                className={cn(
-                  chipClasses,
-                  checkoutOpen && 'bg-surface-hover',
-                  'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
-                  disabledFillClasses,
-                )}
-              />
-            }
-          >
-            <CurrentIcon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-            <span className="max-w-[12rem] min-w-0 truncate">{localize(current.chip)}</span>
-            {checkoutEditable && (
-              <ChevronDown
-                className={cn(
-                  'text-text-secondary size-3 shrink-0 transition-transform',
-                  checkoutOpen && 'rotate-180',
-                )}
-                aria-hidden="true"
-              />
-            )}
-          </TooltipAnchor>
-          <Ariakit.Menu
-            portal={portal}
-            gutter={8}
-            unmountOnHide
-            autoFocusOnShow={takesInitialFocus}
-            hideOnEscape={handleEscape}
-            className={menuClasses}
-            style={{ zIndex }}
-          >
-            <Ariakit.MenuHeading render={<div />} className={headingClasses}>
+          {options.length > 0 && (
+            <div className={cn(heading, 'flex min-h-8 items-center justify-between py-0')}>
               {localize('com_ui_code_checkout_mode')}
-            </Ariakit.MenuHeading>
-            {options.map(({ value, icon: ModeIcon, label, info }) => {
-              const selected = value === current.value;
-              return (
-                <Ariakit.MenuItemRadio
-                  key={value}
-                  name="codeCheckout"
-                  value={value}
-                  checked={selected}
-                  disabled={disabled}
-                  hideOnClick={true}
-                  onChange={() => chooseCheckout(value)}
-                  className={cn(menuItemClasses(selected), 'items-start')}
-                >
-                  <ModeIcon
-                    className="text-text-secondary mt-0.5 size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1 text-start">
-                    <span className="text-text-primary block text-sm font-medium">
-                      {localize(label)}
-                    </span>
-                    <span className="text-text-secondary block text-xs">{localize(info)}</span>
-                  </span>
-                  {selected && (
-                    <Check
-                      className="text-text-primary mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
-                </Ariakit.MenuItemRadio>
-              );
-            })}
-          </Ariakit.Menu>
-        </Ariakit.MenuProvider>
+              <InfoHoverCard
+                label={localize('com_ui_more_info')}
+                content={
+                  <dl className="space-y-2">
+                    {options.map((option) => (
+                      <div key={option.value}>
+                        <dt className="font-medium">{localize(option.label)}</dt>
+                        <dd>{localize(option.info)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                }
+              />
+            </div>
+          )}
+          {current && !choices.includes(current.value) && (
+            <p className="text-text-secondary px-2.5 py-1.5 text-sm">{localize(current.chip)}</p>
+          )}
+          {options.map(({ value, icon: ModeIcon, label }) => (
+            <Ariakit.MenuItemRadio
+              key={value}
+              name={`codeCheckout:${environment.id}`}
+              value={value}
+              checked={mode === value}
+              disabled={disabled}
+              hideOnClick={!!draft}
+              className={cn(item(mode === value), 'touch:min-h-11 text-start')}
+              onChange={() => choose(value)}
+            >
+              <ModeIcon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-sm">{localize(label)}</span>
+              {mode === value && <Check className="size-4 shrink-0" aria-hidden="true" />}
+            </Ariakit.MenuItemRadio>
+          ))}
+        </div>
       )}
-      {showLinkedWorktrees && (
+      {git?.showLinkedWorktrees && (
         <TooltipAnchor
           description={localize('com_ui_code_linked_worktrees_info')}
-          render={<span className={chipClasses} />}
+          render={
+            <span className="text-text-secondary flex items-center gap-2 px-2.5 py-1.5 text-xs" />
+          }
         >
-          <GitFork className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-          <span>{localize('com_ui_code_linked_worktrees')}</span>
+          <GitFork className="size-4" aria-hidden="true" />
+          {localize('com_ui_code_linked_worktrees')}
         </TooltipAnchor>
       )}
     </>
   );
 }
 
+function Alternative({
+  machine,
+  showId,
+  disabled,
+  localize,
+  onSelect,
+  useMachineStatus,
+}: Pick<FolderProps, 'showId' | 'disabled' | 'localize' | 'onSelect'> & {
+  machine: CodeWorkspaceEnvironmentResult['environment'];
+  useMachineStatus: CodeWorkspaceMenuProps['useMachineStatus'];
+}) {
+  const query = useMachineStatus(machine.id, true);
+  const denied = isDeniedError(query.error);
+  if (isMachineStatusReady(machine, query.data)) {
+    return (
+      <Folders
+        draft
+        single
+        showId={showId}
+        disabled={disabled}
+        localize={localize}
+        onSelect={onSelect}
+        target={{ environment: machine, state: 'choose', workspaces: query.data?.workspaces ?? [] }}
+      />
+    );
+  }
+  return (
+    <Ariakit.MenuGroup className="shrink-0">
+      <Ariakit.MenuGroupLabel
+        className={cn(
+          composerChipClasses().chipMenuHeadingClasses,
+          'flex min-h-8 items-center gap-1.5 py-0',
+        )}
+      >
+        <MachineName machine={machine} showId={showId} truncate />
+        {!query.isLoading && !denied && (
+          <span className="ms-auto font-normal">{localize('com_ui_code_offline')}</span>
+        )}
+      </Ariakit.MenuGroupLabel>
+      {query.isLoading || denied ? (
+        <p role="status" className="text-text-secondary px-2.5 py-1.5 text-sm">
+          {localize(denied ? 'com_ui_code_workspace_unavailable' : 'com_ui_code_workspace_loading')}
+        </p>
+      ) : (
+        <Retry
+          busy={disabled || query.isFetching === true}
+          label={localize('com_ui_code_workspace_unavailable')}
+          run={query.refetch}
+        />
+      )}
+    </Ariakit.MenuGroup>
+  );
+}
+
+function Retry({ busy, label, run }: { busy: boolean; label: string; run: () => unknown }) {
+  const [turning, setTurning] = useState(false);
+  useEffect(() => {
+    if (!turning) return;
+    const timer = setTimeout(() => setTurning(false), 1000);
+    return () => clearTimeout(timer);
+  }, [turning]);
+  return (
+    <Ariakit.MenuItem
+      disabled={busy || turning}
+      aria-busy={busy || turning}
+      hideOnClick={false}
+      onClick={() => {
+        setTurning(true);
+        void run();
+      }}
+      className={cn(composerChipClasses().chipMenuItemClasses(), 'touch:min-h-11')}
+    >
+      <RefreshCw
+        className={cn('size-4', turning && 'animate-spin motion-reduce:animate-none')}
+        aria-hidden="true"
+      />
+      <span className="text-sm">{label}</span>
+    </Ariakit.MenuItem>
+  );
+}
 function WorkspaceRequirements({
   id,
   requirements,
@@ -471,10 +464,13 @@ export default function CodeWorkspaceMenu({
   setConversation,
   workspace,
   session,
-  disabled,
+  named,
+  inspectOnly,
+  disabled: blocked,
   localize,
   showToast,
   refresh,
+  discover = refresh,
   isRefreshing,
   movePending,
   reconcilePending,
@@ -483,6 +479,7 @@ export default function CodeWorkspaceMenu({
   useMachineStatus,
   moveErrorMessage,
 }: CodeWorkspaceMenuProps): JSX.Element | null {
+  const disabled = blocked || inspectOnly === true;
   const requirementsId = useId();
   const zIndex = usePopoverZIndex();
   const {
@@ -491,24 +488,31 @@ export default function CodeWorkspaceMenu({
     chipMenuHeadingClasses: headingClasses,
     chipMenuItemClasses: menuItemClasses,
   } = composerChipClasses();
-  const menuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
+  const workspaceMenu = cn(menuClasses, 'text-text-primary w-72 shadow-md');
+  const openDiscoveryRef = useRef({
+    discover,
+    disabled: disabled || movePending,
+    isRefreshing,
+  });
+  openDiscoveryRef.current = {
+    discover,
+    disabled: disabled || movePending,
+    isRefreshing,
+  };
+  const menuStore = Ariakit.useMenuStore({
+    focusLoop: true,
+    placement: 'top-start',
+    setOpen: (open) => {
+      const current = openDiscoveryRef.current;
+      if (open && !current.disabled && !current.isRefreshing) {
+        void current.discover();
+      }
+    },
+  });
   const portal = useDialogDepth() === 0;
   useHeldEscape(menuStore);
   const handleEscape = useMenuEscape(menuStore);
   const isOpen = menuStore.useState('open');
-  const machineMenuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
-  useHeldEscape(machineMenuStore);
-  const handleMachineEscape = useMenuEscape(machineMenuStore);
-  const machineMenuOpen = machineMenuStore.useState('open');
-  const [machineId, setMachineId] = useState<string | null>(null);
-  const [attachmentMenu, setAttachmentMenu] = useState<string | null>(null);
-  const machine = findAlternateMachine(workspace, machineId);
-  const machineQuery = useMachineStatus(
-    machine?.id ?? null,
-    isOpen && machine != null && !workspace.locked,
-  );
-  const machineStatus = machineQuery.data;
-  const machineReady = isMachineStatusReady(machine, machineStatus);
   const [moveDraft, setMoveDraft] = useState<MoveDraft | null>(null);
 
   if (!workspace.visible && !session?.length) return null;
@@ -574,13 +578,6 @@ export default function CodeWorkspaceMenu({
   const confirmDetach = () => applyTransition([]);
   const { onlyEnvironment, label, checkoutSummaries, requirements, details, description } =
     resolveWorkspaceSummary(workspace, localize);
-  const Icon =
-    workspace.mode === 'without_attached' ||
-    workspace.state === 'missing' ||
-    workspace.state === 'unavailable'
-      ? FolderX
-      : Folder;
-
   const decision = workspace.additionalWorkspaceDecision;
   const toggle = (stored: CodeWorkspaceSelection, id: string) => {
     if (decision == null || disabled || movePending) return;
@@ -599,52 +596,42 @@ export default function CodeWorkspaceMenu({
           const options = resolveAdditionalWorkspaceOptions(result, decision, session != null);
           if (options == null) return null;
           const { environment } = result;
-          const { stored, attached, ids } = options;
-          const names = session == null ? options.names : sessionNames(result.workspaces);
+          const { stored, attached, names, ids } = options;
+
           return (
-            <DropdownPopup
-              key={environment.id}
-              menuId={`${requirementsId}-attachments-${environment.id}`}
-              portal={portal}
-              focusLoop
-              unmountOnHide
-              isOpen={attachmentMenu === environment.id}
-              setIsOpen={(open) => {
-                if (open) {
-                  setAttachmentMenu(environment.id);
-                  return;
-                }
-                setAttachmentMenu((current) => (current === environment.id ? null : current));
-              }}
-              items={ids.map((id) => ({
-                id,
-                label: localize(
-                  attached.includes(id)
-                    ? 'com_ui_code_remove_workspace'
-                    : 'com_ui_code_add_workspace',
-                  { 0: names.get(id) ?? id },
-                ),
-                disabled:
-                  !attached.includes(id) && attached.length >= MAX_ADDITIONAL_CODE_WORKSPACES,
-                onClick: () => toggle(stored, id),
-              }))}
-              trigger={
-                <Ariakit.MenuButton
-                  className={chipClasses}
-                  disabled={disabled || movePending}
-                  aria-busy={movePending}
-                  aria-label={`${localize(session == null ? 'com_ui_code_additional_workspaces' : 'com_ui_session_workspace_attach')}: ${environment.name ?? environment.id}`}
-                >
-                  <Folder className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                  {session == null
-                    ? localize('com_ui_code_additional_workspaces_count', { 0: attached.length })
-                    : localize('com_ui_session_workspace_attach')}
-                </Ariakit.MenuButton>
-              }
-            />
+            <Ariakit.MenuGroup key={environment.id}>
+              {workspace.environments.length > 1 && (
+                <Ariakit.MenuGroupLabel className={headingClasses}>
+                  {environment.name ?? environment.id}
+                </Ariakit.MenuGroupLabel>
+              )}
+              {ids.map((id) => {
+                const has = attached.includes(id);
+                const Action = has ? FolderMinus : FolderPlus;
+                return (
+                  <Ariakit.MenuItem
+                    key={id}
+                    disabled={
+                      disabled ||
+                      movePending ||
+                      (!has && attached.length >= MAX_ADDITIONAL_CODE_WORKSPACES)
+                    }
+                    onClick={() => toggle(stored, id)}
+                    className={cn(menuItemClasses(), 'touch:min-h-11')}
+                  >
+                    <Action aria-hidden="true" className="size-4 shrink-0" />
+                    <span className="truncate text-sm">
+                      {localize(
+                        has ? 'com_ui_code_remove_workspace' : 'com_ui_code_add_workspace',
+                        { 0: names.get(id) ?? id },
+                      )}
+                    </span>
+                  </Ariakit.MenuItem>
+                );
+              })}
+            </Ariakit.MenuGroup>
           );
         });
-
   const renderSession = (controls: JSX.Element) => {
     if (session == null) return controls;
     return (
@@ -653,9 +640,12 @@ export default function CodeWorkspaceMenu({
         data-testid="session-workspaces"
         className="space-y-2 px-2"
       >
-        <h3 id={`${requirementsId}-session`} className="text-text-secondary text-xs font-medium">
-          {localize('com_ui_session_workspaces')}
-        </h3>
+        <div className="flex min-h-8 items-center justify-between gap-2">
+          <h3 id={`${requirementsId}-session`} className="text-text-secondary text-xs font-medium">
+            {localize('com_ui_session_workspace')}
+          </h3>
+          {controls}
+        </div>
         {session.map((selection) => {
           const target = workspace.environments.find(
             ({ environment }) => environment.id === selection.environmentId,
@@ -666,15 +656,41 @@ export default function CodeWorkspaceMenu({
             ({ environmentId }) => environmentId === selection.environmentId,
           );
           const canDetach = canDetachSessionWorkspace(target, selection, stored);
+          const primary = target?.workspaces.find(({ id }) => id === selection.workspaceId);
+          const branch = primary?.environment?.ref;
+          const checkout = checkoutModes.find(({ value }) => value === selection.checkout);
+          const label = primary?.name ?? name(selection.workspaceId);
+          const detail = [localize('com_ui_default'), name(selection.workspaceId)].join(': ');
           return (
             <div key={selection.environmentId}>
-              <p className="text-text-secondary text-xs break-words">
-                {target?.environment.name ?? selection.environmentId}
-              </p>
               <ul className="space-y-1">
-                <li className="flex items-start justify-between gap-2 text-sm">
-                  <span className="min-w-0 break-words">{name(selection.workspaceId)}</span>
-                  <span className="text-text-secondary text-xs">{localize('com_ui_default')}</span>
+                <li className="text-sm">
+                  <InfoHoverCard
+                    label={`${label}, ${detail}`}
+                    text={detail}
+                    className="max-w-full text-start"
+                  >
+                    <span className="truncate">{label}</span>
+                  </InfoHoverCard>
+                  <p className="text-text-secondary text-xs break-words">
+                    {target?.environment.name ?? selection.environmentId}
+                  </p>
+                  {(branch || checkout) && (
+                    <div className="text-text-secondary mt-2 flex flex-wrap gap-2 text-xs font-medium">
+                      {branch && (
+                        <span className="bg-surface-tertiary flex min-h-8 max-w-full items-center gap-1.5 rounded-lg px-2.5">
+                          <GitBranch className="size-4 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{branch}</span>
+                        </span>
+                      )}
+                      {checkout && (
+                        <span className="bg-surface-tertiary flex min-h-8 items-center gap-1.5 rounded-lg px-2.5">
+                          <checkout.icon className="size-4 shrink-0" aria-hidden="true" />
+                          {localize(checkout.label)}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </li>
                 {selection.additionalWorkspaceIds?.map((id) => (
                   <li key={id} className="flex items-center justify-between gap-2 text-sm">
@@ -701,77 +717,18 @@ export default function CodeWorkspaceMenu({
             </div>
           );
         })}
-        {controls}
       </section>
     );
   };
 
-  if (workspace.locked && transition == null) {
-    /** A sealed decision with no transition on offer only reports where this chat runs: without a
-     *  workspace by its own recorded choice, or on a machine that needs attention. Whether that is
-     *  worth showing at all is `visible`, above. */
-    const recovery =
-      workspace.mode === 'without_attached'
-        ? localize('com_ui_code_workspace_without_attached_info')
-        : localize('com_ui_code_workspace_locked_recovery');
-    return renderSession(
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {session == null && onlyEnvironment != null && workspace.mode !== 'without_attached' && (
-          <span data-testid="code-machine-status" className={cn(chipClasses, 'max-w-full min-w-0')}>
-            <Monitor className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-            <span className="max-w-[12rem] min-w-0 truncate">
-              {onlyEnvironment.environment.name ?? onlyEnvironment.environment.id}
-            </span>
-          </span>
-        )}
-        {(session == null || workspace.state !== 'ready') && (
-          <div className="flex min-w-0 items-center">
-            <TooltipAnchor
-              description={
-                requirements.length > 0 ? description : [recovery, ...checkoutSummaries].join(' ')
-              }
-              render={
-                <Ariakit.Button
-                  type="button"
-                  data-testid="code-workspace-locked-status"
-                  disabled={disabled || isRefreshing}
-                  accessibleWhenDisabled={true}
-                  onClick={() => void refresh()}
-                  aria-label={`${label}. ${recovery}. ${localize('com_ui_retry')}`}
-                  aria-describedby={requirements.length > 0 ? requirementsId : undefined}
-                  aria-busy={isRefreshing}
-                  className={cn(chipClasses, 'max-w-full min-w-0')}
-                />
-              }
-            >
-              <Icon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-              <span role="status" className="max-w-[16rem] min-w-0 truncate">
-                {label}
-              </span>
-              <RefreshCw className="text-text-secondary size-3 shrink-0" aria-hidden="true" />
-            </TooltipAnchor>
-            <WorkspaceRequirements id={requirementsId} requirements={requirements} />
-          </div>
-        )}
-        {onlyEnvironment != null && workspace.mode !== 'without_attached' && (
-          <GitContext
-            localize={localize}
-            target={onlyEnvironment}
-            disabled={disabled}
-            locked={true}
-          />
-        )}
-        {workspace.environments.length > 1 && (
-          <WorkspaceRequirements
-            id={`${requirementsId}-checkouts`}
-            requirements={checkoutSummaries}
-          />
-        )}
-        {additionalWorkspaces}
-      </div>,
-    );
-  }
-
+  const sealed = workspace.locked && transition == null;
+  const recovery = sealed
+    ? localize(
+        workspace.mode === 'without_attached'
+          ? 'com_ui_code_workspace_without_attached_info'
+          : 'com_ui_code_workspace_locked_recovery',
+      )
+    : undefined;
   const buttonDisabled = disabled || movePending;
   const { renamesForMove, buttonLabel } = resolveTriggerState({
     transition,
@@ -782,331 +739,312 @@ export default function CodeWorkspaceMenu({
     workspaceState: workspace.state,
     localize,
   });
-  const ButtonIcon = renamesForMove ? FolderSync : Icon;
-  const ConfirmIcon = transition?.kind === 'attach' ? Folder : FolderSync;
-  const { environmentIds, machines, ambiguous, showMachinePicker, machineLabel } =
-    resolveMachineCandidates(workspace, onlyEnvironment, localize);
-
+  const { environmentIds, machines, ambiguous } = resolveMachineCandidates(
+    workspace,
+    onlyEnvironment,
+    localize,
+  );
+  const attention =
+    (!workspace.canSubmit &&
+      ['missing', 'choose', 'relocatable', 'unavailable'].includes(workspace.state)) ||
+    (workspace.undecided && workspace.environments.some((e) => e.state === 'choose'));
+  let name = `${localize('com_ui_code_workspace')}: ${label}`;
+  if (sealed) name = `${label}. ${recovery}. ${localize('com_ui_retry')}`;
+  else if (transitionText) name = `${buttonLabel}. ${transitionText.info}`;
+  const triggerDisabled = buttonDisabled && !inspectOnly;
+  const testId = renamesForMove ? 'code-workspace-move' : 'code-workspace';
+  const hint = buttonDisabled
+    ? [transitionText?.info, recovery, description].filter(Boolean).join(' ') || name
+    : buttonLabel;
+  const trigger = named;
+  const destination =
+    transition?.targets.length === 1 && transition.kind === 'move'
+      ? transition.targets[0]
+      : undefined;
+  const computer = destination?.environment;
+  const missing = transition?.from?.find((item) => item.environmentId === computer?.id);
+  const machineName = onlyEnvironment?.environment.name ?? onlyEnvironment?.environment.id;
+  const menuButton = trigger ? (
+    <button type="button" />
+  ) : (
+    <IconButton label={name} size="sm" shape="control" variant="secondary" />
+  );
+  const machineLabel =
+    machineName && !workspace.locked && workspace.mode === 'attached'
+      ? `${name}, ${machineName}`
+      : name;
   return renderSession(
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      {session == null &&
-        workspace.locked &&
-        onlyEnvironment != null &&
-        workspace.mode !== 'without_attached' && (
-          <span data-testid="code-machine-status" className={cn(chipClasses, 'max-w-full min-w-0')}>
-            <Monitor className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-            <span className="max-w-[12rem] min-w-0 truncate">
-              {onlyEnvironment.environment.name ?? onlyEnvironment.environment.id}
-            </span>
-          </span>
+    <Ariakit.MenuProvider store={menuStore}>
+      <TooltipAnchor
+        description={hint}
+        showOnHover={!isOpen}
+        render={
+          <Ariakit.MenuButton
+            render={menuButton}
+            disabled={triggerDisabled}
+            accessibleWhenDisabled
+            data-testid={sealed ? 'code-workspace-locked-status' : testId}
+            aria-describedby={requirements.length ? requirementsId : undefined}
+            aria-label={machineLabel}
+            className={cn(
+              trigger && chipClasses,
+              'relative min-w-0',
+              isOpen && 'bg-surface-hover',
+              triggerDisabled && 'cursor-not-allowed opacity-50',
+              triggerDisabled && disabledFillClasses,
+            )}
+          />
+        }
+      >
+        <FolderCog aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
+        <span className={trigger ? 'max-w-[12rem] truncate' : 'sr-only'}>{buttonLabel}</span>
+        {machineName && workspace.mode === 'attached' && (
+          <span className="sr-only">{machineName}</span>
         )}
-      {showMachinePicker && (
-        <Ariakit.MenuProvider store={machineMenuStore}>
-          <TooltipAnchor
-            description={localize('com_ui_code_environment_choose_machine')}
-            render={
-              <Ariakit.MenuButton
-                data-testid="code-machine"
-                disabled={buttonDisabled}
-                aria-label={`${localize('com_ui_code_machine')}: ${machineLabel}`}
-                className={cn(
-                  chipClasses,
-                  'max-w-full min-w-0',
-                  machineMenuOpen && 'bg-surface-hover',
-                )}
-              />
-            }
-          >
-            <Monitor className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-            <span className="max-w-[12rem] min-w-0 truncate">{machineLabel}</span>
-            <ChevronDown className="text-text-secondary size-3 shrink-0" aria-hidden="true" />
-          </TooltipAnchor>
-          <Ariakit.Menu
-            portal={portal}
-            gutter={8}
-            unmountOnHide
-            autoFocusOnHide={() => !menuStore.getState().open}
-            hideOnEscape={handleMachineEscape}
-            className={menuClasses}
-            style={{ zIndex }}
-          >
-            <Ariakit.MenuHeading render={<div />} className={headingClasses}>
-              {localize('com_ui_code_machine')}
-            </Ariakit.MenuHeading>
-            {[...machines.values()].map((candidate) => (
-              <Ariakit.MenuItem
-                key={candidate.id}
-                disabled={buttonDisabled}
-                hideOnClick={true}
-                className={menuItemClasses(environmentIds.has(candidate.id))}
-                onClick={() => {
-                  setMachineId(candidate.id);
-                  menuStore.setAutoFocusOnShow(true);
-                  menuStore.show();
-                }}
-              >
-                <Monitor className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                <span className="text-text-primary flex min-w-0 flex-1 items-baseline gap-1.5 text-start text-sm">
-                  <MachineName
-                    machine={candidate}
-                    showId={ambiguous.has(candidate.id)}
-                    truncate={true}
-                  />
-                </span>
-                {workspace.mode === 'attached' && environmentIds.has(candidate.id) && (
-                  <Check className="text-text-primary size-4 shrink-0" aria-hidden="true" />
-                )}
-              </Ariakit.MenuItem>
-            ))}
-          </Ariakit.Menu>
-        </Ariakit.MenuProvider>
-      )}
-      <Ariakit.MenuProvider store={menuStore}>
-        <div className="flex min-w-0 items-center">
-          <TooltipAnchor
-            description={
-              [transitionText?.info, description].filter(Boolean).join(' ') ||
-              localize('com_ui_code_workspace')
-            }
-            render={
-              <Ariakit.MenuButton
-                disabled={buttonDisabled}
-                accessibleWhenDisabled={true}
-                onClick={() => setMachineId(null)}
-                onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
-                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') setMachineId(null);
-                }}
-                data-testid={renamesForMove ? 'code-workspace-move' : 'code-workspace'}
-                aria-describedby={requirements.length > 0 ? requirementsId : undefined}
-                aria-label={
-                  transitionText == null
-                    ? `${localize('com_ui_code_workspace')}: ${label}`
-                    : `${buttonLabel}. ${transitionText.info}`
-                }
-                className={cn(
-                  chipClasses,
-                  'max-w-full min-w-0',
-                  isOpen && 'bg-surface-hover',
-                  buttonDisabled && 'cursor-not-allowed opacity-50',
-                  buttonDisabled && disabledFillClasses,
-                )}
-              />
-            }
-          >
-            <ButtonIcon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-            <span className="max-w-[12rem] min-w-0 truncate">{buttonLabel}</span>
-            <ChevronDown
-              className={cn(
-                'text-text-secondary size-3 shrink-0 transition-transform',
-                isOpen && 'rotate-180',
-              )}
-              aria-hidden="true"
-            />
-          </TooltipAnchor>
-          <WorkspaceRequirements id={requirementsId} requirements={requirements} />
-        </div>
-        <Ariakit.Menu
-          portal={portal}
-          gutter={8}
-          unmountOnHide={true}
-          hideOnEscape={handleEscape}
-          aria-label={localize('com_ui_code_workspace')}
-          className={menuClasses}
-          style={{ zIndex }}
-        >
-          {transition != null && transitionText != null ? (
-            <>
-              <Ariakit.MenuHeading render={<div />} className={headingClasses}>
-                {transitionText.label}
-              </Ariakit.MenuHeading>
-              <p className="text-text-secondary px-2.5 pb-2 text-xs">{transitionText.info}</p>
-              {transition.targets.map((target) => (
-                <EnvironmentWorkspaces
-                  localize={localize}
-                  key={target.environment.id}
-                  environment={target.environment}
-                  showId={ambiguous.has(target.environment.id)}
-                  requiredBy={target.requiredBy}
-                  workspaces={target.workspaces}
-                  emptyLabel={localize('com_ui_code_workspace_unavailable')}
-                  hideOnClick={false}
-                  isSelected={(workspaceId) =>
-                    chosenWorkspaceId(target, moveChoices) === workspaceId
-                  }
-                  allowCheckoutSelection={true}
-                  checkout={
-                    chosenTargets.find(
-                      ({ environmentId }) => environmentId === target.environment.id,
-                    )?.checkout
-                  }
-                  onSelect={(selection) =>
-                    setMoveDraft(
-                      stageTransitionChoice(transition, moveChoices, chosenTargets, selection),
-                    )
-                  }
-                />
-              ))}
-              <Ariakit.MenuSeparator className="border-border-light my-1 h-0 w-full border-t" />
-              {offersMove && (
-                <Ariakit.MenuItem
-                  disabled={disabled || !moveReady || movePending}
-                  hideOnClick={true}
-                  onClick={confirmMove}
-                  className={menuItemClasses()}
-                >
-                  <ConfirmIcon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                  <span className="text-text-primary min-w-0 flex-1 truncate text-start text-sm font-medium">
-                    {transitionText.label}
-                  </span>
-                </Ariakit.MenuItem>
-              )}
-              {transition.detachable && (
-                <Ariakit.MenuItem
-                  data-testid="code-workspace-detach"
-                  disabled={disabled || movePending}
-                  hideOnClick={true}
-                  onClick={confirmDetach}
-                  className={cn(menuItemClasses(), 'items-start')}
-                >
-                  <FolderX
-                    className="text-text-secondary mt-0.5 size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 flex-1 text-start">
-                    <div className="text-text-primary truncate text-sm font-medium">
-                      {localize('com_ui_code_workspace_detach')}
-                    </div>
-                    <p className="text-text-secondary text-xs">
-                      {localize('com_ui_code_workspace_detach_info')}
-                    </p>
-                  </div>
-                </Ariakit.MenuItem>
-              )}
-            </>
-          ) : (
-            <>
-              {workspace.supportsEnvironmentDecisions && (
-                <Ariakit.MenuItemRadio
-                  name="codeEnvironmentMode"
-                  value="without_attached"
-                  checked={workspace.mode === 'without_attached'}
-                  hideOnClick={true}
-                  onChange={selectWithoutAttached}
-                  className={menuItemClasses(workspace.mode === 'without_attached')}
-                >
-                  <FolderX className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                  <span className="text-text-primary min-w-0 truncate text-sm font-medium">
-                    {localize('com_ui_code_workspace_without_attached')}
-                  </span>
-                  <span className="text-text-tertiary min-w-0 flex-1 truncate text-xs">
-                    {localize('com_ui_code_workspace_without_attached_info')}
-                  </span>
-                  {workspace.mode === 'without_attached' && (
-                    <Check className="text-text-primary size-4 shrink-0" aria-hidden="true" />
-                  )}
-                </Ariakit.MenuItemRadio>
-              )}
-              {workspace.environments
-                .filter(({ environment }) => machineId == null || environment.id === machineId)
-                .map(({ environment, state, workspaces, selected, requiredBy }) => (
-                  <EnvironmentWorkspaces
-                    localize={localize}
-                    key={environment.id}
-                    environment={environment}
-                    showId={ambiguous.has(environment.id)}
-                    requiredBy={requiredBy}
-                    workspaces={workspaces}
-                    emptyLabel={localize(stateLabels[state] ?? 'com_ui_code_workspace_unavailable')}
-                    hideOnClick={true}
-                    isSelected={(workspaceId) =>
-                      workspace.mode === 'attached' && workspaceId === selected?.workspaceId
-                    }
-                    onSelect={selectWorkspace}
-                    checkout={selected?.checkout}
-                    /** One environment gets the checkout chip in the rail; several share it here,
-                     *  one set of choices under each environment's selected workspace. */
-                    allowCheckoutSelection={!workspace.locked && workspace.environments.length > 1}
-                    allowAutoCheckout={true}
-                  />
-                ))}
-              {machine != null &&
-                (machineReady ? (
-                  <EnvironmentWorkspaces
-                    localize={localize}
-                    environment={machine}
-                    showId={ambiguous.has(machine.id)}
-                    workspaces={machineStatus?.workspaces ?? []}
-                    emptyLabel={localize('com_ui_code_workspace_unavailable')}
-                    hideOnClick={true}
-                    isSelected={() => false}
-                    onSelect={selectWorkspace}
-                  />
-                ) : (
-                  <Ariakit.MenuItem
-                    hideOnClick={false}
-                    className={menuItemClasses()}
-                    disabled={
-                      buttonDisabled ||
-                      machineQuery?.isLoading ||
-                      machineQuery?.isFetching ||
-                      isDeniedError(machineQuery?.error)
-                    }
-                    aria-busy={machineQuery?.isLoading || machineQuery?.isFetching || undefined}
-                    onClick={() => {
-                      if (!isDeniedError(machineQuery?.error)) {
-                        void machineQuery?.refetch();
-                      }
-                    }}
-                  >
-                    {!isDeniedError(machineQuery?.error) && (
-                      <RefreshCw
-                        className="text-text-secondary size-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span role="status" className="text-text-secondary text-sm">
-                      {localize(
-                        machineQuery?.isLoading || machineQuery?.isFetching
-                          ? 'com_ui_code_workspace_loading'
-                          : 'com_ui_code_workspace_unavailable',
-                      )}
-                    </span>
-                  </Ariakit.MenuItem>
-                ))}
-            </>
-          )}
-          <WorkspaceRequirements id={`${requirementsId}-details`} requirements={details} visible />
-          <Ariakit.MenuSeparator className="border-border-light my-1 h-0 w-full border-t" />
-          <Ariakit.MenuItem
-            disabled={buttonDisabled || isRefreshing}
-            hideOnClick={false}
-            onClick={() => void refresh()}
-            aria-busy={isRefreshing}
-            className={menuItemClasses()}
-          >
-            <RefreshCw className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-            <span className="text-text-primary text-sm font-medium">
-              {localize('com_ui_refresh')}
-            </span>
-          </Ariakit.MenuItem>
-        </Ariakit.Menu>
-        {workspace.environments.length > 1 && (
-          <WorkspaceRequirements
-            id={`${requirementsId}-checkouts`}
-            requirements={checkoutSummaries}
+        {trigger && <ChevronDown aria-hidden="true" className="size-3" />}
+        {attention && (
+          <span
+            aria-hidden="true"
+            className="bg-status-warning ring-presentation absolute -end-0.5 -top-0.5 size-2 rounded-full ring-2"
           />
         )}
-      </Ariakit.MenuProvider>
-      {onlyEnvironment != null && workspace.mode !== 'without_attached' && (
-        <GitContext
-          localize={localize}
-          target={onlyEnvironment}
-          disabled={buttonDisabled}
-          locked={workspace.locked}
-          onSelect={selectWorkspace}
+      </TooltipAnchor>
+      <WorkspaceRequirements id={requirementsId} requirements={requirements} />
+      <Ariakit.Menu
+        portal={portal}
+        gutter={8}
+        unmountOnHide
+        hideOnEscape={handleEscape}
+        aria-label={localize('com_ui_code_workspace')}
+        className={workspaceMenu}
+        style={{ zIndex }}
+      >
+        {transition != null && transitionText != null ? (
+          <>
+            {transition.kind !== 'detach' &&
+              (computer && destination ? (
+                <div className="flex items-start gap-1.5 px-2.5 pt-2 pb-1 text-sm">
+                  <p className="min-w-0 flex-1 wrap-anywhere">
+                    {destination.state === 'missing'
+                      ? localize('com_ui_code_folder_gone', {
+                          0: missing?.workspaceId ?? label,
+                          1: computer.name ?? computer.id,
+                        })
+                      : localize('com_ui_code_folder_moved', { 0: computer.name ?? computer.id })}
+                  </p>
+                  <InfoHoverCard label={localize('com_ui_more_info')} text={transitionText.info} />
+                </div>
+              ) : (
+                <p className="text-text-secondary px-2.5 py-2 text-sm">{transitionText.info}</p>
+              ))}
+            {transition.from?.map((stored) => {
+              const target = workspace.environments.find(
+                (t) => t.environment.id === stored.environmentId,
+              );
+              if (
+                !target ||
+                transition.targets.some((t) => t.environment.id === stored.environmentId)
+              )
+                return null;
+              const folder = target.workspaces.find((w) => w.id === stored.workspaceId);
+              const mode = checkoutModes.find((c) => c.value === stored.checkout);
+              return (
+                <Ariakit.MenuGroup key={stored.environmentId}>
+                  <div className="flex items-center">
+                    <Ariakit.MenuGroupLabel
+                      className={cn(headingClasses, 'flex min-w-0 items-center gap-2')}
+                    >
+                      <MachineName
+                        machine={target.environment}
+                        showId={ambiguous.has(stored.environmentId)}
+                        truncate
+                      />
+                      {target.state === 'unavailable' && localize('com_ui_code_offline')}
+                    </Ariakit.MenuGroupLabel>
+                  </div>
+                  <div className="space-y-3 px-2.5 py-1.5 text-sm">
+                    <div className="flex items-center gap-2.5">
+                      <Folder className="size-4 shrink-0" aria-hidden="true" />
+                      <span className="flex-1 truncate">{folder?.name ?? stored.workspaceId}</span>
+                      <span className="text-text-secondary truncate text-xs">
+                        {folder?.environment?.ref}
+                      </span>
+                      <Check className="size-4 shrink-0" aria-hidden="true" />
+                    </div>
+                    {mode && (
+                      <div className="flex items-center gap-2.5">
+                        <mode.icon className="size-4" aria-hidden="true" />
+                        <span className="flex-1">{localize(mode.label)}</span>
+                        <Check className="size-4 shrink-0" aria-hidden="true" />
+                      </div>
+                    )}
+                  </div>
+                </Ariakit.MenuGroup>
+              );
+            })}
+            {transition.targets.map((target) => (
+              <Folders
+                localize={localize}
+                key={target.environment.id}
+                single={transition.targets.length === 1}
+                target={target}
+                disabled={buttonDisabled}
+                showId={ambiguous.has(target.environment.id)}
+                selected={chosenWorkspaceId(target, moveChoices)}
+                checkout={
+                  chosenTargets.find(({ environmentId }) => environmentId === target.environment.id)
+                    ?.checkout
+                }
+                onSelect={(selection) =>
+                  setMoveDraft(
+                    stageTransitionChoice(transition, moveChoices, chosenTargets, selection),
+                  )
+                }
+              />
+            ))}
+
+            {offersMove && (
+              <Ariakit.MenuItem
+                disabled={disabled || !moveReady || movePending}
+                hideOnClick={true}
+                onClick={confirmMove}
+                aria-label={transitionText.label}
+                render={
+                  <Button type="button" variant="submit" size="compact-touch" className="m-1.5" />
+                }
+              >
+                {localize('com_ui_continue')}
+              </Ariakit.MenuItem>
+            )}
+            {additionalWorkspaces}
+            {transition.detachable && (
+              <Ariakit.MenuItem
+                data-testid="code-workspace-detach"
+                disabled={disabled || movePending}
+                hideOnClick={true}
+                onClick={confirmDetach}
+                className={cn(menuItemClasses(), 'touch:min-h-11 mt-2 text-sm')}
+                aria-label={localize('com_ui_code_workspace_detach')}
+              >
+                <FolderX className="size-4 shrink-0" aria-hidden="true" />
+                {localize('com_ui_code_workspace_without_attached')}
+              </Ariakit.MenuItem>
+            )}
+          </>
+        ) : (
+          <>
+            {sealed && workspace.mode === 'without_attached' ? (
+              <p className="px-2.5 py-1.5 text-sm">{label}</p>
+            ) : (
+              <>
+                {/* Keep absolute screen reader labels inside the scroller so they cannot extend the menu. */}
+                <More className="relative min-h-0">
+                  {workspace.environments.map((target) => (
+                    <Folders
+                      key={target.environment.id}
+                      target={target}
+                      localize={localize}
+                      showId={ambiguous.has(target.environment.id)}
+                      draft
+                      single={onlyEnvironment != null}
+                      locked={workspace.locked}
+                      disabled={buttonDisabled}
+                      selected={
+                        workspace.mode === 'attached' ? target.selected?.workspaceId : undefined
+                      }
+                      checkout={target.selected?.checkout}
+                      onSelect={selectWorkspace}
+                    />
+                  ))}
+                  {isOpen &&
+                    !workspace.locked &&
+                    [...machines.values()]
+                      .filter((m) => !environmentIds.has(m.id))
+                      .map((machine) => (
+                        <Alternative
+                          key={machine.id}
+                          machine={machine}
+                          disabled={buttonDisabled}
+                          showId={ambiguous.has(machine.id)}
+                          localize={localize}
+                          onSelect={selectWorkspace}
+                          useMachineStatus={useMachineStatus}
+                        />
+                      ))}
+                </More>
+                {onlyEnvironment && workspace.mode === 'attached' && (
+                  <Files
+                    target={onlyEnvironment}
+                    single
+                    draft
+                    locked={workspace.locked}
+                    localize={localize}
+                    selected={onlyEnvironment.selected?.workspaceId}
+                    checkout={onlyEnvironment.selected?.checkout}
+                    disabled={buttonDisabled}
+                    showId={false}
+                    onSelect={selectWorkspace}
+                  />
+                )}
+              </>
+            )}
+          </>
+        )}
+        {!transition && additionalWorkspaces}
+        {!transition &&
+          details.length > 0 &&
+          !(
+            workspace.state === 'choose' &&
+            workspace.environments.some((t) => t.state === 'choose' && t.requiredBy?.length)
+          ) && (
+            <WorkspaceRequirements
+              id={`${requirementsId}-details`}
+              requirements={details}
+              visible
+            />
+          )}
+        {sealed && workspace.state !== 'ready' && (
+          <p className="text-text-secondary px-2.5 py-1.5 text-xs">{recovery}</p>
+        )}
+        {(sealed ||
+          workspace.state === 'unavailable' ||
+          workspace.state === 'missing' ||
+          workspace.state === 'unsupported') && (
+          <Retry
+            busy={buttonDisabled || isRefreshing}
+            label={localize(sealed ? 'com_ui_retry' : 'com_ui_refresh')}
+            run={refresh}
+          />
+        )}
+        {!workspace.locked && workspace.supportsEnvironmentDecisions && (
+          <Ariakit.MenuItemRadio
+            name="codeEnvironmentMode"
+            value="without_attached"
+            checked={workspace.mode === 'without_attached'}
+            hideOnClick={true}
+            disabled={buttonDisabled}
+            onChange={selectWithoutAttached}
+            className={cn(
+              menuItemClasses(workspace.mode === 'without_attached'),
+              'touch:min-h-11 mt-2 shrink-0',
+            )}
+          >
+            <FolderX className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+            <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
+              {localize('com_ui_code_workspace_without_attached')}
+            </span>
+            {workspace.mode === 'without_attached' && (
+              <Check className="text-text-primary size-4 shrink-0" aria-hidden="true" />
+            )}
+          </Ariakit.MenuItemRadio>
+        )}
+      </Ariakit.Menu>
+      {workspace.environments.length > 1 && (
+        <WorkspaceRequirements
+          id={`${requirementsId}-checkouts`}
+          requirements={checkoutSummaries}
         />
       )}
-      {additionalWorkspaces}
-    </div>,
+    </Ariakit.MenuProvider>,
   );
 }

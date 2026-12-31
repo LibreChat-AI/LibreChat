@@ -70,6 +70,7 @@ type ButtonVariantOptions =
         | 'default'
         | 'dense'
         | 'compact'
+        | 'compact-touch'
         | 'icon'
         | 'icon-inline'
         | 'icon-sm'
@@ -396,6 +397,10 @@ const buttonVariantRecipe = cva(
         dense: 'h-theme-button px-3 py-2',
         /** Compact text controls that share a toolbar row with a compact dropdown. */
         compact: 'h-theme-button-compact gap-1.5 px-2.5 py-2 text-xs',
+        /** `compact` with 44px to press under a finger, for an answer or an action that is taken
+         *  on a phone as often as at a desk. What is drawn stays the same size. */
+        'compact-touch':
+          'h-theme-button-compact touch:relative touch:after:absolute touch:after:inset-x-0 touch:after:-inset-y-1.5 gap-1.5 px-2.5 py-2 text-xs',
         /**
          * A chip, the text counterpart of `icon-xs`: the reset beside a list that
          * matched nothing, and anything else that offers a way out without asking
