@@ -5,6 +5,8 @@ import { tenantStorage } from '~/config/tenantContext';
 export interface ITransaction extends Document {
   user: Types.ObjectId;
   conversationId?: string;
+  /** Saved agent that made this model call, when usage collection was enabled. */
+  agentId?: string;
   tokenType: 'prompt' | 'completion' | 'credits';
   model?: string;
   context?: string;
@@ -35,6 +37,7 @@ const transactionSchema: Schema<ITransaction> = new Schema(
       index: true,
       required: true,
     },
+    agentId: String,
     conversationId: {
       type: String,
       ref: 'Conversation',

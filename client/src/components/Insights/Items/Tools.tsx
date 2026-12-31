@@ -137,7 +137,7 @@ export default function Tools({ period, locale }: Props) {
                   </Wide>
                 ))}
                 <Wide head>{localize('com_ui_tool_results_calls')}</Wide>
-                <Wide head>{localize('com_ui_item_users')}</Wide>
+                {!period.agentIds && <Wide head>{localize('com_ui_item_users')}</Wide>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -226,7 +226,7 @@ function Row({ row, locale }: { row: ToolResults; locale: string }) {
         <Wide key={cause}>{exact(row[cause], locale)}</Wide>
       ))}
       <Wide>{exact(uses, locale)}</Wide>
-      <Wide>{exact(users, locale)}</Wide>
+      {users != null && <Wide>{exact(users, locale)}</Wide>}
     </TableRow>
   );
 }

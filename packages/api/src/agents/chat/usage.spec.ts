@@ -356,3 +356,40 @@ describe('resumedTokenCount', () => {
     expect(count([before])).toEqual({});
   });
 });
+
+it('keeps the executor on standard, cached, stopped and delayed charges across separate turns', async () => {
+  const db = methods();
+  const caller = { user: requestUser, config: { interfaceConfig: { usageStats: true } } };
+  const makeTurn = () => turn({ caller });
+  const delayed = createDetachedSubagentUsageRecorder(
+    detachedUsageDeps(db),
+    detachedUsageParams(makeTurn()),
+  );
+  const bill = (collectedUsage: UsageMetadata[], context = 'message') =>
+    recordCollectedUsage(
+      usageDeps(db),
+      collectedUsageParams(makeTurn(), { context, collectedUsage }),
+    );
+  await bill([
+    { ...usage, agentId: 'agent_a' },
+    { ...usage, agentId: 'agent_b____1', usage_type: 'subagent' },
+    {
+      ...usage,
+      agentId: 'agent_b____2',
+      usage_type: 'subagent',
+      input_token_details: { cache_read: 10 },
+    },
+  ]);
+  await bill([{ ...usage, agentId: 'agent_c', usage_type: 'sequential' }], 'abort');
+  await delayed({ ...usage, agentId: 'agent_b', usage_type: 'subagent' });
+  const rows = db.bulkInsertTransactions.mock.calls.flatMap(([docs]) => docs);
+  for (const tokenType of ['prompt', 'completion']) {
+    expect(rows.filter((row) => row.tokenType === tokenType).map((row) => row.agentId)).toEqual([
+      'agent_a',
+      'agent_b',
+      'agent_b',
+      'agent_c',
+      'agent_b',
+    ]);
+  }
+});

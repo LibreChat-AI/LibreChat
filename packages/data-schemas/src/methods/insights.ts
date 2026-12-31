@@ -65,6 +65,7 @@ type UserActivity = { _id: string; messages: number; conversations: number };
 type EndpointCount = { _id: string | null; conversations: number };
 type AgentCount = { _id: string; conversations: number; users: number };
 type SpendRow = {
+  delegatedTokens?: number;
   _id: { model: string | null; current: boolean };
   promptTokens: number;
   completionTokens: number;
@@ -342,7 +343,8 @@ function scopedMessages(
   return scope === 'agents' ? messageScope(match, agentIds, tenantId) : [{ $match: match }];
 }
 
-/** Transactions carry no agent, so the agents scope reaches it through the conversation. */
+/** Keep the root's complete bill, including legacy charges. A tagged executor can also
+ * see its share. Match either once, after checking conversation ownership and tenant. */
 function scopedTransactions(
   match: Record<string, unknown>,
   scope: InsightsScope,
@@ -379,6 +381,7 @@ function scopedTransactions(
         insightsOwnerMatches: true,
         'insightsConversation.isTemporary': { $ne: true },
         $or: [
+          { agentId: { $in: agentIds } },
           { 'insightsConversation.initial_agent_id': { $in: agentIds } },
           {
             'insightsConversation.initial_agent_id': { $exists: false },
@@ -566,18 +569,38 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     const churnedCutoff = new Date(to.getTime() - churnedUserWindowDays * dayMs);
     const churnedActivityFrom = new Date(from.getTime() - churnedUserWindowDays * dayMs);
 
-    const conversationMatch = await written(
-      {
-        ...tenant,
-        isTemporary: { $ne: true },
-        subagentThread: { $exists: false },
-        user: { $nin: [null, ''] },
-        createdAt: both,
-      },
-      scope,
-      agentIds,
-      options.tenantId,
-    );
+    // A selected worker typically owns few chats. Bound the candidate list and use the
+    // existing date scan for large catalogs. The join still validates every owner and root.
+    const [conversationMatch, roots] = await Promise.all([
+      written(
+        {
+          ...tenant,
+          isTemporary: { $ne: true },
+          subagentThread: { $exists: false },
+          user: { $nin: [null, ''] },
+          createdAt: both,
+        },
+        scope,
+        agentIds,
+        options.tenantId,
+      ),
+      scope === 'agents' && agentIds.length === 1
+        ? Conversation.aggregate<{ conversationId: string }>([
+            ...conversationScope({ ...tenant, isTemporary: { $ne: true } }, agentIds),
+            { $limit: recoveryBatch + 1 },
+            { $project: { _id: 0, conversationId: 1 } },
+          ])
+        : null,
+    ]);
+    const candidates =
+      roots && roots.length <= recoveryBatch
+        ? {
+            $or: [
+              { agentId: agentIds[0] },
+              { conversationId: { $in: roots.map((row) => row.conversationId) } },
+            ],
+          }
+        : {};
     /** The agents scope drops subagent threads through its conversation join; the whole
      *  deployment reads messages directly, so it tells threads apart by their reserved ids.
      *  Their spend still counts: that work was paid for. */
@@ -689,7 +712,12 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       ]),
       Transaction.aggregate<SpendRow>([
         ...scopedTransactions(
-          { ...tenant, tokenType: { $in: ['prompt', 'completion'] }, createdAt: both },
+          {
+            ...tenant,
+            ...candidates,
+            tokenType: { $in: ['prompt', 'completion'] },
+            createdAt: both,
+          },
           scope,
           agentIds,
           options.tenantId,
@@ -697,6 +725,29 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         {
           $group: {
             _id: { model: '$model', current: isCurrent },
+            ...(scope === 'agents' && {
+              // Root tokens are already represented by messages. Only add the calls
+              // made for a conversation outside the selected roots.
+              delegatedTokens: {
+                $sum: {
+                  $cond: [
+                    {
+                      $in: [
+                        {
+                          $ifNull: [
+                            '$insightsConversation.initial_agent_id',
+                            '$insightsConversation.agent_id',
+                          ],
+                        },
+                        agentIds,
+                      ],
+                    },
+                    0,
+                    { $abs: { $ifNull: ['$rawAmount', 0] } },
+                  ],
+                },
+              },
+            }),
             promptTokens: {
               $sum: {
                 $cond: [
@@ -815,11 +866,16 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         ? rows.reduce((total, row) => total + row.cost, 0) / creditsPerDollar
         : null;
     };
+    const delegated = (current: boolean) =>
+      spendRows.reduce(
+        (tokens, row) => tokens + (row._id.current === current ? (row.delegatedTokens ?? 0) : 0),
+        0,
+      );
     const summary: TInsightsSummary = {
       totalUsers: people.reduce((total, row) => total + row.current, 0),
       totalConversations: sum('conversations'),
       totalMessages: sum('messages'),
-      totalTokens: sum('totalTokens'),
+      totalTokens: sum('totalTokens') + delegated(true),
       totalCost: spend(true),
       newUsers: newUsers?.[0] ?? null,
     };
@@ -827,7 +883,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       totalUsers: people.reduce((total, row) => total + row.previous, 0),
       totalConversations: total(previousPoints, 'conversations'),
       totalMessages: total(previousPoints, 'messages'),
-      totalTokens: total(previousPoints, 'totalTokens'),
+      totalTokens: total(previousPoints, 'totalTokens') + delegated(false),
       totalCost: spend(false),
       newUsers: newUsers?.[1] ?? null,
     };

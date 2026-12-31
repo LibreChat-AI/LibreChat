@@ -20,9 +20,10 @@ import type { ToolReport } from './usageTools';
 import type { Catalog } from './usageCatalog';
 import { createUsageModel, createUsageCoverageModel } from '~/models/usage';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { createConversationModel } from '~/models/convo';
+import { agentCalls, groupCalls } from './usageCalls';
 import { usageCatalog } from './usageCatalog';
 import { usagePartition } from './usageScope';
-import { groupCalls } from './usageCalls';
 import { rankTools } from './usageTools';
 
 const dayMs = 86_400_000;
@@ -83,7 +84,7 @@ export interface UsageMethods {
   getUsageComparison(
     input: Report & { page: number; kind?: UsageKind; order?: 'asc' | 'desc' },
   ): Promise<UsagePage>;
-  getUsageSections(input: Report): Promise<UsageSection[]>;
+  getUsageSections(input: Report & { agentId?: string }): Promise<UsageSection[]>;
   /** Several uses are sent to the database together. */
   recordItemUsage(...uses: Use[]): Promise<void>;
   getToolResults(input: ToolReport): Promise<Omit<ToolResultsPage, 'partial'>>;
@@ -415,7 +416,49 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     return { items, page, hasMore: false };
   }
 
-  async function getUsageSections(input: Report): Promise<UsageSection[]> {
+  async function getUsageSections(input: Report & { agentId?: string }): Promise<UsageSection[]> {
+    if (input.agentId) {
+      const { agentId, tenantId, now, start, end } = input;
+      const totals = await getItemUsage({
+        tenantId,
+        kind: 'agent',
+        itemId: agentId,
+        start,
+        end,
+        now,
+      });
+      const section: UsageSection = { ...totals, kind: 'agent', items: [] };
+      if (totals.uses) return [section];
+      // A detached result can arrive on a later day than its run.
+      const partition = { tenantId: usagePartition(tenantId), expiresAt: { $gt: now } };
+      const calls = { ...partition, kind: 'call' as const, ...agentCalls(agentId) };
+      if (await model.exists({ ...calls, day: { $gte: start, $lt: end } })) return [section];
+      const [retained, since, latest] = await Promise.all([
+        model.exists({ ...partition, $or: [{ kind: 'agent', itemId: agentId }, calls] }),
+        getUsageSince(tenantId, now),
+        createConversationModel(mongoose)
+          .findOne({
+            tenantId: partition.tenantId,
+            isTemporary: { $ne: true },
+            subagentThread: { $exists: false },
+            user: { $nin: [null, ''] },
+            'messages.0': { $exists: true },
+            $or: [
+              { initial_agent_id: agentId },
+              { initial_agent_id: { $exists: false }, agent_id: agentId },
+            ],
+          })
+          .sort({ updatedAt: -1 })
+          .select('updatedAt createdAt')
+          .lean(),
+      ]);
+      const last = latest?.updatedAt ?? latest?.createdAt;
+      if (retained) section.empty = 'outside';
+      else if (last && since && last < since) section.empty = 'older';
+      else if (last && (last < start || last >= end)) section.empty = 'outside';
+      else section.empty = 'never';
+      return [section];
+    }
     const groups = new Map(
       usageKinds.map((kind) => [kind, { ids: new Array<string>(), items: new Array<UsageRow>() }]),
     );
@@ -452,7 +495,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     const missed = calls.filter(({ agentId, misses }) => agentId && misses.length > 0);
     const [agents, servers] = await Promise.all([
       agentNames(input, [...new Set(missed.map(({ agentId }) => agentId))]),
-      serverNames(input, [...new Set(calls.map(({ tool }) => tool))]),
+      input.agentId ? [] : serverNames(input, [...new Set(calls.map(({ tool }) => tool))]),
     ]);
     return { calls, agents, servers };
   }

@@ -48,6 +48,7 @@ import { getProviderConfig } from '~/endpoints/config/providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { countRetainedToolTokens } from './client';
 import { getWithheldCredential } from './withheld';
+import { savedAgent } from '../insights/record';
 
 type SpendTokensFn = (txData: TxMetadata, tokenUsage: TokenUsage) => Promise<unknown>;
 type SpendStructuredTokensFn = (
@@ -1305,6 +1306,7 @@ export async function recordFallbackTokenUsage(
 }
 
 export interface RecordUsageParams {
+  usageStats?: boolean;
   user: string;
   conversationId: string;
   collectedUsage: UsageMetadata[];
@@ -1350,6 +1352,7 @@ export function getCollectedTotals(
 }
 
 export interface DetachedSubagentUsageRecorderParams {
+  usageStats?: boolean;
   user: string;
   conversationId: string;
   model?: string;
@@ -1433,7 +1436,9 @@ export async function recordCollectedUsage(
         completion,
       } = splitUsage(usage);
 
+      const agentId = params.usageStats === true ? savedAgent(usage.agentId) : undefined;
       const txMetadata: TxMetadata = {
+        ...(agentId && { agentId }),
         user,
         balance,
         messageId,
@@ -1569,6 +1574,7 @@ export function createDetachedSubagentUsageRecorder(
       await attributed(() =>
         recordCollectedUsage(deps, {
           user: billing.user,
+          usageStats: billing.usageStats,
           conversationId: billing.conversationId,
           collectedUsage: [usage],
           model: billing.model,

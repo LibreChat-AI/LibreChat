@@ -233,6 +233,7 @@ export function createRemoteUsageSettlement(
     record: (usage, context) =>
       helpers.recordCollectedUsage(usageDeps(db), {
         ...charge,
+        usageStats: appConfig?.interfaceConfig?.usageStats,
         collectedUsage: usage,
         resolveEndpointTokenConfig,
         context,

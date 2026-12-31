@@ -458,3 +458,78 @@ describe('tool results', () => {
     expect(await getUsageSince(tenantId, today)).toEqual(new Date('2099-12-20'));
   });
 });
+
+it('ranks only calls belonging to the selected agent without inventing a user count', async () => {
+  const { getToolResults, getUsageCalls } = createUsageMethods(mongoose);
+  const call = {
+    ...use,
+    at: now,
+    kind: 'call',
+    agentId: 'agent_a',
+    itemId: 'search',
+    cause: 'failed',
+    fault: 'auth',
+  } as const;
+  await recordItemUsage(
+    call,
+    { ...call, agentId: 'agent_ab', itemId: 'private' },
+    { ...call, agentId: undefined, itemId: 'anonymous' },
+    { ...call, tenantId: 'two', itemId: 'foreign' },
+    { ...call, itemId: 'subagent' },
+    { ...use, at: now, kind: 'tool', itemId: 'global' },
+  );
+  const window = {
+    tenantId: 'one',
+    agentId: 'agent_a',
+    start: now,
+    end: new Date('2100-01-02'),
+    now,
+  };
+  const page = await getToolResults({ ...window, limit: 1, order: 'count', page: 1 });
+  expect(page).toMatchObject({
+    items: [{ name: 'search', failed: 1, users: null }],
+    hasMore: false,
+  });
+  const { calls } = await getUsageCalls({ ...window, configured: [] });
+  expect(calls).toMatchObject([
+    { agentId: 'agent_a', tool: 'search', misses: [{ field: 'auth', count: 1 }] },
+  ]);
+});
+
+it('distinguishes retained activity, calls without runs, pre-collection chats and no history', async () => {
+  const { getUsageSections, updateUsageCoverage } = createUsageMethods(mongoose);
+  const scope = {
+    tenantId: 'history',
+    agentId: 'agent_history',
+    start: now,
+    end: new Date('2100-01-02'),
+    now,
+    configured: [],
+    limit: 5,
+  };
+  const read = async () => (await getUsageSections(scope))[0];
+  await updateUsageCoverage(scope.tenantId, now, 90);
+  expect((await read()).empty).toBe('never');
+  await mongoose.models.Conversation.collection.insertOne({
+    user: 'one',
+    tenantId: scope.tenantId,
+    agent_id: scope.agentId,
+    messages: [new mongoose.Types.ObjectId()],
+    createdAt: new Date('2099-01-01'),
+    conversationId: 'older',
+  });
+  expect((await read()).empty).toBe('older');
+  const run = { ...use, tenantId: scope.tenantId, kind: 'agent', itemId: scope.agentId } as const;
+  await recordItemUsage({ ...run, at: new Date('2099-12-31') });
+  expect((await read()).empty).toBe('outside');
+  await recordItemUsage({
+    ...run,
+    at: now,
+    kind: 'call',
+    itemId: 'search',
+    agentId: scope.agentId,
+  });
+  expect((await read()).empty).toBeUndefined();
+  await recordItemUsage({ ...run, at: now, failed: true });
+  expect(await read()).toMatchObject({ kind: 'agent', uses: 1, failed: 1 });
+});

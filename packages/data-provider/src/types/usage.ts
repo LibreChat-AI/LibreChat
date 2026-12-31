@@ -21,7 +21,10 @@ export type UsageDetail = UsageItem &
     | (Pick<UsageTotals, 'uses' | 'users'> & { limited: true })
   );
 
-export type UsagePeriod = { days: UsageDays } | { fromTimestamp: string; toTimestamp: string };
+export type UsagePeriod = ({ days: UsageDays } | { fromTimestamp: string; toTimestamp: string }) & {
+  scope?: 'agents';
+  agentIds?: string;
+};
 export type UsageComparison = UsagePeriod & {
   kind?: UsageKind;
   page?: number;
@@ -49,8 +52,11 @@ export type ToolDoubt = (typeof toolDoubts)[number];
 /** Stands for every tool name the agent does not have. No real tool can have this name. */
 export const UNKNOWN_TOOL = '?';
 
-export type ToolResults = Record<ToolCause, number> &
-  Pick<UsageTotals, 'uses' | 'users'> & { name: string };
+export type ToolResults = Record<ToolCause, number> & {
+  name: string;
+  uses: number;
+  users: number | null;
+};
 export type ToolResultsParams = UsagePeriod & { page?: number; order?: 'count' | 'share' };
 export type ToolResultsPage = {
   items: ToolResults[];
@@ -104,7 +110,12 @@ export type ToolFixes = {
   /** How many days a line needs, when the period has fewer and so cannot have a line. */
   minDays?: number;
 };
-export type UsageSection = ItemUsage & { kind: UsageKind; items: UsageRow[] };
+export type UsageSection = ItemUsage & {
+  kind: UsageKind;
+  items: UsageRow[];
+  /** A selected agent with neither runs nor tool results in the period. */
+  empty?: 'older' | 'outside' | 'never';
+};
 
 /** A check of whether a tool call's result delivers what its label says. Never holds text of either. */
 export interface ToolRating {

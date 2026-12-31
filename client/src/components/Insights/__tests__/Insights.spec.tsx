@@ -78,10 +78,12 @@ jest.mock('~/data-provider', () => ({
   useInsightsConversationsQuery: () => mockConversations(),
 }));
 
+let mockRole = 'ADMIN';
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
     values?.count != null ? `${key}:${values.count}` : key,
-  useAuthContext: () => ({ user: { id: 'admin', role: 'ADMIN' } }),
+  useAuthContext: () => ({ user: { id: 'admin', role: mockRole } }),
   usePageTitle: jest.requireActual('~/hooks/useDocumentTitle').usePageTitle,
 }));
 
@@ -108,6 +110,7 @@ function renderPanel() {
 
 describe('Insights side panel', () => {
   beforeEach(() => {
+    mockRole = 'ADMIN';
     mockInsightsQuery.mockReset();
     mockInsightsQuery.mockImplementation(() => loaded);
     mockAccess.mockImplementation(() => granted);
@@ -161,6 +164,23 @@ describe('Insights side panel', () => {
     renderPanel();
 
     expect(screen.getByRole('alert')).toHaveTextContent('com_insights_refresh_error');
+  });
+
+  it.each([
+    ['ADMIN', 'com_insights_usage_admin_off'],
+    ['USER', 'com_insights_usage_off'],
+  ])('explains unavailable recording to %s for a selected agent', async (role, message) => {
+    mockRole = role;
+    const user = userEvent.setup();
+    mockInsightsQuery.mockImplementation((params) => ({
+      ...loaded,
+      data: { ...insights, scope: params.scope, summary: quiet },
+    }));
+    renderPanel();
+    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
+    await user.click(await screen.findByRole('option', { name: 'Sales Coach' }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText('com_insights_empty_period')).not.toBeInTheDocument();
   });
 
   it('shows the whole deployment, then narrows to the agent picked in the scope picker', async () => {

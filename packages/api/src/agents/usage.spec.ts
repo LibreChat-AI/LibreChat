@@ -345,6 +345,28 @@ describe('recordCollectedUsage', () => {
   });
 
   describe('subagent usage segregation', () => {
+    it.each([true, false, undefined])(
+      'records only saved executing agents with usageStats=%s',
+      async (usageStats) => {
+        const entry = { input_tokens: 10, output_tokens: 5 };
+        await recordCollectedUsage(deps, {
+          ...baseParams,
+          usageStats,
+          collectedUsage: [
+            { ...entry, agentId: 'agent_direct' },
+            { ...entry, agentId: 'agent_child____2', usage_type: 'subagent' },
+            { ...entry, agentId: 'temporary-model', usage_type: 'subagent' },
+          ],
+        });
+        const ids = mockSpendTokens.mock.calls.map(([tx]) => tx.agentId);
+        expect(ids).toEqual(
+          usageStats
+            ? ['agent_direct', 'agent_child', undefined]
+            : [undefined, undefined, undefined],
+        );
+      },
+    );
+
     it('bills subagent entries under separate context while excluding them from reported totals', async () => {
       const collectedUsage: UsageMetadata[] = [
         {

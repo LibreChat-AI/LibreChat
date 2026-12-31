@@ -38,11 +38,14 @@ const page = (items: ToolResults[], rest: Partial<ToolResultsPage> = {}): ToolRe
 
 const load = jest.mocked(dataService.getToolResults);
 
-function show() {
+function show(agentId?: string) {
   const client = new QueryClient({ logger: { log() {}, warn() {}, error() {} } });
   const view = render(
     <QueryClientProvider client={client}>
-      <Tools period={{ days: 30 }} locale="en" />
+      <Tools
+        period={{ days: 30, ...(agentId && { scope: 'agents', agentIds: agentId }) }}
+        locale="en"
+      />
     </QueryClientProvider>,
   );
   return { ...view, client };
@@ -183,4 +186,15 @@ it('keeps loaded rows on refresh failure, retries a failed page, hints refresh o
     await screen.findByRole('option', { name: translation.com_ui_tool_results_by_count }),
   );
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+});
+
+it('shows only the requested agent’s tools without a user count', async () => {
+  load.mockImplementation(async ({ agentIds }) =>
+    page([
+      tool(agentIds === 'agent_b' ? 'search_tickets' : 'other', 7, { users: null, failed: 2 }),
+    ]),
+  );
+  show('agent_b');
+  expect(await screen.findByText('search_tickets')).toBeInTheDocument();
+  expect(screen.queryByText(translation.com_ui_item_users)).not.toBeInTheDocument();
 });

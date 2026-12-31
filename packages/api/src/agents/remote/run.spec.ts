@@ -880,6 +880,21 @@ describe('createRemoteUsageSettlement', () => {
     });
   const estimate = jest.fn(() => ({ promptTokens: 40, completionTokens: 4 }));
 
+  it.each([false, true])(
+    'passes the API run collection setting through settlement (%s)',
+    async (usageStats) => {
+      const services = createServices();
+      if (!services.appConfig) throw new Error('Missing test config');
+      services.appConfig.interfaceConfig = { usageStats };
+      const record = jest.fn(async () => undefined);
+      await settle(record, usage, recordFallbackTokenUsage, services).settle('completed', estimate);
+      expect(record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ usageStats }),
+      );
+    },
+  );
+
   beforeEach(() => {
     estimate.mockClear();
     jest.mocked(deps.db.spendTokens).mockClear();

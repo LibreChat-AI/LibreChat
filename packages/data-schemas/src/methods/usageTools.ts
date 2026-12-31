@@ -2,12 +2,14 @@ import { toolCauses } from 'librechat-data-provider';
 import type { ToolResults, ToolResultsPage, ToolResultsParams } from 'librechat-data-provider';
 import type { createUsageModel } from '~/models/usage';
 import { usagePartition } from './usageScope';
+import { agentCalls } from './usageCalls';
 
 /** Below this many calls a share says little, so such tools come last when sorted by it. */
 const FEW = 20;
 
 export type ToolReport = Required<Pick<ToolResultsParams, 'page' | 'order'>> & {
   tenantId: string | undefined;
+  agentId?: string;
   start: Date;
   end: Date;
   now: Date;
@@ -21,20 +23,33 @@ const shown = Object.fromEntries(['users', ...counts].map((field) => [field, 1])
 /** The tools with calls in the period, those that most often gave no result first. */
 export async function rankTools(
   model: ReturnType<typeof createUsageModel>,
-  { tenantId, start, end, now, limit, page, order }: ToolReport,
+  { tenantId, start, end, now, limit, page, order, agentId }: ToolReport,
 ): Promise<Omit<ToolResultsPage, 'partial'>> {
   const rows = await model.aggregate<ToolResults>(
     [
       {
         $match: {
           tenantId: usagePartition(tenantId),
-          kind: 'tool',
+          kind: agentId ? 'call' : 'tool',
+          ...(agentId && agentCalls(agentId)),
           day: { $gte: start, $lt: end },
           expiresAt: { $gt: now },
         },
       },
-      { $group: { _id: { name: '$itemId', actor: '$actor' }, ...sums } },
-      { $group: { _id: '$_id.name', users: { $sum: 1 }, ...sums } },
+      ...(agentId
+        ? [
+            {
+              $group: {
+                _id: { $substrBytes: ['$itemId', Buffer.byteLength(agentId + '/'), -1] },
+                ...sums,
+              },
+            },
+            { $addFields: { users: null } },
+          ]
+        : [
+            { $group: { _id: { name: '$itemId', actor: '$actor' }, ...sums } },
+            { $group: { _id: '$_id.name', users: { $sum: 1 }, ...sums } },
+          ]),
       { $addFields: { missed: { $add: ['$failed', '$timeout', '$empty', '$unstarted'] } } },
       {
         $addFields: {

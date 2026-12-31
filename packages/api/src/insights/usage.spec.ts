@@ -1,7 +1,14 @@
 import express from 'express';
 import request from 'supertest';
-import { SystemRoles, agentsEndpointSchema } from 'librechat-data-provider';
+import { Types } from 'mongoose';
+import {
+  SystemRoles,
+  agentsEndpointSchema,
+  PrincipalType,
+  PermissionBits,
+} from 'librechat-data-provider';
 import type { AppConfig, UsageMethods } from '@librechat/data-schemas';
+import { createInsightsAccessResolver } from './access';
 import { createUsageHandler } from './usage';
 
 function fixture() {
@@ -45,12 +52,40 @@ function fixture() {
   }));
   const handler = createUsageHandler({
     isInsightsEnabled: () => false,
+    resolveAccess: createInsightsAccessResolver({
+      isInsightsEnabled: () => true,
+      getAgents: async (filter) =>
+        filter.tenantId === 'other'
+          ? []
+          : [{ _id: new Types.ObjectId(), id: 'agent_a', name: 'Support helper' }],
+      getUserPrincipals: async ({ userId }) => [
+        { principalType: PrincipalType.USER, principalId: userId },
+        { principalType: PrincipalType.PUBLIC },
+        ...(userId === 'group'
+          ? [{ principalType: PrincipalType.GROUP, principalId: 'team' }]
+          : []),
+        ...(userId === 'role'
+          ? [{ principalType: PrincipalType.ROLE, principalId: 'analyst' }]
+          : []),
+      ],
+      hasCapabilityForPrincipals: async () => false,
+      findAccessibleResources: async (principals, _type, required, ids) => {
+        const granted = principals.some(
+          ({ principalType, principalId }) =>
+            principalType === PrincipalType.PUBLIC ||
+            ['team', 'analyst', 'viewer'].includes(String(principalId)),
+        );
+        const bits = PermissionBits.VIEW | (granted ? PermissionBits.VIEW_INSIGHTS : 0);
+        return (bits & required) === required ? ids : [];
+      },
+    }),
     resolveUsageItem: async ({ ownerId }) => (!ownerId || ownerId === 'owner' ? item : null),
     getItemUsage: async () => totals,
     getUsageSince: async (_tenantId, now = new Date(), kind) => (kind ? now : new Date(0)),
     getToolResults,
     getUsageCalls,
-    getUsageSections: async () => [],
+    getUsageSections: async ({ agentId }) =>
+      agentId === 'agent_a' ? [{ ...totals, kind: 'agent', items: [] }] : [],
     getUsageComparison: async () => ({ page: 1, items: [], hasMore: false }),
   });
   app.get('/:view', (req, res) => {
@@ -173,3 +208,40 @@ it('shows what to fix to all-activity admins of the tenant, by the rules that ar
   settings.usageStats = false;
   await client.get('/fixes?days=30').expect(404);
 });
+
+it.each(['sections', 'tools', 'fixes'])(
+  'checks live agent access on /%s before reporting',
+  async (view) => {
+    const { client, viewer, settings } = fixture();
+    const url = '/' + view + '?days=7&scope=agents&agentIds=';
+    for (const id of [
+      'owner',
+      'viewer',
+      'use-only',
+      'stranger',
+      'admin',
+      'group',
+      'role',
+      'revoked',
+    ]) {
+      viewer.id = id;
+      viewer.role = id === 'admin' ? SystemRoles.ADMIN : SystemRoles.USER;
+      const allowed = ['admin', 'viewer', 'group', 'role'].includes(id);
+      const result = await client.get(url + 'agent_a').expect(allowed ? 200 : 403);
+      const missing = await client.get(url + 'agent_missing').expect(403);
+      if (!allowed) expect(result.text).toBe(missing.text);
+      if (allowed && view === 'sections') {
+        expect(result.body).toMatchObject([{ kind: 'agent', uses: 9 }]);
+      }
+      if (allowed && view === 'fixes') {
+        expect(result.body.items).toMatchObject([{ tool: 'web_search', reason: 'rate' }]);
+      }
+    }
+    viewer.id = 'viewer';
+    await client.get(url + 'agent_a&agentIds=agent_b').expect(400);
+    Object.assign(viewer, { tenantId: 'other' });
+    await client.get(url + 'agent_a').expect(403);
+    settings.usageStats = false;
+    await client.get(url + 'agent_a').expect(404);
+  },
+);

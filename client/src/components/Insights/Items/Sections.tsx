@@ -25,8 +25,15 @@ import Daily, { chartPeriod } from './Daily';
 import { useUsagePeriod } from './period';
 import Comparison from './Comparison';
 import { exact } from '../format';
+import Fixes from './Fixes';
 import Tools from './Tools';
 import Card from '../Card';
+
+const messages = {
+  older: 'com_insights_older_activity',
+  outside: 'com_insights_empty_period',
+  never: 'com_insights_no_runs',
+} as const;
 
 const labels: Record<UsageKind, TranslationKeys> = {
   skill: 'com_ui_skills',
@@ -36,16 +43,17 @@ const labels: Record<UsageKind, TranslationKeys> = {
 };
 
 type Props = {
+  agentId?: string;
   fallback: ReactElement | null;
   range: TInsightsResponse['range'];
   period: TInsightsParams['range'];
   locale: string;
 };
 
-export default function Sections({ range, period, locale, fallback }: Props) {
+export default function Sections({ agentId, range, period, locale, fallback }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  const { selection, expired } = useUsagePeriod(range, period);
+  const { selection, expired } = useUsagePeriod(range, period, agentId);
   const chart = chartPeriod(selection);
   const queryScope = JSON.stringify([user?.tenantId, user?.id, user?.role, selection, range.to]);
   const query = useQuery<UsageSection[], { response?: { status?: number } }>(
@@ -68,9 +76,16 @@ export default function Sections({ range, period, locale, fallback }: Props) {
     );
   }
   if (!query.data) return <Skeleton className="h-72 rounded-xl" />;
+  const empty = agentId && query.data[0]?.empty;
+  if (empty && !staleFailure) {
+    return <EmptyState icon={SectionIcons.insights} title={localize(messages[empty])} />;
+  }
   const scope = JSON.stringify([user.tenantId, user.id, user.role, selection]);
   return (
     <section className="flex flex-col gap-3" aria-label={localize('com_ui_usage')}>
+      {agentId && fallback && (
+        <Fixes agentId={agentId} range={range} period={period} locale={locale} />
+      )}
       <h2 className="text-text-primary mt-2 text-base font-semibold">{localize('com_ui_usage')}</h2>
       {staleFailure && (
         <ErrorCard
@@ -79,11 +94,11 @@ export default function Sections({ range, period, locale, fallback }: Props) {
           action={retryAction(staleFailure, localize('com_ui_retry'))}
         />
       )}
-      <div className="grid gap-3 @4xl/insights:grid-cols-2">
-        {query.data.map(({ kind, uses, users, items, daily }) => (
+      <div className={agentId ? 'grid gap-3' : 'grid gap-3 @4xl/insights:grid-cols-2'}>
+        {query.data.map(({ kind, uses, users, items, daily, failed }) => (
           <Card
             key={kind}
-            title={localize(labels[kind])}
+            title={localize(agentId ? 'com_insights_runs' : labels[kind])}
             hint={
               <InfoHoverCard
                 icon="info"
@@ -97,29 +112,38 @@ export default function Sections({ range, period, locale, fallback }: Props) {
             ) : (
               <>
                 <dl className="grid grid-cols-2 gap-2">
-                  <Metric label={localize('com_ui_item_uses')} value={exact(uses, locale)} />
-                  <Metric label={localize('com_ui_item_users')} value={exact(users, locale)} />
+                  <Metric
+                    label={localize(agentId ? 'com_insights_total' : 'com_ui_item_uses')}
+                    value={exact(uses, locale)}
+                  />
+                  {agentId ? (
+                    <Metric label={localize('com_ui_failed')} value={exact(failed, locale)} />
+                  ) : (
+                    <Metric label={localize('com_ui_item_users')} value={exact(users, locale)} />
+                  )}
                 </dl>
                 <Daily daily={daily} {...chart} locale={locale} />
-                <div className="mt-4">
-                  <BarList
-                    striped
-                    label={localize(labels[kind])}
-                    rows={items.map((item) => ({
-                      id: item.itemId,
-                      label: item.name,
-                      value: item.uses,
-                      display: exact(item.uses, locale),
-                      detail: localize('com_insights_agent_users', { count: item.users }),
-                    }))}
-                  />
-                </div>
+                {!agentId && (
+                  <div className="mt-4">
+                    <BarList
+                      striped
+                      label={localize(labels[kind])}
+                      rows={items.map((item) => ({
+                        id: item.itemId,
+                        label: item.name,
+                        value: item.uses,
+                        display: exact(item.uses, locale),
+                        detail: localize('com_insights_agent_users', { count: item.users }),
+                      }))}
+                    />
+                  </div>
+                )}
               </>
             )}
           </Card>
         ))}
       </div>
-      <Comparison key={scope} period={selection} locale={locale} />
+      {!agentId && <Comparison key={scope} period={selection} locale={locale} />}
       <Tools key={scope + ':tools'} period={selection} locale={locale} />
     </section>
   );

@@ -50,16 +50,17 @@ const advice: Record<FixReason, Advice> = {
 };
 
 type Props = {
+  agentId?: string;
   range: TInsightsResponse['range'];
   period: TInsightsParams['range'];
   locale: string;
 };
 
 /** The few places where tool calls that missed have something in common, above the charts. */
-export default function Fixes({ range, period, locale }: Props) {
+export default function Fixes({ agentId, range, period, locale }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  const { selection, expired } = useUsagePeriod(range, period);
+  const { selection, expired } = useUsagePeriod(range, period, agentId);
   const scope = JSON.stringify([user?.tenantId, user?.id, user?.role, selection, range.to]);
   const query = useQuery<ToolFixes, { response?: { status?: number } }>(
     [QueryKeys.toolFixes, user?.tenantId, user?.id, user?.role, selection, range.to],
@@ -104,7 +105,9 @@ export default function Fixes({ range, period, locale }: Props) {
             : localize('com_ui_fixes_short', { days: data.minDays })}
         </p>
       )}
-      {data != null && data.items.length > 0 && <List items={data.items} locale={locale} />}
+      {data != null && data.items.length > 0 && (
+        <List agentId={agentId} items={data.items} locale={locale} />
+      )}
     </Card>
   );
 }
@@ -123,7 +126,7 @@ function Help({ off }: { off: boolean }) {
 type Target = { to: string; label: TranslationKeys };
 
 /** Where a line's button leads. Only a page that the viewer can open is offered. */
-function useTarget(servers: MCPServersListResponse | undefined) {
+function useTarget(servers: MCPServersListResponse | undefined, agentId?: string) {
   /* Beside the chat these pages have no address: the route returns to the chat. */
   const workspace = useWorkspace();
   const sections = new Set(useUnifiedSidebarLinks().map(({ id }) => id));
@@ -136,8 +139,16 @@ function useTarget(servers: MCPServersListResponse | undefined) {
   });
   return ({ agent, server }: ToolFix): Target | undefined => {
     if (!workspace) return;
-    if (agent) {
-      const to = `/workspace/agents?agent=${encodeURIComponent(agent.id)}`;
+    const id = agent?.id ?? agentId;
+    if (
+      id &&
+      (agent ||
+        !server ||
+        !servers ||
+        !Object.hasOwn(servers, server) ||
+        !sections.has('mcp-builder'))
+    ) {
+      const to = `/workspace/agents?agent=${encodeURIComponent(id)}`;
       return sections.has('agents') ? { to, label: 'com_ui_fixes_open_agent' } : undefined;
     }
     if (server == null || !servers || !Object.hasOwn(servers, server)) return;
@@ -153,9 +164,9 @@ function useTarget(servers: MCPServersListResponse | undefined) {
   };
 }
 
-function List({ items, locale }: { items: ToolFix[]; locale: string }) {
+function List({ items, locale, agentId }: { items: ToolFix[]; locale: string; agentId?: string }) {
   const { data: servers } = useMCPServersQuery();
-  const target = useTarget(servers);
+  const target = useTarget(servers, agentId);
   return (
     <ul className="divide-border-light -my-2.5 flex flex-col divide-y">
       {items.map((fix) => (
@@ -241,7 +252,7 @@ function Line({
           <Link
             className="no-underline"
             to={target.to}
-            aria-label={`${localize(target.label)}: ${agent?.name ?? server}`}
+            aria-label={`${localize(target.label)}: ${agent?.name ?? server ?? subject}`}
           >
             {localize(target.label)}
           </Link>

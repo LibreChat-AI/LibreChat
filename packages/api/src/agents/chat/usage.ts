@@ -61,7 +61,7 @@ export interface TurnRates {
 /** What every charge of a turn names: who pays, for which conversation, message and model. */
 export interface TurnUsage {
   /** The run's caller. Its user pays when the turn names no other user. */
-  caller: Pick<TurnScope, 'user'>;
+  caller: Pick<TurnScope, 'user'> & { config?: Pick<AppConfig, 'interfaceConfig'> };
   /** The user the turn runs for, when the client has one. */
   user?: string | null;
   conversationId: string;
@@ -179,6 +179,7 @@ export function collectedUsageParams(turn: TurnUsage, charge: CollectedCharge): 
   return {
     user: payer(turn),
     conversationId: turn.conversationId,
+    usageStats: turn.caller.config?.interfaceConfig?.usageStats,
     collectedUsage: charge.collectedUsage,
     model: charge.model ?? turn.model,
     context,
@@ -341,6 +342,7 @@ export function detachedUsageParams(
   return {
     user: payer(turn),
     conversationId: turn.conversationId,
+    usageStats: turn.caller.config?.interfaceConfig?.usageStats,
     model: turn.model,
     messageId: turn.messageId,
     balance,

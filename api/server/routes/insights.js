@@ -24,6 +24,7 @@ router.use(requireJwtAuth, configMiddleware);
 router.get(
   '/usage/:view',
   createUsageHandler({
+    resolveAccess,
     isInsightsEnabled,
     resolveUsageItem: db.resolveUsageItem,
     getItemUsage: db.getItemUsage,

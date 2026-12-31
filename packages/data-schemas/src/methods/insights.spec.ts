@@ -1447,3 +1447,57 @@ describe('Insights methods', () => {
     }
   });
 });
+
+it('includes a child charge once without sharing its parent conversation or reassigning legacy spend', async () => {
+  const { getInsights } = createInsightsMethods(mongoose);
+  const user = new mongoose.Types.ObjectId();
+  const createdAt = new Date(Date.now() - 60000);
+  const conversationId = 'private-chat';
+  await fixtures.conversations.insertOne({ conversationId, createdAt, user: String(user) });
+  const charge = {
+    user,
+    createdAt,
+    conversationId,
+    tokenType: 'prompt',
+    rawAmount: -20,
+    tokenValue: -30,
+  };
+  await mongoose.models.Transaction.collection.insertMany([
+    { ...charge, agentId: 'agent-b', model: 'child' },
+    { ...charge, model: 'legacy' },
+    { ...charge, agentId: 'agent-a', model: 'parent' },
+  ]);
+  const read = (...agentIds: string[]) =>
+    getInsights({
+      scope: agentIds.length ? 'agents' : 'all',
+      agentIds,
+      agents: agentIds.map((id) => ({ id, name: id })),
+    });
+  const child = await read('agent-b');
+  expect(child.models).toMatchObject([{ model: 'child', promptTokens: 20 }]);
+  expect(child.summary).toMatchObject({ totalConversations: 0, totalUsers: 0, totalTokens: 20 });
+  expect(JSON.stringify(child)).not.toContain(conversationId);
+  const all = await read();
+  expect(all.summary.totalCost).toBeGreaterThan(0);
+  expect((await read('agent-a')).summary.totalCost).toBe(all.summary.totalCost);
+  expect((await read('agent-a', 'agent-b')).summary.totalCost).toBe(all.summary.totalCost);
+
+  await fixtures.conversations.insertOne({
+    conversationId: 'direct',
+    agent_id: 'agent-b',
+    createdAt,
+    user: String(user),
+  });
+  await mongoose.models.Transaction.collection.insertOne({
+    ...charge,
+    agentId: 'agent-b',
+    conversationId: 'direct',
+    model: 'child',
+  });
+  const mixed = await read('agent-b');
+  expect(mixed.models).toMatchObject([{ model: 'child', promptTokens: 40 }]);
+  expect(mixed.summary.totalCost).toBe(2 * child.summary.totalCost!);
+  expect((await read('agent-a', 'agent-b')).summary.totalCost).toBe(
+    (await read()).summary.totalCost,
+  );
+});

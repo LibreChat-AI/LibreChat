@@ -1,4 +1,4 @@
-import { toolDoubts, toolFaults } from 'librechat-data-provider';
+import { Constants, toolDoubts, toolFaults } from 'librechat-data-provider';
 import type { ToolDoubt, ToolFault } from 'librechat-data-provider';
 import type { createUsageModel } from '~/models/usage';
 import { usagePartition } from './usageScope';
@@ -6,7 +6,23 @@ import { usagePartition } from './usageScope';
 export type MissField = 'timeout' | 'unstarted' | ToolFault | ToolDoubt;
 const missFields: readonly MissField[] = ['timeout', 'unstarted', ...toolFaults, ...toolDoubts];
 
-export type CallScope = { tenantId: string | undefined; start: Date; end: Date; now: Date };
+/** In binary order the next character after slash is 0. Match the entire id and separator.
+ * Delegation outcomes can describe a child the viewer cannot inspect. */
+export function agentCalls(agentId: string): {
+  itemId: { $gte: string; $lt: string; $ne: string };
+} {
+  return {
+    itemId: { $gte: agentId + '/', $lt: agentId + '0', $ne: agentId + '/' + Constants.SUBAGENT },
+  };
+}
+
+export type CallScope = {
+  agentId?: string;
+  tenantId: string | undefined;
+  start: Date;
+  end: Date;
+  now: Date;
+};
 
 /** The calls of one tool by one agent in a period. */
 export type CallGroup = {
@@ -38,7 +54,7 @@ const days = Object.fromEntries(
 /** The calls of a period by agent and tool, with the days on which each kind of miss happened. */
 export async function groupCalls(
   model: ReturnType<typeof createUsageModel>,
-  { tenantId, start, end, now }: CallScope,
+  { tenantId, start, end, now, agentId }: CallScope,
 ): Promise<CallGroup[]> {
   const rows = await model.aggregate<Sums>(
     [
@@ -46,6 +62,7 @@ export async function groupCalls(
         $match: {
           tenantId: usagePartition(tenantId),
           kind: 'call',
+          ...(agentId && agentCalls(agentId)),
           day: { $gte: start, $lt: end },
           expiresAt: { $gt: now },
         },

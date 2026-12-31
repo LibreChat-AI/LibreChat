@@ -3,6 +3,8 @@ export interface TransactionData {
   _id?: string;
   user: string;
   conversationId?: string;
+  /** Saved agent that made this model call, when usage collection was enabled. */
+  agentId?: string;
   tokenType: 'prompt' | 'completion' | 'credits';
   model?: string;
   context?: string;

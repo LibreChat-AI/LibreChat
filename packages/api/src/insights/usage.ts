@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
-import { usageKinds } from 'librechat-data-provider';
+import { INSIGHTS_AGENT_ID_MAX_LENGTH, usageKinds } from 'librechat-data-provider';
 import type { ToolFixes, UsageDays, UsageDetail, ToolResultsPage } from 'librechat-data-provider';
 import type { UsageMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { createInsightsAccessResolver } from './access';
 import type { ServerRequest } from '~/types';
 import { hasAdminInsights } from './access';
 import { insightsConfig } from './handlers';
@@ -21,6 +22,7 @@ type Deps = Pick<
   | 'getUsageCalls'
 > & {
   isInsightsEnabled: () => boolean;
+  resolveAccess: ReturnType<typeof createInsightsAccessResolver>;
 };
 
 const route = z.object({ view: z.enum(['item', 'comparison', 'sections', 'tools', 'fixes']) });
@@ -31,6 +33,14 @@ const period = z.object({
   days: dates.optional(),
   fromTimestamp: z.string().datetime({ offset: true }).optional(),
   toTimestamp: z.string().datetime({ offset: true }).optional(),
+});
+const selected = z.object({
+  scope: z.literal('agents'),
+  agentIds: z
+    .string()
+    .min(1)
+    .max(INSIGHTS_AGENT_ID_MAX_LENGTH)
+    .regex(/^[^/]+$/),
 });
 const item = period.extend({ kind, itemId: z.string().min(1).max(512) }).strict();
 const page = z
@@ -134,13 +144,31 @@ export function createUsageHandler(deps: Deps) {
         return;
       }
 
-      if (!admin) {
+      const { scope: requested, agentIds, ...query } = req.query;
+      let agentId: string | undefined;
+      if (requested != null || agentIds != null) {
+        const parsed = selected.safeParse({ scope: requested, agentIds });
+        if (!parsed.success || view === 'comparison') {
+          res.sendStatus(400);
+          return;
+        }
+        const access = await deps.resolveAccess(user, { adminDefault: insights.enabled });
+        agentId = parsed.data.agentIds;
+        if (
+          !access.enabled ||
+          !access.scopes.includes('agents') ||
+          !access.agents.some((agent) => agent.id === agentId)
+        ) {
+          res.sendStatus(403);
+          return;
+        }
+      } else if (!admin) {
         res.sendStatus(403);
         return;
       }
       const limit = insights.limit ?? 8;
       if (view === 'tools') {
-        const parsed = tools.safeParse(req.query);
+        const parsed = tools.safeParse(query);
         const window = parsed.success && bounds(parsed.data, now);
         if (!parsed.success || !window) {
           res.sendStatus(400);
@@ -149,22 +177,22 @@ export function createUsageHandler(deps: Deps) {
         const { page = 1, order = 'count' } = parsed.data;
         const { tenantId } = scope;
         const [results, since] = await Promise.all([
-          deps.getToolResults({ tenantId, ...window, now, limit, page, order }),
-          deps.getUsageSince(tenantId, now, 'tool'),
+          deps.getToolResults({ tenantId, agentId, ...window, now, limit, page, order }),
+          deps.getUsageSince(tenantId, now, agentId ? 'call' : 'tool'),
         ]);
         const report: ToolResultsPage = { ...results, partial: partial(window.start, since) };
         res.json(report);
         return;
       }
       if (view === 'fixes') {
-        const parsed = period.strict().safeParse(req.query);
+        const parsed = period.strict().safeParse(query);
         const window = parsed.success && bounds(parsed.data, now);
         if (!window) {
           res.sendStatus(400);
           return;
         }
         const [calls, since] = await Promise.all([
-          deps.getUsageCalls({ ...scope, ...window, now }),
+          deps.getUsageCalls({ ...scope, agentId, ...window, now }),
           deps.getUsageSince(scope.tenantId, now, 'call'),
         ]);
         const rules = getFixes(config.insights);
@@ -178,19 +206,19 @@ export function createUsageHandler(deps: Deps) {
         res.json(report);
         return;
       }
-      const parsed = comparison.safeParse(req.query);
+      const parsed = comparison.safeParse(query);
       const window = parsed.success && bounds(parsed.data, now);
       if (
         !parsed.success ||
         !window ||
-        (view === 'sections' && !period.strict().safeParse(req.query).success)
+        (view === 'sections' && !period.strict().safeParse(query).success)
       ) {
         res.sendStatus(400);
         return;
       }
       const options = { ...scope, ...window, now, limit };
       if (view === 'sections') {
-        res.json(await deps.getUsageSections(options));
+        res.json(await deps.getUsageSections({ ...options, agentId }));
         return;
       }
       const { kind, page = 1, order } = parsed.data;
