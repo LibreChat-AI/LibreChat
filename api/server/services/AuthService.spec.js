@@ -859,13 +859,32 @@ describe('registerUser', () => {
   });
 
   it('contains a failed cleanup of the temporary user and logs safe metadata only', async () => {
-    checkEmailConfig.mockReturnValue(true);
-    sendEmail.mockRejectedValueOnce(new Error('smtp rejected leak@example.com'));
+    updateUser.mockRejectedValueOnce(new Error('db failure leak@example.com'));
     deleteUserById.mockRejectedValueOnce(new Error('db failure leak@example.com'));
 
     const result = await registerUser(registrationPayload);
 
     expect(result).toEqual({ status: 500, message: 'Something went wrong' });
+    expect(deleteUserById).toHaveBeenCalledWith('new-user-id');
+    expect(loggedText()).not.toContain('leak@example.com');
+  });
+
+  it('keeps the account when its email fails and logs safe metadata only', async () => {
+    checkEmailConfig.mockReturnValue(true);
+    sendEmail.mockRejectedValueOnce(new Error('smtp rejected leak@example.com'));
+
+    const { mail, ...result } = await registerUser({
+      ...registrationPayload,
+      email: 'leak@example.com',
+    });
+
+    expect(result).toMatchObject({ status: 200, userCreated: true });
+    expect(await mail).toBe(false);
+    expect(deleteUserById).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('[User ID: new-user-id] The verification email was not sent'),
+      expect.anything(),
+    );
     expect(loggedText()).not.toContain('leak@example.com');
   });
 
