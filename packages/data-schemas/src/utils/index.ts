@@ -10,7 +10,6 @@ export { tenantSafeBulkWrite } from './tenantBulkWrite';
 export * from './transactions';
 export * from './objectId';
 export * from './yaml';
-export { replaceCodeBlocks } from './markdown';
 export * from './stripUIResourceMarkers';
 export { shortenRequestErrors, shortenErrorText } from './requestErrors';
 export * from './fading';

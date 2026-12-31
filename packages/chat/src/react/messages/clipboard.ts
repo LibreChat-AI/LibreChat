@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react';
 import copy from 'copy-to-clipboard';
-import { useLocalize } from '@librechat/client';
 import type { Dispatch, SetStateAction } from 'react';
 import type { ClipboardContent, ClipboardSource } from '../../core/clipboard';
 import { buildClipboardContent } from '../../core/clipboard';
-import { visualWords } from '../../core/visual';
 import { useMessagePartsHost } from '../host';
 
 /** The `copy-to-clipboard` options a copy is written with, given the text it copies. */
@@ -21,10 +19,9 @@ const COPIED_MS = 3000;
  * Returns whether anything was copied. Plain text unless `format` adds another flavor.
  */
 export default function useClipboardCopy(
-  { text, content, searchResults, isCreatedByUser }: ClipboardSource,
+  { text, content, searchResults, isCreatedByUser, words }: ClipboardSource,
   format: ClipboardFormat = plain,
 ): (setIsCopied: Dispatch<SetStateAction<boolean>>) => boolean {
-  const localize = useLocalize();
   const { renderContentParts } = useMessagePartsHost();
   const resources = renderContentParts?.drawsResources === true;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -46,7 +43,7 @@ export default function useClipboardCopy(
         searchResults,
         resources,
         isCreatedByUser,
-        words: visualWords(localize),
+        words,
       });
       const value = segments.map((segment) => segment.text).join('\n');
       if (value.trim().length === 0 || !copy(value, format(segments))) {
@@ -59,6 +56,6 @@ export default function useClipboardCopy(
       timer.current = setTimeout(() => setIsCopied(false), COPIED_MS);
       return true;
     },
-    [text, content, searchResults, resources, isCreatedByUser, localize, format],
+    [text, content, searchResults, resources, isCreatedByUser, words, format],
   );
 }

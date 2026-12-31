@@ -1,4 +1,4 @@
-import { replaceCodeBlocks } from '@librechat/data-schemas';
+import { replaceCodeBlocks } from '~/utils/markdown';
 
 const SUMMARY = /"summary"\s*:\s*("(?:[^"\\]|\\.)*")/;
 const TITLE = /"title"\s*:\s*("(?:[^"\\]|\\.)*")/;
