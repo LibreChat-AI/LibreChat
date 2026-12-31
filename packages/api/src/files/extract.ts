@@ -1,5 +1,6 @@
 import { megabyte, isNativelyReadableText, documentParserMimeTypes } from 'librechat-data-provider';
 import type { FiltersConfig } from 'librechat-data-provider';
+import type { DocumentText } from './documents/pages';
 import {
   getBlockedUninspectableFileField,
   hasActiveFileFieldPolicy,
@@ -126,11 +127,11 @@ export async function extractContextText({
   readonly shouldUseConfiguredText: boolean;
   readonly filters?: FiltersConfig;
   readonly parseText: (allowNativeFallback: boolean) => Promise<{ text: string }>;
-  readonly resolveDocumentText: () => Promise<{ text: string } | null | undefined>;
+  readonly resolveDocumentText: () => Promise<DocumentText | null | undefined>;
   readonly extractInspectable?: typeof extractInspectableFileText;
   readonly log: { warn: (message: string, metadata?: unknown) => void };
   readonly details: (error: unknown) => { errorMetadata: unknown };
-}): Promise<{ text: string }> {
+}): Promise<DocumentText> {
   const nativeReadable = isNativelyReadableText(mimeType);
   if (shouldUseConfiguredText && !nativeReadable) {
     try {

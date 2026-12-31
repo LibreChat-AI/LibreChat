@@ -169,7 +169,7 @@ export default function FileRow({
                   textPreview={textPreview}
                   containerClassName="max-w-full"
                   onDelete={handleDelete}
-                  buttonClassName={cn(!isPastedText && 'h-[58px]', chipClassName)}
+                  buttonClassName={cn(!isPastedText && 'h-[3.625rem]', chipClassName)}
                   onClick={isEditablePaste ? () => onEditPastedText(file) : undefined}
                   ariaLabel={
                     isEditablePaste

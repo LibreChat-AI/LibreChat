@@ -4,6 +4,7 @@ import type { StopGenerationDeps, StopGenerationInput } from './stop';
 import type { GenerationJob } from '~/types/stream';
 import { canStopGeneration, findNewChatRun, stopGeneration, toStopResponse } from './stop';
 import { getPiiRegexProgramSize } from '~/protection/programSize';
+import { admitChatTurn } from './chat/admission';
 
 describe('toStopResponse', () => {
   const at = (protocol: number, legacy: boolean) => ({ streamId: 's1', protocol, legacy });
@@ -377,6 +378,31 @@ describe('stopGeneration', () => {
       user: 'user-1',
     });
     expect(calls.convos).toHaveLength(1);
+  });
+
+  it('saves an edited message stopped before text preparation without the old PDF notice', async () => {
+    const file = { file_id: 'p', filename: 'report.pdf', llmDeliveryPath: 'text' };
+    const body = {
+      editOf: 'original',
+      files: [{ ...file, pdfGaps: { missing: 1, total: 2, ranges: [[2, 2]] } }],
+    };
+    await admitChatTurn(
+      { body },
+      { text: 'edited', conversationId: 'convo-1', isNew: false },
+      { claimSessionStart: jest.fn(), saveStartNotes: jest.fn(), addPluginNotes: jest.fn() },
+    );
+    const jobData = makeJobData({
+      userMessage: {
+        messageId: 'edited',
+        parentMessageId: 'root',
+        text: 'edited',
+        files: body.files,
+      },
+    });
+    const { deps, calls } = makeDeps({ jobData, text: '', content: [] });
+    await stopGeneration(input(), deps);
+    expect(calls.saved[0]).toMatchObject({ messageId: 'edited', files: [file] });
+    expect(calls.saved[0]).not.toHaveProperty('files.0.pdfGaps');
   });
 
   it('records a Discord stop even before the first word', async () => {

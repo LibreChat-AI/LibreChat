@@ -869,6 +869,8 @@ export type ResponsesApiRouting = Record<string, ResponsesApiRoute>;
 
 export type TConfig = {
   responsesApiRouting?: ResponsesApiRouting;
+  /** Whether this custom endpoint needs extracted PDF text. */
+  pdfAsText?: boolean;
   /** Whether enabling `web_search` without an explicit `useResponsesApi` setting switches this custom endpoint to the Responses API. */
   webSearchResponsesApi?: boolean;
   /** Azure model name -> the `reasoning_effort` values its deployment declares. */

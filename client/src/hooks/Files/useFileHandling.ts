@@ -14,10 +14,12 @@ import {
   EToolResources,
   mergeFileConfig,
   isEphemeralAgentId,
+  resolveTurnLLMDeliveryPath,
+  resolveFileTokenLimit,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { TError, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
-import type { TConversation } from 'librechat-data-provider';
+import type { TConversation, TurnDeliveryFile } from 'librechat-data-provider';
 import type { FileErrorReporter, SkippedUpload, UploadPartition } from '~/utils';
 import type { ExtendedFile, FileSetter } from '~/common';
 import type { FileSearchUploadContext } from './search';
@@ -390,13 +392,31 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
    *  validates against. An explicit override names its own endpoint and keeps it. */
   const agentProvider = endpointOverride != null ? undefined : uploadTarget.agentProvider;
   const agentEndpointType = endpointOverride != null ? undefined : uploadTarget.endpointType;
-  const usesResponsesApi = uploadTarget.useResponsesApi;
+  const { useResponsesApi, pdfAsText } = uploadTarget;
 
   const { data: fileConfig = null } = useGetFileConfig({
-    select: (data) => mergeFileConfig(data),
+    select: mergeFileConfig,
   });
   const fileConfigRef = useRef(fileConfig);
   fileConfigRef.current = fileConfig;
+
+  const target = isEphemeralAgentId(conversation?.agent_id)
+    ? conversation?.endpoint
+    : agentProvider;
+  const limit = resolveFileTokenLimit(conversation?.fileTokenLimit, fileConfig?.fileTokenLimit);
+  const pdfRoute = useCallback(
+    (file: TurnDeliveryFile) => {
+      if (limit === 0) return;
+      if (agent_id || file.metadata?.destinationChosen)
+        return resolveTurnLLMDeliveryPath(undefined, file);
+      if (!target || !fileConfig) return;
+      // Only the server knows which tools will load. Leave tool-dependent fallback to the sent message.
+      const endpointConfig = getEndpointFileConfig({ endpoint: target, fileConfig });
+      const routing = { endpoint: target, fileConfig, endpointConfig, useResponsesApi, pdfAsText };
+      return resolveTurnLLMDeliveryPath(routing, file);
+    },
+    [agent_id, target, fileConfig, limit, useResponsesApi, pdfAsText],
+  );
 
   /** The reason a file was refused only helps if it can be read, so these stay until dismissed. */
   const displayToast = useCallback(() => {
@@ -485,6 +505,17 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         }
         recovery.onFileSearchSuccess?.();
         recovery?.onSuccess?.(fileId);
+        const gaps = data.pdfGaps;
+        if (
+          gaps &&
+          gaps.missing > gaps.total / 2 &&
+          recovery.isCurrent?.() !== false &&
+          pdfRoute(data) === 'text'
+        ) {
+          pushWarning(
+            localize('com_ui_pdf_most_pages', { 0: data.filename, 1: gaps.missing, 2: gaps.total }),
+          );
+        }
         if (agent_id) {
           queryClient.refetchQueries([QueryKeys.agent, agent_id]);
           return;
@@ -512,6 +543,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
             source: data.source,
             embedded: data.embedded,
             llmDeliveryPath: data.llmDeliveryPath,
+            pdfGaps: data.pdfGaps,
+            metadata: data.metadata,
             text: data.text,
           },
           false,
@@ -671,7 +704,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
      * know which one this conversation uses. A saved agent holds the setting on its own
      * record when the conversation does not carry one, which is the same fallback the
      * attach menu and the drop handler resolve. */
-    if (usesResponsesApi === true) {
+    if (useResponsesApi === true) {
       formData.append('useResponsesApi', 'true');
     }
     formData.append('file', extendedFile.file as File, encodeURIComponent(filename));
@@ -1347,6 +1380,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     holdFiles,
     captureUploadLifecycle,
     abortUpload,
+    pdfRoute,
     setFiles,
     files,
   };

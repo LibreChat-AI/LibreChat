@@ -1330,7 +1330,8 @@ export function useFollowChat({
           } else if (finished?.isError === true) {
             completed = failedTurnMessages(turn, chat.messages, chat.error);
           } else {
-            completed = rerunTurnMessages(turn, finished?.message);
+            const request = current.terminal?.requestMessage;
+            completed = rerunTurnMessages(turn, finished?.message, request);
           }
           if (completed != null) {
             await chat.setMessages(completed);
