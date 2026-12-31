@@ -95,10 +95,13 @@ jest.mock('@librechat/client', () => {
       render
         ? ReactActual.cloneElement(render, props)
         : ReactActual.createElement('span', props, children),
-    useMediaQuery: (query: string) =>
-      query === '(prefers-reduced-motion: reduce)'
+    useRemScale: () => 1,
+    useMediaQuery: (query: string) => {
+      if (query === '(min-width: 640px)') return mockWide;
+      return query === '(prefers-reduced-motion: reduce)'
         ? Boolean(globalThis.matchMedia?.(query)?.matches)
-        : true,
+        : true;
+    },
     useToastContext: () => ({ showToast: mockShowToast }),
   };
 });
@@ -106,6 +109,7 @@ jest.mock('@librechat/client', () => {
 beforeAll(initEnglish);
 
 const CONVO_ID = 'convo-1';
+let mockWide = true;
 const mockSendQueuedNow = jest.fn();
 const mockRemoveQueued = jest.fn();
 const mockReorderQueued = jest.fn();
@@ -208,6 +212,7 @@ function renderQueue(
 }
 
 beforeEach(() => {
+  mockWide = true;
   resetQueueFamilies();
   resetSteerFamilies();
 });
@@ -441,6 +446,48 @@ describe('Queue', () => {
     expect(mockDiscardQueued).toHaveBeenCalled();
   });
 
+  it('keeps interrupt and removal available from the phone menu for the chosen message', async () => {
+    mockWide = false;
+    const message = queued({ id: 'later' });
+    renderQueue([queued(), message]);
+    const row = within(screen.getAllByRole('listitem')[1]);
+    fireEvent.click(row.getByRole('button', { name: 'Interrupt now' }));
+    expect(mockSendQueuedNow).toHaveBeenCalledWith(message, { preempt: true });
+    await act(async () => {
+      fireEvent.click(row.getByRole('button', { name: 'Remove message' }));
+    });
+    expect(mockDiscardQueued).toHaveBeenCalledWith(message);
+  });
+
+  it('offers moves only within the local segment of the phone queue', () => {
+    mockWide = false;
+    renderQueue([
+      queued({ id: 'q1' }),
+      queued({ id: 'q2' }),
+      queued({ id: 'saved', server: { id: 'saved', status: 'queued', revision: 1 } }),
+      queued({ id: 'q3' }),
+    ]);
+    const up = screen.getAllByRole('button', { name: 'Move up' });
+    const down = screen.getAllByRole('button', { name: 'Move down' });
+    expect(up[0]).toBeDisabled();
+    expect(up[1]).toBeEnabled();
+    expect(down[1]).toBeDisabled();
+    expect(up[2]).toBeDisabled();
+    expect(down[2]).toBeDisabled();
+    expect(up[3]).toBeDisabled();
+    fireEvent.click(down[0]);
+    expect(mockReorderQueued).toHaveBeenCalledWith('q1', 1);
+  });
+
+  it('keeps keyboard focus on the grip handle when reordering with arrow keys', () => {
+    renderQueue([queued({ id: 'q1' }), queued({ id: 'q2' })]);
+    const grips = screen.getAllByTestId('queued-message-grip');
+    grips[1].focus();
+    fireEvent.keyDown(grips[1], { key: 'ArrowUp' });
+    expect(mockReorderQueued).toHaveBeenCalledWith('q2', 0);
+    expect(grips[1]).toHaveFocus();
+  });
+
   it('refuses to reorder across an acknowledged server-owned row', () => {
     renderQueue([
       queued({ id: 'q1' }),
@@ -563,7 +610,7 @@ describe('Queue', () => {
     ],
   ])('keeps the parked copy when the composer would refuse (%s)', async (label, toast) => {
     const onRestore = jest.fn().mockReturnValue(true);
-    renderQueue([queued({ id: 'q1' })], steering, {
+    renderQueue([queued({ id: 'q1', server: { id: 'turn', status: 'queued' } })], steering, {
       onRestoreToComposer: onRestore,
       canRestoreToComposer: jest.fn().mockReturnValue(false),
     });
@@ -686,6 +733,27 @@ describe('Queue', () => {
     expect(mockRemoveQueued).not.toHaveBeenCalled();
   });
 
+  it('reserves the local row, follows peer moves, and saves only nonempty edits', () => {
+    const row = queued();
+    const peer = queued({ id: 'peer', text: 'another' });
+    renderQueue([row, peer]);
+    const queue = queuedMessagesByConvoId(CONVO_ID);
+    const store = getDefaultStore();
+    fireEvent.click(screen.getAllByLabelText('Edit message')[0]);
+    const field = screen.getByRole('textbox');
+    fireEvent.change(field, { target: { value: '  ' } });
+    expect(screen.getByText('Save')).toBeDisabled();
+    act(() => store.set(queue, ([editing, other]) => [other, editing]));
+    fireEvent.change(field, { target: { value: 'corrected' } });
+    fireEvent.click(screen.getByText('Save'));
+    expect(store.get(queue)).toEqual([peer, { ...row, text: 'corrected', edited: true }]);
+    fireEvent.click(screen.getAllByLabelText('Edit message')[1]);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'discard' } });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
+    expect(store.get(queue)[1].text).toBe('corrected');
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
   it('hands the whole message to the composer to edit', async () => {
     const onEdit = jest.fn().mockReturnValue(true);
     renderQueue(
@@ -721,7 +789,9 @@ describe('Queue', () => {
      outright. Same restore-then-remove order as the trash. */
   it('keeps the message queued when the composer refuses to take it for editing', async () => {
     const onEdit = jest.fn().mockReturnValue(false);
-    renderQueue([queued({ id: 'q1' })], steering, { onEditToComposer: onEdit });
+    renderQueue([queued({ id: 'q1', quotes: ['existing quote'] })], steering, {
+      onEditToComposer: onEdit,
+    });
     await act(async () => {
       fireEvent.click(screen.getByLabelText('Edit message'));
     });
@@ -743,7 +813,9 @@ describe('Queue', () => {
       }),
     );
     const onRestore = jest.fn().mockReturnValue(true);
-    renderQueue([queued({ id: 'q1' })], steering, { onRestoreToComposer: onRestore });
+    renderQueue([queued({ id: 'q1', server: { id: 'turn', status: 'queued' } })], steering, {
+      onRestoreToComposer: onRestore,
+    });
 
     fireEvent.click(screen.getByLabelText('Edit message'));
     expect(onRestore).not.toHaveBeenCalled();
@@ -772,7 +844,7 @@ describe('Queue', () => {
             settleDiscard = resolve;
           }),
         );
-        renderQueue([queued({ id: 'q1' })], steering, {
+        renderQueue([queued({ id: 'q1', server: { id: 'turn', status: 'queued' } })], steering, {
           onRestoreToComposer: jest.fn().mockReturnValue(true),
         });
 
@@ -786,7 +858,7 @@ describe('Queue', () => {
     );
 
     it('lets the row go when the handoff is refused', async () => {
-      renderQueue([queued({ id: 'q1' })], steering, {
+      renderQueue([queued({ id: 'q1', server: { id: 'turn', status: 'queued' } })], steering, {
         onRestoreToComposer: jest.fn().mockReturnValue(false),
       });
       await act(async () => {

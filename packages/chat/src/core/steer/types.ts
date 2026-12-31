@@ -60,6 +60,10 @@ export type PendingSteer = {
  *  passed to `ask` as `overrideFiles` on drain. Steering itself is text-only,
  *  so any during-run submit with media routes here as one unit. */
 export type QueuedMessage = {
+  /** An active local edit reserves this position. Even an empty draft is a reservation. */
+  draft?: string;
+  /** A local text edit retained as a manual draft if this tab reloads. */
+  edited?: true;
   id: string;
   text: string;
   createdAt: number;

@@ -29,6 +29,12 @@
   margin-inline-end: -2px;
 }
 
+/* Opened over a tray or a card in the popover's own dark fill, where only a clearer edge shows
+ * where the menu ends. */
+.popover-ui[data-variant='tray'] {
+  border-color: rgb(var(--border-medium) / var(--border-medium-alpha, 1));
+}
+
 /* The wrapper of a list or menu raised to the top layer from a dialog: without the browser's own popover
  * frame, and placed by Ariakit alone. */
 .popover-raised {
