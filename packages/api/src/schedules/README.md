@@ -486,6 +486,12 @@ routing is supported only through its Authorization header; resource tokens
 cannot enter URLs, subprocess arguments, OBO assertions or OAuth exchanges.
 No login refresh token or second credential store is added.
 
+When an enabled schedule is created, the host checks the owner's new grant at
+`activation` before the schedule and grant are inserted together. Both availability
+settings probe the allowed servers. A failed probe blocks creation with "Skip the run".
+The probe's grant belongs only to that creation request. Edits, re-enabling a
+schedule and running it use stored consent for bearer authorization.
+
 The request captures owner, tenant and enrolled root identity, including restored
 approval requests. Every mint/use rechecks current authority and the owner's allowed tools.
 Tokens are cached only within that request and binding, never allow decisions.

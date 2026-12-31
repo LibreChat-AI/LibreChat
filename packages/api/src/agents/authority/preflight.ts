@@ -81,7 +81,7 @@ export interface PreflightOptions<Identity extends RunGrantIdentity = ScheduledM
    * A grant that is not stored yet, handed over: readiness then covers the MCP tools it
    * allows, as for a stored grant, and the grant it replaces is not consulted.
    */
-  grant?: Pick<RunGrant<Identity>, 'consents' | 'everything' | 'tools'>;
+  grant?: RunGrant<Identity> | Pick<RunGrant<Identity>, 'consents' | 'everything' | 'tools'>;
 }
 
 /** Resolves with every server ready, or with nothing to make ready. Throws `PreflightError`. */
@@ -131,7 +131,7 @@ export interface PreflightCredentials<Identity extends RunGrantIdentity = Schedu
     identity: Identity,
     stage: RunGrantExecution['stage'],
     signal: AbortSignal | undefined,
-    options: { manual: boolean; principal?: ExecutionPrincipal },
+    options: { manual: boolean; principal?: ExecutionPrincipal; pending?: RunGrant<Identity> },
   ) => void;
 }
 
@@ -545,6 +545,10 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
             credentials.attach?.(context, identity, options.stage ?? 'invoke', signal, {
               manual: options.manual === true,
               principal: actingPrincipal(user),
+              ...(options.stage === 'activation' &&
+                options.grant &&
+                'scheduleRevision' in options.grant &&
+                options.grant.scheduleRevision === 0 && { pending: options.grant }),
             });
           try {
             throwIfAborted();
