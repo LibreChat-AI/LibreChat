@@ -1,10 +1,6 @@
 import { Fragment, useId, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import {
-  MAX_ADDITIONAL_CODE_WORKSPACES,
-  isCodeWorkspaceCheckoutAvailable,
-  isLinkedWorktreeRoutingAllowed,
-} from 'librechat-data-provider';
+import { MAX_ADDITIONAL_CODE_WORKSPACES } from 'librechat-data-provider';
 import {
   cn,
   DropdownPopup,
@@ -29,62 +25,46 @@ import {
   WandSparkles,
   GitBranchPlus,
 } from 'lucide-react';
-import type {
-  TConversation,
-  TPublicCodeEnvironment,
-  CodeWorkspaceDescriptor,
-  CodeWorkspaceSelection,
-  TCodeEnvironmentStatusResponse,
-} from 'librechat-data-provider';
+import type { TConversation, CodeWorkspaceSelection } from 'librechat-data-provider';
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type {
-  CodeWorkspaceState,
-  CodeWorkspaceTransition,
-  CodeWorkspaceEnvironmentResult,
-} from '../../core';
-import { reconcileDraftWorkspaceCheckout } from '../../core/code/workspace';
+  MoveDraft,
+  MoveRequest,
+  CheckoutChoice,
+  WorkspaceLocalize,
+  WorkspaceMachineQuery,
+  CodeWorkspaceMenuWorkspace,
+} from './places';
+import type { CodeWorkspaceEnvironmentResult } from '../../core';
+import {
+  stateLabels,
+  sessionNames,
+  repeatedNames,
+  resolveGitContext,
+  chosenWorkspaceId,
+  describeTransition,
+  reconcileSelection,
+  resolveTriggerState,
+  isMachineStatusReady,
+  findAlternateMachine,
+  stageTransitionChoice,
+  resolveTransitionPlan,
+  buildCheckoutSelection,
+  buildTransitionRequest,
+  resolveWorkspaceSummary,
+  nextAttachedConversation,
+  resolveMachineCandidates,
+  canDetachSessionWorkspace,
+  buildAdditionalWorkspaceToggle,
+  nextWithoutAttachedConversation,
+  resolveAdditionalWorkspaceOptions,
+  availableEnvironmentCheckoutChoices,
+} from './places';
 import { isDeniedError } from '../../react/retry';
 import { composerChipClasses } from './chip';
 
-export type WorkspaceLocalize = (
-  phraseKey: string,
-  options?: Record<string, string | number>,
-) => string;
-
-export type WorkspaceMachineQuery = {
-  data?: TCodeEnvironmentStatusResponse;
-  isLoading: boolean;
-  isFetching?: boolean;
-  error?: unknown;
-  refetch: () => void;
-};
-
-/** The workspace decision the menu draws. The app computes it; this view only reads it. */
-export type CodeWorkspaceMenuWorkspace = {
-  visible: boolean;
-  recovery?: {
-    status: 'pending' | 'error';
-    request: {
-      conversationId: string;
-      attempted: Pick<TConversation, 'codeEnvironmentMode' | 'codeWorkspaces'>;
-    };
-  };
-  supportsEnvironmentDecisions: boolean;
-  locked: boolean;
-  mode?: TConversation['codeEnvironmentMode'];
-  state: CodeWorkspaceState;
-  canSubmit: boolean;
-  environments: CodeWorkspaceEnvironmentResult[];
-  machineOptions?: TPublicCodeEnvironment[];
-  machineOptionGroups?: string[][];
-  machineChoiceOwners?: Array<{ agentId: string; environmentIds: string[] }>;
-  fixedMachineIds?: string[];
-  transition?: CodeWorkspaceTransition;
-  selections?: CodeWorkspaceSelection[];
-  additionalWorkspaceDecision?: { conversationId: string; from: CodeWorkspaceSelection[] };
-  rememberSelection: (selection: CodeWorkspaceSelection) => void;
-};
+export type { WorkspaceLocalize, WorkspaceMachineQuery, CodeWorkspaceMenuWorkspace };
 
 export type CodeWorkspaceMenuProps = {
   setConversation: Dispatch<SetStateAction<TConversation | null>>;
@@ -98,11 +78,7 @@ export type CodeWorkspaceMenuProps = {
   movePending: boolean;
   reconcilePending: boolean;
   applyMove: (
-    request: {
-      conversationId: string;
-      from: CodeWorkspaceSelection[];
-      to: CodeWorkspaceSelection[];
-    },
+    request: MoveRequest,
     handlers: { onSuccess?: () => void; onError?: (error: unknown) => void },
   ) => void;
   reconcile: (request: {
@@ -114,18 +90,6 @@ export type CodeWorkspaceMenuProps = {
   /** A failed move's message, already safe to show. */
   moveErrorMessage: (error: unknown) => string;
 };
-
-const stateLabels: Partial<Record<CodeWorkspaceState, string>> = {
-  not_required: 'com_ui_code_workspace',
-  loading: 'com_ui_code_workspace_loading',
-  choose: 'com_ui_code_workspace_choose',
-  missing: 'com_ui_code_workspace_missing',
-  unavailable: 'com_ui_code_workspace_unavailable',
-  unsupported: 'com_ui_code_workspace_unsupported',
-  without_attached: 'com_ui_code_workspace_without_attached',
-};
-
-type CheckoutChoice = 'auto' | NonNullable<CodeWorkspaceSelection['checkout']>;
 
 /** `auto` leaves the checkout to the worker's policy, so it is a choice the reader can return to. */
 const checkoutModes: {
@@ -167,79 +131,6 @@ function takesInitialFocus(element: HTMLElement | null): boolean {
   const menu = element?.closest('[role="menu"]');
   const focused = element?.ownerDocument.activeElement;
   return menu == null || focused == null || focused === menu || !menu.contains(focused);
-}
-
-function describeTransition(
-  transition: CodeWorkspaceTransition,
-  localize: WorkspaceLocalize,
-): { label: string; info: string } {
-  if (transition.kind === 'detach') {
-    return {
-      label: localize('com_ui_code_workspace_detach'),
-      info: localize('com_ui_code_workspace_detach_info'),
-    };
-  }
-  if (transition.targets.some(({ state }) => state === 'missing')) {
-    return {
-      label: localize('com_ui_code_workspace_recover'),
-      info: localize('com_ui_code_workspace_recover_info'),
-    };
-  }
-  const targetNames = transition.targets
-    .map(({ environment }) => environment.name ?? environment.id)
-    .join(', ');
-  if (transition.kind === 'attach') {
-    return {
-      label:
-        transition.targets.length === 1
-          ? localize('com_ui_code_workspace_attach_to', { 0: targetNames })
-          : localize('com_ui_code_workspace_attach'),
-      info: localize('com_ui_code_workspace_attach_info'),
-    };
-  }
-  const previousNames = transition.previous.map(({ id, name }) => name ?? id).join(', ');
-  let info = localize('com_ui_code_workspace_move_info', { 0: previousNames, 1: targetNames });
-  if (transition.targets.length === 0 && !previousNames) {
-    /** Nothing to move onto and nothing the agents dropped: the machine itself is the problem. */
-    info = localize('com_ui_code_workspace_detach_prompt');
-  } else if (transition.targets.length === 0) {
-    info = localize('com_ui_code_workspace_move_info_removed', { 0: previousNames });
-  } else if (!previousNames) {
-    info = localize('com_ui_code_workspace_move_info_added', { 0: targetNames });
-  }
-  return {
-    label:
-      transition.targets.length === 1
-        ? localize('com_ui_code_workspace_move_to', { 0: targetNames })
-        : localize('com_ui_code_workspace_move'),
-    info,
-  };
-}
-
-/** A sole advertised workspace is the only valid pick, so it counts as chosen until changed. */
-function chosenWorkspaceId(
-  target: CodeWorkspaceEnvironmentResult,
-  choices: Record<string, CodeWorkspaceSelection>,
-): string | undefined {
-  const choice = choices[target.environment.id];
-  if (choice != null && target.workspaces.some(({ id }) => id === choice.workspaceId))
-    return choice.workspaceId;
-  return target.workspaces.length === 1 ? target.workspaces[0].id : undefined;
-}
-
-/** Names that more than one entry uses, so those entries need another detail to read apart. */
-function repeatedNames(names: string[]): Set<string> {
-  return new Set(names.filter((name, index) => names.indexOf(name) !== index));
-}
-
-/** Machines whose display name another known machine shares; their id tells them apart. */
-function ambiguousMachines(machines: Pick<TPublicCodeEnvironment, 'id' | 'name'>[]): Set<string> {
-  const repeated = repeatedNames(machines.map(({ id, name }) => name ?? id));
-  return new Set(
-    machines.flatMap(({ id, name }) =>
-      name != null && name !== id && repeated.has(name) ? [id] : [],
-    ),
-  );
 }
 
 /** A machine's name, with its id beside it when another machine reads the same. The id keeps
@@ -357,12 +248,10 @@ function EnvironmentWorkspaces({
               allowCheckoutSelection &&
               environment.configSchema?.workspaces?.allowCheckoutSelection === true &&
               checkoutModes
-                .filter(
-                  ({ value }) =>
-                    value === 'source' ||
-                    (value === 'auto' && allowAutoCheckout) ||
-                    (value === 'isolated' &&
-                      descriptor.workspaceInstances?.includes('git_worktree')),
+                .filter(({ value }) =>
+                  availableEnvironmentCheckoutChoices(descriptor, allowAutoCheckout).includes(
+                    value,
+                  ),
                 )
                 .map(({ value, icon: ModeIcon, label }) => (
                   <Ariakit.MenuItemRadio
@@ -427,27 +316,22 @@ function GitContext({
   const portal = useDialogDepth() === 0;
   useHeldEscape(checkoutStore);
   const checkoutOpen = checkoutStore.useState('open');
-  const descriptor = target.workspaces.find(({ id }) => id === target.selected?.workspaceId);
-  if (descriptor == null) return null;
-  const supportsWorktree = descriptor.workspaceInstances?.includes('git_worktree') === true;
-  const checkout = target.selected?.checkout;
-  const checkoutSelectionAllowed =
-    target.environment.configSchema?.workspaces?.allowCheckoutSelection === true;
-  /** The registered checkout needs no worker capability, so a workspace without worktrees still
-   *  lets the reader override Auto with it; only the isolated option depends on support. */
-  const checkoutEditable = !locked && checkoutSelectionAllowed;
-  const usesIsolation = checkout !== 'source' && supportsWorktree;
-  const showLinkedWorktrees =
-    !usesIsolation &&
-    descriptor.workspaceScopes?.includes('git_linked_worktree') &&
-    isLinkedWorktreeRoutingAllowed(target.environment.configSchema?.workspaces?.linkedWorktrees) &&
-    isCodeWorkspaceCheckoutAvailable({ checkout }, descriptor, checkoutSelectionAllowed);
-  const current = checkoutModes.find(({ value }) => value === (checkout ?? 'auto'));
-  const options = checkoutModes.filter(({ value }) => value !== 'isolated' || supportsWorktree);
+  const git = resolveGitContext(target, locked);
+  if (git == null) return null;
+  const {
+    descriptor,
+    supportsWorktree,
+    checkout,
+    checkoutEditable,
+    showLinkedWorktrees,
+    currentChoice,
+    availableChoices,
+  } = git;
+  const current = checkoutModes.find(({ value }) => value === currentChoice);
+  const options = checkoutModes.filter(({ value }) => availableChoices.includes(value));
   const chooseCheckout = (choice: CheckoutChoice) => {
     if (target.selected == null || !checkoutEditable || disabled) return;
-    const { checkout: _previous, ...selection } = target.selected;
-    onSelect?.(choice === 'auto' ? selection : { ...selection, checkout: choice }, false);
+    onSelect?.(buildCheckoutSelection(target.selected, choice), false);
   };
   const CurrentIcon = current?.icon ?? WandSparkles;
   return (
@@ -583,21 +467,6 @@ function WorkspaceRequirements({
   );
 }
 
-function sessionNames(workspaces: CodeWorkspaceDescriptor[]): Map<string, string> {
-  const label = (item: CodeWorkspaceDescriptor) => item.environment?.repo ?? item.name ?? item.id;
-  const counts = new Map<string, number>();
-  for (const item of workspaces) {
-    const value = label(item);
-    counts.set(value, (counts.get(value) ?? 0) + 1);
-  }
-  return new Map(
-    workspaces.map((item) => {
-      const value = label(item);
-      return [item.id, (counts.get(value) ?? 0) > 1 ? `${value} (${item.id})` : value];
-    }),
-  );
-}
-
 export default function CodeWorkspaceMenu({
   setConversation,
   workspace,
@@ -633,25 +502,14 @@ export default function CodeWorkspaceMenu({
   const machineMenuOpen = machineMenuStore.useState('open');
   const [machineId, setMachineId] = useState<string | null>(null);
   const [attachmentMenu, setAttachmentMenu] = useState<string | null>(null);
-  const machine = workspace.machineOptions?.find(
-    ({ id }) =>
-      id === machineId && !workspace.environments.some(({ environment }) => environment.id === id),
-  );
+  const machine = findAlternateMachine(workspace, machineId);
   const machineQuery = useMachineStatus(
     machine?.id ?? null,
     isOpen && machine != null && !workspace.locked,
   );
   const machineStatus = machineQuery.data;
-  const machineReady =
-    machine != null &&
-    machineStatus?.environmentId === machine.id &&
-    machineStatus.status === 'ready' &&
-    machineStatus.workspaces != null &&
-    machineStatus.operations != null;
-  const [moveDraft, setMoveDraft] = useState<{
-    conversationId: string;
-    workspaces: Record<string, CodeWorkspaceSelection>;
-  } | null>(null);
+  const machineReady = isMachineStatusReady(machine, machineStatus);
+  const [moveDraft, setMoveDraft] = useState<MoveDraft | null>(null);
 
   if (!workspace.visible && !session?.length) return null;
 
@@ -680,128 +538,32 @@ export default function CodeWorkspaceMenu({
   }
 
   const { transition } = workspace;
-  const environmentIds = new Set(workspace.environments.map(({ environment }) => environment.id));
   const selectWorkspace = (selection: CodeWorkspaceSelection, inheritCheckout = true) => {
     if (disabled || workspace.locked) return;
-    const target = workspace.environments.find(
-      ({ environment }) => environment.id === selection.environmentId,
-    );
-    selection = reconcileDraftWorkspaceCheckout(selection, target, inheritCheckout);
-    workspace.rememberSelection(selection);
-    const replacedIds = new Set(
-      workspace.machineOptionGroups?.filter((ids) => ids.includes(selection.environmentId)).flat(),
-    );
-    const owners = workspace.machineChoiceOwners
-      ?.filter(({ environmentIds }) => environmentIds.includes(selection.environmentId))
-      .map(({ agentId }) => agentId);
-    setConversation((current) => {
-      if (current == null) return current;
-      const retained = (current.codeWorkspaces ?? workspace.selections ?? []).flatMap(
-        ({ agentIds, ...existing }) => {
-          if (
-            !environmentIds.has(existing.environmentId) ||
-            existing.environmentId === selection.environmentId
-          )
-            return [];
-          const remaining = agentIds?.filter((id) => !owners?.includes(id));
-          const fixed = workspace.fixedMachineIds?.includes(existing.environmentId);
-          if (
-            !fixed &&
-            (agentIds == null ? replacedIds.has(existing.environmentId) : remaining?.length === 0)
-          )
-            return [];
-          return [{ ...existing, ...(remaining?.length ? { agentIds: remaining } : {}) }];
-        },
-      );
-      return {
-        ...current,
-        codeEnvironmentMode: 'attached',
-        codeWorkspaces: [
-          ...retained,
-          { ...selection, ...(owners?.length ? { agentIds: owners } : {}) },
-        ].sort((a, b) => a.environmentId.localeCompare(b.environmentId)),
-      };
-    });
+    const next = reconcileSelection(workspace, selection, inheritCheckout);
+    workspace.rememberSelection(next);
+    setConversation((current) => nextAttachedConversation(current, workspace, next));
   };
   const selectWithoutAttached = () => {
     if (disabled || workspace.locked) return;
-    setConversation((current) =>
-      current == null
-        ? current
-        : {
-            ...current,
-            codeEnvironmentMode: 'without_attached',
-            codeWorkspaces: undefined,
-          },
-    );
+    setConversation(nextWithoutAttachedConversation);
   };
   const transitionText = transition == null ? null : describeTransition(transition, localize);
-  /** Choices belong to the chat they were made in; another transitionable chat starts undecided. */
-  const moveChoices =
-    transition != null && moveDraft?.conversationId === transition.conversationId
-      ? moveDraft.workspaces
-      : {};
-  /** Every target needs a workspace, so the whole transition lands in one validated write. */
-  const chosenTargets =
-    transition?.targets.flatMap((target) => {
-      const workspaceId = chosenWorkspaceId(target, moveChoices);
-      const previous = transition.from?.filter(
-        ({ environmentId, agentIds }) =>
-          environmentId === target.environment.id ||
-          agentIds?.some((id) => target.selectionOwners?.includes(id)),
-      );
-      const priorModes = new Set(
-        (previous?.length ? previous : (transition.from ?? [])).map(({ checkout }) => checkout),
-      );
-      const inheritedCheckout = priorModes.size === 1 ? [...priorModes][0] : undefined;
-      /** A mixed predecessor decision requires a deliberate mode, never an automatic fallback. */
-      return workspaceId == null ||
-        (priorModes.size > 1 && moveChoices[target.environment.id]?.checkout == null)
-        ? []
-        : [
-            {
-              environmentId: target.environment.id,
-              workspaceId,
-              checkout: moveChoices[target.environment.id]?.checkout ?? inheritedCheckout,
-              ...(target.selectionOwners?.length ? { agentIds: target.selectionOwners } : {}),
-            },
-          ];
-    }) ?? [];
-  /** A transition replaces the whole decision, so an empty target set is the detach and gets its
-   *  own item: this one only confirms a decision that still names at least one workspace. */
-  const proposed = transition == null ? [] : [...transition.retained, ...chosenTargets];
-  const offersMove =
-    transition != null &&
-    transition.kind !== 'detach' &&
-    (transition.targets.length > 0 || transition.retained.length > 0);
-  const moveReady =
-    transition != null &&
-    chosenTargets.length === transition.targets.length &&
-    proposed.length > 0 &&
-    chosenTargets.every((selection) => {
-      const target = transition.targets.find(
-        ({ environment }) => environment.id === selection.environmentId,
-      );
-      return isCodeWorkspaceCheckoutAvailable(
-        selection,
-        target?.workspaces.find(({ id }) => id === selection.workspaceId),
-        target?.environment.configSchema?.workspaces?.allowCheckoutSelection === true,
-      );
-    });
+  const { moveChoices, chosenTargets, proposed, offersMove, moveReady } = resolveTransitionPlan(
+    transition,
+    moveDraft,
+  );
   const applyTransition = (to: CodeWorkspaceSelection[]) => {
     if (transition == null || disabled || movePending) return;
-    applyMove(
-      { conversationId: transition.conversationId, from: transition.from, to },
-      {
-        onSuccess: () => {
-          to.forEach((selection) => workspace.rememberSelection(selection));
-          setMoveDraft(null);
-        },
-        onError: (error) => {
-          showToast({ message: moveErrorMessage(error), status: 'error' });
-        },
+    applyMove(buildTransitionRequest(transition, to), {
+      onSuccess: () => {
+        to.forEach((selection) => workspace.rememberSelection(selection));
+        setMoveDraft(null);
       },
-    );
+      onError: (error) => {
+        showToast({ message: moveErrorMessage(error), status: 'error' });
+      },
+    });
   };
   const confirmMove = () => {
     if (!moveReady) return;
@@ -810,144 +572,35 @@ export default function CodeWorkspaceMenu({
   /** An empty target set is the detach: the chat keeps its history and continues without a
    *  workspace, instead of waiting on a machine it cannot reach. */
   const confirmDetach = () => applyTransition([]);
-  const onlyEnvironment = workspace.environments.length === 1 ? workspace.environments[0] : null;
-  const onlyDescriptor = onlyEnvironment?.workspaces.find(
-    ({ id }) => id === onlyEnvironment.selected?.workspaceId,
-  );
-  const labelKey = stateLabels[workspace.state];
-  let label =
-    workspace.state === 'without_attached'
-      ? localize('com_ui_code_workspace_without_attached')
-      : (onlyDescriptor?.name ?? onlyDescriptor?.id);
-  if (label == null && workspace.state === 'ready') {
-    label = localize('com_ui_code_workspaces_selected', {
-      0: workspace.selections?.length ?? 0,
-    });
-  } else if (label == null) {
-    label = labelKey ? localize(labelKey) : localize('com_ui_code_workspace_choose');
-  }
-  const checkoutSummaries = workspace.environments.flatMap(
-    ({ environment, selected, workspaces }) => {
-      if (selected?.checkout == null) return [];
-      const descriptor = workspaces.find(({ id }) => id === selected.workspaceId);
-      return [
-        `${environment.name ?? environment.id} · ${descriptor?.name ?? selected.workspaceId} · ${localize(selected.checkout === 'isolated' ? 'com_ui_code_checkout_isolated' : 'com_ui_code_checkout_source')}`,
-      ];
-    },
-  );
+  const { onlyEnvironment, label, checkoutSummaries, requirements, details, description } =
+    resolveWorkspaceSummary(workspace, localize);
   const Icon =
     workspace.mode === 'without_attached' ||
     workspace.state === 'missing' ||
     workspace.state === 'unavailable'
       ? FolderX
       : Folder;
-  const pendingRequirements =
-    workspace.state === 'without_attached'
-      ? []
-      : workspace.environments.flatMap(({ environment, state, requiredBy }) => {
-          if (state === 'ready' || !requiredBy?.length) return [];
-          const agents = requiredBy.map(({ id, name }) => name || id).join(', ');
-          return [
-            state === 'choose'
-              ? localize('com_ui_code_workspace_required_for', {
-                  0: agents,
-                  1: environment.name ?? environment.id,
-                })
-              : localize('com_ui_code_workspace_agent_status', {
-                  0: agents,
-                  1: environment.name ?? environment.id,
-                  2: localize(stateLabels[state] ?? 'com_ui_code_workspace_unavailable'),
-                }),
-          ];
-        });
-  const requirements =
-    pendingRequirements.length === 0 && workspace.state === 'choose' && !workspace.canSubmit
-      ? [localize('com_ui_code_workspace_graph_selection_conflict')]
-      : pendingRequirements;
-  if (
-    requirements.length > 0 &&
-    new Set(
-      workspace.environments.flatMap(({ requiredBy }) => requiredBy?.map(({ id }) => id) ?? []),
-    ).size > 1
-  ) {
-    requirements.unshift(localize('com_ui_code_workspace_graph_requirement'));
-  }
-  const draftAttachments =
-    workspace.locked || workspace.mode !== 'attached'
-      ? []
-      : workspace.environments.flatMap(({ selected, workspaces }) => {
-          if (!selected?.additionalWorkspaceIds?.length) return [];
-          const names = sessionNames(workspaces);
-          return [
-            localize('com_ui_code_workspace_draft_attachments', {
-              0: selected.additionalWorkspaceIds.map((id) => names.get(id) ?? id).join(', '),
-            }),
-          ];
-        });
-  const details = [...requirements, ...checkoutSummaries, ...draftAttachments];
-  const description = details.join(' ');
 
   const decision = workspace.additionalWorkspaceDecision;
   const toggle = (stored: CodeWorkspaceSelection, id: string) => {
-    if (decision == null) return;
-    const attached = stored.additionalWorkspaceIds ?? [];
-    if (disabled || movePending) return;
-    const next = attached.includes(id)
-      ? attached.filter((value) => value !== id)
-      : [...attached, id];
-    if (next.length > MAX_ADDITIONAL_CODE_WORKSPACES) return;
-    const { additionalWorkspaceIds: _previous, ...primary } = stored;
-    applyMove(
-      {
-        ...decision,
-        to: decision.from.map((item) =>
-          item === stored
-            ? { ...primary, ...(next.length ? { additionalWorkspaceIds: next } : {}) }
-            : item,
-        ),
-      },
-      {
-        onSuccess: () => undefined,
-        onError: (error) => showToast({ message: moveErrorMessage(error), status: 'error' }),
-      },
-    );
+    if (decision == null || disabled || movePending) return;
+    const request = buildAdditionalWorkspaceToggle(decision, stored, id);
+    if (request == null) return;
+    applyMove(request, {
+      onSuccess: () => undefined,
+      onError: (error) => showToast({ message: moveErrorMessage(error), status: 'error' }),
+    });
   };
 
   const additionalWorkspaces =
     decision == null
       ? null
-      : workspace.environments.map(({ environment, selected, workspaces, state }) => {
-          const stored = decision.from.find(
-            ({ environmentId }) => environmentId === environment.id,
-          );
-          if (
-            state !== 'ready' ||
-            !stored ||
-            stored.workspaceId !== selected?.workspaceId ||
-            !environment.configSchema?.workspaces?.allowAdditionalWorkspaces
-          ) {
-            return null;
-          }
-          const attached = stored.additionalWorkspaceIds ?? [];
-          const choices = workspaces.filter(
-            (item) =>
-              item.id !== stored.workspaceId &&
-              (attached.includes(item.id) ||
-                isCodeWorkspaceCheckoutAvailable(
-                  stored,
-                  item,
-                  environment.configSchema?.workspaces?.allowCheckoutSelection === true,
-                )),
-          );
-          const names =
-            session == null
-              ? new Map(choices.map(({ id, name }) => [id, name ?? id]))
-              : sessionNames(workspaces);
-          const ids =
-            session == null
-              ? [...new Set([...choices.map(({ id }) => id), ...attached])]
-              : choices.filter(({ id }) => !attached.includes(id)).map(({ id }) => id);
-          if (!ids.length) return null;
+      : workspace.environments.map((result) => {
+          const options = resolveAdditionalWorkspaceOptions(result, decision, session != null);
+          if (options == null) return null;
+          const { environment } = result;
+          const { stored, attached, ids } = options;
+          const names = session == null ? options.names : sessionNames(result.workspaces);
           return (
             <DropdownPopup
               key={environment.id}
@@ -1012,11 +665,7 @@ export default function CodeWorkspaceMenu({
           const stored = decision?.from.find(
             ({ environmentId }) => environmentId === selection.environmentId,
           );
-          const canDetach =
-            target?.state === 'ready' &&
-            target.environment.configSchema?.workspaces?.allowAdditionalWorkspaces === true &&
-            target.selected?.workspaceId === selection.workspaceId &&
-            stored?.workspaceId === selection.workspaceId;
+          const canDetach = canDetachSessionWorkspace(target, selection, stored);
           return (
             <div key={selection.environmentId}>
               <p className="text-text-secondary text-xs break-words">
@@ -1124,33 +773,19 @@ export default function CodeWorkspaceMenu({
   }
 
   const buttonDisabled = disabled || movePending;
-  /** Only a move renames the control, because it replaces the machine the chat already runs on.
-   *  Attaching and detaching keep naming the current state, which is what their menu changes. */
-  const renamesForMove = transition?.kind === 'move' && offersMove && transitionText != null;
+  const { renamesForMove, buttonLabel } = resolveTriggerState({
+    transition,
+    offersMove,
+    transitionText,
+    label,
+    session,
+    workspaceState: workspace.state,
+    localize,
+  });
   const ButtonIcon = renamesForMove ? FolderSync : Icon;
   const ConfirmIcon = transition?.kind === 'attach' ? Folder : FolderSync;
-  let buttonLabel = renamesForMove ? transitionText.label : label;
-  if (session != null && transition?.kind === 'detach' && workspace.state === 'ready') {
-    buttonLabel = localize('com_ui_session_workspace_options');
-  }
-  const machines = new Map(
-    workspace.environments.map(({ environment }) => [environment.id, environment]),
-  );
-  workspace.machineOptions?.forEach((candidate) => machines.set(candidate.id, candidate));
-  /** Every machine the reader can meet here, so one keeps the same label in each list. */
-  const ambiguous = ambiguousMachines([
-    ...machines.values(),
-    ...(transition?.targets
-      .map(({ environment }) => environment)
-      .filter(({ id }) => !machines.has(id)) ?? []),
-  ]);
-  const showMachinePicker = !workspace.locked && machines.size > 0;
-  const machineLabel =
-    workspace.mode === 'without_attached' || workspace.environments.length === 0
-      ? localize('com_ui_code_machine_choose')
-      : (onlyEnvironment?.environment.name ??
-        onlyEnvironment?.environment.id ??
-        localize('com_ui_code_machines_selected', { 0: workspace.environments.length }));
+  const { environmentIds, machines, ambiguous, showMachinePicker, machineLabel } =
+    resolveMachineCandidates(workspace, onlyEnvironment, localize);
 
   return renderSession(
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1305,20 +940,9 @@ export default function CodeWorkspaceMenu({
                     )?.checkout
                   }
                   onSelect={(selection) =>
-                    setMoveDraft({
-                      conversationId: transition.conversationId,
-                      workspaces: {
-                        ...moveChoices,
-                        [selection.environmentId]: {
-                          ...selection,
-                          checkout:
-                            selection.checkout ??
-                            chosenTargets.find(
-                              ({ environmentId }) => environmentId === selection.environmentId,
-                            )?.checkout,
-                        },
-                      },
-                    })
+                    setMoveDraft(
+                      stageTransitionChoice(transition, moveChoices, chosenTargets, selection),
+                    )
                   }
                 />
               ))}
