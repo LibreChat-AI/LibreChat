@@ -1,5 +1,6 @@
 import { visualsToSpeech, visualsToText } from '../text';
 import { buildClipboardText } from '../../clipboard';
+import { visualWords } from '../words';
 
 const fence = (value: unknown, indent = '') =>
   ['```visual', JSON.stringify(value), '```'].map((line) => indent + line).join('\n');
@@ -96,6 +97,19 @@ describe('visualsToText', () => {
     expect(text).toContain('The areas overlap. They do not add up to a total.');
     expect(visualsToText(fence({ ...area, kind: 'line' }))).not.toContain('overlap');
     expect(visualsToText(fence({ ...area, series: [area.series[1]] }))).not.toContain('overlap');
+  });
+
+  it('takes the words beside those of the model from the reader', () => {
+    const words = visualWords((phrase) => `<${phrase}>`);
+    const compare = {
+      kind: 'compare',
+      options: [{ name: 'A', recommended: true }],
+      rows: [{ label: 'Free', values: [true] }],
+    };
+    const text = visualsToText(fence(compare), words);
+    expect(text).toContain('A (<com_ui_visual_recommended>)');
+    expect(text).toContain('| Free | <com_ui_yes> |');
+    expect(buildClipboardText({ text: fence(compare), isCreatedByUser: false, words })).toBe(text);
   });
 
   it('keeps the sentence of a newer version', () => {

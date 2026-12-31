@@ -22,6 +22,7 @@ const translations: Record<string, string> = {
   com_ui_export_tool: 'Tool',
   com_ui_export_video: 'Video',
   com_ui_run_code: 'Run code',
+  com_ui_visual_estimate: 'Schätzung',
 };
 
 const localize: LocalizeFunction = ((key: string) => translations[key] ?? key) as LocalizeFunction;
@@ -361,6 +362,8 @@ describe('a question that names its files', () => {
       words,
     );
     expect(formatMessageCSVText({ message: { text, isCreatedByUser: true }, localize })).toBe(text);
+    const guess = text.replace('[3]', '[3],"projectedFrom":0');
+    expect(formatMessageCSVText({ message: { text: guess }, localize })).toContain('3 (Schätzung)');
     const delta = [{ type: ContentTypes.TEXT_DELTA, text_delta: text }];
     for (const parts of [content, delta as unknown as TMessage['content']]) {
       const message = { sender: 'User', content: parts, isCreatedByUser: true };

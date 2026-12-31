@@ -1,12 +1,13 @@
 import { useCallback, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useClipboardCopy } from '@librechat/chat/react';
-import { buildClipboardText, getMessageClipboardSource } from '@librechat/chat';
+import { visualWords, buildClipboardText, getMessageClipboardSource } from '@librechat/chat';
 import type { ClipboardContent, ClipboardSource as TextSource } from '@librechat/chat';
 import type { ClipboardFormat } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { MarkdownVariant, RichTextMode } from '~/utils/richtext';
 import { markdownToHtml } from '~/utils/richtext';
+import useLocalize from '~/hooks/useLocalize';
 import store from '~/store';
 
 export { getMessageClipboardSource };
@@ -56,13 +57,16 @@ export default function useCopyToClipboard({
   text,
   content,
   searchResults,
+  isCreatedByUser,
   richText,
 }: ClipboardSource) {
+  const localize = useLocalize();
+  const words = useMemo(() => visualWords(localize), [localize]);
   const format = useCallback<ClipboardFormat>(
     (segments) => buildCopyOptions(segments, richText),
     [richText],
   );
-  return useClipboardCopy({ text, content, searchResults }, format);
+  return useClipboardCopy({ text, content, searchResults, isCreatedByUser, words }, format);
 }
 
 type MessageClipboardSource = TextSource &
@@ -115,5 +119,7 @@ export function useCopyMessageToClipboard({
     variant,
   ]);
 
-  return useCopyToClipboard({ ...source, richText });
+  /** A task's results are drawn without resources, so their markers are copied as shown. */
+  const typed = variant === 'lite' || isCreatedByUser === true;
+  return useCopyToClipboard({ ...source, isCreatedByUser: typed, richText });
 }

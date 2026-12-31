@@ -87,6 +87,19 @@ describe('createSpeechChunkProcessor', () => {
     expect(await processChunks()).toBe('Message not found after 6 attempts');
   });
 
+  it('reads one sentence in place of a drawing, and caps what is read, not what is stored', async () => {
+    const block = '```visual\n{"kind":"bar","title":"Costs","summary":"Hosting costs most."}\n```';
+    const text = `Look:\n\n${block}\n\nDone.`;
+    const { processChunks } = setup(
+      { messageId, text: '', content: [{ type: ContentTypes.TEXT, text }] } as TMessage,
+      40,
+    );
+
+    expect(await processChunks()).toEqual([
+      { text: 'Look:\n\nHosting costs most.\n\nDone.', isFinished: true },
+    ]);
+  });
+
   it('splits an incomplete message at its last separator', async () => {
     const { cache, processChunks } = setup();
     cache.get.mockResolvedValueOnce({
@@ -259,6 +272,21 @@ describe('streamSpeech', () => {
 
     expect(synthesize.mock.calls).toEqual([['The first sentence is spoken.'], ['And the rest']]);
     expect(res.audio).toBe('<The first sentence is spoken.><And the rest>');
+    expect(res.writableEnded).toBe(true);
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('ends without speech when the answer is only a drawing that has no words', async () => {
+    const { res, http } = listener();
+    const synthesize = speaker();
+    const text =
+      '```visual\n{"kind":"bar","x":["Mail"],"series":[{"name":"2026","values":[3]}]}\n```';
+    const { poll, reads } = message({ text, complete: true });
+
+    await streamSpeech({ res: http, poll, signal: new AbortController().signal, synthesize });
+
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(synthesize).not.toHaveBeenCalled();
     expect(res.writableEnded).toBe(true);
     expect(res.status).not.toHaveBeenCalled();
   });

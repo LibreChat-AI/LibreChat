@@ -58,6 +58,26 @@ describe('useCopyMessageToClipboard', () => {
     return (clipboardData.setData.mock.calls[0]?.[1] ?? '') as string;
   };
 
+  it.each([
+    [
+      'a reply',
+      { isCreatedByUser: false },
+      '**Costs**\n\n|  | 2026 |\n| --- | --- |\n| Mail | 3 |',
+    ],
+    ['what a person typed', { isCreatedByUser: true }, undefined],
+    ['the result of a task', { isCreatedByUser: false, variant: 'lite' as const }, undefined],
+  ])('writes out a visual of a reply only: %s', (_, source, written) => {
+    const text =
+      '```visual\n{"kind":"bar","title":"Costs","x":["Mail"],"series":[{"name":"2026","values":[3]}]}\n```';
+    const { result } = renderHook(() => useCopyMessageToClipboard({ text, ...source }), {
+      wrapper: ({ children }: { children: ReactNode }) => <RecoilRoot>{children}</RecoilRoot>,
+    });
+    act(() => {
+      result.current(mockSetIsCopied);
+    });
+    expect(mockCopy.mock.calls[0][0]).toBe(written ?? text);
+  });
+
   it.each([false, true])('copies rendered wake-up results with rich text %s', (rich) => {
     const text = `A detached subagent task has completed. Continue the parent task using its durable result below.\n${JSON.stringify({ background_task_id: 'task', subagent_thread_id: 'thread', subagent_type: 'reviewer', status: 'completed', result: '**Visible result**', snapshot: 'private orchestration' })}`;
     const message: TMessage = {

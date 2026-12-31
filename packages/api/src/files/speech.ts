@@ -28,6 +28,7 @@ import { guardStoredRequest } from '~/endpoints/address';
 import { sendOpenIDReauthResponse } from '~/utils/oidc';
 import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
+import { toSpokenText } from './spoken';
 
 const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
 
@@ -255,7 +256,12 @@ export function createSpeechChunkProcessor({
       return [];
     }
 
-    const fullText = typeof message === 'string' ? message : getSpeechText(message);
+    const written = typeof message === 'string' ? message : getSpeechText(message);
+    const fullText = typeof message === 'string' ? message : toSpokenText(written);
+    /** Only drawings that have no words: nothing can be said, and nothing more will come. */
+    if (written.trim() && !fullText.trim()) {
+      return [{ text: '', isFinished: true }];
+    }
     cache.set(cacheKey, { text: fullText, complete: true }, Time.FIVE_MINUTES);
     /** A message longer than the cap is read up to the cap, as if it ended there. */
     const capped = fullText.length >= maxInputChars;
@@ -337,6 +343,10 @@ export async function streamSpeech({
       for (const chunk of chunks) {
         /** The client can leave while the message is read or a segment is written. */
         if (signal.aborted) {
+          return;
+        }
+        if (chunk.isFinished && !chunk.text) {
+          res.end();
           return;
         }
         try {

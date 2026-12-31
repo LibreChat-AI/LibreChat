@@ -1,5 +1,6 @@
 import { ContentTypes, withoutFilePlaceholders } from 'librechat-data-provider';
 import type { SearchResultData, StoredContentPart, TMessage } from 'librechat-data-provider';
+import type { VisualWords } from './visual/text';
 import {
   SPAN_REGEX,
   CLEANUP_REGEX,
@@ -86,6 +87,8 @@ export type ClipboardSource = Partial<Pick<TMessage, 'text' | 'content'>> & {
   resources?: boolean;
   /** Who wrote it. Unsaid, content parts are read as a reply's and bare `text` as a prompt's. */
   isCreatedByUser?: boolean;
+  /** The words a visual is written out with, in the reader's language. English without them. */
+  words?: VisualWords;
 };
 
 function getPartText(part: StoredContentPart): string {
@@ -96,14 +99,20 @@ function getPartText(part: StoredContentPart): string {
   return typeof part.text === 'string' ? part.text : (part.text?.value ?? '');
 }
 
-function getMessageParts({ text, content, resources, isCreatedByUser }: ClipboardSource): string[] {
+function getMessageParts({
+  text,
+  content,
+  resources,
+  isCreatedByUser,
+  words,
+}: ClipboardSource): string[] {
   const bare = !Array.isArray(content) || content.length === 0;
   const isReply = !(isCreatedByUser ?? bare);
   const read = (written: string) => {
     if (!isReply) {
       return written;
     }
-    return visualsToText(resources === true ? withoutResourceMarkers(written) : written);
+    return visualsToText(resources === true ? withoutResourceMarkers(written) : written, words);
   };
   if (bare) {
     const messageText = read(text ?? '');
@@ -141,8 +150,9 @@ export function buildClipboardContent({
   searchResults,
   resources,
   isCreatedByUser,
+  words,
 }: ClipboardSource): ClipboardContent {
-  const parts = getMessageParts({ text, content, resources, isCreatedByUser });
+  const parts = getMessageParts({ text, content, resources, isCreatedByUser, words });
 
   if (!searchResults || Object.keys(searchResults).length === 0) {
     return parts.map((part) => ({

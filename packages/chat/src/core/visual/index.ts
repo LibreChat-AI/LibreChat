@@ -11,3 +11,4 @@ export type {
 } from './format';
 export { describeVisual, visualsToSpeech, visualsToText } from './text';
 export type { VisualText, VisualWords } from './text';
+export { visualWords } from './words';

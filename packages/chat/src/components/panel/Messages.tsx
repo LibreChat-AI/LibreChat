@@ -61,6 +61,7 @@ import { hasParallelLanes } from '../../core/lanes';
 import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
 import { partKeys } from '../../core/parts/keys';
+import { visualWords } from '../../core/visual';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
 import { scroller } from '../messages/scroller';
@@ -575,11 +576,12 @@ const Row = memo(function Row({
     [messageId, setEditing],
   );
   const source = useMemo((): ClipboardSource => {
+    const words = visualWords(localize);
     const { text, content, variant, isCreatedByUser } = getMessageClipboardSource(message);
     /* A task's results are drawn without resources, so their markers are copied as shown. */
     const typed = variant === 'lite' || isCreatedByUser === true;
-    return { text, content, searchResults, isCreatedByUser: typed };
-  }, [message, searchResults]);
+    return { text, content, searchResults, isCreatedByUser: typed, words };
+  }, [message, searchResults, localize]);
   const write = useClipboardCopy(source);
   const copy = useCallback(
     (setIsCopied: Dispatch<SetStateAction<boolean>>) => {
