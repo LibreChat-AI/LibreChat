@@ -44,6 +44,20 @@ describe('toSpokenText', () => {
     );
   });
 
+  it('goes on after the quote or the list that a block without an end stands in', () => {
+    const open = '```visual\n> {"title":"Costs"}';
+    expect(toSpokenText(`> ${open}\n\nThis is read too.`)).toBe('> Costs\n\nThis is read too.');
+    expect(toSpokenText(`- One\n\n  ~~~visual\n  {"title":"Costs"}\n\n- Two\n\nDone.`)).toBe(
+      '- One\n\n  Costs\n- Two\n\nDone.',
+    );
+    expect(toSpokenText(`1. ~~~visual\n   {"title":"Costs"}\nDone.`)).toBe('1. Costs\nDone.');
+  });
+
+  it('ends a block only at a fence of its own kind and length', () => {
+    const block = '````visual\n{"title":"Costs",\n```\n~~~~\n"x":[]}\n`````\nDone.';
+    expect(toSpokenText(block)).toBe('Costs\nDone.');
+  });
+
   it('leaves everything else as it is', () => {
     for (const text of [
       'A `visual` is a drawing.',
