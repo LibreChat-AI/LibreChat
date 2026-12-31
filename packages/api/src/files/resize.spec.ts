@@ -531,7 +531,6 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
       }),
     );
 
-    /** eduGenAI: keep the resolved UI locale on the direct Flux upload request **/
     await saveDirectGeneratedImage({
       imageUrl: 'https://example.com/c.png',
       imageName: 'c.png',
