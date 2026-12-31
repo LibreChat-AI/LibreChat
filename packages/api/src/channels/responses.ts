@@ -24,8 +24,10 @@ import { handoffTarget, sanitizePreviewTaskIdentity } from '~/agents/remote/prev
 import { BACKGROUND_SIGN_IN_REQUIRED_CODE } from '~/auth/background/errors';
 import { responseOutputText } from '~/agents/responses/segments';
 import { NOT_STARTED_IN_TIME } from '~/agents/responses/refusal';
+import { DEFAULT_LOOKUP_CONCURRENCY } from '~/utils/concurrency';
 import { getToolFailure } from '~/agents/failures/reason';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { mapWithConcurrency } from '~/utils/promise';
 import { ownsGeneration } from '~/stream/metadata';
 import { ChannelExecutionError } from './errors';
 
@@ -197,14 +199,16 @@ async function responseTasks(
     }
   }
   if (getAgentName && names.size) {
-    await Promise.all(
-      Array.from(names.keys(), async (id) => {
+    await mapWithConcurrency(
+      [...names.keys()],
+      DEFAULT_LOOKUP_CONCURRENCY.connectedAgentLoads,
+      async (id) => {
         try {
           names.set(id, await getAgentName(id, owner.tenantId, { userId: owner.userId }));
         } catch (error) {
           logger.warn('[Channels] Handoff name unavailable', getSafeErrorMetadata(error));
         }
-      }),
+      },
     );
   }
   const handoffName = (id: string) => names.get(id);
