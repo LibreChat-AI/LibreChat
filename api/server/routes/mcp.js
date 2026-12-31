@@ -10,6 +10,7 @@ const {
   createMCPReinitializeHandler,
   createMCPOAuthInitiateHandler,
   createPluginServerGuard,
+  requireStoredMCPServer,
   createMCPOAuthCallbackHandler,
   createMCPOAuthBindHandler,
   getSafeErrorMetadata,
@@ -116,6 +117,7 @@ const checkMCPCreate = generateCheckAccess({
 });
 
 const refusePluginServer = createPluginServerGuard(getMCPServersRegistry);
+const requireStoredServer = requireStoredMCPServer(db.findMCPServerByServerName);
 
 /**
  * Get all MCP tools available to the user
@@ -867,6 +869,7 @@ router.patch(
     resourceIdParam: 'serverName',
   }),
   refusePluginServer,
+  requireStoredServer,
   updateMCPServerController,
 );
 
@@ -885,6 +888,7 @@ router.delete(
     resourceIdParam: 'serverName',
   }),
   refusePluginServer,
+  requireStoredServer,
   (req, res) => deleteMCPServerController(req, res, maybeUninstallOAuthMCP),
 );
 
