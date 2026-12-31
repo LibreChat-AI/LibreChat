@@ -4,7 +4,6 @@ const {
   createSlackAppCheck,
   decryptCredential,
   createChannelRunHandlers,
-  createAgentNameReader,
   createChannelProvenance,
   createChannelExecutionAdapter,
   createChannelResponseProjection,
@@ -37,7 +36,6 @@ const {
 const mongoose = require('mongoose');
 const { getHeldCapabilities } = require('~/server/middleware/roles/capabilities');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { getEffectivePermissions } = require('./PermissionService');
 const backgroundSignIn = require('./BackgroundSignIn');
 const readSlackProfile = require('./SlackProfile');
 const db = require('~/models');
@@ -117,7 +115,7 @@ const runs = createChannelRunHandlers({
   interactive: {
     readInteractiveReview,
     submitInteractiveReview,
-    readAgentName: createAgentNameReader({ getAgent: db.getAgent, getEffectivePermissions }),
+    getAgentName: db.getAgentName,
   },
   responseCredential: responseCredentials.provision,
   retireCredential: responseCredentials.retire,

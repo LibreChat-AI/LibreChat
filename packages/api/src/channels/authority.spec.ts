@@ -75,8 +75,9 @@ let retireCredential: jest.Mock<Promise<void>, [ChannelRunRecord]>;
 let app: express.Express;
 let fakeNow: number | undefined;
 let interactive: Pick<BackgroundResponsesHost, 'readInteractiveReview' | 'submitInteractiveReview'>;
-const readAgentName = jest.fn(async (id: string, _userId: string) =>
-  id === 'agent_planner' ? 'Planner' : undefined,
+const getAgentName = jest.fn(
+  async (id: string, _tenantId: string | undefined, _viewer: { userId: string }) =>
+    id === 'agent_planner' ? 'Planner' : undefined,
 );
 const tenantId = 'tenant-channel-authority';
 const token = 'test-channel-service-bearer-32-characters';
@@ -216,7 +217,7 @@ beforeEach(async () => {
   };
   const runs = createChannelRunHandlers({
     now: () => fakeNow ?? Date.now(),
-    interactive: { ...interactive, readAgentName },
+    interactive: { ...interactive, getAgentName },
     responseCredential,
     retireCredential,
     storage,
@@ -1204,7 +1205,9 @@ it.each(['per_user', 'shared'] as const)(
       asks('agent_planner');
       const nested = await post(`${base}/review`).send(body).expect(200);
       expect(nested.body.askingAgent).toBe('Planner');
-      expect(readAgentName).toHaveBeenCalledWith('agent_planner', users[0].id);
+      expect(getAgentName).toHaveBeenCalledWith('agent_planner', tenantId, {
+        userId: users[0].id,
+      });
       asks('agent_hidden');
       const hidden = await post(`${base}/review`).send(body).expect(200);
       expect(hidden.body).not.toHaveProperty('askingAgent');
