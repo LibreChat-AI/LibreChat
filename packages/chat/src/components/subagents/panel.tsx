@@ -6,6 +6,7 @@ import {
   Alert,
   Button,
   Composer,
+  ErrorCard,
   useLocalize,
   useFocusTrap,
   useMediaQuery,
@@ -67,6 +68,7 @@ import { TaskContentScopeContext } from '../../react/subagents/scope';
 import { isLiveSubagentStatus } from '../../react/subagents/status';
 import { useParentSubagents } from '../../react/subagents/parents';
 import { getSubagentPrompt } from '../../react/subagents/prompt';
+import { isDeniedError, useRetryLoad } from '../../react/retry';
 import { useSubagentsHost } from '../../react/subagents/host';
 import { useMessagePartsHost } from '../../react/host';
 import SubagentConversation from './conversation';
@@ -257,18 +259,22 @@ export default function SubagentThreadPanel({
       });
   }, [byMessageId, selection.event, selection.parentMessageId]);
   const selectedEventActor = eventSiblings.find((child) => child.threadId === threadId);
-  const { data, isLoading, isError, isPreviousData, isReadinessPending, refetch } = host.useThread(
-    selection.parentConversationId,
-    threadId,
-    taskId,
-    {
-      /** A new delivery re-keys this query to its task. Keeping the previous
-       *  thread view mounted while the fresh one loads stops the whole panel
-       *  from flashing back to a loading dot on every incoming event. */
-      keepPreviousData: true,
-      ...(eventTaskRunning ? { refetchInterval: ACTIVE_THREAD_REFRESH_MS } : {}),
-    },
-  );
+  const {
+    data,
+    isLoading,
+    isFetching: threadIsFetching,
+    isError,
+    error: threadError,
+    isPreviousData,
+    isReadinessPending,
+    refetch,
+  } = host.useThread(selection.parentConversationId, threadId, taskId, {
+    /** A new delivery re-keys this query to its task. Keeping the previous
+     *  thread view mounted while the fresh one loads stops the whole panel
+     *  from flashing back to a loading dot on every incoming event. */
+    keepPreviousData: true,
+    ...(eventTaskRunning ? { refetchInterval: ACTIVE_THREAD_REFRESH_MS } : {}),
+  });
   /** Retention crosses every key change, including actor switches. A retained
    *  view is only meaningful while it describes the SAME child thread; within
    *  that thread its turn/history rows stay valid across task re-keys, while
@@ -606,14 +612,16 @@ export default function SubagentThreadPanel({
             detail.activityTruncated === true ? 'unavailable' : 'idle',
           ),
         );
-      } catch {
+      } catch (err) {
         if (
           activeThreadRef.current !== requestedThreadId ||
           selectionGenerationRef.current !== requestedGeneration
         ) {
           return;
         }
-        setTurnDetailStates((current) => new Map(current).set(detailTaskId, 'error'));
+        setTurnDetailStates((current) =>
+          new Map(current).set(detailTaskId, isDeniedError(err) ? 'unavailable' : 'error'),
+        );
       } finally {
         turnDetailRequestsRef.current.delete(requestKey);
       }
@@ -711,14 +719,19 @@ export default function SubagentThreadPanel({
           (page.historyTruncated && page.nextCursor == null),
       );
       setHistoryState('idle');
-    } catch {
+    } catch (err) {
       if (
         activeThreadRef.current !== requestedThreadId ||
         selectionGenerationRef.current !== requestedSelectionGeneration
       ) {
         return;
       }
-      setHistoryState('error');
+      if (isDeniedError(err)) {
+        setHistoryBoundaryUnavailable(true);
+        setHistoryState('idle');
+      } else {
+        setHistoryState('error');
+      }
     } finally {
       if (historyRequestRef.current === requestKey) historyRequestRef.current = null;
     }
@@ -1515,21 +1528,31 @@ export default function SubagentThreadPanel({
       setSelection,
     ],
   );
+  const storedPartFailure = useRetryLoad({
+    isError: awaitsStoredPart && storedToolCall == null && storedPart.isError,
+    error: storedPart.error,
+    isFetching: storedPart.isFetching,
+    active: awaitsStoredPart && storedToolCall == null,
+    scope: `${selection.parentConversationId}:${selection.parentMessageId}:${selection.toolCallId}:${selection.contentPreview?.revision ?? ''}`,
+    retry: () => storedPart.refetch({ cancelRefetch: false }),
+  });
+  const liveEmpty = (liveActivity.content?.length ?? liveActivity.items.length) === 0;
+  const threadFailure = useRetryLoad({
+    isError: selection.durable != null && liveEmpty && !isReadinessPending && isError,
+    error: threadError,
+    isFetching: threadIsFetching,
+    active: selection.durable != null && liveEmpty && !isReadinessPending,
+    scope: `${selection.parentConversationId}:${threadId}:${taskId}`,
+    retry: () => refetch({ cancelRefetch: false }),
+  });
+
   let panelState: 'ready' | 'loading' | 'error' = 'ready';
   if (awaitsStoredPart && selection.durable == null && storedToolCall == null) {
-    panelState = storedPart.isError ? 'error' : 'loading';
-  } else if (
-    selection.durable != null &&
-    (liveActivity.content?.length ?? liveActivity.items.length) === 0 &&
-    (isLoading || isReadinessPending)
-  ) {
-    panelState = 'loading';
-  } else if (
-    selection.durable != null &&
-    (liveActivity.content?.length ?? liveActivity.items.length) === 0 &&
-    isError
-  ) {
+    panelState = storedPartFailure.visible ? 'error' : 'loading';
+  } else if (threadFailure.visible) {
     panelState = 'error';
+  } else if (selection.durable != null && liveEmpty && (isLoading || isReadinessPending)) {
+    panelState = 'loading';
   }
   const renderEventTask = (task: ParentSubagentTaskSummary) => {
     if (task.taskId === taskId) {
@@ -1539,6 +1562,8 @@ export default function SubagentThreadPanel({
           activityId={`${selection.parentMessageId}\u0000${selection.toolCallId}\u0000${task.taskId}`}
           activity={activity}
           state={panelState}
+          failure={threadFailure.visible ? threadFailure : undefined}
+          hideError={storedPartFailure.visible}
           embedded
           onCancelControl={
             controlAvailable && !controlPending
@@ -1600,15 +1625,15 @@ export default function SubagentThreadPanel({
         )}
       </div>
     ) : null;
-  const storedPartRetry =
-    awaitsStoredPart && storedToolCall == null && storedPart.isError ? (
-      <div role="alert" className="flex items-center justify-center gap-2 px-4 py-2 text-sm">
-        <span className="text-text-secondary">{localize('com_ui_tool_content_error')}</span>
-        <Button type="button" variant="ghost" size="sm" onClick={() => void storedPart.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
-      </div>
-    ) : null;
+  const storedPartRetry = storedPartFailure.visible ? (
+    <div className="px-4 py-2">
+      <ErrorCard
+        message={localize('com_ui_tool_content_error')}
+        manualRetryFailed={storedPartFailure.manualRetryFailed}
+        action={storedPartFailure.action(localize('com_ui_retry'))}
+      />
+    </div>
+  ) : null;
   const activityNotice =
     droppedNotice == null && storedPartRetry == null ? null : (
       <>
@@ -1674,6 +1699,8 @@ export default function SubagentThreadPanel({
                 }
           }
           stateByTask={conversationStateByTask}
+          threadFailure={threadFailure.visible ? threadFailure : undefined}
+          hideError={storedPartFailure.visible}
           controllableTaskId={
             controlAvailable && !controlPending ? selection.durable?.taskId : undefined
           }
@@ -1714,6 +1741,8 @@ export default function SubagentThreadPanel({
         activityId={activityId}
         activity={activity}
         state={panelState}
+        failure={threadFailure.visible ? threadFailure : undefined}
+        hideError={storedPartFailure.visible}
         showPrompt={false}
         headerInset
         notice={activityNotice}
@@ -1935,12 +1964,16 @@ function HistoricalEventTaskActivity({
         : null,
     [selection.host, selection.parentConversationId, threadId, task.taskId],
   );
-  const { data, isLoading, isError, isReadinessPending } = useSubagentsHost().useThread(
-    selection.parentConversationId,
-    threadId,
-    task.taskId,
-    {},
-  );
+  const { data, isLoading, isFetching, isError, error, isReadinessPending, refetch } =
+    useSubagentsHost().useThread(selection.parentConversationId, threadId, task.taskId, {});
+  const failure = useRetryLoad({
+    isError: !isReadinessPending && isError,
+    error,
+    isFetching,
+    active: !isReadinessPending,
+    scope: `${selection.parentConversationId}:${threadId}:${task.taskId}`,
+    retry: () => refetch({ cancelRefetch: false }),
+  });
   const activity = useMemo(
     () =>
       data == null
@@ -1949,7 +1982,7 @@ function HistoricalEventTaskActivity({
     [data, task.status, task.taskId, title],
   );
   let state: 'ready' | 'loading' | 'error' = 'ready';
-  if (isError) {
+  if (failure.visible) {
     state = 'error';
   } else if (isLoading || isReadinessPending) {
     state = 'loading';
@@ -1961,6 +1994,7 @@ function HistoricalEventTaskActivity({
         activityId={`${selection.parentMessageId}\u0000${selection.toolCallId}\u0000${task.taskId}`}
         activity={activity}
         state={state}
+        failure={failure.visible ? failure : undefined}
         showPrompt={false}
         embedded
       />

@@ -938,9 +938,7 @@ describe('SideChatPanel', () => {
       .mockResolvedValue([user, reply('response-1', 'It shipped.')]);
     setup({ loadMessages });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      "This conversation couldn't be loaded",
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load this conversation");
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));

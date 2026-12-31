@@ -1,7 +1,7 @@
 import { memo, useRef, useEffect, useCallback } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import { useAtom, useStore, useSetAtom, useAtomValue } from 'jotai';
-import { cn, Button, Composer, useLocalize, useFocusTrap } from '@librechat/client';
+import { cn, Button, Composer, ErrorCard, useLocalize, useFocusTrap } from '@librechat/client';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } from 'react';
 import type { ComposerStopProps, ComposerKeyVerdict } from '@librechat/client';
 import type { Agents, TMessage } from 'librechat-data-provider';
@@ -32,6 +32,7 @@ import { resolveComposerKeyDown } from '../../core/shortcuts';
 import { getReasoningStateKey } from '../../react/composer';
 import { useSideChatHost } from '../../react/side/host';
 import { useChatHost } from '../../react/chat/host';
+import { useRetryLoad } from '../../react/retry';
 import DrivenThread from '../pane/Driven';
 
 type SideChatComposerProps = {
@@ -520,17 +521,25 @@ export default function SideChatPanel({
   const pressOpenAsMain = useCallback(() => controls.current.openAsMain(), []);
   const pressClose = useCallback(() => controls.current.onClose(), []);
 
+  const loadFailure = useRetryLoad({
+    isError: followed.isLoadError,
+    error: followed.loadError,
+    isFetching: followed.isLoading,
+    active: followed.isLoadError || followed.messages.length === 0,
+    scope: conversationId,
+    retry: followed.retry,
+  });
+
   let body: ReactNode;
-  if (followed.isLoadError) {
+  if (loadFailure.visible) {
     body = (
-      <div
-        role="alert"
-        className="text-text-secondary flex flex-1 flex-col items-center justify-center gap-3 px-4 pt-14 text-center text-sm"
-      >
-        {localize('com_ui_side_chat_load_error')}
-        <Button type="button" size="sm" variant="outline" onClick={followed.retry}>
-          {localize('com_ui_retry')}
-        </Button>
+      <div className="flex flex-1 items-center justify-center px-4 pt-14">
+        <ErrorCard
+          className="w-full max-w-sm"
+          message={localize('com_ui_side_chat_load_error')}
+          manualRetryFailed={loadFailure.manualRetryFailed}
+          action={loadFailure.action(localize('com_ui_retry'))}
+        />
       </div>
     );
   } else if (followed.isLoading && followed.messages.length === 0) {

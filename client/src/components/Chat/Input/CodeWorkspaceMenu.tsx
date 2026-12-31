@@ -29,8 +29,10 @@ function useMachineStatus(id: string | null, enabled: boolean): WorkspaceMachine
   return {
     data: query?.data,
     isLoading: query?.isLoading === true,
+    isFetching: query?.isFetching === true,
+    error: query?.error,
     refetch: () => {
-      void query?.refetch();
+      void query?.refetch({ cancelRefetch: false });
     },
   };
 }
