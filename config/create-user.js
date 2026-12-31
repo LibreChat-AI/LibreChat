@@ -124,6 +124,11 @@ or the user will need to attempt logging in to have a verification link sent to 
   if (userCreated) {
     console.green('User created successfully!');
     console.green(`Email verified: ${userCreated.emailVerified}`);
+    if ((await result.mail) === false) {
+      console.orange(
+        'The verification email could not be sent. Signing in offers to send it again.',
+      );
+    }
     silentExit(0);
   }
 })();

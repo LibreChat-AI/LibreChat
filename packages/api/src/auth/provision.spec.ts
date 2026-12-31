@@ -584,26 +584,171 @@ describe('createLocalRegistration', () => {
   const accounts = () =>
     User.find().sort({ email: 1 }).select('-_id email role emailVerified').lean();
 
-  it('keeps the first administrator when its mail fails after another user has joined', async () => {
-    const first = await register('admin', async () => {
-      await register('member', async () => undefined);
-      throw new Error('smtp down');
-    });
+  it('keeps every account whose verification mail fails, and says that it failed', async () => {
+    for (const name of ['admin', 'member']) {
+      const { mail, ...result } = await register(name, failMail);
+      expect(result).toEqual({ status: 200, message: 'verify', userCreated: true });
+      expect(await mail).toBe(false);
+    }
 
-    expect(first).toEqual({ status: 200, message: 'verify', userCreated: true });
     expect(await accounts()).toEqual([
       { email: 'admin@example.com', role: SystemRoles.ADMIN, emailVerified: false },
       { email: 'member@example.com', role: SystemRoles.USER, emailVerified: false },
     ]);
   });
 
-  it('removes a later account whose verification mail fails', async () => {
-    await register('admin', async () => undefined);
+  it('answers before the verification mail is sent', async () => {
+    let send = () => {};
+    const sent = new Promise<void>((resolve) => (send = resolve));
+    const { mail, ...result } = await register('admin', () => sent);
 
-    const second = await register('member', failMail);
+    expect(result).toEqual({ status: 200, message: 'verify', userCreated: true });
+    send();
+    expect(await mail).toBe(true);
+  });
 
-    expect(second).toEqual({ status: 500, message: 'Something went wrong' });
-    expect(await accounts()).toEqual([expect.objectContaining({ email: 'admin@example.com' })]);
+  describe('several sign-ups with the same address at the same moment', () => {
+    const inUse = { status: 200, message: 'verify' };
+    const created = { ...inUse, userCreated: true, mail: expect.any(Promise) };
+    const balance = { enabled: true, startBalance: 500 };
+    const Balances = () => mongoose.models.Balance;
+
+    /** Real storage, with a password hash that takes as long as a slow server needs. */
+    const signUps = (overrides: Partial<Registration> = {}) => {
+      const verifyEmail = jest.fn(async () => undefined);
+      const markVerified = jest.fn(async () => undefined);
+      const remove = jest.fn(async (id: { toString(): string }) =>
+        methods.deleteUserById(id.toString()),
+      );
+      const register = (
+        password: string,
+        email = 'same@example.com',
+        additional?: Parameters<ReturnType<typeof createLocalRegistration>>[1],
+      ) =>
+        createLocalRegistration({
+          validate: () => ({ success: true, data: { email, password } }),
+          formatIssues: () => '',
+          tenant: getTenantId,
+          getPreAuthConfig: getAppConfig,
+          getRoleConfig: async () => appConfigWith(undefined, balance),
+          isAllowedDomain: () => true,
+          find: (address) => methods.findUser({ email: address }, 'email _id'),
+          count: methods.countUsersForBootstrap,
+          lock: methods.withUserBootstrapLock,
+          hash: async (secret) => {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            return `hash of ${secret}`;
+          },
+          disableTTL: () => false,
+          create: async ({ avatar, ...user }, start, disableTTL) => {
+            const stored = await methods.createUser(
+              { ...user, avatar: avatar ?? undefined },
+              start,
+              disableTTL,
+              true,
+            );
+            return stored as Pick<UserRecord, '_id' | 'emailVerified'>;
+          },
+          emailEnabled: () => true,
+          verifyEmail,
+          markVerified,
+          remove,
+          logger: { error: jest.fn(), info: jest.fn(), warn: jest.fn() },
+          domainMessage: 'domain',
+          verificationMessage: 'verify',
+          ...overrides,
+        })({}, additional);
+      return { register, verifyEmail, markVerified, remove };
+    };
+    const time = async <T>(work: Promise<T>) => {
+      const start = performance.now();
+      const result = await work;
+      return { result, ms: performance.now() - start };
+    };
+
+    it.each(['an empty', 'a used'])('makes one account in %s database', async (state) => {
+      const { register, verifyEmail, markVerified, remove } = signUps();
+      const isEmpty = state === 'an empty';
+      if (!isEmpty) await register('admin', 'admin@example.com');
+      verifyEmail.mockClear();
+
+      const passwords = ['one', 'two', 'three', 'four'];
+      const results = await Promise.all(passwords.map((password) => register(password)));
+
+      expect(results.filter((result) => result.userCreated)).toEqual([created]);
+      expect(results.filter((result) => !result.userCreated)).toEqual([inUse, inUse, inUse]);
+      const winner = passwords[results.findIndex((result) => result.userCreated)];
+      const users = await User.find({ email: 'same@example.com' }).select('+password').lean();
+      expect(users).toEqual([
+        expect.objectContaining({
+          password: `hash of ${winner}`,
+          role: isEmpty ? SystemRoles.ADMIN : SystemRoles.USER,
+          expiresAt: expect.any(Date),
+        }),
+      ]);
+      expect(await User.countDocuments({ role: SystemRoles.ADMIN })).toBe(1);
+      expect(await Balances().countDocuments()).toBe(isEmpty ? 1 : 2);
+      expect(verifyEmail).toHaveBeenCalledTimes(1);
+      expect(markVerified).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it('answers after the same minimum time, whatever the result', async () => {
+      const { register } = signUps();
+      await register('admin', 'admin@example.com');
+      const race = await Promise.all(['one', 'two'].map((password) => time(register(password))));
+      const again = await time(register('three'));
+      const failed = await time(
+        signUps({ create: () => Promise.reject(new Error('down')) }).register(
+          'four',
+          'b@example.com',
+        ),
+      );
+
+      expect([again, failed].map(({ result }) => result.status)).toEqual([200, 500]);
+      for (const { ms } of [...race, again, failed]) {
+        expect(ms).toBeGreaterThan(990);
+        expect(ms).toBeLessThan(1250);
+      }
+    });
+
+    it('does not wait longer when the work took longer, or for a refused domain', async () => {
+      const slow = signUps({
+        hash: async (secret) => {
+          await new Promise((resolve) => setTimeout(resolve, 1300));
+          return secret;
+        },
+      });
+      expect((await time(slow.register('one'))).ms).toBeLessThan(1600);
+
+      const refused = await time(signUps({ isAllowedDomain: () => false }).register('two'));
+      expect(refused.result.status).toBe(403);
+      expect(refused.ms).toBeLessThan(500);
+    });
+
+    it('still fails for any other duplicate', async () => {
+      const { register } = signUps();
+      const identity = { googleId: 'same-identity' };
+      await register('one', 'first@example.com', identity);
+
+      expect(await register('two', 'second@example.com', identity)).toEqual({
+        status: 500,
+        message: 'Something went wrong',
+      });
+      expect(await User.countDocuments()).toBe(1);
+    });
+
+    it('asks for a later retry when the first account takes too long', async () => {
+      getAppConfig.mockResolvedValue({
+        ...baseConfig,
+        registration: { bootstrap: { waitMs: 1_000 } },
+      } as Partial<AppConfig> as AppConfig);
+      const { register } = signUps();
+      const result = await methods.withUserBootstrapLock(() => register('one'));
+
+      expect(result).toMatchObject({ status: 503, code: 'REGISTRATION_NOT_READY' });
+      expect(await User.countDocuments()).toBe(0);
+    });
   });
 
   it('asks for a later retry, creating nothing, when the lock indexes miss the deadline', async () => {
