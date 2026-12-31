@@ -271,6 +271,33 @@ describe('Agent execution enrollment', () => {
     );
   });
 
+  it('gives back what it kept of the answer when a trailing write of a pause fails', async () => {
+    const limits = { maxTotalChars: 1_000 };
+    const step = { id: 'step-1', delta: { content: [{ type: 'text', text: 'x'.repeat(700) }] } };
+    const begin = async (runId: string) => {
+      const execution = await enrollAgentExecution(enrollmentParams(runId), { manager });
+      await execution.beginProviderExecution();
+      execution.live.limit(limits);
+      execution.openAnswer();
+      execution.live.write('on_message_delta', step);
+      return execution;
+    };
+    const emit = jest.spyOn(manager, 'emitChunk');
+    const paused = await begin('resp-pause-kept-answer');
+    expect(await paused.pauseForReview(action(paused.runId), async () => {})).toBe(true);
+    void paused.track(Promise.reject(new Error('artifact failed'))).catch(() => undefined);
+    await expect(paused.settle()).resolves.toMatchObject({ persistenceError: expect.any(Error) });
+    expect(emit).not.toHaveBeenCalled();
+
+    /** Both do not fit into the total, so this one is shown only if the first gave its share back. */
+    const next = await begin('resp-after-kept-answer');
+    next.live.release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit.mock.calls[0][0]).toBe(next.runId);
+    await next.settle();
+  });
+
   it('does not publish review readiness when a trailing artifact write fails', async () => {
     const enrollment = await enrollAgentExecution(enrollmentParams('resp-pause-artifact-failed'), {
       manager,

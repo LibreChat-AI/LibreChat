@@ -102,6 +102,23 @@ async function begin(mode: Mode, guarded: boolean, extra: Json = {}) {
   return { words, wait, ended, leave: () => caller.abort() };
 }
 
+/** Waits until a background response asks its person, and approves what it asks. */
+async function approve(response: string): Promise<void> {
+  await remote.poll(response, (body) => at(body, 'required_action') != null);
+  const review = `/api/agents/responses/${response}/review`;
+  const pending = at((await harness.client.send(review, own())).body, 'pendingAction');
+  await harness.client.expect(review, {
+    ...own(),
+    body: {
+      actionId: at(pending, 'actionId'),
+      decisions: (at(pending, 'payload', 'action_requests') as Json[]).map((request) => ({
+        tool_call_id: request.tool_call_id,
+        decision: 'approve',
+      })),
+    },
+  });
+}
+
 for (const mode of MODES) {
   test(`${mode}: an open chat gets the answer while it is written`, { timeout }, async () => {
     const { words, wait, ended } = await begin(mode, false);
@@ -164,22 +181,61 @@ test('an open chat is told what a run asks its person, and of its end', { timeou
   const { run } = await until('the chat', active);
   const page = await follow(run);
   await shows(page, 'on_pending_action');
-  await remote.poll(response, (body) => at(body, 'required_action') != null);
-  const review = `/api/agents/responses/${response}/review`;
-  const pending = at((await harness.client.send(review, own())).body, 'pendingAction');
-  await harness.client.expect(review, {
-    ...own(),
-    body: {
-      actionId: at(pending, 'actionId'),
-      decisions: (at(pending, 'payload', 'action_requests') as Json[]).map((request) => ({
-        tool_call_id: request.tool_call_id,
-        decision: 'approve',
-      })),
-    },
-  });
+  await approve(response);
   wait.open();
   await remote.poll(response);
   await page.ended;
   assert.equal(at(page.frames.at(-1)?.data, 'final'), true, sent(page).slice(-1500));
   assert.equal((await messages(words)).length, 1);
+});
+
+test('an open chat gets the answer around each approval', { timeout }, async () => {
+  harness.provider.clear();
+  const [second, last, hold] = [new Gate(), new Gate(), new Gate()];
+  const run = new Case(harness);
+  const guarded = (value: string) => ({ tools: [{ name: GUARDED, args: { value } }] });
+  run.script(
+    'main',
+    { reasoning: 'A first thought.', text: ['Before ', 'the first.'], ...guarded('one') },
+    { wait: second, text: ['Between ', 'the two.'], ...guarded('two') },
+    { wait: last, hold, text: ['After ', 'the second.'] },
+  );
+  const agent = await run.agent('main', { tools: [GUARDED] });
+  const body = ask('responses', agent, `Followed question ${++count}`, {
+    store: true,
+    background: true,
+  });
+  const response = text((await remote.post('responses', body)).body, 'id');
+  over = async () => {
+    for (const gate of [second, last, hold]) gate.open();
+    await remote.poll(response);
+  };
+  const { run: id } = await until('the chat', active);
+  const pages = [await follow(id)];
+
+  await shows(pages[0], 'on_pending_action');
+  await remote.poll(response, (reply) => at(reply, 'required_action') != null);
+  /** One that comes in the pause, and one that comes when the run goes on. */
+  pages.push(await follow(id));
+  await shows(pages[1], 'Before the first.');
+  await approve(response);
+  pages.push(await follow(id));
+  second.open();
+  for (const page of pages) await shows(page, 'Between the two.');
+  for (const page of pages) await shows(page, 'plain guarded one');
+
+  await until('the second pause', async () =>
+    sent(pages[0]).split('on_pending_action').length > 2 ? true : undefined,
+  );
+  await approve(response);
+  last.open();
+  for (const page of pages) await shows(page, 'After the second');
+  assert.equal(at((await remote.poll(response, () => true)).body, 'status'), 'in_progress');
+  hold.open();
+  for (const page of pages) {
+    await page.ended;
+    for (const part of ['A first thought.', 'Before the first.', 'Between the two.', 'After the'])
+      assert.equal(shown(page).split(part).length, 2, `${part}: ${shown(page)}`);
+    assert.equal(at(page.frames.at(-1)?.data, 'final'), true);
+  }
 });

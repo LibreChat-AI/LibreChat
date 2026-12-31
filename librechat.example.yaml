@@ -1576,6 +1576,7 @@ endpoints:
   #   liveAnswer:
   #     maxRunChars: 1048576 # one run; 0 turns this off
   #     maxTotalChars: 67108864 # all runs of one server process
+  #     pauseWriteMs: 2000 # how long a pause waits for the answer so far to be written
   #   fileSharing:
   #     enabled: false
   #     allowSiblingSharing: false # permit explicitly named sibling/descendant recipients

@@ -721,7 +721,7 @@ export async function runRemoteChat(
       const result = await completion.complete(usage, finish, {
         messages,
         record: run.readUsage(),
-        subagents: run.readSubagents(),
+        finished: run.readFinished(),
       });
 
       // Finalize response

@@ -8,6 +8,8 @@ export interface RunFacts {
   scheduleId?: string;
   /** Whether the chat stays, as far as the request says so. */
   isKept?: boolean;
+  /** Whether the run's own turn saves the chat, which so may not be stored yet. */
+  savesChat?: boolean;
   /** Whether others than the person can read the answer. */
   isShared: boolean;
   /** Whether the chat runs in Slack or Discord. */

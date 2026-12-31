@@ -4,11 +4,12 @@ import type { SubscribeWithResumeResult } from '~/types/stream';
 import type { ServerSentEvent } from '~/types';
 import { clearRedisTestPrefix, createRedisTestClient } from '~/stream/__tests__/helpers/redis';
 import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
+import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { createStreamServices } from '~/stream/createStreamServices';
 import { attachReplayStream } from '~/stream/replay';
 import { GenerationJobManagerClass } from '~/stream';
-import { enrollAgentExecution } from './lifecycle';
+import { buildPendingAction } from '../hitl/policy';
 
 const prefix = `live-answer:${randomUUID()}:`;
 const PIECES = 200;
@@ -21,6 +22,20 @@ const step = {
   index: 0,
   type: 'message_creation',
   stepDetails: { type: 'message_creation', message_creation: { message_id: 'msg_1' } },
+};
+const call = {
+  id: 'step_2',
+  index: 1,
+  type: 'tool_calls',
+  stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call_1', name: 'search', args: '{}' }] },
+};
+const result = {
+  result: {
+    id: 'step_2',
+    index: 0,
+    type: 'tool_call',
+    tool_call: { id: 'call_1', name: 'search', args: '{}', output: 'The result', progress: 1 },
+  },
 };
 const delta = (text: string) => ({ id: 'step_1', delta: { content: [{ type: 'text', text }] } });
 
@@ -46,18 +61,17 @@ function server(isRedis: boolean): GenerationJobManagerClass {
   return manager;
 }
 
-async function start(manager: GenerationJobManagerClass) {
-  const execution = await enrollAgentExecution(
-    {
-      runId: randomUUID(),
-      userId: 'user-1',
-      conversationId: randomUUID(),
-      agentId: 'agent-1',
-      protocol: 'responses',
-      isPrincipalActive: async () => true,
-    },
-    { manager },
-  );
+const identity = () => ({
+  runId: randomUUID(),
+  userId: 'user-1',
+  conversationId: randomUUID(),
+  agentId: 'agent-1',
+  protocol: 'responses' as const,
+  isPrincipalActive: async () => true,
+});
+
+async function start(manager: GenerationJobManagerClass, params = identity()) {
+  const execution = await enrollAgentExecution(params, { manager });
   await execution.beginProviderExecution();
   execution.openAnswer();
   await execution.announceChat('question-1');
@@ -217,6 +231,73 @@ describe.each([
     await execution.settle();
     await until(() => page?.end != null);
     expect(page?.end).toMatchObject({ final: true, reconcile: true });
+  });
+
+  /** Writes some text and a call, waits for a person at that call, and goes on elsewhere. */
+  async function pauseAndGoOn(
+    from: GenerationJobManagerClass,
+    to: GenerationJobManagerClass,
+    onPaused: (execution: Awaited<ReturnType<typeof start>>) => Promise<unknown>,
+  ) {
+    const params = identity();
+    const paused = await start(from, params);
+    paused.live.write('on_message_delta', delta('Before. '));
+    paused.live.write('on_run_step', call);
+    const { runId, createdAt } = paused;
+    const action = buildPendingAction(
+      { type: 'ask_user_question', question: { question: 'Which one?' } },
+      {
+        streamId: runId,
+        responseMessageId: runId,
+        conversationId: params.conversationId,
+        runId,
+        ttlMs: 60_000,
+      },
+    );
+    expect(await paused.pauseForReview(action, async () => {})).toBe(true);
+    await paused.settle();
+    await onPaused(paused);
+    const providerExecutionId = randomUUID();
+    const next = { providerExecutionId, providerDrained: true };
+    expect(await from.approvals.resolve(runId, action.actionId, next, createdAt)).toBe(true);
+    const execution = await enrollResumedAgentExecution(
+      { ...params, generationCreatedAt: createdAt, providerExecutionId },
+      { manager: to },
+    );
+    await execution.beginProviderExecution();
+    execution.continueAnswer();
+    execution.live.write('on_run_step_completed', result);
+    execution.live.write('on_run_step', { ...step, id: 'step_3', index: 2 });
+    execution.live.write('on_message_delta', { ...delta('After.'), id: 'step_3' });
+    return execution;
+  }
+
+  it('goes on after a pause for pages of before it, of the pause and of after it', async () => {
+    const { owner, reader } = setup();
+    const pages: Awaited<ReturnType<typeof follow>>[] = [];
+    const execution = await pauseAndGoOn(owner, reader, async (paused) => {
+      pages.push(await follow(reader, paused));
+      expect(pages[0].text()).toBe('Before. ');
+    });
+    pages.push(await follow(owner, execution));
+    await until(() => pages.every((page) => page.text().includes('After.')));
+    for (const page of pages) {
+      expect(page.text()).toBe('Before. After.');
+      expect(JSON.stringify(page.frames)).toContain('The result');
+    }
+    await execution.settle();
+    await until(() => pages.every((page) => page.end != null));
+  });
+
+  it('writes nothing after a pause that nobody follows', async () => {
+    const { owner, reader } = setup();
+    let emit: jest.SpyInstance | undefined;
+    const execution = await pauseAndGoOn(owner, reader, async () => {
+      emit = jest.spyOn(reader, 'emitChunk');
+    });
+    await wait(50);
+    expect(emit).not.toHaveBeenCalled();
+    await execution.settle();
   });
 
   it('ends as before when nobody follows', async () => {

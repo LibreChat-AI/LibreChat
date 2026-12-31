@@ -10474,6 +10474,15 @@ class GenerationJobManagerClass {
   }
 
   /**
+   * For a run that waits and may go on on another server: pages that come to this one then read its
+   * content from Redis, as the array here no longer grows. Without Redis the array is all there is.
+   */
+  releaseContentParts(streamId: string, createdAt: number): void {
+    if (!this._isRedis || this.runtimeState.get(streamId)?.createdAt !== createdAt) return;
+    this.jobStore.setContentParts(streamId, [], createdAt);
+  }
+
+  /**
    * Set reference to the collectedUsage array.
    * This array accumulates token usage from all models during generation.
    */

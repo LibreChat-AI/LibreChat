@@ -1,8 +1,8 @@
 import type { ServerRequest } from '~/types';
 import type { RunFacts } from './call';
+import { hasOtherReaders, readChatTurnState } from '~/agents/chat/state';
 import { isChannelMessage, readScheduleId } from '~/agents/chat/origin';
 import { hasChannelName } from '~/agents/responses/person';
-import { hasOtherReaders } from '~/agents/chat/state';
 
 function readKept({ body }: ServerRequest): boolean | undefined {
   if (body?.isTemporary === true) return false;
@@ -17,6 +17,8 @@ export function readRunFacts(req: ServerRequest): RunFacts {
     timezone: typeof timezone === 'string' ? timezone : undefined,
     scheduleId: readScheduleId(req),
     isKept: readKept(req),
+    /** Only a turn of the chat route has a stream of its own. */
+    ...(readChatTurnState(req).streamId != null && { savesChat: true }),
     isShared: hasOtherReaders(req),
     inChannel: isChannelMessage(req) || hasChannelName(req),
   };
