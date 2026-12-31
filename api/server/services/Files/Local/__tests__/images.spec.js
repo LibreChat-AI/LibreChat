@@ -170,4 +170,35 @@ describe('uploadLocalImage', () => {
     expect(filepath).toBe('/images/user-1/file-1__photo%20%231.png');
     expect(fs.existsSync(path.join(imageOutput, 'user-1', 'file-1__photo #1.png'))).toBe(true);
   });
+
+  it.each([
+    ['Latin 218B', `${'a'.repeat(214)}.png`],
+    ['Chinese 220B', `${'中'.repeat(72)}.png`],
+  ])(
+    'stores long image upload (%s) converted to webp without ENAMETOOLONG',
+    async (_label, name) => {
+      const inputFilePath = path.join(tmpDir, name);
+      await sharp({ create: { width: 8, height: 8, channels: 3, background: '#d22' } })
+        .png()
+        .toFile(inputFilePath);
+      const fileId = '12345678-1234-4321-8123-123456789abc';
+
+      const result = await uploadLocalImage({
+        req: {
+          user: { id: 'user-1' },
+          config: { paths: { imageOutput }, imageOutputType: 'webp' },
+        },
+        file: { path: inputFilePath },
+        file_id: fileId,
+        endpoint: 'anthropic',
+      });
+
+      const storedName = path.posix.basename(result.filepath);
+      expect(Buffer.byteLength(storedName, 'utf8')).toBeLessThanOrEqual(255);
+      expect(storedName.startsWith(`${fileId}__`)).toBe(true);
+      expect(storedName.endsWith('.webp')).toBe(true);
+      expect(fs.existsSync(path.join(imageOutput, 'user-1', storedName))).toBe(true);
+      expect(fs.existsSync(inputFilePath)).toBe(false);
+    },
+  );
 });

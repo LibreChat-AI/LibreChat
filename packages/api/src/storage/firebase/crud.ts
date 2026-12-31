@@ -6,6 +6,7 @@ import type { FirebaseStorage } from 'firebase/storage';
 import type { SaveBufferParams, UploadFileParams, UploadResult } from '~/storage/types';
 import type { StoredObjectRef } from '~/storage/discard';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { prefixFileName } from '~/utils/files';
 
 const defaultBasePath = 'images';
 
@@ -122,7 +123,7 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
     const inputBuffer = await fs.promises.readFile(inputFilePath);
     const bytes = Buffer.byteLength(inputBuffer);
     const userId = req.user.id;
-    const fileName = `${file_id}__${path.basename(inputFilePath)}`;
+    const fileName = prefixFileName(`${file_id}__`, path.basename(inputFilePath));
     try {
       const downloadURL = await saveBufferToFirebase({
         userId,

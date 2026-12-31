@@ -52,6 +52,7 @@ import { createConcurrencyLimiter } from '~/utils/promise';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from './limits';
 import { resolveGitHubSkill } from './githubImport';
 import { withSkillUploadIntent } from './intent';
+import { prefixFileName } from '~/utils/files';
 import { isDuplicateKeyError } from './errors';
 import { parseSkillMarkdown } from './parse';
 import { isBinaryBuffer } from './binary';
@@ -764,7 +765,7 @@ async function persistArchiveFile(
   context: ArchivePersistenceContext,
 ): Promise<void> {
   const fileId = crypto.randomUUID();
-  const storageFileName = `${fileId}__${file.filename}`;
+  const storageFileName = prefixFileName(`${fileId}__`, file.filename);
   const reserved = await deps.reserveBlob(req, {
     userId: context.userId,
     fileName: storageFileName,

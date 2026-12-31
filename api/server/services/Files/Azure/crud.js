@@ -10,6 +10,7 @@ const {
   getSafeErrorMetadata,
   getAzureContainerClient,
   stripAzureBlobURL,
+  prefixFileName,
 } = require('@librechat/api');
 
 const defaultBasePath = 'images';
@@ -199,7 +200,7 @@ async function uploadFileToAzure({
     const stats = await fs.promises.stat(inputFilePath);
     const bytes = stats.size;
     const userId = req.user.id;
-    const fileName = `${file_id}__${path.basename(inputFilePath)}`;
+    const fileName = prefixFileName(`${file_id}__`, path.basename(inputFilePath));
 
     const fileURL = await streamFileToAzure({
       userId,

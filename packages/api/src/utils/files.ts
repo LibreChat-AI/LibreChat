@@ -523,6 +523,69 @@ export function flattenArtifactPath(safePath: string, maxLength?: number): strin
 }
 
 /**
+ * Caps a single filename component to `maxBytes` UTF-8 bytes without splitting
+ * multi-byte characters, preserving a short trailing extension and embedding a
+ * deterministic 6-hex hash suffix when truncation occurs.
+ */
+export function capFileName(
+  fileName: string,
+  maxBytes: number = FILENAME_SEGMENT_MAX_BYTES,
+): string {
+  if (maxBytes <= 0) {
+    return '';
+  }
+  if (utf8ByteLength(fileName) <= maxBytes) {
+    return fileName;
+  }
+  const suffix = '-' + deterministicHexSuffix(fileName);
+  const rawExt = path.extname(fileName);
+  const ext = rawExt.length > 0 && utf8ByteLength(rawExt) <= FLAT_KEY_MAX_EXT_BYTES ? rawExt : '';
+  const stem = ext ? fileName.slice(0, -ext.length) : fileName;
+  const suffixBytes = utf8ByteLength(suffix);
+  const extBytes = utf8ByteLength(ext);
+  if (extBytes + suffixBytes > maxBytes) {
+    return truncateWithSuffix(fileName, suffix, maxBytes);
+  }
+  const stemBudget = maxBytes - extBytes - suffixBytes;
+  const truncated = truncateUtf8Bytes(stem, stemBudget) + suffix + ext;
+  return utf8ByteLength(truncated) <= maxBytes ? truncated : truncateUtf8Bytes(truncated, maxBytes);
+}
+
+/**
+ * Joins `prefix` and `fileName` into a single storage filename component bounded to
+ * `maxBytes` UTF-8 bytes, keeping `prefix` intact and trimming only `fileName` when needed.
+ */
+export function prefixFileName(
+  prefix: string,
+  fileName: string,
+  maxBytes: number = FILENAME_SEGMENT_MAX_BYTES,
+): string {
+  if (utf8ByteLength(prefix) + utf8ByteLength(fileName) <= maxBytes) {
+    return `${prefix}${fileName}`;
+  }
+  const budget = maxBytes - utf8ByteLength(prefix);
+  if (budget <= 0) {
+    return capFileName(`${prefix}${fileName}`, maxBytes);
+  }
+  return `${prefix}${capFileName(fileName, budget)}`;
+}
+
+/**
+ * Replaces (or appends) the extension on `fileName` with `extension` and caps the result
+ * to `maxBytes` UTF-8 bytes while preserving the new extension.
+ */
+export function replaceFileExtension(
+  fileName: string,
+  extension: string,
+  maxBytes: number = FILENAME_SEGMENT_MAX_BYTES,
+): string {
+  const normalizedExt = extension.startsWith('.') ? extension : `.${extension}`;
+  const currentExt = path.extname(fileName);
+  const base = currentExt ? fileName.slice(0, -currentExt.length) : fileName;
+  return capFileName(`${base}${normalizedExt}`, maxBytes);
+}
+
+/**
  * Options for reading files
  */
 export interface ReadFileOptions {
