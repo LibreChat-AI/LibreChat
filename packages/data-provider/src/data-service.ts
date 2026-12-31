@@ -330,7 +330,7 @@ export function getSlackWorkspaces(cursor?: string): Promise<SlackWorkspaceStatu
 }
 
 export function getSlackBotManagers(workspaceId: string): Promise<SlackBotManagers> {
-  return request.get(`${endpoints.slackWorkspaces()}/${encodeURIComponent(workspaceId)}/managers`);
+  return request.get(`${endpoints.slackWorkspaces(workspaceId)}/managers`);
 }
 
 export function searchSlackBotManagers(
@@ -338,7 +338,7 @@ export function searchSlackBotManagers(
   query: string,
 ): Promise<SlackBotManager[]> {
   return request.get(
-    `${endpoints.slackWorkspaces()}/${encodeURIComponent(workspaceId)}/managers/search?q=${encodeURIComponent(query)}`,
+    `${endpoints.slackWorkspaces(workspaceId)}/managers/search?q=${encodeURIComponent(query)}`,
   );
 }
 
@@ -347,7 +347,7 @@ export function setSlackBotManagers(
   revision: string,
   userIds: string[],
 ): Promise<{ revision: string }> {
-  return request.put(`${endpoints.slackWorkspaces()}/${encodeURIComponent(workspaceId)}/managers`, {
+  return request.put(`${endpoints.slackWorkspaces(workspaceId)}/managers`, {
     revision,
     userIds,
   });
@@ -373,9 +373,12 @@ export function openSlackSetup(): Promise<void> {
 }
 
 export function removeSlackApp(appId: string, revision: string): Promise<void> {
-  return request.post(`${endpoints.slackWorkspaces()}/apps/${encodeURIComponent(appId)}/remove`, {
-    revision,
-  });
+  return request.post(
+    `${endpoints.slackWorkspaces()}/apps/${endpoints.encodePathSegment(appId)}/remove`,
+    {
+      revision,
+    },
+  );
 }
 
 export function getDiscordApplications(cursor?: string): Promise<DiscordApplicationsPage> {
@@ -393,7 +396,7 @@ export function removeDiscordApplication(
   revision: string,
 ): Promise<{ applicationId: string }> {
   return request.deleteWithOptions(
-    endpoints.discordApplications() + '/' + encodeURIComponent(applicationId),
+    `${endpoints.discordApplications()}/${endpoints.encodePathSegment(applicationId)}`,
     {
       data: { revision },
     },
@@ -525,7 +528,9 @@ export function removeSlackWorkspaceRoute(
 }
 
 export function cancelSlackWorkspaceInstall(flowId: string): Promise<void> {
-  return request.delete(`${endpoints.slackWorkspaces()}/attempts/${encodeURIComponent(flowId)}`);
+  return request.delete(
+    `${endpoints.slackWorkspaces()}/attempts/${endpoints.encodePathSegment(flowId)}`,
+  );
 }
 
 export const channelIdentityClient: ChannelIdentityClient = {
@@ -540,7 +545,7 @@ export const channelIdentityClient: ChannelIdentityClient = {
     request.get(`${endpoints.apiBaseUrl()}/api/channels/links`),
   revoke: (linkId, revision): Promise<ChannelIdentityResult<ChannelLinkRevocation>> =>
     request.deleteWithOptions(
-      `${endpoints.apiBaseUrl()}/api/channels/links/${encodeURIComponent(linkId)}`,
+      `${endpoints.apiBaseUrl()}/api/channels/links/${endpoints.encodePathSegment(linkId)}`,
       { data: { revision } },
     ),
 };
@@ -1102,7 +1107,7 @@ export const getVerifyAgentToolAuth = (
 ): Promise<q.VerifyToolAuthResponse> => {
   return request.get(
     endpoints.agents({
-      path: `tools/${params.toolId}/auth`,
+      path: ['tools', params.toolId, 'auth'],
     }),
   );
 };
@@ -1116,7 +1121,7 @@ export const callTool = <T extends m.ToolId>({
 }): Promise<m.ToolCallResponse> => {
   return request.post(
     endpoints.agents({
-      path: `tools/${toolId}/call`,
+      path: ['tools', toolId, 'call'],
     }),
     toolParams,
   );
@@ -1337,7 +1342,7 @@ function saveWithAvatar(
   const body = new FormData();
   body.append('file', file, encodeURIComponent(file.name));
   body.append('agent', JSON.stringify(data));
-  const path = id ? `/${encodeURIComponent(id)}` : '';
+  const path = id ? `/${endpoints.encodePathSegment(id)}` : '';
   return request.postMultiPart(`${endpoints.images()}/agents${path}/save`, body);
 }
 
@@ -1350,7 +1355,7 @@ export const createAgent = ({ avatar_file, ...data }: ag.AgentCreateParams): Pro
 export const getAgentById = ({ agent_id }: { agent_id: string }): Promise<ag.Agent> => {
   return request.get(
     endpoints.agents({
-      path: agent_id,
+      path: [agent_id],
     }),
     { timeout: getClientLimit('agentMs') },
   );
@@ -1359,7 +1364,7 @@ export const getAgentById = ({ agent_id }: { agent_id: string }): Promise<ag.Age
 export const getExpandedAgentById = ({ agent_id }: { agent_id: string }): Promise<ag.Agent> => {
   return request.get(
     endpoints.agents({
-      path: `${agent_id}/expanded`,
+      path: [agent_id, 'expanded'],
     }),
     { timeout: getClientLimit('agentMs') },
   );
@@ -1368,7 +1373,7 @@ export const getExpandedAgentById = ({ agent_id }: { agent_id: string }): Promis
 export const getAgentVersions = ({ agent_id }: { agent_id: string }): Promise<ag.Agent[]> => {
   return request.get(
     endpoints.agents({
-      path: `${agent_id}/versions`,
+      path: [agent_id, 'versions'],
     }),
   );
 };
@@ -1386,7 +1391,7 @@ export const updateAgent = ({
   }
   return request.patch(
     endpoints.agents({
-      path: agent_id,
+      path: [agent_id],
     }),
     data,
   );
@@ -1397,7 +1402,7 @@ export const duplicateAgent = ({
 }: m.DuplicateAgentBody): Promise<m.DuplicateAgentResponse> => {
   return request.post(
     endpoints.agents({
-      path: `${agent_id}/duplicate`,
+      path: [agent_id, 'duplicate'],
     }),
   );
 };
@@ -1405,7 +1410,7 @@ export const duplicateAgent = ({
 export const deleteAgent = ({ agent_id }: m.DeleteAgentBody): Promise<void> => {
   return request.delete(
     endpoints.agents({
-      path: agent_id,
+      path: [agent_id],
     }),
   );
 };
@@ -1414,7 +1419,7 @@ export const getModelSpecHandoffs = (): Promise<ag.ModelSpecHandoffTarget[]> =>
   request.get(endpoints.agents({ path: 'handoff-targets' }));
 
 export const getA2AAgent = (id: string): Promise<ag.A2AAgentSummary> =>
-  request.get(endpoints.agents({ path: `a2a/${encodeURIComponent(id)}` }));
+  request.get(endpoints.agents({ path: ['a2a', id] }));
 
 /** With `tool`, also what one asks for that the agent does not have yet. */
 export const getAgentSecrets = (agentId: string, tool?: string): Promise<ag.AgentSecretsResponse> =>
@@ -1602,7 +1607,7 @@ export const updateAgentAction = (
   const { agent_id, ...body } = data;
   return request.post(
     endpoints.agents({
-      path: `actions/${agent_id}`,
+      path: ['actions', agent_id],
     }),
     body,
   );
@@ -1614,7 +1619,7 @@ export const deleteAgentAction = async ({
 }: m.DeleteAgentActionVariables): Promise<void> =>
   request.delete(
     endpoints.agents({
-      path: `actions/${agent_id}/${action_id}`,
+      path: ['actions', agent_id, action_id],
     }),
   );
 
@@ -1691,13 +1696,13 @@ export const uploadAvatar = (data: FormData): Promise<f.AvatarUploadResponse> =>
 
 export const uploadAgentAvatar = (data: m.AgentAvatarVariables): Promise<ag.Agent> => {
   return request.postMultiPart(
-    `${endpoints.images()}/agents/${data.agent_id}/avatar`,
+    `${endpoints.images()}/agents/${endpoints.encodePathSegment(data.agent_id)}/avatar`,
     data.formData,
   );
 };
 
 export const getFileDownload = async (userId: string, file_id: string): Promise<AxiosResponse> => {
-  return request.getResponse(`${endpoints.files()}/download/${userId}/${file_id}`, {
+  return request.getResponse(endpoints.fileDownload(userId, file_id), {
     responseType: 'blob',
     headers: {
       Accept: 'application/octet-stream',
@@ -1709,7 +1714,9 @@ export const getFileDownloadURL = async (
   userId: string,
   file_id: string,
 ): Promise<f.FileDownloadURLResponse> => {
-  return request.get(`${endpoints.files()}/download-url/${userId}/${file_id}`);
+  return request.get(
+    `${endpoints.files()}/download-url/${endpoints.encodePathSegment(userId)}/${endpoints.encodePathSegment(file_id)}`,
+  );
 };
 
 /** Blob download for a file of a shared chat, opened by its link or its project. */
@@ -2067,8 +2074,8 @@ export function deleteMessage(payload: {
 }): Promise<void> {
   return request.delete(
     endpoints.messages({
-      conversationId: encodeURIComponent(payload.conversationId),
-      messageId: encodeURIComponent(payload.messageId),
+      conversationId: payload.conversationId,
+      messageId: payload.messageId,
     }),
   );
 }

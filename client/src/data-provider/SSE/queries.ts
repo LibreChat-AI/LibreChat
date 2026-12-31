@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ACTIVE_JOBS_SUCCESSOR_GRACE_MS } from '@librechat/chat/react';
 import { useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
-import { apiBaseUrl, Constants, QueryKeys, request, dataService } from 'librechat-data-provider';
 import {
   MAX_RETRIES,
   getReconnectDelay,
   getRetryAfterDelay,
   isServerNotReadyError,
 } from '@librechat/chat';
+import {
+  apiBaseUrl,
+  Constants,
+  encodePathSegment,
+  QueryKeys,
+  request,
+  dataService,
+} from 'librechat-data-provider';
 import type {
   ChatEvent,
   ChatTransport,
@@ -33,7 +40,9 @@ export const streamStatusQueryKey = (conversationId: string) => ['streamStatus',
 export const fetchStreamStatus = async (conversationId: string): Promise<StreamStatusResponse> => {
   const askedAt = Date.now();
   const status = await request.get<StreamStatusResponse>(
-    withGenerationProtocolQuery(`${apiBaseUrl()}/api/agents/chat/status/${conversationId}`),
+    withGenerationProtocolQuery(
+      `${apiBaseUrl()}/api/agents/chat/status/${encodePathSegment(conversationId)}`,
+    ),
     { headers: generationProtocolHeaders() },
   );
   return { ...status, askedAt };
@@ -74,7 +83,7 @@ export const genTitleQueryKey = (conversationId: string) => ['genTitle', convers
 
 /** SSE that reports a conversation's pending title once its attempt settles. */
 export const titleStreamUrl = (conversationId: string) =>
-  `${apiBaseUrl()}/api/convos/${encodeURIComponent(conversationId)}/title/stream`;
+  `${apiBaseUrl()}/api/convos/${encodePathSegment(conversationId)}/title/stream`;
 
 /** Response type for active jobs query */
 export interface ActiveJobsResponse {

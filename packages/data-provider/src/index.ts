@@ -106,6 +106,7 @@ export {
   loginPage,
   registerPage,
   apiBaseUrl,
+  encodePathSegment,
   resolveAppUrl,
   isAppPagePath,
   chatResume,

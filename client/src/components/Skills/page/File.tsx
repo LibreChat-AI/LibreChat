@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide';
-import { apiBaseUrl } from 'librechat-data-provider';
 import { ChevronLeft, FileQuestion, Pencil } from 'lucide-react';
+import { apiBaseUrl, encodePathSegment } from 'librechat-data-provider';
 import {
   Radio,
   Button,
@@ -67,7 +67,8 @@ export default function File({
   const isText = data != null && !data.isBinary && data.content != null;
   const editable = canEdit && isText && !!data?.fileId && editing == null;
   const rawUrl = useMemo(
-    () => `${apiBaseUrl()}/api/skills/${skillId}/files/${encodeURIComponent(path)}?raw=true`,
+    () =>
+      `${apiBaseUrl()}/api/skills/${encodePathSegment(skillId)}/files/${encodePathSegment(path)}?raw=true`,
     [skillId, path],
   );
   const options = useMemo(
