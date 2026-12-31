@@ -321,6 +321,7 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createToolProfiler } from './hooks/profile';
 import { applyTestRunHook } from '~/agents/testHook';
+import { isAdminToolAllowed } from '~/tools/filter';
 import { withoutVisuals } from '~/prompts/visuals';
 import { frameDynamicInstructions } from './tail';
 import { askingToolHandler } from './hitl/input';
@@ -3544,18 +3545,14 @@ export function canEventActorPause(
 
 /**
  * Whether the admin tool filter (`includedTools` allowlist, else `filteredTools`
- * exclude list — same precedence as `loadAndFormatTools`) disables
+ * exclude list, via the shared {@link isAdminToolAllowed}) disables
  * `ask_user_question`. Enforced at RUN BUILD, not just in the tools-dialog listing:
  * agents saved before an admin filtered the tool out would otherwise keep exposing
- * it to the model, attaching checkpointers, and pausing runs — for a run-pausing
+ * it to the model, attaching checkpointers, and pausing runs; for a run-pausing
  * tool the filter must be an actual kill switch.
  */
 export function isAskUserQuestionAdminDisabled(appConfig?: AppConfig): boolean {
-  const included = appConfig?.includedTools;
-  if (included != null && included.length > 0) {
-    return !included.includes(ASK_USER_QUESTION_TOOL_NAME);
-  }
-  return appConfig?.filteredTools?.includes(ASK_USER_QUESTION_TOOL_NAME) === true;
+  return !isAdminToolAllowed(ASK_USER_QUESTION_TOOL_NAME, appConfig);
 }
 
 /**
@@ -5809,7 +5806,16 @@ export async function createRun({
   const childrenAsk =
     hitlCapable && pauseGap == null && canA2AChildAsk(agents, askToolAdminDisabled);
   const inputs = hitlCapable && pauseGap == null && toolsAsk;
-  if (hitl || asksUserQuestions || childrenAsk || inputs || eventActorCheckpointing) {
+  /** Resuming a paused run still needs its checkpointer even if the tool that paused it was hidden meanwhile. */
+  const resumingPause = sessionStartSource === 'resume' && hitlCapable && pauseGap == null;
+  if (
+    hitl ||
+    asksUserQuestions ||
+    childrenAsk ||
+    inputs ||
+    eventActorCheckpointing ||
+    resumingPause
+  ) {
     const checkpointer = await getAgentCheckpointer(
       agentsEndpointConfig?.checkpointer,
       conversationId ?? requestBody?.conversationId,
@@ -6045,8 +6051,12 @@ export async function createRun({
         ...(inputs && { maxToolInputRounds: getMaxQuestionRounds(appConfig?.mcpSettings) }),
       },
     }),
-    /** Keeps the checkpoint of a child. Without a policy hook it asks for no approval. */
-    ...(!hitl && !inputs && a2aChildHost.canAsk && { humanInTheLoop: { enabled: true } }),
+    /** Keeps the checkpoint of a child or a resumed approval whose tool was hidden meanwhile. */
+    ...(!hitl &&
+      !inputs &&
+      (a2aChildHost.canAsk || (resumingPause && reviewedToolApprovals != null)) && {
+        humanInTheLoop: { enabled: true },
+      }),
     ...(hooks && { hooks }),
     // Preemption is observation-only like the boundary hooks: the poll never
     // mutates and the SDK refuses to seal unless a PreemptBoundary matcher is

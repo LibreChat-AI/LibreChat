@@ -8,6 +8,9 @@ const {
 const {
   sendEvent,
   getToolkitKey,
+  filterAdminTools,
+  isAdminToolAllowed,
+  filterAdminExecutionTools,
   createGitHubCompareRegistry,
   getUserMCPAuthMap,
   createAuthIdentityContext,
@@ -530,6 +533,7 @@ async function loadToolDefinitionsWrapper({
   const mcpPermissionContext = createMCPPermissionContext(req);
   const canUseMCP = hasMCPTools ? await mcpPermissionContext.canUseServers(req.user) : true;
 
+  const { allowed: adminAllowedTools } = filterAdminTools(agent.tools, appConfig, agent.id);
   const isDefinitionToolAllowed = (tool) => {
     if (tool === Tools.file_search) {
       return checkCapability(AgentCapabilities.file_search) && canUseTool(tool);
@@ -564,7 +568,7 @@ async function loadToolDefinitionsWrapper({
     scheduleToolsEnabled,
     subscribeToolsEnabled,
   } = resolveMarkerTools({
-    tools: agent.tools,
+    tools: adminAllowedTools,
     config: req.config,
     checkCapability,
     canUseTool,
@@ -1351,6 +1355,7 @@ async function loadAgentTools({
   const canUseTool = await resolveAgentToolPermissions(req, agent.tools, enabledCapabilities);
 
   let includesWebSearch = false;
+  const { allowed: adminAllowedTools } = filterAdminTools(agent.tools, appConfig, agent.id);
   const isAgentToolAllowed = (tool) => {
     if (tool === Tools.file_search) {
       return checkCapability(AgentCapabilities.file_search) && canUseTool(tool);
@@ -1373,7 +1378,7 @@ async function loadAgentTools({
     return true;
   };
   const { tools: _agentTools } = resolveMarkerTools({
-    tools: agent.tools,
+    tools: adminAllowedTools,
     config: req.config,
     checkCapability,
     canUseTool,
@@ -1942,6 +1947,7 @@ async function loadToolsForExecution({
       .filter(
         (toolDef) =>
           !specialToolNames.has(toolDef.name) &&
+          isAdminToolAllowed(toolDef.name, appConfig) &&
           (toolDef.allowed_callers ?? ['direct']).includes('code_execution') &&
           (activeCodeExecutionToolNames == null || activeCodeExecutionToolNames.has(toolDef.name)),
       )
@@ -1949,7 +1955,9 @@ async function loadToolsForExecution({
   }
 
   const requestedNonSpecialToolNames = toolNames.filter((name) => !specialToolNames.has(name));
-  const allowedNonSpecialToolNames = requestedNonSpecialToolNames.filter((name) => {
+  const { allowed: adminAllowedExecutionTools, unavailable: adminUnavailable } =
+    filterAdminExecutionTools(requestedNonSpecialToolNames, appConfig, agent?.id);
+  const allowedNonSpecialToolNames = adminAllowedExecutionTools.filter((name) => {
     if (name !== Tools.execute_code) {
       return true;
     }
@@ -2038,11 +2046,14 @@ async function loadToolsForExecution({
     configurable.ptcToolMap = ptcToolMap;
   }
 
+  const finalUnavailable =
+    adminUnavailable.size > 0 ? new Map([...unavailable, ...adminUnavailable]) : unavailable;
+
   return {
     configurable,
     mcpSignIns,
     mcpRefused: selection.mcpRefused,
-    unavailable: unavailable.size ? unavailable : undefined,
+    unavailable: finalUnavailable.size ? finalUnavailable : undefined,
     loadedTools: allLoadedTools,
   };
 }

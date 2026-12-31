@@ -5643,6 +5643,8 @@
   "com_ui_tools_no_description": "No description provided",
   "com_ui_tools_remove": "Remove from agent",
   "com_ui_tools_unavailable": "Unavailable tool {{number}}",
+  "com_ui_tools_unavailable_status": "Not available right now",
+  "com_ui_tools_unavailable_description": "This tool is not available right now. It stays saved on this agent and will work again if an administrator makes it available.",
   "com_ui_tools_search_no_results": "Nothing matched your search",
   "com_ui_tools_section_title": "Tools",
   "com_ui_tools_shared_by": "Shared by {{name}}",

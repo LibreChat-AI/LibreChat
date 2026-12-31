@@ -23,6 +23,7 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { fitsApprovalCard, SEND_MESSAGE } from './contract';
 import { getSessionOwner, isSessionOwner } from './owner';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isAdminToolAllowed } from '~/tools/filter';
 import { isSessionSpendProtected } from './budget';
 import { toToolParameters } from '~/tools/schema';
 const schema = z.object({
@@ -36,8 +37,9 @@ export function getSessionSendCatalogTools(
   type: 'function';
   function: { name: string; description: string; parameters?: object };
 }> {
-  if (included.length > 0 ? !included.includes(SEND_MESSAGE) : filtered.includes(SEND_MESSAGE))
+  if (!isAdminToolAllowed(SEND_MESSAGE, { includedTools: included, filteredTools: filtered })) {
     return [];
+  }
   return [
     {
       type: 'function',
@@ -126,9 +128,7 @@ export function sessionWritePolicyAllows(
     (config.endpoints?.agents?.capabilities ?? defaultAgentCapabilities).includes(
       AgentCapabilities.tools,
     ) &&
-    (config.includedTools?.length
-      ? config.includedTools.includes(name)
-      : !config.filteredTools?.includes(name)) &&
+    isAdminToolAllowed(name, config) &&
     config.endpoints?.agents?.toolApproval?.enabled !== false &&
     config.config?.outputProtection == null &&
     config.messageFilter?.pii == null &&

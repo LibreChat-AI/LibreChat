@@ -385,6 +385,7 @@ export async function setUpSubagents<TContext>(
         skillPrimes: past.alwaysApplySkillPrimes,
         rawMcpServerNames: past.historicalMcpServerNames,
         toolsAvailable: capabilities.has(AgentCapabilities.tools),
+        adminToolFilter: appConfig,
       },
     );
   };

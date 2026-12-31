@@ -669,4 +669,35 @@ describe('turnContext tool groups', () => {
     expect(executed).toEqual(['beta:ok']);
     expect(String(turn3Result.messages[0].content)).toContain('not available');
   });
+
+  it('resets and omits an anchored agent tool when admin filteredTools hides it in an open chat', async () => {
+    const calcTool: LCTool = {
+      name: 'calculator',
+      description: 'Do arithmetic',
+      parameters: { type: 'object', properties: { input: { type: 'string' } } },
+    };
+    const turn1Groups = await collectToolGroups({
+      agent: { toolDefinitions: [calcTool], selectedToolNames: ['calculator'] },
+    });
+    const anchor: IContextEntry[] = [
+      {
+        key: 'tool:agent:calculator',
+        value: turn1Groups.groups.get('tool:agent:calculator')!.value,
+      },
+    ];
+
+    const turn2Groups = await collectToolGroups({
+      agent: { toolDefinitions: [], selectedToolNames: ['calculator'] },
+      adminToolFilter: { filteredTools: ['calculator'] },
+    });
+    expect(findToolResets(anchor, turn2Groups)).toContain('tools');
+    const plan = planTools({
+      agent: { toolDefinitions: [] },
+      anchor,
+      toolGroups: turn2Groups,
+      dispatch: true,
+    });
+    expect(plan.toolDefinitions.map((def) => def.name)).not.toContain('calculator');
+    expect(turn2Groups.unavailable.has('tool:agent:calculator')).toBe(false);
+  });
 });

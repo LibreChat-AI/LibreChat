@@ -5,6 +5,7 @@ const { Tool } = require('@librechat/agents/langchain/tools');
 const { Tools, ImageVisionTool } = require('librechat-data-provider');
 const {
   getToolkitKey,
+  isAdminCatalogToolAllowed,
   getGitHubCompareCatalogTools,
   getSessionSendCatalogTools,
   getSessionStartCatalogTools,
@@ -32,13 +33,14 @@ const { toolkits } = require('~/app/clients/tools/manifest');
  * @returns {Record<string, FunctionTool>} An object mapping each tool's plugin key to its instance.
  */
 function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] }) {
-  const filter = new Set([...adminFilter]);
-  const included = new Set(adminIncluded);
+  const filterConfig = { filteredTools: adminFilter, includedTools: adminIncluded };
+  const hasIncluded = Array.isArray(adminIncluded) && adminIncluded.length > 0;
+  const hasFiltered = Array.isArray(adminFilter) && adminFilter.length > 0;
   const tools = [];
   /* Structured Tools Directory */
   const files = fs.readdirSync(directory);
 
-  if (included.size > 0 && adminFilter.length > 0) {
+  if (hasIncluded && hasFiltered) {
     logger.warn(
       'Both `includedTools` and `filteredTools` are defined; `filteredTools` will be ignored.',
     );
@@ -46,7 +48,7 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
 
   for (const file of files) {
     const filePath = path.join(directory, file);
-    if (!isToolModuleFile(file) || (filter.has(file) && included.size === 0)) {
+    if (!isToolModuleFile(file) || (!hasIncluded && adminFilter.includes(file))) {
       continue;
     }
 
@@ -73,11 +75,7 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
       continue;
     }
 
-    if (filter.has(toolInstance.name) && included.size === 0) {
-      continue;
-    }
-
-    if (included.size > 0 && !included.has(file) && !included.has(toolInstance.name)) {
+    if (!isAdminCatalogToolAllowed(toolInstance.name, filterConfig, [file])) {
       continue;
     }
 
@@ -93,13 +91,9 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
   ];
   for (const toolInstance of basicToolInstances) {
     const formattedTool = formatFunctionTool(toolInstance);
-    let toolName = formattedTool[Tools.function].name;
-    toolName = getToolkitKey({ toolkits, toolName }) ?? toolName;
-    if (filter.has(toolName) && included.size === 0) {
-      continue;
-    }
-
-    if (included.size > 0 && !included.has(toolName)) {
+    const rawName = formattedTool[Tools.function].name;
+    const toolkitKey = getToolkitKey({ toolkits, toolName: rawName });
+    if (!isAdminCatalogToolAllowed(rawName, filterConfig, toolkitKey ? [toolkitKey] : undefined)) {
       continue;
     }
     tools.push(formattedTool);

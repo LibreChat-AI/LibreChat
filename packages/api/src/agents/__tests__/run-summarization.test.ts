@@ -9234,6 +9234,29 @@ describe('ask_user_question run wiring', () => {
     ]);
   });
 
+  it('keeps the checkpointer and HITL wiring on resume when a tool that paused the run is hidden meanwhile', async () => {
+    const filteredConfig = {
+      ...(plainAppConfig as unknown as Record<string, unknown>),
+      filteredTools: [ASK, 'send_message'],
+    } as unknown as AppConfig;
+    await createRun({
+      agents: [makeAgent({ tools: [askToolInstance] })] as never,
+      signal: new AbortController().signal,
+      appConfig: filteredConfig,
+      streaming: true,
+      streamUsage: true,
+      hitlCapable: true,
+      sessionStartSource: 'resume',
+      reviewedToolApprovals: {
+        decisions: [{ tool_call_id: 'call_1', decision: 'approve' }],
+      },
+    });
+    const config = (Run.create as jest.Mock).mock.calls[0][0] as Record<string, unknown>;
+    expect(getCheckpointer(config)).toBeDefined();
+    expect(config.humanInTheLoop).toMatchObject({ enabled: true });
+    expect(firstAgent(config).graphTools).toBeUndefined();
+  });
+
   it('composes with the approval policy: both humanInTheLoop and the checkpointer attach', async () => {
     const approvalConfig = {
       config: {},

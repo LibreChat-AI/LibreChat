@@ -65,6 +65,8 @@ export interface BuiltinItem extends ItemBase {
 export interface ToolItem extends ItemBase {
   kind: 'tool';
   plugin: TPlugin;
+  /** Saved on the agent, but omitted from the server's currently available tools. */
+  unavailable?: boolean;
 }
 
 export interface McpItem extends ItemBase {

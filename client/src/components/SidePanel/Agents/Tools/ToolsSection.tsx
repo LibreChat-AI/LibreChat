@@ -44,6 +44,7 @@ import { requiresFileManagerRemoval } from './items/capabilities';
 import { getMemoryChoice, getMemoryLabel } from './items/memory';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
+import { findUnavailableToolIds } from './items/unavailable';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { useSecretLine } from '~/components/Secrets/line';
 import { computeToggleAction } from './items/mutations';
@@ -314,6 +315,35 @@ export default function ToolsSection({ agentId }: Props) {
       });
   }, [attachedMcpServers, mcpServersMap, selected]);
 
+  const unlistedToolItems = useMemo<AgentItem[]>(() => {
+    if (regularTools == null || catalogFailure != null) {
+      return [];
+    }
+    const unavailableIds = findUnavailableToolIds({
+      tools,
+      catalog,
+      mcpServersMap,
+      capabilities: agentsConfig?.capabilities,
+    });
+    let pluginIndex = 0;
+    return unavailableIds.map((id) => {
+      const isAskUser = id === 'ask_user_question';
+      const name = isAskUser
+        ? localize('com_ui_ask_user')
+        : localize('com_ui_tools_unavailable', { number: ++pluginIndex });
+      return {
+        kind: 'tool',
+        id,
+        name,
+        description: isAskUser ? localize('com_ui_tools_unavailable_status') : '',
+        iconKey: isAskUser ? 'ask_user_question' : 'tool',
+        status: 'needs_setup',
+        unavailable: true,
+        plugin: { name, pluginKey: id, description: '' } as TPlugin,
+      };
+    });
+  }, [regularTools, catalogFailure, tools, catalog, mcpServersMap, agentsConfig, localize]);
+
   const memoryTool = useWatch({ control, name: 'memory' });
   const memoryAccess = useWatch({ control, name: 'memory_access' });
   /** Listed whatever the choice is: an agent without the memory tool can still read memories. */
@@ -332,7 +362,7 @@ export default function ToolsSection({ agentId }: Props) {
   const toolItems = useMemo(() => {
     const enabled = new Set(tools);
     const sortsServers = unlistedMcpItems.length > 0;
-    const combined = [...listed, ...unlistedMcpItems].sort((a, b) => {
+    const combined = [...listed, ...unlistedMcpItems, ...unlistedToolItems].sort((a, b) => {
       if (workspace && (isMemoryItem(a) || isMemoryItem(b))) {
         return Number(isMemoryItem(a)) - Number(isMemoryItem(b));
       }
@@ -357,7 +387,7 @@ export default function ToolsSection({ agentId }: Props) {
             }
           : item,
       );
-  }, [listed, unlistedMcpItems, tools, workspace]);
+  }, [listed, unlistedMcpItems, unlistedToolItems, tools, workspace]);
   const skillItems = useMemo(() => selected.filter((item) => item.kind === 'skill'), [selected]);
 
   const toolsSection = (
@@ -526,6 +556,18 @@ function SelectedSection({
   const { getServerStatusIconProps: statusOf } = useMCPServerManager({
     observeToolAuthorization: workspace,
   });
+  const itemStatus = (item: AgentItem) => {
+    if (item.kind === 'mcp') {
+      return getMcpStatus(item.server, statusOf(item.server.serverName), localize);
+    }
+    if (item.kind === 'tool' && item.unavailable) {
+      return {
+        label: localize('com_ui_tools_unavailable_status'),
+        tone: 'bg-status-warning',
+      };
+    }
+    return undefined;
+  };
   const notice = failure != null && (
     <LoadError
       beside
@@ -551,11 +593,7 @@ function SelectedSection({
             <ToolRow
               item={item}
               onInfo={onInfo}
-              status={
-                item.kind === 'mcp'
-                  ? getMcpStatus(item.server, statusOf(item.server.serverName), localize)
-                  : undefined
-              }
+              status={itemStatus(item)}
               onRemove={isMemoryItem(item) ? undefined : onRemove}
               secrets={secretsOf(item)}
             />
@@ -597,6 +635,7 @@ function SelectedSection({
               <ToolRow
                 item={item}
                 onInfo={onInfo}
+                status={item.kind === 'tool' && item.unavailable ? itemStatus(item) : undefined}
                 onRemove={isMemoryItem(item) ? undefined : onRemove}
                 secrets={secretsOf(item)}
               />

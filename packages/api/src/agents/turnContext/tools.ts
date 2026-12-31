@@ -8,10 +8,12 @@ import {
 } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { IContextEntry } from '@librechat/data-schemas';
+import type { AdminToolFilterConfig } from '~/tools/filter';
 import { builtinCapability, builtinRank, isUndispatchable, schemaProfile } from './builtins';
 import { getToolDefinition } from '~/tools/registry/definitions';
 import { formatMCPServerInstructions } from '~/mcp/utils';
 import { toolkitParent } from '~/tools/toolkits/mapping';
+import { isAdminToolAllowed } from '~/tools/filter';
 import { sortNames } from '~/agents/promptCache';
 
 /** Host policy passed to `@librechat/agents` `AgentInputs.toolDispatch` and `createToolSearch`. */
@@ -42,6 +44,7 @@ export const isToolGroupKey = (key: string): boolean => key.startsWith(TOOL_GROU
 const groupKey = (kind: string, name: string) => `${TOOL_GROUP_PREFIX}${kind}:${name}`;
 const isBuiltinKey = (key: string) => key.startsWith(groupKey(GroupKinds.builtin, ''));
 const isMcpKey = (key: string) => key.startsWith(groupKey(GroupKinds.mcp, ''));
+const isAgentToolKey = (key: string) => key.startsWith(groupKey(GroupKinds.agent, ''));
 const builtinName = (key: string) => key.slice(groupKey(GroupKinds.builtin, '').length);
 
 /** The schema part of a tool definition that reaches the provider. */
@@ -94,6 +97,8 @@ export interface LiveToolGroups {
    * loading or caller policy changes.
    */
   nonBindableTools?: Set<string>;
+  /** Active admin tool filter (`filteredTools` / `includedTools`) for dropping hidden agent tools. */
+  adminToolFilter?: AdminToolFilterConfig;
 }
 
 /** The fields of an initialized agent the tool plan reads and writes. */
@@ -262,6 +267,18 @@ export function isInaccessibleMCPGroup(
   return toolGroups.accessible != null && !toolGroups.accessible.has(key);
 }
 
+/** Whether an anchored `tool:agent:<name>` group is hidden by `filteredTools` / `includedTools`. */
+export function isAdminHiddenToolGroup(
+  key: string,
+  toolGroups: LiveToolGroups | undefined,
+): boolean {
+  if (toolGroups?.adminToolFilter == null || !isAgentToolKey(key)) {
+    return false;
+  }
+  const name = key.slice(groupKey(GroupKinds.agent, '').length);
+  return !isAdminToolAllowed(name, toolGroups.adminToolFilter);
+}
+
 /**
  * Whether a normalized MCP group key's live raw server owner set differs from the anchored owner
  * set (for example, `Sales Force` replaced by or joined by `Sales_Force`). Converges once
@@ -328,11 +345,13 @@ export async function collectToolGroups({
   getInstructions,
   getHidden,
   getAccessible,
+  adminToolFilter,
 }: {
   agent: ToolPlanAgent;
   getInstructions?: (servers: string[]) => Promise<Record<string, string>>;
   getHidden?: () => Promise<Iterable<string>>;
   getAccessible?: () => Promise<Iterable<string> | undefined>;
+  adminToolFilter?: AdminToolFilterConfig | null;
 }): Promise<LiveToolGroups> {
   const members = new Map<string, PlanToolDefinition[]>();
   const rawServersByKey = new Map<string, Set<string>>();
@@ -408,7 +427,13 @@ export async function collectToolGroups({
   }
   const unavailable = new Set(
     [...selectedGroupKeys(agent.selectedToolNames ?? [], agent.codeEnvAvailable)].filter(
-      (key) => !groups.has(key),
+      (key) =>
+        !groups.has(key) &&
+        !(
+          adminToolFilter != null &&
+          isAgentToolKey(key) &&
+          !isAdminToolAllowed(key.slice(groupKey(GroupKinds.agent, '').length), adminToolFilter)
+        ),
     ),
   );
   const hiddenRaw = new Set(hiddenRawIter);
@@ -425,6 +450,7 @@ export async function collectToolGroups({
     hiddenRaw,
     ...(accessible != null && { accessible, accessibleRaw }),
     ...(nonBindableTools.size > 0 && { nonBindableTools }),
+    ...(adminToolFilter != null && { adminToolFilter }),
   };
 }
 
@@ -712,6 +738,7 @@ export function planTools({
     if (
       group == null ||
       isInaccessibleMCPGroup(key, toolGroups, owners) ||
+      isAdminHiddenToolGroup(key, toolGroups) ||
       hasMCPKeyOwnerChanged(key, toolGroups, owners)
     ) {
       continue;
@@ -1015,7 +1042,10 @@ export function findToolResets(
     const owners = anchoredServerNames(group);
     if (isInaccessibleMCPGroup(key, toolGroups, owners)) {
       reasons.add('mcp_hidden');
-    } else if (hasMCPKeyOwnerChanged(key, toolGroups, owners)) {
+    } else if (
+      isAdminHiddenToolGroup(key, toolGroups) ||
+      hasMCPKeyOwnerChanged(key, toolGroups, owners)
+    ) {
       reasons.add('tools');
     }
     for (const tool of group.tools) {

@@ -24,7 +24,7 @@ export function hasConfigurableSettings(item: AgentItem): boolean {
         (item.id === 'web_search' && item.userProvidedAuth === true)
       );
     case 'tool':
-      return pluginNeedsAuth(item.plugin);
+      return item.unavailable !== true && pluginNeedsAuth(item.plugin);
     case 'mcp':
     case 'action':
       return true;
