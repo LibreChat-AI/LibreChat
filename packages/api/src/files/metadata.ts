@@ -35,10 +35,16 @@ const JPEG_TABLES: ReadonlySet<number> = new Set([
 ]);
 const JFIF_HEADER_BYTES = 14;
 
+/**
+ * More chunks or segments than this are left to the encoder, so that a file made of tiny ones costs
+ * this process neither time nor memory. Ordinary pictures have a few dozen, the largest some thousand.
+ */
+const MAX_PIECES = 10_000;
+
 function stripPng(input: Buffer): Buffer | null {
   const parts = [input.subarray(0, PNG_SIGNATURE_BYTES)];
   let at = PNG_SIGNATURE_BYTES;
-  while (at + PNG_CHUNK_FRAME_BYTES <= input.length) {
+  for (let piece = 0; piece < MAX_PIECES && at + PNG_CHUNK_FRAME_BYTES <= input.length; piece++) {
     const end = at + PNG_CHUNK_FRAME_BYTES + input.readUInt32BE(at);
     if (end > input.length) {
       return null;
@@ -74,23 +80,29 @@ function keepSegment(marker: number, segment: Buffer): Buffer | null {
   return isKept ? segment : null;
 }
 
+/** The byte that names the marker at `at`, behind any number of FF that fill up the space. */
+function skipFill(input: Buffer, at: number): number {
+  let next = at + 1;
+  while (input[next] === 0xff) {
+    next += 1;
+  }
+  return next;
+}
+
 /** Where the marker after the picture data at `from` begins. Stuffed bytes and restarts are data. */
 function endOfScan(input: Buffer, from: number): number {
-  let at = input.indexOf(0xff, from);
-  while (at !== -1) {
-    /* A marker may be filled up with any number of FF in front. */
-    let next = at + 1;
-    while (input[next] === 0xff) {
-      next += 1;
+  let at = from;
+  while (at < input.length) {
+    if (input[at] !== 0xff) {
+      at += 1;
+      continue;
     }
-    if (next >= input.length) {
-      return -1;
-    }
+    const next = skipFill(input, at);
     const isData = input[next] === 0x00 || (input[next] >= 0xd0 && input[next] <= 0xd7);
     if (!isData) {
-      return at;
+      return next < input.length ? at : -1;
     }
-    at = input.indexOf(0xff, next + 1);
+    at = next + 1;
   }
   return -1;
 }
@@ -101,21 +113,18 @@ function stripJpeg(input: Buffer): Buffer | null {
   }
   const parts = [input.subarray(0, 2)];
   let at = 2;
-  while (at + 1 < input.length) {
+  for (let piece = 0; piece < MAX_PIECES; piece++) {
     if (input[at] !== 0xff) {
       return null;
     }
+    at = skipFill(input, at) - 1;
     const marker = input[at + 1];
-    if (marker === 0xff) {
-      at += 1;
-      continue;
-    }
     if (marker === JPEG_END) {
       parts.push(input.subarray(at, at + 2));
       return Buffer.concat(parts);
     }
     /* Markers below C0 and D0 to D8 have no length and no place between segments. */
-    if (marker < 0xc0 || (marker >= 0xd0 && marker <= JPEG_START) || at + 4 > input.length) {
+    if (at + 4 > input.length || marker < 0xc0 || (marker >= 0xd0 && marker <= JPEG_START)) {
       return null;
     }
     const length = input.readUInt16BE(at + 2);

@@ -199,6 +199,26 @@ describe('stripMetadata', () => {
     ).toBeNull();
   });
 
+  it('leaves a file made of very many tiny parts to the encoder', async () => {
+    const tiny = (part: Buffer, count = 500_000) => Buffer.alloc(part.length * count, part);
+    const jpeg = await scene().jpeg({ progressive: true }).toBuffer();
+    const secondScan = jpeg.indexOf(
+      Buffer.from([0xff, 0xda]),
+      jpeg.indexOf(Buffer.from([0xff, 0xda])) + 2,
+    );
+    expect(secondScan).toBeGreaterThan(0);
+    for (const part of [segment(0xfe, ''), segment(0xdb, '')]) {
+      expect(stripMetadata(at(jpeg, secondScan, tiny(part)), 'jpeg')).toBeNull();
+    }
+    const png = await scene().png().toBuffer();
+    for (const part of [chunk('tEXt'), chunk('IDAT')]) {
+      expect(stripMetadata(at(png, AFTER_IHDR, tiny(part)), 'png')).toBeNull();
+    }
+    /* As many as a large picture can have in earnest. */
+    const many = at(jpeg, secondScan, tiny(segment(0xfe, ''), 5_000));
+    expect(stripMetadata(many, 'jpeg')!.equals(stripMetadata(jpeg, 'jpeg')!)).toBe(true);
+  });
+
   it('reads random bytes without an error', () => {
     let seed = 7;
     const random = () => (seed = (seed * 48_271) % 2_147_483_647) % 256;
