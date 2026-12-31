@@ -10,6 +10,7 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
+import { createMCPAppBindingCodec } from '~/mcp/apps/binding';
 import { toMCPToolCallError } from '~/mcp/failure';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -95,10 +96,11 @@ beforeEach(() => {
     requiresOAuth: false,
     obo: { scopes: 'api://company/.default' },
   };
-  manager = new MCPManager();
+  manager = new MCPManager(undefined, undefined, createMCPAppBindingCodec('secret'));
   manager.appConnections = {
     has: jest.fn(async () => false),
     getConnectionCount: jest.fn(() => 0),
+    getPooledConnection: jest.fn(() => undefined),
   } as unknown as ConnectionsRepository;
   jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
     isAppServerConfig: async () => false,
@@ -437,5 +439,97 @@ describe('concurrent calls on a shared OBO connection when a token is rejected',
     expect(sessions.size).toBe(1);
     expect(forced()).toHaveLength(1);
     expect(bearers[bearers.length - 1]).toBe('Bearer token-2');
+  });
+
+  it('clears rejected status when a forced exchange returns the same token so later calls reuse the cache', async () => {
+    await expect(call()).resolves.toBeDefined();
+
+    // Transient server fault: rejects the call once, then accepts the same token-1 returned by forced exchange.
+    let acceptAfterForced = true;
+    const sameTokenExchange = jest.fn<ReturnType<OboTokenResolver>, Parameters<OboTokenResolver>>(
+      async (_user, _token, _scopes, fromCache) => {
+        if (!fromCache && acceptAfterForced) {
+          taken = new Set(['token-1']);
+        }
+        return { access_token: 'token-1', expires_in: 3600 };
+      },
+    );
+
+    taken = new Set();
+    await expect(call({ oboTokenResolver: sameTokenExchange })).resolves.toBeDefined();
+    expect(
+      sameTokenExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(1);
+
+    // Three subsequent calls must use the cache (1 cached lookup each, 0 further forced exchanges).
+    sameTokenExchange.mockClear();
+    for (let i = 0; i < 3; i += 1) {
+      await expect(call({ oboTokenResolver: sameTokenExchange })).resolves.toBeDefined();
+    }
+    expect(
+      sameTokenExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(0);
+    expect(sameTokenExchange).toHaveBeenCalledTimes(3);
+
+    // If the server keeps refusing the same token, the call fails without looping and the next tries once again.
+    acceptAfterForced = false;
+    taken = new Set();
+    sameTokenExchange.mockClear();
+    await expect(call({ oboTokenResolver: sameTokenExchange })).rejects.toThrow();
+    expect(
+      sameTokenExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(1);
+
+    await expect(call({ oboTokenResolver: sameTokenExchange })).rejects.toThrow();
+    expect(
+      sameTokenExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(2);
+  });
+
+  it('clears rejected status in runAppOperation when a forced exchange returns the same token without looping', async () => {
+    const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
+    const sameTokenExchange = jest.fn<ReturnType<OboTokenResolver>, Parameters<OboTokenResolver>>(
+      async () => ({ access_token: 'token-1', expires_in: 3600 }),
+    );
+    const runDirect = () =>
+      manager.withServer(
+        {
+          user,
+          serverName,
+          flowManager,
+          connectionTarget: { serverConfig: config, connectionOwner: 'operator' },
+          allowlists: {
+            allowedDomains: null,
+            allowedAddresses: [host],
+            useSSRFProtection: false,
+          },
+          oboTokenResolver: sameTokenExchange,
+          upstreamTokenProvider: signIn,
+          onOAuthCredentialsChanging: async () => async () => undefined,
+        },
+        (server) => server.callTool('whoami', {}),
+      );
+
+    await expect(runDirect()).resolves.toBeDefined();
+
+    // Transient server fault: rejects the direct call; forced exchange returns the same token-1 so
+    // isReplaced is false and runAppOperation fails cleanly without looping.
+    sameTokenExchange.mockClear();
+    taken = new Set();
+    await expect(runDirect()).rejects.toThrow();
+    expect(
+      sameTokenExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(1);
+
+    // Server accepts token-1 again: three later operations reuse the cache with no forced exchange.
+    taken = new Set(['token-1']);
+    sameTokenExchange.mockClear();
+    for (let i = 0; i < 3; i += 1) {
+      await expect(runDirect()).resolves.toBeDefined();
+    }
+    expect(
+      sameTokenExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(0);
+    expect(sameTokenExchange).toHaveBeenCalledTimes(3);
   });
 });

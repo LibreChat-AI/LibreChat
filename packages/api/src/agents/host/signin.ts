@@ -102,7 +102,13 @@ export function createRunSignInClient(
         return tokens;
       };
       return ({ forceRefresh, signal } = {}) => {
-        if (!forceRefresh) return renewal ? detachOnAbort(renewal, signal) : read({ signal });
+        if (!forceRefresh) {
+          if (!renewal) return read({ signal });
+          return detachOnAbort(renewal, signal).catch(() => {
+            signal?.throwIfAborted();
+            return read({ signal });
+          });
+        }
         /**
          * The web process renews a user's tokens at most once a minute, so calls that were
          * refused together wait for one renewal. Stopping one of them does not end it.

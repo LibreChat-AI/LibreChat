@@ -2324,6 +2324,9 @@ export class MCPManager extends UserConnectionManager {
               `${logPrefix} OBO token refresh failed. Cannot execute tool ${toolName}. Re-authenticate the user and retry.`,
             );
           }
+          if (forceRefresh) {
+            connection!.clearOboTokenRejected?.(oboTokens.access_token);
+          }
           return oboTokens;
         };
 
@@ -3226,14 +3229,12 @@ export class MCPManager extends UserConnectionManager {
           exchange
         ) {
           const cached = await exchange.getTokens(false);
-          if (
-            isReplaced(tokens, cached) &&
-            !connection.isOboTokenRejected?.(cached.obo?.access_token)
-          ) {
+          if (!connection.isOboTokenRejected?.(cached.obo?.access_token)) {
             tokens = cached;
           } else {
             hasExchangedAgain = true;
             const next = await exchange.getTokens(true);
+            connection.clearOboTokenRejected?.(next.obo?.access_token);
             if (isReplaced(tokens, next)) {
               tokens = next;
             }
@@ -3409,6 +3410,7 @@ export class MCPManager extends UserConnectionManager {
             }
           }
           const next = await exchange.getTokens(true);
+          connection?.clearOboTokenRejected?.(next.obo?.access_token);
           if (isReplaced(tokens, next)) {
             tokens = next;
             continue;

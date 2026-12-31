@@ -616,6 +616,50 @@ describe('the token of a stored sign-in', () => {
     expect(deps.issue.mock.calls[2][2]).toEqual({ issued: 'renewed-token', renew: undefined });
   });
 
+  it('falls back to a plain read when a renewal in flight fails, while keeping forced callers failing and abort isolated', async () => {
+    claimRenewal.mockResolvedValueOnce(true);
+    let releaseRenewal!: () => void;
+    const renewalGate = new Promise<void>((resolve) => {
+      releaseRenewal = resolve;
+    });
+    let renewalStarted!: () => void;
+    const renewalStartedGate = new Promise<void>((resolve) => {
+      renewalStarted = resolve;
+    });
+
+    deps.issue.mockImplementation(async (_signIn, _user, { renew }) => {
+      if (renew) {
+        renewalStarted();
+        await renewalGate;
+        throw new BackgroundSignInRequiredError('expired');
+      }
+      return stored;
+    });
+
+    await run(async () => {
+      const source = client.source();
+      const forcedOne = source({ forceRefresh: true });
+      const forcedTwo = source({ forceRefresh: true });
+      await renewalStartedGate;
+
+      const stop = new AbortController();
+      const stoppedOrdinary = source({ signal: stop.signal });
+      const waitingOrdinary = source();
+
+      stop.abort(new Error('stopped'));
+      await expect(stoppedOrdinary).rejects.toThrow('stopped');
+
+      releaseRenewal();
+      await expect(forcedOne).rejects.toBeInstanceOf(BackgroundSignInRequiredError);
+      await expect(forcedTwo).rejects.toBeInstanceOf(BackgroundSignInRequiredError);
+      await expect(waitingOrdinary).resolves.toEqual(stored);
+    });
+
+    expect(deps.issue).toHaveBeenCalledTimes(2);
+    expect(deps.issue.mock.calls[0][2]).toEqual({ issued: undefined, renew: true });
+    expect(deps.issue.mock.calls[1][2]).toEqual({ issued: undefined, renew: undefined });
+  });
+
   it('comes with the ID token only where something is sent it', async () => {
     const { id_token: _id, ...rest } = stored;
     deps.getConfig.mockResolvedValue({ endpoints: undefined });

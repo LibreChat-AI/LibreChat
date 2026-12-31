@@ -1447,6 +1447,13 @@ export class MCPConnection extends EventEmitter {
     return Boolean(accessToken && this.rejectedOboTokens.has(this.digestOboToken(accessToken)));
   }
 
+  public clearOboTokenRejected(accessToken: string | undefined): void {
+    if (!accessToken) {
+      return;
+    }
+    this.rejectedOboTokens.delete(this.digestOboToken(accessToken));
+  }
+
   private getActiveRequestHeaders(isGet = false): Record<string, string> | null | undefined {
     return isGet
       ? this.getRequestHeaders()
