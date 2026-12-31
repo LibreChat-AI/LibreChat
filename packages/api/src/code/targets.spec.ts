@@ -561,6 +561,7 @@ describe('subagent code routing', () => {
         codeEnvAvailable: true,
         fileSearchAvailable: false,
         toolIntentsAvailable: false,
+        visualsAvailable: false,
         backgroundToolsAvailable: false,
         statefulSessionsAvailable: true,
       },

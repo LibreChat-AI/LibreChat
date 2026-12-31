@@ -46,6 +46,7 @@ type VersionedAgent = Pick<
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
+  | 'visuals'
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
@@ -128,6 +129,7 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     text_only,
     allow_parameter_overrides,
     allow_caller_instructions,
+    visuals,
     subagents,
     memory_scope,
     memory_access,
@@ -169,6 +171,7 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     text_only,
     allow_parameter_overrides,
     allow_caller_instructions,
+    visuals,
     subagents,
     memory_scope,
     /** Left out when there is none, so that the identity of every other agent stays what it was. */

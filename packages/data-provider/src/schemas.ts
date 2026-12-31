@@ -522,6 +522,7 @@ export const defaultAgentFormValues = {
   text_only: undefined as boolean | undefined,
   allow_parameter_overrides: undefined as boolean | null | undefined,
   allow_caller_instructions: undefined as boolean | null | undefined,
+  visuals: undefined as boolean | null | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
   plugins: undefined as AgentPlugin[] | undefined,

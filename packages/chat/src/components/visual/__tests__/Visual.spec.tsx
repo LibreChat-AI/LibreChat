@@ -214,6 +214,20 @@ describe('a visual in a reply', () => {
   });
 });
 
+describe('a calculator whose input is named like something every object has', () => {
+  it('starts with the value it was given', async () => {
+    const inputs = [{ id: 'constructor', label: 'People', min: 0, max: 9, step: 1, value: 4 }];
+    const outputs = [{ label: 'Twice', formula: 'constructor * 2' }];
+    show({ kind: 'calculator', inputs, outputs });
+    const slider = await screen.findByRole('slider', { name: 'People' });
+    expect(slider).toHaveAttribute('aria-valuenow', '4');
+    expect(screen.getByText('8', { selector: 'dd' })).toBeVisible();
+    act(() => slider.focus());
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(screen.getByText('10', { selector: 'dd' })).toBeVisible();
+  });
+});
+
 describe('a visual that is still being written', () => {
   it('grows with its points, and holds the place of a flow', async () => {
     const start = '{"kind":"line","x":["Jan","Feb"],"series":[{"name":"A","values":[1,2';

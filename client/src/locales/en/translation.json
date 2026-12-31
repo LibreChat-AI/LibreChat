@@ -2355,6 +2355,8 @@
   "com_ui_agent_version_restore_too_large": "Nothing was restored: this agent's history is too large to save its current state first.",
   "com_ui_agent_version_title": "Version {{versionNumber}}",
   "com_ui_agent_version_unknown_date": "Unknown date",
+  "com_ui_agent_visuals": "Small visuals in answers",
+  "com_ui_agent_visuals_info": "The agent may draw a chart, a comparison, a flow, a timeline or a calculator inside an answer where it helps.",
   "com_ui_agents": "Agents",
   "com_ui_agents_load_error": "Couldn't load your agents",
   "com_ui_agents_allow_create": "Allow creating Agents",

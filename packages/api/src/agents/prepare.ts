@@ -56,6 +56,8 @@ export interface RunAccess extends SkillAccess<SkillIds[number]> {
   codeEnvAvailable: boolean;
   fileSearchAvailable: boolean;
   toolIntentsAvailable: boolean;
+  /** The deployment's switch, for an entry point whose answers are shown with their visuals. */
+  visualsAvailable: boolean;
   backgroundToolsAvailable: boolean;
   statefulSessionsAvailable: boolean;
   skillsCapabilityEnabled: boolean;
@@ -82,6 +84,8 @@ export interface AgentRun {
   isResume?: boolean;
   /** Set for an entry point without a later turn that could report what a tool does after the run. */
   backgroundEndsWithRun: boolean;
+  /** Whether whoever shows the answer draws the visuals in it. */
+  drawsVisuals: boolean;
   /** Whether the deprecated chain of an agent is followed besides its handoffs. */
   agentChain: boolean;
 }
@@ -271,6 +275,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
      *  that the loader is about to drop. */
     fileSearchAvailable: fileSearchEnabled && toolRoleGrants?.fileSearch === true,
     toolIntentsAvailable: capabilities.has(AgentCapabilities.tool_intents),
+    visualsAvailable: run.drawsVisuals && capabilities.has(AgentCapabilities.visuals),
     backgroundToolsAvailable: capabilities.has(AgentCapabilities.run_in_background),
     statefulSessionsAvailable: capabilities.has(AgentCapabilities.stateful_code_sessions),
     skillsCapabilityEnabled,
@@ -297,6 +302,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     codeEnvAvailable: access.codeEnvAvailable,
     fileSearchAvailable: access.fileSearchAvailable,
     toolIntentsAvailable: access.toolIntentsAvailable,
+    visualsAvailable: access.visualsAvailable,
     backgroundToolsAvailable: access.backgroundToolsAvailable,
     backgroundEndsWithRun: run.backgroundEndsWithRun,
     statefulSessionsAvailable: access.statefulSessionsAvailable,

@@ -17,12 +17,12 @@ export function Calculator({
 }): ReactElement {
   const base = useId();
   const [box, width] = useWidth();
-  const [changed, setChanged] = useState<Record<string, number>>({});
+  const [changed, setChanged] = useState<ReadonlyMap<string, number>>(new Map());
   const formulas = useMemo(() => {
     const ids = inputs.map(({ id }) => id);
     return outputs.map((output) => ({ ...output, work: readFormula(output.formula, ids) }));
   }, [inputs, outputs]);
-  const scope = Object.fromEntries(inputs.map(({ id, value }) => [id, changed[id] ?? value]));
+  const scope = Object.fromEntries(inputs.map(({ id, value }) => [id, changed.get(id) ?? value]));
   const narrow = width > 0 && width < NARROW;
 
   return (
@@ -50,7 +50,7 @@ export function Calculator({
                 value={[scope[id]]}
                 aria-labelledby={`${base}${id}`}
                 aria-valuetext={text}
-                onValueChange={([next]) => setChanged((all) => ({ ...all, [id]: next }))}
+                onValueChange={([next]) => setChanged((all) => new Map(all).set(id, next))}
                 className={cn('h-4', narrow ? 'order-last basis-full' : 'w-auto flex-1')}
               />
               <span aria-hidden="true" className="min-w-18 text-end font-medium tabular-nums">

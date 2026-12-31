@@ -66,6 +66,7 @@ function setup({
       fileSearchAvailable: false,
       defaultActiveOnShare: false,
       toolIntentsAvailable: false,
+      visualsAvailable: false,
       backgroundToolsAvailable,
       accessibleSkillIds: [],
       editableSkillIds: [],

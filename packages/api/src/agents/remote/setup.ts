@@ -156,6 +156,8 @@ export async function setUpRemoteAgentRun(
       /** API-only: no later turn of an API run would report what a tool does after the run, so the
        *  run waits for its background calls before it ends (`createRunTasks`). */
       backgroundEndsWithRun: true,
+      /** API-only: a program that shows no visuals would show their source instead. */
+      drawsVisuals: payload.visuals === true,
       skillsToggle: payload.ephemeralAgent?.skills,
       user: { id: userId, role, idOnTheSource: services.user?.idOnTheSource },
     },

@@ -350,6 +350,7 @@ type AgentBaseShape = {
   text_only: z.ZodOptional<z.ZodBoolean>;
   allow_parameter_overrides: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   allow_caller_instructions: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+  visuals: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
   memory_access: z.ZodOptional<z.ZodNullable<z.ZodEnum<typeof MemoryAccess>>>;
   /** @deprecated Use edges instead */
@@ -394,6 +395,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   /** `null` goes back to the default, `CALLER_DEFAULTS`. */
   allow_parameter_overrides: z.boolean().nullable().optional(),
   allow_caller_instructions: z.boolean().nullable().optional(),
+  visuals: z.boolean().nullable().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
   /** `null` goes back to what the entry point does. */
   memory_access: z.nativeEnum(MemoryAccess).nullable().optional(),
