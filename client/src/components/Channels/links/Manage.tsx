@@ -4,6 +4,7 @@ import { useQueries } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
   Button,
+  ErrorCard,
   FilterInput,
   EmptyState,
   OGDialog,
@@ -27,8 +28,8 @@ import {
   useProviderLinks,
 } from './queries';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { failedRead } from '~/utils/reload';
-import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
@@ -98,19 +99,21 @@ export default function Manage({
   const [confirm, setConfirm] = useState<string | null>(null);
   const [bulk, setBulk] = useState(false);
   const [after, setAfter] = useState<string | null>(null);
-  /** The error count left by a failed Load more; a later refresh failure raises the count. */
-  const [nextError, setNextError] = useState<number | null>(null);
+  const linksKey = [QueryKeys.channelProviderLinks, principalKey, provider] as const;
+  const countsKey = [QueryKeys.channelLinksSummary, principalKey] as const;
   const links = useProviderLinks(principalKey, provider, open);
+  const linksFailure = useQueryFailure(links, `${principalKey}:${provider}:${open}`, linksKey);
   const revoke = useRevokeLink(principalKey, provider);
   const revokeAll = useRevokeAll(principalKey, provider);
   const busy = revoke.isLoading || revokeAll.isLoading;
   // After a failed read (a reconciling reread included) the rows may hold revisions the server
   // already moved past, so writes wait for a successful Retry; closing the dialog does not.
-  const locked = busy || links.isError;
+  const locked = busy || linksFailure != null;
   // Disconnect all sends the summary's active count; a summary that failed to refresh may count
   // links already revoked, so the bulk action waits until it is read again.
   const counts = useLinksSummary(principalKey);
-  const stale = locked || counts.isError;
+  const countsFailure = useQueryFailure(counts, `${principalKey}:${open}`, countsKey);
+  const stale = locked || countsFailure != null;
   const listed = failedRead(links) ? undefined : links.data;
   const items = useMemo(() => listed?.pages.flatMap((page) => page.items) ?? [], [listed]);
   const names = useAgentNames(items, provider);
@@ -124,13 +127,10 @@ export default function Manage({
    * for it and the click sees a reread that is running. */
   const { isFetching } = links;
   const more = () =>
-    void Promise.resolve(isFetching && links.refetch({ cancelRefetch: false })).then(
-      async (reread) => {
-        if (reread && reread.isError) return;
-        const next = await links.fetchNextPage();
-        setNextError(next.isError ? next.errorUpdateCount : null);
-      },
-    );
+    void Promise.resolve(isFetching && links.refetch({ cancelRefetch: false })).then((reread) => {
+      if (reread && reread.isError) return;
+      return links.fetchNextPage({ cancelRefetch: false });
+    });
   const title = localize(
     slack ? 'com_ui_channel_links_slack_title' : 'com_ui_channel_links_discord_title',
   );
@@ -293,28 +293,26 @@ export default function Manage({
               hasMoreResults={links.hasNextPage === true}
             />
           )}
-          {links.isLoading && <Loading />}
-          {links.isError && (
+          {links.isLoading && !linksFailure && <Loading />}
+          {linksFailure && (
             <ErrorCard
               message={localize(
                 failureLabel(
-                  links.error,
+                  linksFailure.error,
                   slack ? 'com_ui_channel_links_read_error' : 'com_ui_discord_links_read_error',
                 ),
               )}
-              action={{
-                label: localize('com_ui_retry'),
-                onClick: () =>
-                  links.data && nextError === links.errorUpdateCount
-                    ? more()
-                    : void links.refetch(),
-              }}
+              manualRetryFailed={linksFailure.manualRetryFailed}
+              action={retryAction(linksFailure, localize('com_ui_retry'))}
             />
           )}
-          {counts.isError && !links.isError && (
+          {countsFailure && !linksFailure && (
             <ErrorCard
-              message={localize(failureLabel(counts.error))}
-              action={{ label: localize('com_ui_retry'), onClick: () => void counts.refetch() }}
+              message={localize(
+                failureLabel(countsFailure.error, 'com_ui_channel_links_read_error'),
+              )}
+              manualRetryFailed={countsFailure.manualRetryFailed}
+              action={retryAction(countsFailure, localize('com_ui_retry'))}
             />
           )}
           {listed && items.length === 0 && (
@@ -377,7 +375,7 @@ export default function Manage({
               )}
             />
           )}
-          {links.hasNextPage && !links.isError && (
+          {links.hasNextPage && !linksFailure && (
             <Button
               variant="outline"
               className="self-center"

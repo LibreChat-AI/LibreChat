@@ -1,8 +1,8 @@
 import { useId, useState } from 'react';
 import { Hash, Lock, MessageSquare, Plus, User } from 'lucide-react';
-import { Dropdown, Skeleton, labelVariants } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
+import { Dropdown, ErrorCard, Skeleton, labelVariants } from '@librechat/client';
 import type {
   SlackWorkspace,
   SlackChannelOption,
@@ -10,9 +10,10 @@ import type {
   SlackWorkspaceAgentOption,
 } from 'librechat-data-provider';
 import { SearchPicker } from '~/components/Sharing/PeoplePicker/SearchPicker';
-import { ScrollSentinel, ErrorCard } from '~/components/ui';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useSlackRoutes } from '../useSlackWorkspaces';
+import { ScrollSentinel } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
 import AddButton from '../AddButton';
@@ -56,12 +57,15 @@ export default function Routes({
   const [adding, setAdding] = useState(false);
   const [picked, setPicked] = useState<SlackChannelOption | null>(null);
   const [query, setQuery] = useState('');
+  const routesKey = [QueryKeys.slackWorkspaceRoutes, principalKey, workspaceId] as const;
   const routes = useSlackRoutes(principalKey, workspaceId);
+  const routesFailure = useQueryFailure(routes, `${principalKey}:${workspaceId}`, routesKey);
   const channels = useQuery(
     [QueryKeys.slackWorkspaceChannels, principalKey, workspaceId, query],
     () => dataService.getSlackWorkspaceChannels(workspaceId, query || undefined),
     { enabled: adding && !picked, retry: false, refetchOnWindowFocus: false },
   );
+  const channelsFailure = useQueryFailure(channels, `${principalKey}:${workspaceId}:${query}`);
   const change = useMutation({
     mutationKey: [MutationKeys.slackWorkspaceRoutes, principalKey, workspaceId],
     mutationFn: async (input: Change) => {
@@ -139,7 +143,7 @@ export default function Routes({
       <h3 id={`${id}-title`} className={labelVariants({ variant: 'section' })}>
         {localize('com_ui_slack_routing')}
       </h3>
-      {routes.isLoading && (
+      {routes.isLoading && !routesFailure && (
         <div className="flex flex-col gap-2">
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
@@ -227,7 +231,7 @@ export default function Routes({
                       if (!channel.routed) setPicked(channel);
                     }}
                     isLoading={channels.isFetching}
-                    minQueryLengthForNoResults={channels.isError ? Infinity : 1}
+                    minQueryLengthForNoResults={channelsFailure ? Infinity : 1}
                   />
                 )}
               </div>
@@ -251,22 +255,26 @@ export default function Routes({
       <ScrollSentinel
         hasMore={routes.hasNextPage === true}
         loading={routes.isFetchingNextPage}
-        disabled={routes.isError}
+        disabled={routesFailure != null || routes.isFetching}
         onReach={() => void routes.fetchNextPage({ cancelRefetch: false })}
       />
-      {routes.isError && (
+      {routesFailure && (
         <ErrorCard
-          message={localize(channelErrorLabel(routes.error, 'com_ui_slack_route_error'))}
-          action={{ label: localize('com_ui_retry'), onClick: () => void routes.refetch() }}
+          message={localize(
+            channelErrorLabel(routesFailure.error, 'com_ui_slack_routes_load_error'),
+          )}
+          manualRetryFailed={routesFailure.manualRetryFailed}
+          action={retryAction(routesFailure, localize('com_ui_retry'))}
         />
       )}
       {adding && channels.data?.truncated && !picked && (
         <p className="text-text-secondary text-xs">{localize('com_ui_slack_channels_truncated')}</p>
       )}
-      {adding && channels.isError && (
+      {adding && channelsFailure && (
         <ErrorCard
-          message={localize(channelErrorLabel(channels.error, 'com_ui_slack_route_error'))}
-          action={{ label: localize('com_ui_retry'), onClick: () => void channels.refetch() }}
+          message={localize(channelErrorLabel(channelsFailure.error, 'com_ui_channels_list_error'))}
+          manualRetryFailed={channelsFailure.manualRetryFailed}
+          action={retryAction(channelsFailure, localize('com_ui_retry'))}
         />
       )}
       {routes.data && (adding || agents.size > 0) && (

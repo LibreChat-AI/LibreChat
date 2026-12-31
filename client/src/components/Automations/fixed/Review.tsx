@@ -28,6 +28,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  ErrorCard,
 } from '@librechat/client';
 import type { ResumeSubmitTransport } from '@librechat/chat/components';
 import type { TFixedSchedulePause } from 'librechat-data-provider';
@@ -35,6 +36,7 @@ import type { FixedStreamState } from './stream';
 import { FixedPauseError, fixedPauseStatus, followFixedPause, followFixedRun } from './stream';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize } from '~/hooks';
 import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useGetStartupConfig } from '~/data-provider/Endpoints';
 import useDeadline from '~/components/Responses/useDeadline';
 import { getMessageTimestamp } from '~/utils';
@@ -222,6 +224,16 @@ function Review({
     refetchOnReconnect: false,
     retry: false,
   });
+  const failure = useQueryFailure(
+    {
+      ...query,
+      refetch: (options) => {
+        refreshStop();
+        return query.refetch(options);
+      },
+    },
+    `${principal}:${conversationId}:${run}`,
+  );
   // A refetch can report a consumed pause while retaining its last successful payload.
   if (running && (!query.data || fixedPauseStatus(query.error) === 404))
     return (
@@ -236,26 +248,17 @@ function Review({
         }}
       />
     );
-  if (query.isFetching) return <p role="status">{localize('com_ui_fixed_run_loading')}</p>;
-  if (query.isError || !query.data) {
+  if (query.isFetching && !failure)
+    return <p role="status">{localize('com_ui_fixed_run_loading')}</p>;
+  if (failure || !query.data) {
+    const error = failure?.error ?? query.error;
+    const terminal = unavailable(error);
     return (
-      <div className="space-y-2">
-        <Alert variant="error">
-          {localize(
-            unavailable(query.error) ? 'com_ui_fixed_run_unavailable' : 'com_ui_fixed_run_error',
-          )}
-        </Alert>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            refreshStop();
-            void query.refetch();
-          }}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      </div>
+      <ErrorCard
+        message={localize(terminal ? 'com_ui_fixed_run_unavailable' : 'com_ui_fixed_run_error')}
+        manualRetryFailed={!terminal && failure?.manualRetryFailed === true}
+        action={terminal ? undefined : retryAction(failure, localize('com_ui_retry'))}
+      />
     );
   }
   return (
