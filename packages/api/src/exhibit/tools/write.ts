@@ -162,25 +162,37 @@ async function check(
 /**
  * Copied files stay as they are, so a mistake in one is not refused, only named as unchecked. But a
  * live page has to be one that can run, and like an old page it does not pass without a verdict.
+ * `loadKept` brings the old pages that stay, which are known only when it is known what is copied.
  */
 async function checkCopies(
   checker: ArtifactToolDeps['checker'],
   copies: readonly ImportedFile[],
   { isBuilt, isLive, fileSize }: Pick<DraftJob, 'isBuilt' | 'isLive' | 'fileSize'>,
-  options: CheckOptions,
+  { loadKept, ...options }: CheckOptions & { loadKept?: CheckOptions['loadSources'] },
 ): Promise<CheckerResult> {
   if (isBuilt) {
     return { ok: true, files: [], unchecked: [] };
   }
   const pages = copies.filter(({ path }) => PAGE.test(path));
-  if (isLive && pages.length > 0) {
+  if (isLive && (pages.length > 0 || loadKept)) {
     const sources = new Map(
       pages.map(({ path, content }) => [
         path,
         typeof content === 'string' ? content : content.toString('latin1'),
       ]),
     );
-    const draft = await checker.run({ files: [], edits: [], sources, fileSize, isLive }, options);
+    const draft = await checker.run(
+      { files: [], edits: [], sources, fileSize, isLive },
+      {
+        ...options,
+        ...(loadKept && {
+          loadSources: async (signal: AbortSignal) => {
+            const kept = await loadKept(signal);
+            return { ...kept, sources: new Map([...kept.sources, ...sources]) };
+          },
+        }),
+      },
+    );
     if (!draft.ok) {
       return draft;
     }
@@ -505,7 +517,7 @@ export const updateArtifact = (
     const isLive = hasCalls || showsLive(embeds ?? base.embeds);
     const replaced = new Set([...edited, ...files.map(({ path }) => path), ...remove]);
     /** Pages that were saved before the artifact had calls, under looser rules. */
-    const pages =
+    const oldPages =
       isLive && !base.live
         ? base.files
             .map(({ path }) => path)
@@ -514,10 +526,11 @@ export const updateArtifact = (
 
     const { fileSize } = limitsOf(caller);
     const startMs = settingsOf(caller).tools.checkStartMs;
-    const loadSources = async (loadSignal: AbortSignal) => {
+    const pages = countCopies(args) > 0 ? [] : oldPages;
+    const loaderOf = (texts: string[], pages: string[]) => async (loadSignal: AbortSignal) => {
       const sources = new Map<string, string>();
       const binary = new Set<string>();
-      for (const [path, content] of await read([...edited, ...pages], loadSignal)) {
+      for (const [path, content] of await read([...texts, ...pages], loadSignal)) {
         if (isUtf8(content)) {
           sources.set(path, content.toString('utf8'));
         } else if (pages.includes(path)) {
@@ -543,7 +556,7 @@ export const updateArtifact = (
     const draft = await check(checker, job, {
       startMs,
       signal,
-      ...(edited.length + pages.length > 0 && { loadSources }),
+      ...(edited.length + pages.length > 0 && { loadSources: loaderOf(edited, pages) }),
     });
     if (!draft.ok) {
       return formatFailure(draft.error, current);
@@ -557,7 +570,12 @@ export const updateArtifact = (
     if (twice) {
       return formatFailure(twice, current);
     }
-    const checked = await checkCopies(checker, imported.files, job, { startMs, signal });
+    const kept = pages.length > 0 ? [] : oldPages.filter((path) => !copied.includes(path));
+    const checked = await checkCopies(checker, imported.files, job, {
+      startMs,
+      signal,
+      ...(kept.length > 0 && { loadKept: loaderOf([], kept) }),
+    });
     if (!checked.ok) {
       return formatFailure(checked.error, current);
     }

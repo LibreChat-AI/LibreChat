@@ -616,6 +616,45 @@ describe('live data', () => {
     expect(await createLive(run(), { from_attachments })).toMatchObject({ version: 1 });
   });
 
+  it.each([
+    ['name', { file: 'old.html' }],
+    ['id', { file: 'file-id' }],
+  ])(
+    'looks at the old pages that stay, not at one that a copy by %s replaces',
+    async (_by, from) => {
+      const user = newUser();
+      const run = () => own(user, 'run_report_mcp_warehouse');
+      const start = async (...old: string[]) => {
+        const files = [
+          { path: 'index.html', content: '<script src="app.js"></script>' },
+          { path: 'app.js', content: '' },
+          ...old.map((path) => ({ path, content: PAGE })),
+        ];
+        const { artifact_id } = await create(run(), { files });
+        return { artifact_id, base_version: 1, live: [SALES], from_attachments: [from] };
+      };
+      importer.readAttachments.mockResolvedValue({
+        ok: true,
+        files: [{ path: 'old.html', content: '<p>Clean</p>' }],
+      });
+
+      const replaced = await updateLive(run(), await start('old.html'));
+      expect(replaced).toMatchObject({ version: 2, copied: ['old.html'] });
+
+      const two = await start('old.html', 'other.html');
+      const count = await versions();
+      const { error } = await updateLive(run(), two);
+      expect(error).toMatchObject({ code: 'live_script' });
+      expect(new Set(error.errors.map(({ path }: { path: string }) => path))).toEqual(
+        new Set(['other.html']),
+      );
+      checks.mockImplementationOnce(async (job) => prepareDraft(job));
+      checks.mockResolvedValueOnce({ ok: false, error: { code: 'busy' } });
+      expect((await updateLive(run(), two)).error.code).toBe('busy');
+      expect(await versions()).toBe(count);
+    },
+  );
+
   it('does not get by an old page that cannot be checked', async () => {
     const user = newUser();
     const run = () => own(user, 'run_report_mcp_warehouse');
