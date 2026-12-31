@@ -19,11 +19,12 @@ import {
   splitOtherOption,
   ASK_USER_DECLINED_ANSWER,
 } from '../../../core';
-import { askSubmitStatusAtom, getSubmitFailure } from '../../../react/parts/ask';
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import { forceResize, insertTextAtCursor } from '../../../core/textarea';
+import { askSubmitStatusAtom } from '../../../react/parts/ask';
 import { NO_HOST_BINDINGS } from '../../../core/shortcuts';
+import { useSubmitFailure } from '../../approval/failure';
 import AskUserQuestions from './Questions';
 import { NAV_CLEARANCE } from '../rows';
 import AskOptions from '../AskOptions';
@@ -223,7 +224,7 @@ function AskUserQuestionSingle({
 
   const status = getAskStatus(actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
-  const failure = getSubmitFailure(status);
+  const failure = useSubmitFailure(actionId, status, 'com_ui_approval_error');
   const showPlaceholder = popoverVisible && isLivePause;
 
   /**
@@ -474,7 +475,7 @@ function AskUserQuestionSingle({
         {failure && (
           <span className="text-text-warning flex min-w-0 items-center text-xs">
             <TriangleAlert className="me-1.5 size-4 shrink-0" aria-hidden="true" />
-            {localize(failure)}
+            {failure}
           </span>
         )}
         <Button

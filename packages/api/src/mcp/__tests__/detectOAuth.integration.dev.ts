@@ -25,7 +25,7 @@ describe('OAuth Detection Integration Tests', () => {
       name: 'GitHub Copilot MCP Server',
       url: 'https://api.githubcopilot.com/mcp',
       expectedOAuth: true,
-      expectedMethod: 'protected-resource-metadata',
+      expectedMethod: '401-challenge-metadata',
       withMeta: true,
     },
     {

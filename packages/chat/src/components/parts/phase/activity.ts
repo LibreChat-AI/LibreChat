@@ -15,13 +15,13 @@ import {
   getBatchActivityLabelPart,
   getActivityLabelText,
 } from '../../../core/parts/activityLabels';
+import { firstErrorLine, imageVerdict, lostCallVerdict } from '../../../core/parts/output';
 import { getToolIconName, getToolMeta, summarizeSpan } from '../../../core/parts/outcome';
 import { withoutArrivingMarkers, withoutMarkers } from '../../../core/markdown/markers';
 import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../../core/pending';
 import { getToolDisplayLabel, parseToolName } from '../../../core/parts/toolLabels';
 import { boundIntentLabel, getToolCallIntent } from '../../../react/parts/intent';
 import { artifactLine, isArtifactWriter } from '../../../core/parts/exhibit';
-import { firstErrorLine, imageVerdict } from '../../../core/parts/output';
 import { getSubmittedAskAnswer } from '../../../core/parts/questions';
 import { ASK_USER_QUESTION } from '../../../core/ask';
 
@@ -70,6 +70,9 @@ type LiveActivityKey =
   | 'com_ui_background_running'
   | 'com_ui_background_tasks_checked'
   | 'com_ui_background_tasks_checking'
+  | 'com_ui_call_lost'
+  | 'com_ui_call_lost_unanswered'
+  | 'com_ui_call_lost_undelivered'
   | 'com_ui_cancelled'
   | 'com_ui_image_not_saved'
   | 'com_ui_image_partial_save'
@@ -576,7 +579,9 @@ export function getFailedLines(
       detail:
         toolCall.name === A2A_STEP_TOOL
           ? ''
-          : (imageVerdict(toolCall.output, localize) ?? firstErrorLine(toolCall.output)),
+          : (imageVerdict(toolCall.output, localize) ??
+            lostCallVerdict(toolCall.output, localize) ??
+            firstErrorLine(toolCall.output)),
       iconName: meta.iconName,
       ...(failedAt != null && { failedAt }),
     });

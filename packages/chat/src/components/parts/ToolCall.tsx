@@ -21,6 +21,7 @@ import {
 import {
   isError,
   imageVerdict,
+  lostCallVerdict,
   firstErrorLine,
   hasRenderableOutput,
 } from '../../core/parts/output';
@@ -473,7 +474,8 @@ export default function ToolCall({
     if (declined) {
       return localize('com_ui_tool_input_declined');
     }
-    const errorLine = phase === 'failed' ? firstErrorLine(output) : '';
+    const errorLine =
+      phase === 'failed' ? (lostCallVerdict(output, localize) ?? firstErrorLine(output)) : '';
     if (errorLine.length > 0) {
       return errorLine;
     }

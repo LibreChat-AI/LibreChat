@@ -224,7 +224,10 @@ export function createTerminalRunErrorObserver({
       const remote = getA2AFailure(error, upstreamModelError);
       if (remote != null) return remote;
       if (isOutputTruncationError(error) || isOutputTruncationError(upstreamModelError)) {
-        return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
+        return JSON.stringify({
+          type: ErrorTypes.TOOL_CALL_TRUNCATED,
+          ...modelErrorTracker.getCutOffThinking(),
+        });
       }
       if (upstreamModelError == null) {
         return fallback();

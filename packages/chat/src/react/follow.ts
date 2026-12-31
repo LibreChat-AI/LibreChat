@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useCallback } from 'react';
+import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useStore } from 'jotai';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
@@ -50,9 +50,9 @@ import {
 } from '../core';
 import { readPluginRefusalError } from '../core/errors/plugin';
 import { HEADERS_ERROR } from '../core/transport/headers';
-import { createProgressWriter } from './stream/progress';
 import { stopUnanswered } from '../core/transport/stop';
 import { queuedMessagesByConvoId } from './steer/queue';
+import { createToolWriter } from './stream/tools';
 import { ReactQueryChatState } from './state';
 import { useSnapshot } from './snapshot';
 
@@ -400,6 +400,9 @@ export function useFollowChat({
   onIdle,
 }: FollowChatOptions): FollowedChat {
   const store = useStore();
+  const tools = useMemo(() => createToolWriter(store), [store]);
+  /** The calls of a finished program can be read until another conversation is shown. */
+  useEffect(() => () => tools.release(), [id, tools]);
   const queryClient = useQueryClient();
   const host = useRef({
     transport,
@@ -676,7 +679,6 @@ export function useFollowChat({
     /** When the reader was last told a reply is being written, so they are not told too often. */
     let announced = 0;
     const announce = (options: AnnounceOptions): void => host.current.beside?.announce?.(options);
-    const progress = createProgressWriter(store);
     const pruneQueued = (evidence: Parameters<typeof pruneConfirmedQueuedMessages>[1]) => {
       store.set(queuedMessagesByConvoId(id), (prev) =>
         pruneConfirmedQueuedMessages(prev, evidence),
@@ -688,7 +690,7 @@ export function useFollowChat({
         if (effect.type === 'announce') {
           announce({ message: effect.message, isStatus: true });
         }
-        progress.apply(effect);
+        tools.apply(effect);
         host.current.onEffect?.(effect);
       },
       ...forwardBeside(() => host.current.beside),
@@ -870,6 +872,7 @@ export function useFollowChat({
           attachment.failure = { negotiated: supportsGenerationProtocolV2(event.data) };
         }
         if (event.type === 'sync') {
+          tools.prune();
           const resumed = event.data.resumeState;
           const named = resumed?.userMessage?.messageId;
           if (named != null) {
@@ -914,7 +917,7 @@ export function useFollowChat({
         if (attachment != null) {
           attachment.finished = result;
         }
-        progress.reset();
+        tools.reset();
         host.current.onFinish?.(result);
       },
     });
@@ -1535,10 +1538,10 @@ export function useFollowChat({
       }
       wake?.();
       applier.reset();
-      progress.reset();
+      tools.reset();
       chat.dispose();
     };
-  }, [id, attempt, enabled, queryClient, store]);
+  }, [id, attempt, enabled, queryClient, store, tools]);
 
   const current = enabled && entry?.id === id ? entry : undefined;
   useEffect(() => {

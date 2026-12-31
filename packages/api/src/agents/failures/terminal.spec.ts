@@ -770,6 +770,44 @@ it('preserves the assistant policy decision when the model boundary observed it'
   );
 });
 
+describe('what a cut-off tool call spent on thinking', () => {
+  const error = Object.assign(new Error('truncated'), { name: 'OutputTruncationError' });
+  const call = (reasoning?: number, stop = 'length', output = 32000) => ({
+    generations: [
+      [
+        {
+          message: {
+            tool_calls: [{ name: 'bash_tool' }],
+            response_metadata: { finish_reason: stop },
+            usage_metadata: {
+              input_tokens: 10,
+              output_tokens: output,
+              total_tokens: 10 + output,
+              ...(reasoning != null && { output_token_details: { reasoning } }),
+            },
+          },
+        },
+      ],
+    ],
+  });
+  const share = { reasoningTokens: 31744, outputTokens: 32000 };
+  it.each<[string, ReturnType<typeof call>[], object]>([
+    ['is said when one call was cut off', [call(5, 'stop'), call(31744)], share],
+    ['is left out when it is not reported', [call()], {}],
+    ['is left out when nothing went into it', [call(0)], {}],
+    ['is left out when it cannot be part of what was written', [call(31744, 'length', 100)], {}],
+    ['is left out when two calls were cut off', [call(31744), call(100)], {}],
+    ['is left out for a call that ended by itself', [call(31744, 'tool_calls')], {}],
+  ])('%s', (_, calls, expected) => {
+    const observer = createTerminalRunErrorObserver({ logger: { error: jest.fn() }, source: 't' });
+    calls.forEach((result) => observer.modelCallback.handleLLMEnd(result));
+    expect(JSON.parse(observer.getUserFacingError(error, () => ''))).toEqual({
+      type: ErrorTypes.TOOL_CALL_TRUNCATED,
+      ...expected,
+    });
+  });
+});
+
 it('maps OutputTruncationError to the tool_call_truncated code across request and generation boundaries', () => {
   const truncationError = Object.assign(
     new Error(

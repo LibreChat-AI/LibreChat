@@ -17,7 +17,7 @@ import {
   collectToolInputs,
   releaseToolInputs,
   keepSentToolInputs,
-  keepToolInputRefusal,
+  keepAnswerRefusal,
 } from '../../react/parts/inputs';
 import { pendingApprovalActionFamily, useApprovalResumeHost } from '../../react/approval';
 import { resolveAskUserQuestionPart } from '../../core/parts/questions';
@@ -496,6 +496,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       if ((!transport && !fields) || decisions.length === 0 || !isReady(actionId)) return;
       if (!beginToolSubmission(actionId)) return;
       setStatus(actionId, 'submitting');
+      keepAnswerRefusal(jotaiStore, actionId);
       const callbacks = {
         onSuccess: () => {
           setStatus(actionId, 'submitted');
@@ -512,6 +513,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
         onError: (error: unknown) => {
           const failed = getFailedStatus(error);
           if (failed !== 'expired') endToolSubmission(actionId);
+          keepAnswerRefusal(jotaiStore, actionId, error);
           setStatus(actionId, failed);
         },
       };
@@ -548,6 +550,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       const status = own(jotaiStore.get(askSubmitStatusAtom), actionId);
       if (status === 'submitting' || status === 'submitted' || status === 'expired') return;
       setAskStatus(actionId, 'submitting');
+      keepAnswerRefusal(jotaiStore, actionId);
       const callbacks = {
         onSuccess: () => {
           setAskStatus(actionId, 'submitted');
@@ -569,6 +572,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
           opts?.onSuccess?.();
         },
         onError: (error: unknown) => {
+          keepAnswerRefusal(jotaiStore, actionId, error);
           setAskStatus(actionId, getFailedStatus(error));
         },
       };
@@ -602,7 +606,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       const inputs = collectToolInputs(jotaiStore, actionId, payload);
       if (!inputs) return;
       setAskStatus(actionId, 'submitting');
-      keepToolInputRefusal(jotaiStore, actionId);
+      keepAnswerRefusal(jotaiStore, actionId);
       const callbacks = {
         onSuccess: () => {
           setAskStatus(actionId, 'submitted');
@@ -614,7 +618,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
         },
         onError: (error: unknown) => {
           releaseToolInputs(jotaiStore, actionId, true);
-          keepToolInputRefusal(jotaiStore, actionId, error);
+          keepAnswerRefusal(jotaiStore, actionId, error);
           setAskStatus(actionId, getFailedStatus(error));
         },
       };

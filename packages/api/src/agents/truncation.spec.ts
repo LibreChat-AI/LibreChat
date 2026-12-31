@@ -307,6 +307,43 @@ describe('settleOutputTruncation', () => {
     expect(parts).toEqual([preamble, think, { type: 'error', error: code }]);
   });
 
+  it('says what went into thinking when one agent alone ran out', () => {
+    /** Vertex leaves thinking out of `output_tokens`; the total has it. */
+    const usage_metadata = {
+      input_tokens: 10,
+      output_tokens: 0,
+      total_tokens: 8202,
+      output_token_details: { reasoning: 8192 },
+    };
+    const output = {
+      content: '',
+      response_metadata: { finishReason: 'MAX_TOKENS' },
+      usage_metadata,
+    };
+    const settle = (...nodes: string[]) => {
+      const sink: OutputTruncationSink = {};
+      for (const node of nodes) recordModelTruncation(sink, output, { langgraph_node: node });
+      const parts: TruncationContentPart[] = [];
+      settleOutputTruncation(sink, parts);
+      return parts.map(({ error }) => JSON.parse(String(error)));
+    };
+    const type = 'output_budget_exhausted';
+    expect(settle('agent=a')).toEqual([{ type, reasoningTokens: 8192, outputTokens: 8192 }]);
+    expect(settle('agent=a', 'agent=b')).toEqual([{ type }]);
+  });
+
+  it('forgets the numbers of an earlier call of the same agent', () => {
+    const langgraph_node = 'agent=a';
+    const sink: OutputTruncationSink = {
+      thinking: { [langgraph_node]: { reasoningTokens: 5, outputTokens: 5 } },
+    };
+    const output = { content: '', response_metadata: { finishReason: 'MAX_TOKENS' } };
+    recordModelTruncation(sink, output, { langgraph_node });
+    const parts: TruncationContentPart[] = [];
+    settleOutputTruncation(sink, parts);
+    expect(parts).toEqual([{ type: 'error', error: code }]);
+  });
+
   it('prefers the notice over Continue when parallel agents end both ways', () => {
     const parts: TruncationContentPart[] = [think];
     expect(
