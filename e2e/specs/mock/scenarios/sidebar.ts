@@ -1,6 +1,5 @@
 import { expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { hitAtCenter } from './reveal.helpers';
 
 /** The first candidate that is actually painted, since the rail and the drawer publish the
  *  same controls and the off-canvas copy answers a plain locator first. */
@@ -165,19 +164,19 @@ export async function hoverSidebarRow(row: Locator): Promise<void> {
 
 /**
  * Reveals a sidebar row's menu trigger by pointer hover and clicks it with a real pointer click.
- * If the list shifted while the lazily mounted trigger arrived (for instance from late `Pinned`
- * or `Banner` data that renders no loading status), re-settles and hovers `row` once more so the
- * pointer is back over the row before `click()` hit-tests the button.
+ *
+ * The list can move at any moment, for instance when the page learns that a chat stopped working
+ * and drops its `Running` heading. A `click()` that is already waiting then never ends: the row is
+ * no longer under the pointer, so its trigger takes no clicks, and Playwright moves the pointer
+ * only once the trigger would take one. Each try therefore hovers the row where it is now.
  */
 export async function clickRowMenu(
   row: Locator,
   label = 'Conversation menu options',
 ): Promise<void> {
-  await hoverSidebarRow(row);
   const button = row.getByRole('button', { name: label, exact: true });
-  await expect(button).toBeVisible();
-  if (!(await hitAtCenter(button))) {
+  await expect(async () => {
     await hoverSidebarRow(row);
-  }
-  await button.click();
+    await button.click({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
 }
