@@ -2207,6 +2207,12 @@ describe('an agent that has the marker', () => {
       expect(await copy(member(), { codeExecutionContext: code }, withoutCode)).toMatchObject(
         refused,
       );
+      const mayRunCode = (USE: boolean) =>
+        db.updateAccessPermissions(SystemRoles.USER, { [PermissionTypes.RUN_CODE]: { USE } });
+      await mayRunCode(false);
+      const answer = await copy(member(), { codeExecutionContext: code });
+      await mayRunCode(true);
+      expect(answer).toMatchObject(refused);
       expect(importer.readWorkspace).not.toHaveBeenCalled();
     });
   });

@@ -267,12 +267,12 @@ async function isAllowed(
   { user, req, getRoleByName }: RoleAccess,
   permissions: Permissions[],
   logger: ArtifactToolDeps['logger'],
+  permissionType = PermissionTypes.ARTIFACTS,
 ): Promise<boolean> {
   if (!user) {
     return false;
   }
   try {
-    const permissionType = PermissionTypes.ARTIFACTS;
     return await checkAccessWithRequestCache({
       req,
       user,
@@ -508,14 +508,15 @@ export function createArtifactToolResolver({
         return null;
       }
       const code = request.sharesRunFiles ? undefined : request.codeExecutionContext;
-      const [isEnabled, hasSandbox, isPermitted] = await Promise.all([
+      const needsSandbox =
+        spec.copiesWorkspace === true && code !== undefined && code.environmentType !== 'attached';
+      /** Without the request, so that no earlier answer is reused. */
+      const access = { user, getRoleByName };
+      const [isEnabled, isPermitted, hasCode, mayRunCode] = await Promise.all([
         checkCapability(req, ARTIFACT_TOOLS_MARKER),
-        spec.copiesWorkspace === true &&
-          code !== undefined &&
-          code.environmentType !== 'attached' &&
-          checkCapability(req, AgentCapabilities.execute_code),
-        /** Without the request, so that no earlier answer is reused. */
-        isAllowed({ user, getRoleByName }, spec.permissions, deps.logger),
+        isAllowed(access, spec.permissions, deps.logger),
+        needsSandbox && checkCapability(req, AgentCapabilities.execute_code),
+        needsSandbox && isAllowed(access, [Permissions.USE], deps.logger, PermissionTypes.RUN_CODE),
       ]);
       if (!isEnabled || !isPermitted) {
         return null;
@@ -537,7 +538,7 @@ export function createArtifactToolResolver({
         const scope = {
           ...sent,
           conversationId: origin.conversationId,
-          workspace: hasSandbox && code ? readWorkspace(code, runtime) : undefined,
+          workspace: code && hasCode && mayRunCode ? readWorkspace(code, runtime) : undefined,
         };
         return { caller, signal, channel, live: author, scope, call: { key, origin: made } };
       });
