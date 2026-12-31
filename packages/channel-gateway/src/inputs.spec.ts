@@ -204,11 +204,14 @@ describe('readInputs', () => {
     });
   });
 
-  it('sends nothing for "No answer", and refuses it where one is required', () => {
+  it('leaves the field out for "No answer", and refuses it where one is required', () => {
     const entry = { selected_option: { value: '2' } };
-    expect(read({ ...base, kind: 'boolean', default: true }, entry)).toEqual({
-      inputs: { call: { replies: { q: { action: 'accept', content: {} } } } },
-    });
+    for (const suggested of [undefined, true, false]) {
+      /** Strict: a field that is there without a value would not count as left out. */
+      expect(read({ ...base, kind: 'boolean', default: suggested }, entry)).toStrictEqual({
+        inputs: { call: { replies: { q: { action: 'accept', content: {} } } } },
+      });
+    }
     expect(read({ ...base, kind: 'boolean', required: true }, entry)).toEqual({
       errors: { input_0_0_0: 'Choose one of the options.' },
     });
