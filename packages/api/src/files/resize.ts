@@ -267,11 +267,20 @@ export async function verifyBase64Image(
   };
 }
 
-/** Like `describeImageBuffer`, for bytes that may turn out not to be an image. */
+/**
+ * Like `describeImageBuffer`, for bytes that may turn out not to be an image. When nobody can look at
+ * the image right now, its first bytes still tell the type, which is enough to sign it.
+ */
 async function describeOrKeep(
   buffer: Buffer,
 ): Promise<{ buffer: Buffer; type?: string; width?: number; height?: number }> {
-  return (await describeImageBuffer(buffer).catch(() => null)) ?? { buffer };
+  try {
+    return (await describeImageBuffer(buffer)) ?? { buffer };
+  } catch (error) {
+    return error instanceof PictureServiceError
+      ? { buffer, type: sniffImageMimeType(buffer) }
+      : { buffer };
+  }
 }
 
 /** Last step before storage: signs the finished image, or returns it as it is. */
@@ -308,7 +317,8 @@ async function withCredentials<T extends { buffer: Buffer; bytes?: number }>(
  * when `keepOriginal` is enabled, otherwise resizes and optionally burns a visible watermark pill
  * for eligible image-generation tools and signs the result when Content Credentials are on.
  *
- * An image that nobody can process right now is kept as it is, unless it needs the watermark.
+ * An image that nobody can process right now is kept as it is, unless it needs the watermark. It is
+ * signed all the same.
  */
 export async function prepareGeneratedImage(
   inputBuffer: Buffer,
@@ -363,7 +373,7 @@ export async function prepareGeneratedImage(
     if (watermarkActive) {
       throw error;
     }
-    return keepDelivered(inputBuffer, error);
+    resized = keepDelivered(inputBuffer, error);
   }
   const watermarked = watermarkActive
     ? await applyImageWatermark(resized.buffer, output.watermark)

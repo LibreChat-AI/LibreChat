@@ -93,10 +93,11 @@ chart.
 With Compose, LibreChat starts and runs without it and logs a warning. It does not fall back to opening
 files itself.
 
-- **Pictures** wait up to 15 seconds (`pictureWaitMs`) for a service that is starting again. After that an upload, a profile
-  picture or an agent picture is refused with the request to try again. A picture that a tool has just
-  made is kept as the tool delivered it, unless it needs the label for generated pictures. Signing in
-  does not wait.
+- **Pictures** wait up to 15 seconds (`pictureWaitMs`) for a service that is starting again. After that
+  an upload, a profile picture or an agent picture is refused with the request to try again. A picture
+  that a tool has just made is kept as the tool delivered it, and signed if that is on, unless it needs
+  the label for generated pictures. Signing in makes one attempt and waits at most 10 seconds
+  (`pictureQuickMs`); the picture is left out if that fails.
 - **Documents:** a file whose text cannot be read is attached without text and the person is told so; an
   upload that needs the text, such as "Upload as Text", is refused with the request to try again.
 

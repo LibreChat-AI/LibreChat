@@ -256,10 +256,11 @@ Setup:
 ## Reading uploaded documents
 
 From chart 3.3.0 on, the pod has a second container, `extraction`, that reads uploaded documents and
-renders their previews. It also processes pictures. It opens every file in a process of its own. It gets none of LibreChat's
-variables, Secrets or volumes, and an empty directory in place of the service account's token. The two
-talk over the pod's loopback address, with a token that an init container makes when the pod starts,
-so there is nothing to create. With `agentHost.enabled` the agent host's pod has the same container.
+renders their previews. It also processes pictures. It opens every file in a process of its own. It
+gets none of LibreChat's variables, Secrets or volumes, and an empty directory in place of the service
+account's token. The two talk over the pod's loopback address, with a token that an init container
+makes when the pod starts, so there is nothing to create. With `agentHost.enabled` the agent host's pod
+has the same container.
 
 ```yaml
 extraction:
