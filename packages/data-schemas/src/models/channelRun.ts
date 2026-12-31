@@ -50,6 +50,8 @@ export interface ChannelRunRecord
     viewedChannelId?: string | null;
     /** Pinned like the context above, because every retry must send the same request. */
     timezone?: string;
+    /** Pinned as well: whether the gateway that asked first draws visuals. */
+    visuals?: true;
   };
   errorCode?: string;
   deliveredAt?: number;

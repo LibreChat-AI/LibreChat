@@ -1,7 +1,6 @@
 import { layout } from 'dagre-d3-es/src/dagre/index.js';
 import { Graph } from 'dagre-d3-es/src/graphlib/index.js';
-import type { VisualBox } from '../../core/visual/format';
-import type { FlowVisual } from '../../core/visual';
+import type { FlowVisual, VisualBox } from 'librechat-data-provider';
 
 export interface Point {
   x: number;

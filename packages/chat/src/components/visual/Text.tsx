@@ -1,6 +1,6 @@
 import { cn } from '@librechat/client';
+import type { VisualText as Text } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
-import type { VisualText as Text } from '../../core/visual';
 
 /** A visual in words: its sentence and its values. `hidden` leaves it to screen readers. */
 export function VisualText({

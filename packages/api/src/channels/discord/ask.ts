@@ -1,6 +1,13 @@
 import { createHmac } from 'node:crypto';
+import {
+  VISUAL_LANGUAGE,
+  describeVisual,
+  readVisual,
+  visualToMarkdown,
+} from 'librechat-data-provider';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import { readRunTrigger } from '~/agents/authority/trigger';
+import { replaceCodeBlocks } from '~/utils/markdown';
 import { isTriggered } from '~/agents/chat/origin';
 
 export interface DiscordTriggerRequest {
@@ -109,9 +116,15 @@ export function parseDiscordAskOptions(
   return prompt && prompt.length <= 6000 ? { prompt, public: visible ?? false } : null;
 }
 
+/** Discord draws no visuals: one that an agent wrote is said in words, with its values. */
+function visualInWords(block: string): string {
+  const text = describeVisual(readVisual(block));
+  return text ? visualToMarkdown(text) : ['```', block, '```'].join('\n');
+}
+
 /** One edit of the original response can be retried without duplicating a follow-up. */
 export function discordAskAnswer(
-  answer: string,
+  source: string,
   continuation: URL,
   cutoff: boolean | 'input' | 'artifact',
   attachmentLimit: number = 1024 * 1024,
@@ -123,6 +136,7 @@ export function discordAskAnswer(
     return reserved + prefix.length + link.length <= 2000 ? prefix + link : link;
   };
   if (cutoff === 'input') return { content: footerFor('Respond in LibreChat: ') };
+  const answer = replaceCodeBlocks(source, VISUAL_LANGUAGE, visualInWords);
   const tooLarge = answer.length > 2000 && Buffer.byteLength(answer) > attachmentLimit;
   let note = '';
   if (cutoff === 'artifact') note = 'View file or image in LibreChat: ';

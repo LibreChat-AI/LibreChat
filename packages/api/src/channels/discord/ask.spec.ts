@@ -83,6 +83,19 @@ describe('Discord answer projection', () => {
     const text = 'Write to `ops@example.com` or run `npm i @scope/pkg`';
     expect(discordAskAnswer(text, continuation, false)).toEqual({ content: text });
   });
+  it('says a visual in words, and keeps a block that has none', () => {
+    const url = new URL('https://chat.example.com/c/1');
+    const block = { kind: 'bar', title: 'Costs', summary: 'Hosting costs most.', x: ['Hosting'] };
+    const visual = JSON.stringify({ ...block, series: [{ name: '2026', values: [1200] }] });
+    expect(discordAskAnswer(`See:\n\n\`\`\`visual\n${visual}\n\`\`\``, url, false)).toEqual({
+      content:
+        'See:\n\n**Costs**\n\nHosting costs most.\n\n|  | 2026 |\n| --- | --- |\n| Hosting | 1,200 |',
+    });
+    expect(discordAskAnswer('```visual\nnot json\n```', url, false)).toEqual({
+      content: '```\nnot json\n```',
+    });
+  });
+
   it('compares the Markdown attachment size in UTF-8 bytes at the signed limit', () => {
     const text = '🌘'.repeat(1200);
     const bytes = Buffer.byteLength(text);

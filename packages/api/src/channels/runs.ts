@@ -1324,12 +1324,15 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       const threadContext =
         threadText && deps.text ? await deps.text.replace(binding.run, threadText) : threadText;
       const timezone = (await profile)?.timezone;
+      /** In the query, which an older server does not read; it refuses a field it does not know. */
+      const visuals = req.query.draws === 'visuals';
       const executionContext =
-        threadContext || timezone || viewedChannelId !== undefined
+        threadContext || timezone || visuals || viewedChannelId !== undefined
           ? {
               ...(timezone ? { timezone } : {}),
               ...(threadContext ? { threadContext } : {}),
               ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
+              ...(visuals ? { visuals } : {}),
             }
           : undefined;
       let run = await deps.storage.prepareExecution(
@@ -1451,6 +1454,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
             : { previous_response_id: run.execution!.parentMessageId }),
           ...(run.execution!.timezone ? { timezone: run.execution!.timezone } : {}),
           ...(memory && { memory }),
+          ...(run.execution!.visuals && { visuals: true }),
         },
       } satisfies ChannelResponsePreparation);
     }),

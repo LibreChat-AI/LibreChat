@@ -322,6 +322,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
             ...(pinnedViewed !== undefined ? { viewedChannelId: pinnedViewed } : {}),
             ...(context?.timezone ? { timezone: context.timezone } : {}),
+            ...(context?.visuals ? { visuals: true as const } : {}),
           },
         };
       }
@@ -422,6 +423,28 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       .expect(200);
     const { memory } = body.request;
     expect(memory === undefined ? {} : { memory }).toEqual(expected);
+  });
+
+  it.each([
+    ['draws them', '?draws=visuals', '', { visuals: true }],
+    ['does not say so', '', '?draws=visuals', {}],
+  ])('offers visuals only when the gateway that asked first %s', async (_n, first, then, sent) => {
+    const { app } = setupPrepare({
+      run: failedRun({
+        runId: 'run-ctx-1',
+        state: 'queued',
+        execution: undefined,
+        snapshot: undefined,
+      }),
+    });
+    for (const query of [first, then]) {
+      const { body } = await request(app)
+        .post(`/runs/run-ctx-1/response/prepare${query}`)
+        .send({ fence })
+        .expect(200);
+      const { visuals } = body.request;
+      expect(visuals === undefined ? {} : { visuals }).toEqual(sent);
+    }
   });
 
   it('starts a run without a time zone when Slack gives none', async () => {
@@ -658,6 +681,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       input: unknown,
       timezone: string | undefined = 'Asia/Tokyo',
       memory: string | undefined = 'none',
+      visuals?: boolean,
     ) =>
       credentials.authorizeRequest({
         keyId: 'key-1',
@@ -675,6 +699,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             stream: false,
             timezone,
             ...(memory && { memory }),
+            ...(visuals && { visuals }),
           },
         } as never,
       });
@@ -683,6 +708,10 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     expect(await check(buildChannelResponseInput(pinnedRun), 'Europe/Berlin')).toBe(false);
     /** The gateway may not leave out that others read the answer. */
     expect(await check(buildChannelResponseInput(pinnedRun), undefined, '')).toBe(false);
+    /** Nor ask for visuals that the run did not get. */
+    expect(await check(buildChannelResponseInput(pinnedRun), undefined, undefined, true)).toBe(
+      false,
+    );
     expect(await check(pinnedRun.admission.input)).toBe(false);
     expect(await check('tampered input')).toBe(false);
 

@@ -1,4 +1,4 @@
-import type { VisualSeries } from '../../core/visual/format';
+import type { VisualSeries } from 'librechat-data-provider';
 
 /** Room between the axis and the edge of a chart, where the frame of the keyboard focus runs. */
 export const EDGE = 6;

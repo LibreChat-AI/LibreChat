@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { cn } from '@librechat/client';
+import { formatNumber } from 'librechat-data-provider';
 import type { KeyboardEvent, PointerEvent, ReactElement, ReactNode } from 'react';
-import type { ChartVisual, VisualWords } from '../../core/visual';
-import { formatNumber } from '../../core/visual/number';
+import type { ChartVisual, VisualWords } from 'librechat-data-provider';
 import { inkOf } from './series';
 
 interface ExplorerProps {

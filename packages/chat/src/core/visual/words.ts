@@ -1,4 +1,4 @@
-import type { VisualWords } from './text';
+import type { VisualWords } from 'librechat-data-provider';
 
 /** The phrase each word of a visual is translated with. */
 type Phrase =

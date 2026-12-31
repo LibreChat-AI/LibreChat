@@ -1,6 +1,6 @@
 import type { ChannelRunLiveTask, ChannelRunTaskStatus } from 'librechat-data-provider';
 import type { SlackStreamChunk } from './slack';
-import { presentationFence } from './presentation';
+import { openViewLength, viewStart } from './presentation';
 import { SlackWriteError } from './slack';
 
 /** Slack keeps at most 12,000 characters of one stream; the rest waits for the final answer. */
@@ -22,17 +22,12 @@ const VIEW_NOTE = '\n\n_Preparing a formatted view…_';
 export function previewText(answer: string): { text: string; note?: string } {
   let end = answer.length;
   let note: string | undefined;
-  const view = answer.indexOf(presentationFence);
+  const view = viewStart(answer);
   if (view >= 0) {
     end = view;
     note = VIEW_NOTE;
   } else {
-    for (let size = Math.min(presentationFence.length - 1, answer.length); size > 0; size--) {
-      if (presentationFence.startsWith(answer.slice(answer.length - size))) {
-        end = answer.length - size;
-        break;
-      }
-    }
+    end -= openViewLength(answer);
     if (end === answer.length && answer.endsWith('<')) end -= 1;
   }
   let text = answer.slice(0, end).replace(/<(?=[@!#])/g, '<\u200B');
