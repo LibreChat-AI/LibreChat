@@ -17,7 +17,7 @@ import type {
   ResponseAccounting,
 } from 'librechat-data-provider';
 import type { Nodes, Root, Definition } from 'mdast';
-import type { Component } from './presentation';
+import type { Component, DataComponent } from './presentation';
 import {
   richSlackBlockSchema,
   isBrokenPresentation,
@@ -645,6 +645,16 @@ export function renderAgentAnswer(value: string): RenderedMessage[] {
   ];
 }
 
+/** Slack shows five rows at a time. The last values of a visual are often the ones that matter. */
+const VISUAL_ROWS = 25;
+
+function renderVisual(component: DataComponent): RenderedMessage[] {
+  const messages = renderComponent(component);
+  const block = messages[0].blocks?.[0];
+  if (block?.type === 'data_table') block.page_size = VISUAL_ROWS;
+  return messages;
+}
+
 function renderComponent(component: Component): RenderedMessage[] {
   const rendered = presentComponent(component);
   const message = {
@@ -671,9 +681,7 @@ export function renderRichAnswer(value: string, native = false, notice = ''): Re
     const last = parts[parts.length - 1];
     if (typeof last === 'string') parts[parts.length - 1] = last + end;
     else if (end) parts.push(end.trim());
-    return parts.flatMap((part) =>
-      typeof part === 'string' ? prose(part) : renderComponent(part),
-    );
+    return parts.flatMap((part) => (typeof part === 'string' ? prose(part) : renderVisual(part)));
   };
   if (!parsed) {
     const messages = written(value, notice);

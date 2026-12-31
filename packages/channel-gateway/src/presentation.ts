@@ -91,6 +91,7 @@ const dataTable = z
     type: z.literal('data_table'),
     caption: characters(150),
     rows: z.array(z.array(tableCell).min(1).max(20)).min(2).max(201),
+    page_size: z.number().int().min(1).max(100).optional(),
   })
   .refine(
     (table) =>

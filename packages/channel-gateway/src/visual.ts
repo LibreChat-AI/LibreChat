@@ -74,7 +74,8 @@ function tableOf(visual: Visual, { head, rows }: VisualText, title: string): obj
 const listOf = (rows: string[][]): string =>
   rows
     .map(([name, leads = '']) => {
-      const next = leads.startsWith('→') ? ` ${escape(leads)}` : leads && `: ${escape(leads)}`;
+      const colon = leads.startsWith('→') || /[?!:]$/.test(name) ? '' : ':';
+      const next = leads && `${colon} ${escape(leads)}`;
       return `- ${escape(name)}${next}`;
     })
     .join('\n');

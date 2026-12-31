@@ -138,7 +138,7 @@ describe('splitVisuals', () => {
       ],
     };
     expect(splitVisuals(fence(flow))).toEqual([
-      '**Refund**\n\n- Ask → Paid \\*by card\\*?\n- Paid \\*by card\\*?: yes → Done\n- Done',
+      '**Refund**\n\n- Ask → Paid \\*by card\\*?\n- Paid \\*by card\\*? yes → Done\n- Done',
     ]);
   });
 
@@ -198,6 +198,15 @@ describe('a visual in a Slack message', () => {
     const last = messages[messages.length - 1];
     expect(last.plain).toMatch(/One file was left out\.$/);
     expect(JSON.stringify(last.blocks)).toContain('One file was left out.');
+  });
+
+  it('shows the rows of a table at once, where Slack would show five', () => {
+    const x = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'];
+    const series = [{ name: 'Sign-ups', values: [1, 2, 3, 4, 5, 6], projectedFrom: 5 }];
+    const [message] = renderRichAnswer(fence({ kind: 'line', title: 'Sign-ups', x, series }));
+    expect(message.blocks).toEqual([
+      expect.objectContaining({ type: 'data_table', page_size: 25 }),
+    ]);
   });
 
   it('stands before a presentation, and never empties an answer', () => {
