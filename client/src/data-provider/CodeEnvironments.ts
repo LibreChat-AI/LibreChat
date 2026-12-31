@@ -57,6 +57,19 @@ function codeEnvironmentStatusOptions(id: string, enabled: boolean) {
   };
 }
 
+/** A menu only observes the allowed alternatives while open. It shares a fresh status
+ * with the composer and lets Query cancel the read when its last observer leaves. */
+export function useWorkspaceAlternative(id: string, enabled: boolean) {
+  return useQuery({
+    ...codeEnvironmentStatusOptions(id, enabled),
+    queryFn: ({ signal }) => dataService.getCodeEnvironmentStatus(id, signal),
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  });
+}
+
 export function useCodeEnvironmentStatusQuery(id: string, enabled = true) {
   return useQuery(codeEnvironmentStatusOptions(id, enabled));
 }
@@ -84,6 +97,12 @@ export function useCodeWorkspaceRefresh() {
   return {
     isRefreshing,
     refresh: () => queryClient.invalidateQueries({ predicate: isWorkspaceDiscovery }),
+    // Opening the menu may discover a new machine. Its status belongs to the menu's
+    // observer, which can reuse a recent result and stops when the reader closes it.
+    discover: () =>
+      queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[2] !== 'status' && isWorkspaceDiscovery(query),
+      }),
   };
 }
 

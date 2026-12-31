@@ -33,9 +33,10 @@ export async function extractDocumentText<T extends { text?: string | null }>({
   log: { error: (message: string, metadata: unknown) => void };
   details: (error: unknown) => { fileLabel: string; errorMetadata: unknown };
 }): Promise<T> {
-  const signal = configured ? abortOnClose(response) : undefined;
+  const signal =
+    configured || typeof response?.once === 'function' ? abortOnClose(response) : undefined;
   let configuredEmptyError: EmptyExtractedTextError | undefined;
-  if (signal) {
+  if (configured && signal) {
     signal.throwIfAborted();
     try {
       const result = await upload(strategy ?? OCRStrategy.DOCUMENT_PARSER, signal);
@@ -58,6 +59,7 @@ export async function extractDocumentText<T extends { text?: string | null }>({
     }
   }
   try {
+    signal?.throwIfAborted();
     const result = await upload(OCRStrategy.DOCUMENT_PARSER, signal);
     signal?.throwIfAborted();
     if (!hasUsableExtractedText(result?.text)) {

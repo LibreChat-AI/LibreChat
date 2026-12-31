@@ -356,7 +356,8 @@ describe('Detail', () => {
     both(status);
     show({ pull: true, follows: true });
     const row = await own();
-    await waitFor(() => expect(within(row).getByRole('status')).toHaveTextContent(text));
+    const role = status instanceof Error ? 'alert' : 'status';
+    await waitFor(() => expect(within(row).getByRole(role)).toHaveTextContent(text));
     expect(within(row).getByRole('button', { name: button })).toBeInTheDocument();
     expect(within(row).getAllByRole('button')).toHaveLength(1);
     if (line != null) expect(await follow()).toHaveTextContent(line);

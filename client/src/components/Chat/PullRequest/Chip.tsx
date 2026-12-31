@@ -2,6 +2,7 @@ import { memo } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useConversationPullRequestQuery } from '~/data-provider';
 import { TONE_DOT_CLASS, presentPullRequest } from './status';
+import { useStaleFailure } from '~/hooks/useLoadFailure';
 import { summarizePullRequest } from './summary';
 import PullRequestPanel from './Panel';
 import { useLocalize } from '~/hooks';
@@ -24,8 +25,9 @@ function PullRequestChip({ conversationId }: { conversationId: string }) {
     hideTimeout: 150,
   });
   const open = Ariakit.useStoreState(hovercard, 'open');
-  const { data, isError, refetch } = useConversationPullRequestQuery(conversationId);
-  const pullRequest = data?.pullRequest;
+  const query = useConversationPullRequestQuery(conversationId);
+  const failure = useStaleFailure(query, conversationId);
+  const pullRequest = query.data?.pullRequest;
 
   if (pullRequest == null) return null;
 
@@ -42,22 +44,19 @@ function PullRequestChip({ conversationId }: { conversationId: string }) {
             aria-expanded={open}
             data-testid="header-pull-request-button"
             onFocus={() => hovercard.show()}
-            className="border-border-light bg-presentation text-text-primary hover:bg-surface-tertiary aria-expanded:bg-surface-tertiary duration-theme-fast inline-flex h-9 max-w-[14rem] min-w-0 flex-shrink items-center gap-1.75 rounded-xl border px-2 text-sm transition-colors ease-out motion-reduce:transition-none"
+            className="border-border-light bg-presentation text-text-primary hover:bg-surface-tertiary aria-expanded:bg-surface-tertiary duration-theme-fast inline-flex h-9 max-w-[14rem] min-w-10.5 shrink-[9999] items-center justify-center gap-1.75 rounded-xl border px-3 text-sm transition-colors ease-out group-data-[panel-open]/chat:w-10.5 group-data-[panel-open]/chat:shrink-0 motion-reduce:transition-none"
           >
             <span className="relative flex shrink-0 items-center">
               <PullRequestIcon icon={view.icon} tone={view.iconTone} className="size-4 shrink-0" />
               {dotClass != null && <CiDot dotClass={dotClass} />}
             </span>
-            <span className="truncate">{pullRequest.title}</span>
+            <span className="truncate group-data-[panel-open]/chat:hidden">
+              {pullRequest.title}
+            </span>
           </Ariakit.Button>
         }
       />
-      <PullRequestPanel
-        store={hovercard}
-        pullRequest={pullRequest}
-        refreshFailed={isError}
-        onRetry={() => void refetch()}
-      />
+      <PullRequestPanel store={hovercard} pullRequest={pullRequest} failure={failure} />
     </Ariakit.HovercardProvider>
   );
 }

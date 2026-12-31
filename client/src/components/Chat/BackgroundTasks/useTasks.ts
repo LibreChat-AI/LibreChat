@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { v4 } from 'uuid';
 import { parseJsonField } from '@librechat/chat';
-import { useQuery, useQueries } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
+import { useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
 import { getToolCallIntent, useParentSubagents } from '@librechat/chat/react';
 import type { TMessage, ParentSubagentSummary } from 'librechat-data-provider';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { TaskRow, ToolCallArgs } from './rows';
 import {
   countActive,
@@ -19,6 +20,7 @@ import {
   useSubagentControlMutation,
   useCancelBackgroundTasksMutation,
 } from '~/data-provider';
+import { joinFailures, leadingError, useQueryFailure } from '~/hooks/useLoadFailure';
 
 const noThreads: ReadonlyMap<string, ParentSubagentSummary> = new Map();
 const noRefresh = async () => undefined;
@@ -38,6 +40,7 @@ export type BackgroundTasksView = {
   isStopping: boolean;
   stopFailed: boolean;
   loadFailed: boolean;
+  loadFailure: LoadFailure | null;
   retry: () => Promise<void>;
   canStop: (row: TaskRow) => boolean;
   stop: (row: TaskRow) => Promise<void>;
@@ -73,6 +76,7 @@ export default function useBackgroundTasks({
   details?: boolean;
   foreground?: readonly TaskRow[];
 }): BackgroundTasksView {
+  const queryClient = useQueryClient();
   const parent = useParentSubagents();
   // The URL can advance before the host conversation context during navigation.
   const matchesConversation = parent.conversationId === conversationId;
@@ -80,16 +84,20 @@ export default function useBackgroundTasks({
   const refresh = matchesConversation ? parent.refresh : noRefresh;
   const subagentsError = matchesConversation && parent.isError;
   const discoveryEnabled = matchesConversation && parent.discoveryEnabled;
-  const { data, isError, refetch } = useBackgroundTasksQuery(
+  const tasksQuery = useBackgroundTasksQuery(
     conversationId,
     { enabled: discoveryEnabled },
     isSubmitting,
   );
+  const { data } = tasksQuery;
   const { mutateAsync: cancelTools } = useCancelBackgroundTasksMutation();
   const { mutateAsync: controlSubagent } = useSubagentControlMutation();
   const [stoppingThreads, setStoppingThreads] = useState<ReadonlySet<string>>(() => new Set());
   const [isStopping, setIsStopping] = useState(false);
   const [stopFailed, setStopFailed] = useState(false);
+  // Both the session and the compact menu are keyed by conversation. Keep failures
+  // that were recent when this visit began until the reader leaves the chat.
+  const [openedAt] = useState(now);
   const [pendingControls, setPendingControls] = useState<
     Array<{
       threadId: string;
@@ -167,13 +175,47 @@ export default function useBackgroundTasks({
     select: selectArgs,
   });
   const args = useMemo(() => new Map(Object.entries(selectedArgs ?? {})), [selectedArgs]);
+  const tasksFailure = useQueryFailure(tasksQuery, conversationId);
+  const parentKey = useMemo(
+    () => [QueryKeys.parentSubagents, conversationId] as const,
+    [conversationId],
+  );
+  const parentState = queryClient.getQueryState(parentKey);
+  const parentFailure = useQueryFailure(
+    {
+      data: byThreadId.size > 0 ? true : undefined,
+      isError: subagentsError,
+      error: parentState?.error ?? (subagentsError ? new Error('subagents') : null),
+      errorUpdatedAt: parentState?.errorUpdatedAt,
+      isFetching: parentState?.fetchStatus === 'fetching',
+      refetch: async () => {
+        await refresh();
+        const next = queryClient.getQueryState(parentKey);
+        return next != null ? { isError: next.status === 'error', error: next.error } : undefined;
+      },
+    },
+    conversationId,
+  );
+  const failedControls = controls.filter((control) => control.isError);
+  const controlsFailure = useQueryFailure(
+    {
+      data: controls.some((control) => control.data !== undefined) ? true : undefined,
+      isError: failedControls.length > 0,
+      error: leadingError(...failedControls.map((control) => control.error)),
+      isFetching: controls.some((control) => control.isFetching),
+      refetch: (options) =>
+        Promise.allSettled(
+          (failedControls.length > 0 ? failedControls : controls).map((control) =>
+            control.refetch(options),
+          ),
+        ),
+    },
+    conversationId,
+  );
+  const loadFailure = joinFailures(tasksFailure, parentFailure, controlsFailure);
   const retry = useCallback(async () => {
-    await Promise.allSettled([
-      refetch(),
-      refresh(),
-      ...controls.map((control) => control.refetch()),
-    ]);
-  }, [refetch, refresh, controls]);
+    loadFailure?.retry();
+  }, [loadFailure]);
 
   const rows = useMemo(
     () =>
@@ -183,10 +225,11 @@ export default function useBackgroundTasks({
         foreground,
         stoppingThreads,
         now,
+        openedAt,
         args,
         describe: describeToolCall,
       }),
-    [data?.tasks, byThreadId, foreground, stoppingThreads, now, args],
+    [data?.tasks, byThreadId, foreground, stoppingThreads, now, openedAt, args],
   );
 
   const toolsCancellable = data?.cancellable === true;
@@ -284,7 +327,8 @@ export default function useBackgroundTasks({
     toolsCancellable,
     isStopping,
     stopFailed,
-    loadFailed: isError || subagentsError || controls.some((control) => control.isError),
+    loadFailed: loadFailure != null,
+    loadFailure,
     retry,
     canStop,
     stop,

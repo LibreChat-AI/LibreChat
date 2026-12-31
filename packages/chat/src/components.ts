@@ -1,4 +1,5 @@
 /** Themed message and part components. Populated as the components move in. */
+export { FixContext } from './components/parts/Fix';
 export { Part } from './components/Part';
 export {
   default as ErrorMessage,

@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useCallback } from 'react';
+import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useStore } from 'jotai';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
@@ -50,9 +50,9 @@ import {
 } from '../core';
 import { readPluginRefusalError } from '../core/errors/plugin';
 import { HEADERS_ERROR } from '../core/transport/headers';
-import { createProgressWriter } from './stream/progress';
 import { stopUnanswered } from '../core/transport/stop';
 import { queuedMessagesByConvoId } from './steer/queue';
+import { createToolWriter } from './stream/tools';
 import { ReactQueryChatState } from './state';
 import { useSnapshot } from './snapshot';
 
@@ -257,6 +257,8 @@ export type FollowedChat = {
   isUnattached: boolean;
   /** Whether the stored messages could not be read; `retry` reads them again. */
   isLoadError: boolean;
+  /** The error from the failed initial load, when available. */
+  loadError?: unknown;
   retry: () => void;
   /** Whether the conversation holds rows older than the ones read so far. */
   hasEarlier: boolean;
@@ -264,6 +266,8 @@ export type FollowedChat = {
   isLoadingEarlier: boolean;
   /** Whether the last read of older rows failed; `loadEarlier` tries it again. */
   isEarlierError: boolean;
+  /** The error from the failed earlier-page read, when available. */
+  earlierError?: unknown;
   /** Reads the page before the oldest row held, and puts it ahead of the list. */
   loadEarlier: () => void;
   /**
@@ -305,8 +309,19 @@ type Entry = {
   stop: FollowedChat['stop'];
 };
 /** What is known of the rows before the ones held, for the conversation `id`. */
-type History = { id: string; hasEarlier: boolean; isLoading: boolean; isError: boolean };
-type Load = { id: string; attempt: number; state: 'loading' | 'ready' | 'error' };
+type History = {
+  id: string;
+  hasEarlier: boolean;
+  isLoading: boolean;
+  isError: boolean;
+  error?: unknown;
+};
+type Load = {
+  id: string;
+  attempt: number;
+  state: 'loading' | 'ready' | 'error';
+  error?: unknown;
+};
 /**
  * One attachment: how it ended, unset when nothing was running, and whether it delivered any of
  * the generation. The frame that reports a failure is not a delivery. For a turn sent from here,
@@ -400,6 +415,9 @@ export function useFollowChat({
   onIdle,
 }: FollowChatOptions): FollowedChat {
   const store = useStore();
+  const tools = useMemo(() => createToolWriter(store), [store]);
+  /** The calls of a finished program can be read until another conversation is shown. */
+  useEffect(() => () => tools.release(), [id, tools]);
   const queryClient = useQueryClient();
   const host = useRef({
     transport,
@@ -453,6 +471,8 @@ export function useFollowChat({
   const [over, setOver] = useState(false);
   const [unattached, setUnattached] = useState(false);
   const wasLive = useRef(false);
+  const loadStateRef = useRef(load);
+  loadStateRef.current = load;
 
   useEffect(() => {
     if (!enabled) {
@@ -676,7 +696,6 @@ export function useFollowChat({
     /** When the reader was last told a reply is being written, so they are not told too often. */
     let announced = 0;
     const announce = (options: AnnounceOptions): void => host.current.beside?.announce?.(options);
-    const progress = createProgressWriter(store);
     const pruneQueued = (evidence: Parameters<typeof pruneConfirmedQueuedMessages>[1]) => {
       store.set(queuedMessagesByConvoId(id), (prev) =>
         pruneConfirmedQueuedMessages(prev, evidence),
@@ -688,7 +707,7 @@ export function useFollowChat({
         if (effect.type === 'announce') {
           announce({ message: effect.message, isStatus: true });
         }
-        progress.apply(effect);
+        tools.apply(effect);
         host.current.onEffect?.(effect);
       },
       ...forwardBeside(() => host.current.beside),
@@ -870,6 +889,7 @@ export function useFollowChat({
           attachment.failure = { negotiated: supportsGenerationProtocolV2(event.data) };
         }
         if (event.type === 'sync') {
+          tools.prune();
           const resumed = event.data.resumeState;
           const named = resumed?.userMessage?.messageId;
           if (named != null) {
@@ -914,7 +934,7 @@ export function useFollowChat({
         if (attachment != null) {
           attachment.finished = result;
         }
-        progress.reset();
+        tools.reset();
         host.current.onFinish?.(result);
       },
     });
@@ -1000,9 +1020,9 @@ export function useFollowChat({
         });
         earlier = page.earlier;
         setHistory({ id, hasEarlier: earlier != null, isLoading: false, isError: false });
-      } catch {
+      } catch (err) {
         if (!stale && earlier === cursor) {
-          setHistory({ id, hasEarlier: true, isLoading: false, isError: true });
+          setHistory({ id, hasEarlier: true, isLoading: false, isError: true, error: err });
         }
       } finally {
         readingEarlier = false;
@@ -1276,9 +1296,9 @@ export function useFollowChat({
         if (status != null) {
           host.current.onIdle?.(serverRows, status.terminalOutcome);
         }
-      } catch {
+      } catch (err) {
         if (!stale) {
-          setLoad({ id, attempt, state: 'error' });
+          setLoad({ id, attempt, state: 'error', error: err });
         }
       }
     };
@@ -1535,10 +1555,10 @@ export function useFollowChat({
       }
       wake?.();
       applier.reset();
-      progress.reset();
+      tools.reset();
       chat.dispose();
     };
-  }, [id, attempt, enabled, queryClient, store]);
+  }, [id, attempt, enabled, queryClient, store, tools]);
 
   const current = enabled && entry?.id === id ? entry : undefined;
   useEffect(() => {
@@ -1562,7 +1582,12 @@ export function useFollowChat({
   const status = useSnapshot(subscribe, () => chat?.status ?? 'ready');
   const connection = useSnapshot(subscribe, () => chat?.connection ?? 'idle');
   const error = useSnapshot(subscribe, () => chat?.error);
-  const retry = useCallback(() => setAttempt((count) => count + 1), []);
+  const retry = useCallback(() => {
+    if (loadStateRef.current.id === id && loadStateRef.current.state === 'loading') {
+      return;
+    }
+    setAttempt((count) => count + 1);
+  }, [id]);
   const pageBack = current?.loadEarlier;
   const loadEarlier = useCallback(() => void pageBack?.(), [pageBack]);
   const older = current != null && history.id === id ? history : undefined;
@@ -1572,6 +1597,7 @@ export function useFollowChat({
   const look = current?.attach;
   const attach = useCallback(() => void look?.(), [look]);
   const tracked = load.id === id && load.attempt === attempt ? load.state : 'loading';
+  const loadError = load.id === id && load.attempt === attempt ? load.error : undefined;
   const state = enabled ? tracked : 'ready';
 
   return {
@@ -1588,10 +1614,12 @@ export function useFollowChat({
       (status === 'submitted' || status === 'streaming' || (!over && (following || settling))),
     isUnattached: unattached && current != null,
     isLoadError: state === 'error',
+    loadError: state === 'error' ? loadError : undefined,
     retry,
     hasEarlier: older?.hasEarlier ?? false,
     isLoadingEarlier: older?.isLoading ?? false,
     isEarlierError: older?.isError ?? false,
+    earlierError: older?.isError === true ? older.error : undefined,
     loadEarlier: current == null ? nothing : loadEarlier,
     canSend,
     send,

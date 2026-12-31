@@ -126,7 +126,7 @@ test.describe('connected accounts', () => {
     const state = await mockConnection(page, 'error');
     const row = await openConnectedAccounts(page);
 
-    await expect(row.getByRole('status')).toHaveText("Couldn't check your account", {
+    await expect(row.getByRole('alert')).toContainText("Couldn't load your account", {
       timeout: 20000,
     });
     state.status = connected;

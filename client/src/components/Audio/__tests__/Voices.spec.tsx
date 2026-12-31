@@ -51,4 +51,24 @@ describe('voice setting', () => {
     show(<ExternalVoiceDropdown disabled />);
     expect(screen.getByTestId('ExternalVoiceDropdown')).toBeDisabled();
   });
+
+  it('omits Retry on 403 and keeps loaded voices visible when refresh fails', () => {
+    mockExternal.mockReturnValue({
+      voices: [],
+      voicesQuery: { isError: true, error: { isAxiosError: true, response: { status: 403 } } },
+    });
+    const { unmount } = show(<ExternalVoiceDropdown />);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_nav_voice_load_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    unmount();
+
+    mockExternal.mockReturnValue({
+      voices: ['Anna'],
+      voicesQuery: { isError: true, data: ['Anna'], refetch: jest.fn() },
+    });
+    show(<ExternalVoiceDropdown />);
+    expect(screen.getByTestId('ExternalVoiceDropdown')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('com_nav_voice_load_error');
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeEnabled();
+  });
 });

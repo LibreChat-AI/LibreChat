@@ -56,8 +56,8 @@ export default function OAuth({ prompt }: { prompt: ResponseReviewView['oauth'][
     try {
       const result =
         target.type === 'mcp'
-          ? await dataService.bindMCPOAuth(encodeURIComponent(target.id))
-          : await dataService.bindActionOAuth(encodeURIComponent(target.id));
+          ? await dataService.bindMCPOAuth(target.id)
+          : await dataService.bindActionOAuth(target.id);
       if (active.current) setBinding(result.success === true ? 'bound' : 'failed');
     } catch {
       if (active.current) setBinding('failed');

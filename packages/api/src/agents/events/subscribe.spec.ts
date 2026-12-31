@@ -649,6 +649,24 @@ describe('subscribe', () => {
     expect(see).not.toHaveBeenCalled();
   });
 
+  it('follows in the first turn of a chat, before the chat is saved', async () => {
+    await connect();
+    const { subscribe } = await open({
+      request: asTurn({ streamId: CHAT }),
+      deps: { getConvo: async () => null },
+    });
+    expect((await subscribe()).subscribed).toBeDefined();
+  });
+
+  it('follows nothing in a turn of a chat stored as temporary', async () => {
+    await connect();
+    const { subscribe } = await open({
+      request: asTurn({ streamId: CHAT }),
+      deps: { getConvo: async () => ({ isTemporary: true }) },
+    });
+    expect((await subscribe()).error?.code).toBe('no_chat');
+  });
+
   it('follows for an API request that asks for its chat to be stored', async () => {
     await connect();
     const { subscribe } = await open({

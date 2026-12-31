@@ -32,9 +32,9 @@ import type {
   RemoteAgentServices,
 } from './ports';
 import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
-import type { FinishedSubagent, SubagentBuffers } from '../aggregation';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
+import type { FinishedPart, SubagentBuffers } from '../aggregation';
 import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
 import type { ForwardedCall, RunSummary } from '../responses/types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
@@ -60,7 +60,7 @@ import {
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
 } from '../hitl/answers';
-import { bufferSubagentUpdate, collectSubagents, nameSubagentServers } from '../aggregation';
+import { bufferSubagentUpdate, collectFinished, nameSubagentServers } from '../aggregation';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
@@ -93,7 +93,10 @@ export interface RemoteRunStep
   > {
   runId: string;
   principal: AgentRunPrincipal;
-  execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'isOver' | 'live'>;
+  execution: Pick<
+    AgentExecutionEnrollment,
+    'signal' | 'track' | 'isOver' | 'live' | 'continueAnswer'
+  >;
   setup: RemoteRunSetup;
   /** The files the agents share, for an agent that shares them. */
   runFiles?: RemoteRunFiles;
@@ -339,8 +342,8 @@ export interface RemoteRun {
   readSignatures: () => GoogleThoughtSignatures | undefined;
   /** The context and the cost of the run so far, if it has a meter. */
   readUsage: () => UsageRecord | undefined;
-  /** The finished calls of the run's subagents, if it was given buffers for what they do. */
-  readSubagents: () => FinishedSubagent[];
+  /** What the run wrote and which calls it finished, if it was given buffers for its subagents. */
+  readFinished: () => FinishedPart[];
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -659,6 +662,7 @@ export async function createRemoteRun(
     : { messages: prompt, indexTokenCountMap: counts };
   const ending = createRunEnding();
   execution.live.limit(agentsConfig?.liveAnswer);
+  execution.continueAnswer();
   const answer = collectAnswer(
     handlers,
     ending,
@@ -787,7 +791,7 @@ export async function createRemoteRun(
         maxCountChars: agentsConfig?.maxRetainedToolCountChars,
         stoppedAtToolLimit: ending.read() === 'step_limit',
       }),
-    readSubagents: () => (subagents ? collectSubagents(answer.contentParts, subagents) : []),
+    readFinished: () => (subagents ? collectFinished(answer.contentParts, subagents) : []),
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

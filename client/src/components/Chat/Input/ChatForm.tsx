@@ -2,9 +2,9 @@ import { memo, Fragment, useRef, useMemo, useEffect, useState, Suspense, useCall
 import { useRecoilValue } from 'recoil';
 import { createPortal } from 'react-dom';
 import { useAtom, useStore, useAtomValue } from 'jotai';
-import { Button, DialogLayer } from '@librechat/client';
 import { isInlineablePastedText } from '@librechat/chat';
 import { useNavigate, useParams } from 'react-router-dom';
+import { DialogLayer, ErrorCard } from '@librechat/client';
 import { PastedTextDialog, composerHintId } from '@librechat/chat/components';
 import {
   Constants,
@@ -72,6 +72,7 @@ import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
 import { registerQueuedPrompt } from '~/hooks/Input/queuedPrompt';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { useWorkspacePlace, WorkspaceNotice } from './Workspace';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import useReturnedDraft from '~/hooks/Input/useReturnedDraft';
@@ -90,8 +91,10 @@ import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
 import useHandsFree from '~/hooks/Input/useHandsFree';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import PlaygroundChip from '../Playground/Bar';
+import { useWorkWriter } from '../Work/quote';
 import TextareaHeader from './TextareaHeader';
 import { composerTextareaId } from '~/common';
 import Selection from './Composer/Selection';
@@ -419,7 +422,38 @@ const ChatForm = memo(function ChatForm({
     (conversationId === routeId ||
       ((routeId == null || routeId === Constants.NEW_CONVO) && conversationId === slot?.id)) &&
     startupConfig?.interface?.sessionRail !== false;
-  const composerWorkspace = !workspaceInSession && codeWorkspace.visible;
+  const { element, offline, blocked, unsent } = useWorkspacePlace(
+    conversationId,
+    codeWorkspace,
+    workspaceInSession,
+  );
+  const header = routed && !isNewConversation ? element : null;
+  const composerWorkspace = codeWorkspace.visible && !header && !workspaceInSession;
+  /** Sending waits on this check, so its Retry shows here even where the rail has the menu. */
+  const showsRecovery = codeWorkspace.visible && codeWorkspace.recovery != null && !header;
+  useWorkWriter(
+    routed &&
+      routeId === conversationId &&
+      !isNewConversation &&
+      !isSubmitting &&
+      !disableInputs &&
+      target.ready &&
+      !routePending &&
+      !answerMode.composerAnswers
+      ? conversationId
+      : null,
+    methods.setValue,
+  );
+  const missingFolders =
+    codeWorkspace.undecided && codeWorkspace.mode === 'without_attached'
+      ? codeWorkspace.environments.filter((e) => e.state === 'choose')
+      : [];
+  const owners = missingFolders
+    .flatMap((e) => e.requiredBy?.map((agent) => agent.name || agent.id) ?? [])
+    .join(', ');
+  const needsFolder =
+    !codeWorkspace.canSubmit && ['choose', 'missing', 'relocatable'].includes(codeWorkspace.state);
+  const workspaceHint = missingFolders.length > 0 || needsFolder;
   const WorkspaceLayer = slot?.sheet ? DialogLayer : Fragment;
 
   /** Queued/steered sends carry their FULL submission context: explicit
@@ -688,7 +722,11 @@ const ChatForm = memo(function ChatForm({
         hasInlinePaste={hasInlinePaste}
         hasReplies={hasReplies}
         sendDisabled={
-          draftBlocked || filesBusy || !target.ready || routePending || !codeWorkspace.canSubmit
+          draftBlocked ||
+          filesBusy ||
+          !target.ready ||
+          routePending ||
+          (!codeWorkspace.canSubmit && !offline)
         }
         duringRunDisabled={filesBusy || isPreparingFromUrl}
         showStopButton={showStopButton}
@@ -716,6 +754,7 @@ const ChatForm = memo(function ChatForm({
       target.ready,
       routePending,
       codeWorkspace.canSubmit,
+      offline,
       showStopButton,
       setShowStopButton,
       handleStopGenerating,
@@ -725,7 +764,12 @@ const ChatForm = memo(function ChatForm({
 
   const approvalSlot = useMemo(
     () => (
-      <div className="flex items-center gap-1.5 empty:hidden">
+      <div
+        className={cn(
+          'flex items-center gap-1.5 empty:hidden',
+          composerWorkspace && 'max-sm:max-w-44 max-sm:flex-wrap max-sm:justify-end',
+        )}
+      >
         <Suspense fallback={null}>
           <CodeApprovalMenu
             conversation={conversation}
@@ -745,6 +789,7 @@ const ChatForm = memo(function ChatForm({
       </div>
     ),
     [
+      composerWorkspace,
       conversation,
       addedConvo,
       codeWorkspace.mode,
@@ -766,7 +811,10 @@ const ChatForm = memo(function ChatForm({
    *  for typed, dictated, and shortcut-bound submissions. */
   const submitComposerText = useCallback(
     (data: { text: string }, options?: Parameters<SubmitComposer>[0]): false | void =>
-      playground || !target.ready || routePending
+      playground ||
+      !target.ready ||
+      routePending ||
+      (!isSubmitting && !answerMode.composerAnswers && blocked())
         ? false
         : submitFromComposer(
             {
@@ -783,7 +831,18 @@ const ChatForm = memo(function ChatForm({
             },
             data,
           ),
-    [answerMode, steering, submitMessage, methods, index, target.ready, routePending, playground],
+    [
+      answerMode,
+      steering,
+      submitMessage,
+      methods,
+      index,
+      target.ready,
+      routePending,
+      playground,
+      isSubmitting,
+      blocked,
+    ],
   );
   /** The card of a message a plugin could not check sends what the box holds now. */
   useEffect(() => {
@@ -864,25 +923,23 @@ const ChatForm = memo(function ChatForm({
         </>
       }
       contextRail={
-        project || composerWorkspace || projectNotice.length > 0 ? (
+        project || projectNotice.length > 0 || showsRecovery ? (
           <>
+            {showsRecovery && (
+              <Suspense fallback={null}>
+                <CodeWorkspaceMenu
+                  setConversation={setConversation}
+                  workspace={codeWorkspace}
+                  disabled={disableInputs || isSubmitting}
+                />
+              </Suspense>
+            )}
             {project ? <ProjectLandingChip project={project} /> : null}
             {projectNotice.map((line) => (
               <p key={line} role="status" className="text-text-secondary min-w-0 px-2.5 text-xs">
                 {line}
               </p>
             ))}
-            {composerWorkspace ? (
-              <div className="min-w-0">
-                <Suspense fallback={null}>
-                  <CodeWorkspaceMenu
-                    setConversation={setConversation}
-                    workspace={codeWorkspace}
-                    disabled={disableInputs || isSubmitting}
-                  />
-                </Suspense>
-              </div>
-            ) : null}
           </>
         ) : undefined
       }
@@ -895,7 +952,21 @@ const ChatForm = memo(function ChatForm({
             files={files}
             isStored={isStored}
           />
+          {header &&
+            createPortal(
+              <Suspense fallback={null}>
+                <CodeWorkspaceMenu
+                  header
+                  setConversation={setConversation}
+                  workspace={codeWorkspace}
+                  disabled={disableInputs || isSubmitting}
+                  inspectOnly={isSubmitting && !disableInputs && codeWorkspace.locked}
+                />
+              </Suspense>,
+              header,
+            )}
           {workspaceInSession &&
+            !codeWorkspace.recovery &&
             slot?.id === conversationId &&
             (codeWorkspace.visible || !!conversation?.codeWorkspaces?.length) &&
             createPortal(
@@ -905,6 +976,8 @@ const ChatForm = memo(function ChatForm({
                     setConversation={setConversation}
                     workspace={codeWorkspace}
                     disabled={disableInputs || isSubmitting}
+                    inspectOnly={isSubmitting && !disableInputs && codeWorkspace.locked}
+                    factsOnly={!!header}
                     session={conversation?.codeWorkspaces ?? []}
                   />
                 </Suspense>
@@ -1031,28 +1104,39 @@ const ChatForm = memo(function ChatForm({
             onBlur: handleTextareaBlur,
             'aria-describedby': cn(
               composerHintId(index),
-              (codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') &&
-                `code-workspace-hint-${index}`,
+              workspaceHint && `code-workspace-hint-${index}`,
             ),
           }}
         />
       ) : (
         <ComposerFieldPlaceholder />
       )}
-      {target.failed && (
-        <p role="alert" className="text-text-secondary px-5 pb-2 text-sm">
-          {localize(targetFailureKey(target))}{' '}
-          <Button
-            type="button"
-            variant="hyperlink"
-            size="bare"
-            className="inline"
-            onClick={target.retry}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </p>
-      )}
+      {(target.failed || target.failure != null) &&
+        (() => {
+          let fallbackError: unknown = null;
+          if (target.denied) {
+            fallbackError = { status: 403 };
+          } else if (target.missing) {
+            fallbackError = { status: 404 };
+          }
+          return (
+            <div className="px-5 pb-2">
+              <ErrorCard
+                inline
+                message={localize(targetFailureKey(target))}
+                manualRetryFailed={target.failure?.manualRetryFailed}
+                action={retryAction(
+                  target.failure ?? {
+                    error: fallbackError,
+                    isRetrying: false,
+                    retry: target.retry,
+                  },
+                  localize('com_ui_retry'),
+                )}
+              />
+            </div>
+          );
+        })()}
       {/* Mounted for the composer's lifetime: a live region that appears with its text already
           in it is often not announced. */}
       <div role="status" className="text-text-secondary text-sm">
@@ -1061,13 +1145,14 @@ const ChatForm = memo(function ChatForm({
             {localize(urlSettingsError ? 'com_ui_url_settings_failed' : 'com_ui_sending')}
           </p>
         )}
-        {(codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') && (
+        {unsent && <WorkspaceNotice machine={unsent} />}
+        {workspaceHint && (
           <p id={`code-workspace-hint-${index}`} className="px-5 pb-2">
-            {localize(
-              workspaceInSession
-                ? 'com_ui_session_workspace_required'
-                : 'com_error_code_workspace_required',
-            )}
+            {needsFolder && localize('com_ui_code_choose_first')}
+            {!needsFolder &&
+              (owners && codeWorkspace.environments.length > 1
+                ? localize('com_ui_code_without_folder_for', { 0: owners })
+                : localize('com_ui_code_without_folder'))}
           </p>
         )}
       </div>
@@ -1106,7 +1191,23 @@ const ChatForm = memo(function ChatForm({
           showSpeech={speechToText}
           speechDisabled={speechDisabled}
           dictation={dictation}
-          approvalSlot={approvalSlot}
+          approvalSlot={
+            composerWorkspace && !codeWorkspace.recovery ? (
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Suspense fallback={null}>
+                  <CodeWorkspaceMenu
+                    setConversation={setConversation}
+                    workspace={codeWorkspace}
+                    disabled={disableInputs || isSubmitting}
+                    inspectOnly={isSubmitting && !disableInputs && codeWorkspace.locked}
+                  />
+                </Suspense>
+                {approvalSlot}
+              </div>
+            ) : (
+              approvalSlot
+            )
+          }
           actionSlot={actionSlot}
           hasAddedConversation={addedConvo != null}
         />

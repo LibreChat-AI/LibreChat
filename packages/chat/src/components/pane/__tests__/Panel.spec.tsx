@@ -131,7 +131,11 @@ describe('ChatPanel', () => {
     mount();
     fireEvent.click(screen.getByTestId('chat-agent-picker'));
     expect(
-      await screen.findByRole('menuitem', { name: 'com_agents_error_title' }, { timeout: RETRIES }),
+      await screen.findByRole(
+        'menuitem',
+        { name: 'com_ui_agents_load_error' },
+        { timeout: RETRIES },
+      ),
     ).toBeVisible();
     serve();
     fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_retry' }));

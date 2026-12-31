@@ -6,6 +6,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { ContentTypes, RetentionMode } from 'librechat-data-provider';
 import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { ChatCompletionResponse, ChatMessage } from './types';
+import type { FinishedPart } from '../aggregation';
 import {
   ChatStorageError,
   createStoredChat,
@@ -232,7 +233,7 @@ it('stores only canonical admitted content and keeps routing metadata outside or
   await app().get('/chatcmpl-forged').expect(404);
 });
 
-describe('an answer of a run with a subagent', () => {
+describe('an answer of a run that called tools', () => {
   const subagent = {
     id: 'call_child',
     name: 'subagent',
@@ -242,19 +243,32 @@ describe('an answer of a run with a subagent', () => {
     subagentIdentity: { subagentKind: 'agent' as const, subagentAgentId: 'agent_child' },
     subagent_content: [{ type: ContentTypes.TEXT as const, text: 'private steps' }],
   };
+  const calculator = {
+    id: 'call_sum',
+    name: 'calculator',
+    args: '{"input":"1+1"}',
+    output: '2',
+    runStepStatus: 'completed' as const,
+  };
+  const callPart = (tool_call: typeof calculator | typeof subagent) => ({
+    type: 'tool_call' as const,
+    tool_call,
+  });
+  const text = (value: string) => ({ type: 'text' as const, text: value });
+  const written = [text('A public '), callPart(calculator), callPart(subagent), text('answer')];
   const answerWith = (message: Partial<ChatCompletionResponse['choices'][0]['message']>) => {
     const [choice] = response.choices;
     const { tool_results: _, ...rest } = choice.message;
     return { ...response, choices: [{ ...choice, message: { ...rest, ...message } }] };
   };
-  const store = (answer: ChatCompletionResponse) =>
+  const store = (answer: ChatCompletionResponse, finished: FinishedPart[] = written) =>
     scope(() =>
       createStoredChat({
         req,
         conversationId: conversation,
         model: answer.model,
         deps: writer(),
-      }).answer({ messages: input, response: answer, subagents: [subagent] }),
+      }).answer({ messages: input, response: answer, finished }),
     );
   const read = async () => {
     const [row] = (await scope(() => db.getMessages({ user, messageId: id }))) ?? [];
@@ -267,17 +281,40 @@ describe('an answer of a run with a subagent', () => {
     return { content: row.content, completion: completion.body, last: page.body.data[0] };
   };
 
-  it('keeps its call and steps for the conversation, and reads back as it was answered', async () => {
+  it('keeps its calls for the conversation, and reads back as it was answered', async () => {
     const answer = answerWith({});
     await store(answer);
     const { content, completion, last } = await read();
-    expect(content).toEqual([
-      { type: 'think', think: 'public summary' },
-      { type: 'tool_call', tool_call: subagent },
-      { type: 'text', text: 'A public answer' },
-    ]);
+    expect(content).toEqual([{ type: 'think', think: 'public summary' }, ...written]);
     expect(completion).toEqual(answer);
     expect(last).toEqual({ id, ...answer.choices[0].message });
+  });
+
+  it('keeps the calls that the caller has to run beside those that ran here', async () => {
+    const own = { id: 'call_own', name: 'lookup', arguments: '{}' };
+    const { id: callId, ...fn } = own;
+    const tool_calls = [{ type: 'function' as const, id: callId, function: fn }];
+    const answer = answerWith({ content: null, tool_calls });
+    await store(answer, [callPart(calculator)]);
+    const { content, completion } = await read();
+    expect(content).toEqual([
+      { type: 'think', think: 'public summary' },
+      callPart(calculator),
+      { type: 'tool_call', tool_call: { id: callId, name: 'lookup', args: '{}' } },
+    ]);
+    expect(completion).toEqual(answer);
+  });
+
+  it('reads back the text that was sent, even if the run kept less of it', async () => {
+    const answer = answerWith({});
+    await store(answer, [text('A public'), callPart(calculator)]);
+    const { content, completion } = await read();
+    expect(content).toEqual([
+      { type: 'think', think: 'public summary' },
+      callPart(calculator),
+      text('A public answer'),
+    ]);
+    expect(completion).toEqual(answer);
   });
 
   it('adds the steps to the result the caller asked for, and shows the caller none of them', async () => {

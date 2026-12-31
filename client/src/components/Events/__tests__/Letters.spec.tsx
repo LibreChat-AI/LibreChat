@@ -4,6 +4,7 @@ import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import type { DeadLetter, DeadLetterPage, EventSetupAccess } from 'librechat-data-provider';
+import en from '~/locales/en/translation.json';
 import Letters from '../Letters';
 
 jest.mock('~/hooks', () => ({
@@ -356,5 +357,59 @@ describe('Letters', () => {
     renderLetters();
     await screen.findByTestId('event-dead-letter');
     expect(screen.queryByRole('button', { name: 'com_ui_next' })).toBeNull();
+  });
+
+  it('supports keyboard-only Retry with refresh hint, recovery, and omits Retry on 404', async () => {
+    const user = userEvent.setup();
+    service.getAgentEventDeadLetters
+      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('still down'))
+      .mockResolvedValueOnce(page([letter()]));
+    const first = renderLetters();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_events_dead_error');
+    expect(alert).not.toHaveTextContent(en.com_ui_retry_refresh_hint);
+
+    const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+    retry.focus();
+    expect(retry).toHaveFocus();
+    await user.keyboard('{Enter}');
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(en.com_ui_retry_refresh_hint),
+    );
+    expect(retry).toHaveFocus();
+    await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+
+    await user.keyboard('{Enter}');
+    expect(await screen.findByTestId('event-dead-letter')).toBeInTheDocument();
+    first.unmount();
+
+    service.getAgentEventDeadLetters.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 404 },
+    });
+    renderLetters();
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_dead_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
+  });
+
+  it('clears a page-2 error immediately when returning to page 1', async () => {
+    const rows = Array.from({ length: 10 }, (_, index) =>
+      letter({ id: String(index).padStart(24, '0') }),
+    );
+    service.getAgentEventDeadLetters.mockImplementation(async (params) => {
+      if (params?.offset === 10) {
+        throw new Error('page 2 unavailable');
+      }
+      return page(rows, 15, 0);
+    });
+    renderLetters();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_dead_error');
+
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_prev' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(await screen.findAllByTestId('event-dead-letter')).toHaveLength(10);
   });
 });

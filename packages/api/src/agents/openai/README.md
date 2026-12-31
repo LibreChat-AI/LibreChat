@@ -153,7 +153,10 @@ Only the authenticated owner's current tenant can read a live conversation.
 A missing, deleted or expired completion returns 404.
 
 Stored text, visible reasoning, accepted function calls, and requested
-`server_tool_results` come from canonical conversation message rows. File
+`server_tool_results` come from canonical conversation message rows. The rows
+also hold the tool calls that ran on the server without the caller asking for
+their results: the conversation shows them, a read of the completion does not
+return them. File
 content and file locations become display labels. The MCP servers the run went
 without (`mcp`) are kept with the stored answer. Private provider fields and
 replay carriers stay outside these projections.

@@ -554,7 +554,10 @@ test('share header keeps Settings inline beside Continue without overlap across 
     const unavailablePage = await signedOut.newPage();
     await mockShareRoutes(unavailablePage, { missing: true });
     await unavailablePage.goto(appURL(baseURL, `share/${SHARE_ID}`));
-    await expect(unavailablePage.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+    await expect(unavailablePage.getByText('Shared link not found')).toBeVisible();
+    await expect(unavailablePage.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(
+      0,
+    );
     await expect(unavailablePage.getByRole('button', { name: 'Settings' })).toHaveCount(0);
     await expect(unavailablePage.getByRole('button', { name: 'Continue this chat' })).toHaveCount(
       0,

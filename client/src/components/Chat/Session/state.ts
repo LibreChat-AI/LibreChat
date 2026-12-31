@@ -4,6 +4,13 @@ import { createStorageAtom } from '~/store/jotai-utils';
 /** Whether the session rail is showing: the reader's choice, kept across chats and reloads. */
 export const sessionRailOpen = createStorageAtom<boolean>('sessionRailOpen', false);
 
+export const headerWorkspaceSlot = atom<{
+  id: string;
+  element: HTMLDivElement;
+  small: boolean;
+  setOccupied: (id: string | null) => void;
+} | null>(null);
+
 /**
  * Where the docked rail is drawn. The chat layout owns the column and the header owns the rail,
  * so the header's control is the one reader of the session's tasks whether the rail shows or

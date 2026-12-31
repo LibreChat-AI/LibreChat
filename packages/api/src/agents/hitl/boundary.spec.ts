@@ -49,6 +49,7 @@ const PLACES: { what: string; call: RegExp; files: Record<string, [number, Cover
       'packages/api/src/code/attachments.ts': [3, 'host'],
       'packages/api/src/code/instructions.ts': [1, 'host'],
       'packages/api/src/code/command.ts': [1, 'run'],
+      'packages/api/src/code/fetch.ts': [1, 'run'],
       'packages/api/src/code/worktree-tools.ts': [1, 'run'],
       'api/server/services/Files/Code/process.js': [6, 'run'],
     },

@@ -27,6 +27,7 @@ import {
 import { useRoleInitialPending, useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
 import ProjectsSection from '~/components/Conversations/ProjectsSection';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useSignedInTransport } from '~/Providers/ChatTransportContext';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
@@ -105,17 +106,8 @@ const ConversationsSection = memo(() => {
     !search.debouncedQuery &&
     !(projectsFailed && projectsData == null);
 
-  const {
-    data,
-    fetchNextPage,
-    isFetchingNextPage,
-    isLoading,
-    isFetching,
-    isPreviousData,
-    isError,
-    refetch,
-  } = useConversationsInfiniteQuery(
-    {
+  const convoParams = useMemo(
+    () => ({
       /** Omitted rather than `false`: the parameter's absence is what the server reads
        *  as "not archived", and a stray `isArchived=false` would key a third cache. */
       isArchived: isArchivedView ? true : undefined,
@@ -125,13 +117,36 @@ const ConversationsSection = memo(() => {
       search: search.debouncedQuery || undefined,
       projectId: scopeToUnassigned ? 'unassigned' : undefined,
       ...facetParams,
-    },
-    {
-      enabled: isAuthenticated,
-      staleTime: 30000,
-      cacheTime: 300000,
-    },
+    }),
+    [
+      isArchivedView,
+      sort.field,
+      sort.direction,
+      tags,
+      search.debouncedQuery,
+      scopeToUnassigned,
+      facetParams,
+    ],
   );
+  const convoScope = JSON.stringify(convoParams);
+  const convoQuery = useConversationsInfiniteQuery(convoParams, {
+    enabled: isAuthenticated,
+    staleTime: 30000,
+    cacheTime: 300000,
+  });
+  const {
+    data,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isFetching,
+    isPreviousData,
+    isError,
+    refetch,
+  } = convoQuery;
+  const convoLoadFailure = useLoadFailure(convoQuery, convoScope);
+  const convoStaleFailure = useStaleFailure(convoQuery, convoScope);
+  const convoFailure = convoLoadFailure ?? convoStaleFailure;
 
   const computedHasNextPage = useMemo(() => {
     if (data?.pages && data.pages.length > 0) {
@@ -201,12 +216,16 @@ const ConversationsSection = memo(() => {
     if (isFetchingNextPage || !computedHasNextPage) {
       return;
     }
-    fetchNextPage();
+    void fetchNextPage();
   }, [isFetchingNextPage, computedHasNextPage, fetchNextPage]);
 
   const retryConversations = useCallback(() => {
-    void refetch();
-  }, [refetch]);
+    if (convoFailure) {
+      convoFailure.retry();
+    } else {
+      void refetch({ cancelRefetch: false });
+    }
+  }, [convoFailure, refetch]);
 
   const isSearchLoading =
     search.isTyping ||
@@ -306,6 +325,7 @@ const ConversationsSection = memo(() => {
                     setIsChatsExpanded={setIsChatsExpanded}
                     hasNextPage={computedHasNextPage}
                     isError={isError}
+                    failure={convoFailure}
                     onRetry={retryConversations}
                     chatsHeaderTrailing={chatsHeaderTrailing}
                     accountHasProjects={scopeToUnassigned && hasProjects}

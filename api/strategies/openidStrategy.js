@@ -289,7 +289,7 @@ const resizeIdentityProviderAvatar = async (url, userId, config, accessToken, su
 
   try {
     const fetchOptions = await getOpenIDAvatarFetchOptions(url, config, accessToken, sub);
-    const avatarParams = { userId, input: url };
+    const avatarParams = { userId, input: url, wait: false };
     if (fetchOptions) {
       avatarParams.fetchOptions = fetchOptions;
     }

@@ -261,7 +261,7 @@ postcss([tailwind()]).process(readFileSync(input, 'utf8'), {from: input})
         // Freeze dev's original control recipe; the surrounding DOM is pinned by the header spec.
         const before = document.querySelector('[data-version="before"] button')!;
         before.className =
-          'text-text-secondary hover:text-text-secondary focus-visible:ring-focus-subtle inline-flex h-auto min-w-0 flex-1 items-center justify-start gap-2 rounded-none bg-transparent p-0 py-1 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-offset-0 focus-visible:outline-none';
+          'text-text-secondary hover:text-text-secondary focus-visible:ring-focus-subtle inline-flex h-auto min-w-0 flex-1 items-center justify-start gap-2 rounded-lg bg-transparent p-0 py-1 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-offset-0 focus-visible:outline-none';
         const detail = document.querySelector('[data-version="before"] [title="Create File"]')!;
         detail.classList.replace('max-w-2/5', 'max-w-[40%]');
         if (changed) {

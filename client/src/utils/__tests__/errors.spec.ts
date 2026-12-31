@@ -1,4 +1,9 @@
-import { getApiErrorMessage, getApiErrorAgentIds } from '../errors';
+import {
+  getApiErrorMessage,
+  getApiErrorAgentIds,
+  getPictureErrorKey,
+  getBodyParserErrorKey,
+} from '../errors';
 
 const axiosLikeError = (data: unknown): unknown => ({ response: { data } });
 
@@ -89,5 +94,44 @@ describe('getApiErrorAgentIds', () => {
 
   it('returns undefined when there is no response', () => {
     expect(getApiErrorAgentIds(new Error('boom'))).toBeUndefined();
+  });
+});
+
+describe('getBodyParserErrorKey', () => {
+  it.each([
+    ['request_too_large', 'com_error_request_too_large'],
+    ['too_many_parameters', 'com_error_request_too_large'],
+    ['unsupported_charset', 'com_error_request_unsupported'],
+    ['unsupported_encoding', 'com_error_request_unsupported'],
+    ['request_aborted', 'com_error_request_invalid'],
+    ['request_size_invalid', 'com_error_request_invalid'],
+    ['request_depth_exceeded', 'com_error_request_invalid'],
+    ['invalid_request_body', 'com_error_request_invalid'],
+    ['request_verification_failed', 'com_error_request_invalid'],
+  ])('maps body-parser code %s to %s', (code, expected) => {
+    expect(getBodyParserErrorKey(axiosLikeError({ code, message: 'English server text' }))).toBe(
+      expected,
+    );
+  });
+
+  it('maps bare HTTP 413 without a body-parser code to com_error_request_too_large', () => {
+    expect(getBodyParserErrorKey({ response: { status: 413, data: {} } })).toBe(
+      'com_error_request_too_large',
+    );
+  });
+
+  it('returns undefined for unrelated error codes or statuses', () => {
+    expect(getBodyParserErrorKey(axiosLikeError({ code: 'other_error' }))).toBeUndefined();
+    expect(getBodyParserErrorKey(axiosLikeError({ code: 'toString' }))).toBeUndefined();
+    expect(getBodyParserErrorKey({ response: { status: 400, data: {} } })).toBeUndefined();
+  });
+});
+
+describe('getPictureErrorKey', () => {
+  it('names the one failure that a later try can fix', () => {
+    const message = 'com_error_files_pictures_unavailable';
+    expect(getPictureErrorKey(axiosLikeError({ message }))).toBe(message);
+    expect(getPictureErrorKey(axiosLikeError({ error: 'Invalid image' }))).toBeUndefined();
+    expect(getPictureErrorKey(new Error(message))).toBeUndefined();
   });
 });

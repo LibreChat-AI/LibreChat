@@ -326,7 +326,7 @@ export async function applyImageWatermark(
   const { buffer, facts } = await changePicture(
     inputBuffer,
     [{ upright: true, keepExif: true, overlay: { left, top } }],
-    await drawSvg(svg),
+    { overlay: await drawSvg(svg) },
   );
 
   return {

@@ -123,6 +123,31 @@ describe('child-thread jobs in the active chat list', () => {
     expect(active.answering).toEqual({ 'api-chat': ['resp_1'] });
   });
 
+  it('names as stoppable only the background responses that are under way', async () => {
+    const start = (id: string, endpoint: string, external: boolean) =>
+      manager.createJob(id, userId, `chat-of-${id}`, {
+        initialMetadata: {
+          writesChat: true,
+          endpoint,
+          ...(external && { terminalPersistenceOwner: 'external' as const }),
+        },
+      });
+    await start('resp_plain', 'responses', false);
+    await start('chatcmpl_1', 'chat.completions', false);
+    await start('resp_waits', 'responses', true);
+    const { createdAt } = await start('resp_1', 'responses', true);
+    await jobStore.updateJob('resp_waits', {
+      status: 'requires_action',
+      pendingAction: pendingAction('resp_waits'),
+    });
+    const read = async () => (await manager.getActiveChatsForUser(userId)).stoppableRunIds;
+    expect((await read())?.sort()).toEqual(['resp_1', 'resp_waits']);
+
+    const ended = { status: 'complete' as const, completedAt: Date.now() };
+    await jobStore.updateJob('resp_1', { ...ended, terminalPersistencePending: true }, createdAt);
+    await expect(read()).resolves.toEqual(['resp_waits']);
+  });
+
   it('names the chat of a run that has ended until its answer is stored', async () => {
     const { createdAt } = await manager.createJob('resp_1', userId, 'api-chat', {
       initialMetadata: { writesChat: true },

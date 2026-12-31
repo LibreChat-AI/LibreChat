@@ -130,8 +130,7 @@ it('keeps a mixed group open and waiting for the new question in the main chat',
       </AskAnswerHostProvider>
     </MessagePartsHostProvider>,
   );
-  expect(screen.getByRole('button', { name: /Waiting for your answer/ })).toHaveAttribute(
-    'aria-expanded',
-    'true',
-  );
+  expect(
+    screen.getByRole('button', { name: /^Ran 1 action, 1 waiting, lookup, Question/ }),
+  ).toHaveAttribute('aria-expanded', 'true');
 });

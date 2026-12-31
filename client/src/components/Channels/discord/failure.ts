@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type { TranslationKeys } from '~/hooks';
+import { getResponseStatus } from '~/utils/errors';
 
 /** The stable code a Discord management route answered with, if any. */
 export function failureCode(error: unknown): string | undefined {
@@ -32,4 +33,20 @@ export function failureMessage(
     default:
       return fallback;
   }
+}
+
+/** Explains a refused or disabled Discord read, falling back to a short load error. */
+export function readFailureMessage(
+  error: unknown,
+  fallback: TranslationKeys,
+  providerRefused?: TranslationKeys,
+): TranslationKeys {
+  const code = failureCode(error);
+  const status = getResponseStatus(error);
+  if (code === 'forbidden' || status === 403) return 'com_ui_discord_install_forbidden';
+  if (code === 'not_configured' || status === 404) return 'com_ui_discord_install_disabled';
+  if (code === 'missing_permissions' || code === 'unsupported_channel')
+    return 'com_ui_discord_access_needed';
+  if (code === 'provider_refused' && providerRefused) return providerRefused;
+  return fallback;
 }

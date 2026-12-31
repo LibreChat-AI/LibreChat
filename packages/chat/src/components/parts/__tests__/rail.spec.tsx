@@ -843,4 +843,22 @@ describe('FoldRail branches', () => {
     rerender(<Panel rows={[6]} expanded={false} />);
     expect(screen.getByTestId('fold-rail-tree')).toHaveClass('opacity-0');
   });
+
+  it('ignores hidden glyphs inside flattened group headers', () => {
+    function FlattenedPanel() {
+      const hover = useRailHover();
+      return (
+        <div data-fold-panel="">
+          <FoldRail hover={hover} expanded onCollapse={jest.fn()} />
+          <div hidden>
+            <span className="fold-glyph" data-top={-600} />
+          </div>
+          <span className="fold-glyph" data-top={6} />
+          <span className="fold-glyph" data-top={38} />
+        </div>
+      );
+    }
+    render(<FlattenedPanel />);
+    expect(screen.getByTestId('fold-rail')).toHaveAttribute('data-centers', '16,48');
+  });
 });

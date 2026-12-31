@@ -797,14 +797,23 @@ describe('Multer Configuration', () => {
       app.post('/save', agentUpload(upload.single('file')), (req, res) => res.sendStatus(403));
       const send = () =>
         request(app).post('/save').attach('file', Buffer.from('image'), 'plant.png');
+      const staged = () => fs.readdirSync(path.join(tempDir, 'temp', mockReq.user.id));
       await send()
         .field('agent', ' '.repeat(3 * 1024 * 1024))
         .expect(403);
+      /** A form that was accepted keeps its upload until the answer is out, and removes it then. */
+      for (let tries = 0; tries < 200 && staged().length > 0; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(staged()).toEqual([]);
+
       await send()
         .field('agent', ' '.repeat(3 * 1024 * 1024 + 1))
         .expect(413);
+      expect(staged()).toEqual([]);
+
       await send().attach('file', Buffer.from('image'), 'leaf.png').expect(400);
-      expect(fs.readdirSync(path.join(tempDir, 'temp', mockReq.user.id))).toEqual([]);
+      expect(staged()).toEqual([]);
     });
 
     it('stages overlapping uploads with the same name separately and removes them', async () => {

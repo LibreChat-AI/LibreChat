@@ -529,7 +529,7 @@ it('does not let a late Stop overwrite the saved result or require a transient j
     });
     const retire = createResponseRetirement({
       storage,
-      jobs: { getJob, abortJob, finishProviderTerminalPersistence: jest.fn() },
+      jobs: { getJob, abortJob, endWatch: jest.fn(), finishProviderTerminalPersistence: jest.fn() },
       recoverTerminal: completion.finish,
     });
     expect(await retire(owner, record.responseId)).toBe('stopped');

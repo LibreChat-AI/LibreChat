@@ -176,9 +176,9 @@ function reportInOrder(id: string, version: number, report: TArtifactReport): Pr
  */
 export const useSaveArtifactFileMutation = (id: string, version: number) => {
   const client = useQueryClient();
-  return useMutation<void, unknown, string>(
-    async (path) => {
-      const content = await dataService.getArtifactFile(id, version, path);
+  return useMutation<void, unknown, { path: string; text?: string }>(
+    async ({ path, text }) => {
+      const content = text ?? (await dataService.getArtifactFile(id, version, path));
       const file = new Blob([content], { type: 'application/octet-stream' });
       triggerDownload(URL.createObjectURL(file), path.slice(path.lastIndexOf('/') + 1));
     },

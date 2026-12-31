@@ -11,8 +11,10 @@ import { render, screen, configure } from '@testing-library/react';
 import { QueryKeys, EModelEndpoint } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TFile, TConversation } from 'librechat-data-provider';
+import type { CodeWorkspaceResult } from '~/hooks';
 import type { ChatFormValues } from '~/common';
 import { ChatContext, ChatFormProvider } from '~/Providers';
+import { sessionWorkspaceSlot } from '../../Session/state';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
 import { stubRequests } from 'test/requests';
@@ -31,6 +33,16 @@ jest.mock('~/hooks/Agents/useCodeApprovalMode', () => ({
     readInputs: () => ({ conversation: null, reachable: { agents: [], complete: true } }),
   }),
 }));
+
+let mockRecovery: CodeWorkspaceResult['recovery'];
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => {
+  const { default: useActual } = jest.requireActual('~/hooks/Agents/useCodeWorkspace');
+  function useCodeWorkspace(...args: unknown[]) {
+    const workspace = useActual(...args);
+    return mockRecovery ? { ...workspace, visible: true, recovery: mockRecovery } : workspace;
+  }
+  return { __esModule: true, default: useCodeWorkspace };
+});
 
 /** `CodeApprovalMenu` loads on demand, so the first render waits on its module load, which on a busy
  *  runner outlasts Testing Library's 1 s default. Stay inside the 20 s each test allows. */
@@ -117,6 +129,8 @@ function renderComposer({ submitting }: { submitting: boolean }) {
 afterEach(() => {
   resetSubmitting(getDefaultStore());
   getDefaultStore().set(filesFamily(0), new Map());
+  getDefaultStore().set(sessionWorkspaceSlot, null);
+  mockRecovery = undefined;
 });
 
 describe('ChatForm code approval mode', () => {
@@ -136,3 +150,17 @@ describe('ChatForm code approval mode', () => {
     expect(await screen.findByTestId('code-approval-mode')).toBeEnabled();
   }, 20000);
 });
+
+test('offers the workspace check again in a chat whose rail holds the workspace menu', async () => {
+  const element = document.createElement('div');
+  getDefaultStore().set(sessionWorkspaceSlot, { id: 'conversation-1', element, sheet: false });
+  mockRecovery = {
+    request: { conversationId: 'conversation-1' },
+    status: 'error',
+    token: Symbol(),
+  } as CodeWorkspaceResult['recovery'];
+  renderComposer({ submitting: false });
+
+  expect(await screen.findByRole('button', { name: 'Retry workspace check' })).toBeEnabled();
+  expect(element).toBeEmptyDOMElement();
+}, 20000);

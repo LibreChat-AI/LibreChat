@@ -230,7 +230,7 @@ const ArtifactButton = memo(function ArtifactButton({
               return;
             }
             register(target);
-            open(target.id);
+            open(target.id, true);
           }}
         >
           {action}

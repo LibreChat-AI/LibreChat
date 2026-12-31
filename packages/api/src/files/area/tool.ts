@@ -6,6 +6,7 @@ import { ToolInputError, formatToolError } from '~/tools/format';
 import { imageAreaTools, resolveToolArea } from './capability';
 import { IMAGE_EDIT_OAI_TOOL } from '~/tools/toolkits/mapping';
 import { areaStorageError, readImageStream } from './stream';
+import { PictureServiceError } from '../upload/errors';
 import { drawMask, drawTint } from '../pictures/draw';
 import { attachEditSource } from './artifact';
 import { changePicture } from '../pictures';
@@ -128,13 +129,18 @@ async function drawMarkedCopy(
   const { buffer } = await changePicture(
     image,
     [{ overlay: { left: 0, top: 0 }, opaque: true, format: 'jpeg', quality: 92 }],
-    await drawTint(shapes, width, height),
+    { overlay: await drawTint(shapes, width, height) },
   );
   return buffer;
 }
 
 /** A file whose header reads but whose pixels do not is as unsupported as any other. */
-function unreadable(): never {
+function unreadable(error?: unknown): never {
+  if (error instanceof PictureServiceError) {
+    throw new ToolInputError(
+      'The image cannot be edited, because pictures cannot be processed right now. Do not call any image tool again; tell the user to try again in a few minutes.',
+    );
+  }
   throw new ToolInputError(
     `The image cannot be edited by area (${ImageEditErrorCode.unsupportedImage}).`,
   );
@@ -142,7 +148,7 @@ function unreadable(): never {
 
 /** The upright source with what `call` needs beside it: a mask of its size, or a marked copy. */
 export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise<AreaInputs> {
-  const read = await readAreaImage(source);
+  const read = await readAreaImage(source).catch(unreadable);
   if (!read.ok) {
     throw new ToolInputError(`The image cannot be edited by area (${read.code}).`);
   }

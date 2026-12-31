@@ -458,6 +458,11 @@ describe('a sign-in the model asks for', () => {
     ['the provider says the user refused', failsWith('access_denied'), 'declined to sign in to'],
     ['the user cancels in the app', failsWith('User cancelled OAuth flow'), 'declined to sign in'],
     ['the sign-in breaks', failsWith('secret provider text'), 'did not work'],
+    [
+      'LibreChat stopped it over its provider',
+      failsWith('issuer_mismatch'),
+      'an administrator has to check the sign-in settings of this server',
+    ],
     ['nobody came back in time', failsWith('mcp_oauth flow timed out'), 'did not finish signing'],
   ])('tells the model so when %s, and asks once', async (_label, person, text) => {
     const f = await setUp({ script: [[{ name: SIGN_IN }], [{ name: SIGN_IN }], 'Sorry.'], person });

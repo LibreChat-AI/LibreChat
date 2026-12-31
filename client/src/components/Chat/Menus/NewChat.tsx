@@ -1,9 +1,32 @@
+import { forwardRef } from 'react';
 import { TooltipAnchor, SectionIcons, Button } from '@librechat/client';
+import type { ComponentPropsWithoutRef } from 'react';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { withBasePath } from '~/utils/redirect';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
+
+/** DropdownPopup handles ordinary clicks. Leave modified links to the browser. */
+export const NewChatLink = forwardRef<HTMLAnchorElement, ComponentPropsWithoutRef<'a'>>(
+  function NewChatLink({ onClick, children, ...props }, ref) {
+    const { handleNewChatClick } = useNewChat();
+    return (
+      <a
+        {...props}
+        href={withBasePath('/c/new')}
+        ref={ref}
+        onClick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+          handleNewChatClick(event);
+          onClick?.(event);
+        }}
+      >
+        {children}
+      </a>
+    );
+  },
+);
 
 /**
  * Header entry point for starting a new conversation. Renders as an anchor so

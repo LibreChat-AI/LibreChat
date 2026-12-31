@@ -27,6 +27,14 @@ const markdownCSS = `
 .markdown-body h5 { font-size: 0.875em; }
 .markdown-body h6 { font-size: 0.85em; }
 
+/* The preview loads Tailwind, whose reset removes heading weight and margins. */
+.markdown-body h1, .markdown-body h2, .markdown-body h3,
+.markdown-body h4, .markdown-body h5, .markdown-body h6 { font-weight: 600; }
+.markdown-body h3, .markdown-body h4,
+.markdown-body h5, .markdown-body h6 { margin: 24px 0 16px; }
+
+.markdown-body p { margin: 0 0 16px; }
+
 .markdown-body ul, .markdown-body ol {
   list-style: revert !important;
   padding-left: 2em !important;
@@ -116,6 +124,7 @@ const markdownCSS = `
   display: block;
   width: max-content;
   max-width: 100%;
+  margin-bottom: 16px;
   overflow: auto;
 }
 

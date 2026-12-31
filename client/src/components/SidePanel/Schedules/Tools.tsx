@@ -105,6 +105,7 @@ export function ToolFields({
           proposedRoots={workspaces.proposed}
           agentId={selectedAgentId}
           scheduleId={schedule && selectedAgentId === schedule.agent_id ? schedule.id : undefined}
+          creating={schedule == null}
           onChange={authorization.onChange}
         />
       )}

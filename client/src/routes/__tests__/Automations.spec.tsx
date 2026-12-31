@@ -1,7 +1,8 @@
 import { RecoilRoot } from 'recoil';
+import { dataService } from 'librechat-data-provider';
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
@@ -10,6 +11,13 @@ import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Automations, { EventsRedirect } from '../Automations';
 import store from '~/store';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getStartupConfig: jest.fn(),
+  },
+}));
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: jest.requireActual('~/data-provider/Endpoints/queries').useGetStartupConfig,
 }));
@@ -92,7 +100,7 @@ function renderRoute(initial: string, { config = legacy, pending = false } = {})
       </RecoilRoot>
     </QueryClientProvider>,
   );
-  return { ...result, store: atoms, ...deferred };
+  return { ...result, store: atoms, client, ...deferred };
 }
 
 function expectWaiting(atoms: ReturnType<typeof createStore>, search: string) {
@@ -171,8 +179,24 @@ describe('Automations route and redirects', () => {
     expectWaiting(store, '?tab=connections');
 
     reject(new Error('startup failed'));
-    expect(await screen.findByText('com_ui_error_connection')).toBeVisible();
+    expect(await screen.findByText('com_ui_automations_load_error')).toBeVisible();
     expectWaiting(store, '?tab=connections');
+  });
+
+  it('surfaces a failed startup refetch over cached config instead of stalling on loading', async () => {
+    const { client } = renderRoute('/workspace/automations/activity');
+    expect(screen.getByTestId('activity-view')).toBeInTheDocument();
+
+    jest
+      .mocked(dataService.getStartupConfig)
+      .mockRejectedValueOnce(new Error('refresh failed'))
+      .mockResolvedValueOnce(legacy as never);
+    await client.refetchQueries(startupConfigKey(true));
+
+    expect(await screen.findByText('com_ui_automations_load_error')).toBeVisible();
+    expect(screen.queryByText('com_ui_loading')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByTestId('activity-view')).toBeInTheDocument();
   });
 
   it('renders Activity on /automations by default', () => {

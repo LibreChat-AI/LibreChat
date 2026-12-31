@@ -1,9 +1,9 @@
 import { useState, useId } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import { DropdownPopup, TooltipAnchor, Button } from '@librechat/client';
 import { BookmarkFilledIcon, BookmarkIcon } from '@radix-ui/react-icons';
-import { Ellipsis, PlusCircle, HatGlasses, Check, ChartNoAxesGantt } from 'lucide-react';
+import { DropdownPopup, TooltipAnchor, Button, SectionIcons } from '@librechat/client';
+import { Ellipsis, BookCopy, PlusCircle, HatGlasses, Check, ChartNoAxesGantt } from 'lucide-react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import type { TraceControl } from '~/components/Chat/Trace';
 import type * as t from '~/common';
@@ -14,6 +14,7 @@ import useMultiConvo from '~/hooks/Conversations/useMultiConvo';
 import { BookmarkContext } from '~/Providers/BookmarkContext';
 import useChatOptions from '~/hooks/Sharing/useChatOptions';
 import { useHasAccess, useLocalize } from '~/hooks';
+import { NewChatLink } from './NewChat';
 import { cn } from '~/utils';
 
 /**
@@ -23,6 +24,10 @@ import { cn } from '~/utils';
  * desktop button, so the two surfaces cannot drift apart.
  */
 export default function HeaderMenu({
+  anchor,
+  newChat,
+  openPresets,
+  presetsOpen,
   startupConfig,
   trace,
   className,
@@ -30,6 +35,10 @@ export default function HeaderMenu({
   pullRequestConversationId,
   handoffItem,
 }: {
+  anchor?: React.RefObject<HTMLDivElement>;
+  newChat?: boolean;
+  openPresets?: () => void;
+  presetsOpen?: boolean;
   startupConfig?: TStartupConfig;
   /** A read-only subagent thread offers share and export but no edits to the chat. */
   readOnly?: boolean;
@@ -82,6 +91,23 @@ export default function HeaderMenu({
     }
     items.push(...group);
   };
+
+  if (newChat) {
+    items.push({
+      id: 'header-new-chat',
+      label: localize('com_ui_new_chat'),
+      icon: <SectionIcons.newChat className="text-text-secondary size-4" />,
+      render: <NewChatLink />,
+    });
+  }
+  if (openPresets) {
+    items.push({
+      id: 'header-presets',
+      label: localize('com_endpoint_examples'),
+      icon: <BookCopy className="text-text-secondary size-4" />,
+      onClick: openPresets,
+    });
+  }
 
   if (showBookmarks) {
     items.push({
@@ -167,18 +193,24 @@ export default function HeaderMenu({
         items={items}
         trigger={
           <TooltipAnchor
+            ref={anchor}
             description={triggerDescription}
             render={
               <Ariakit.MenuButton
                 id="header-menu-button"
                 data-testid="header-overflow-menu"
                 aria-label={triggerDescription}
-                aria-expanded={isOpen}
+                aria-expanded={isOpen || presetsOpen}
                 render={
                   <Button
                     size="icon"
                     variant="header-action"
-                    className={cn('relative size-9 shrink-0', className)}
+                    data-state={presetsOpen ? 'open' : undefined}
+                    className={cn(
+                      'relative size-9 shrink-0',
+
+                      className,
+                    )}
                   />
                 }
               >

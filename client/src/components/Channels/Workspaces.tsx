@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
-import { Button, OGDialog, OGDialogTemplate, Spinner } from '@librechat/client';
+import { Button, ErrorCard, OGDialog, OGDialogTemplate, Spinner } from '@librechat/client';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { oauthErrorKey } from '~/components/OAuth/reason';
@@ -10,7 +11,6 @@ import SettingsRow from '~/components/Nav/Settings/Row';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Manage, { connected } from './slack/Manage';
 import ProviderIcon from './links/ProviderIcon';
-import { ErrorCard } from '~/components/ui';
 import useNotify from './useNotify';
 import Hint from './links/Hint';
 
@@ -70,6 +70,10 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
     [client, principalKey],
   );
   const status = useSlackWorkspaces(principalKey);
+  const statusFailure = useQueryFailure(status, principalKey, [
+    QueryKeys.slackWorkspaces,
+    principalKey,
+  ]);
   const connect = useMutation({
     mutationKey: [MutationKeys.slackWorkspaces, principalKey, 'connect'],
     mutationFn: (input: { workspaceId?: string; appId?: string }) =>
@@ -277,7 +281,7 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
   const setsUp = count === 0 && first?.configured === true && first.canManage;
   let description = localize('com_ui_loading');
   /* A failed load says so below the row, so the row stops claiming to load. */
-  if (first || status.isError) description = localize('com_ui_slack_row_description');
+  if (first || statusFailure != null) description = localize('com_ui_slack_row_description');
   if (count > 0)
     description = localize(
       status.hasNextPage ? 'com_ui_slack_connected_partial' : 'com_ui_slack_connected_count',
@@ -322,11 +326,12 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
             {localize(setsUp ? 'com_ui_slack_setup' : 'com_ui_manage')}
           </Button>
         </SettingsRow>
-        {status.isError && (
+        {statusFailure && (
           <ErrorCard
             className="mt-2"
             message={localize('com_ui_slack_workspaces_load_error')}
-            action={{ label: localize('com_ui_retry'), onClick: () => void status.refetch() }}
+            manualRetryFailed={statusFailure.manualRetryFailed}
+            action={retryAction(statusFailure, localize('com_ui_retry'))}
           />
         )}
         <Manage

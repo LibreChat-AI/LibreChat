@@ -24,6 +24,7 @@ import {
   getProviderImage,
 } from './index';
 import { createTestIdentity, SERVER_AUTH } from './certificate.helper';
+import { setDocumentService } from '../documents/service';
 import { createImageSigner } from './signer';
 import { readRecord } from './record.helper';
 
@@ -485,6 +486,29 @@ describe('Content Credentials on generated images', () => {
       state: 'Valid',
       actionLists: [{ created: true, complete: false, actions: ['c2pa.opened'] }],
     });
+  });
+
+  it('signs images that are kept as they came because no picture can be processed', async () => {
+    const setting = settings({}, false);
+    const tokenFile = path.join(folder, 'private.key');
+    setDocumentService({ url: 'http://127.0.0.1:1', tokenFile, pictureWaitMs: 0 });
+    try {
+      const kept = await prepare(original, 'flux', setting);
+      const direct = await prepareUploadedImageBuffer(
+        { buffer: original },
+        { setting, toolName: 'flux', context: FileContext.image_generation },
+      );
+      for (const { buffer, bytes, type } of [kept, direct]) {
+        expect({ bytes, type }).toEqual({ bytes: buffer.length, type: 'image/png' });
+        await expect(readRecord(buffer)).resolves.toMatchObject({
+          state: 'Valid',
+          sourceType: AI,
+          actions: ['c2pa.created'],
+        });
+      }
+    } finally {
+      setDocumentService();
+    }
   });
 
   it('never tells clients how images are signed', () => {

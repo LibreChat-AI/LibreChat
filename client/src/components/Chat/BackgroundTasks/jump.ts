@@ -49,12 +49,20 @@ export function focusTaskTarget(target: HTMLElement): void {
   target.focus({ preventScroll: true });
 }
 
+const highlights = new WeakMap<HTMLElement, Animation>();
+
 export function scrollToTaskTarget(target: HTMLElement): void {
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  highlights.get(target)?.cancel();
+  const mark = 'rgb(var(--surface-active-alt))';
+  const glow = target.animate?.(
+    [{ backgroundColor: mark }, { backgroundColor: reduced ? mark : 'transparent' }],
+    { duration: 2000, easing: 'ease-out' },
+  );
+  if (glow) highlights.set(target, glow);
   target.scrollIntoView?.({
     block: 'center',
-    behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      ? 'instant'
-      : 'smooth',
+    behavior: reduced ? 'instant' : 'smooth',
   });
 }
 

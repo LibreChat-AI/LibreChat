@@ -19,9 +19,12 @@ export function getIssuerPolicy({
 /** Reads the metadata that an issuer publishes; undefined if there is none to be had. */
 export type ReadIssuer = (issuer: string) => Promise<OAuthMetadata | undefined>;
 
+/** How a sign-in that LibreChat stopped, because its provider could not be confirmed, is recorded. */
+export const ISSUER_MISMATCH = 'issuer_mismatch';
+
 /** The provider of a sign-in could not be confirmed. It carries nothing that the provider sent. */
 export class IssuerError extends Error {
-  readonly code = 'issuer_mismatch';
+  readonly code = ISSUER_MISMATCH;
   constructor(serverName: string) {
     super(`The sign-in provider of MCP server "${serverName}" could not be confirmed.`);
     this.name = 'IssuerError';

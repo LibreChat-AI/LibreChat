@@ -4,9 +4,9 @@ import { Download } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import {
   Radio,
-  Button,
   Shimmer,
   OGDialog,
+  ErrorCard,
   OGDialogContent,
   OGDialogTitle,
   OGDialogDescription,
@@ -28,6 +28,7 @@ import {
 } from '~/data-provider';
 import { getDownloadFilename, logger, sortPagesByRelevance, triggerDownload } from '~/utils';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { getResponseStatus } from '~/utils/errors';
 import { useShareContext } from '~/Providers';
 import { useLocalize } from '~/hooks';
@@ -169,7 +170,11 @@ export default function FilePreviewDialog({
   const [fileContent, setFileContent] = useState<string | null>(null);
   const [fileBlobUrl, setFileBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [blobError, setBlobError] = useState<unknown>(null);
   const [previewError, setPreviewError] = useState<'unavailable' | 'failed' | null>(null);
+  const [blobAttempt, setBlobAttempt] = useState(0);
+  const [blobRetrying, setBlobRetrying] = useState(false);
+  const [blobRetryFailed, setBlobRetryFailed] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
 
   const previewKind = textDelivery && !dual ? false : kind;
@@ -177,14 +182,8 @@ export default function FilePreviewDialog({
   const hasOriginal = dual && !previewError;
   const showExtractedText = textDelivery && (!hasOriginal || view === 'text');
   const checkAccess = !kind && !textDelivery;
-  const {
-    data: extractedPreview,
-    isInitialLoading: extractedTextLoading,
-    isFetching: extractedTextFetching,
-    isError: extractedTextError,
-    error: extractionError,
-    refetch: refetchExtractedPreview,
-  } = useFilePreview(
+  const previewScope = `${open}:${fileId ?? ''}:${view}:${shareId ?? ''}:${projectId ?? ''}:${sharedProjectId ?? ''}`;
+  const extractedQuery = useFilePreview(
     fileId,
     {
       enabled: open && (showExtractedText || checkAccess) && !!fileId,
@@ -192,6 +191,27 @@ export default function FilePreviewDialog({
     },
     shareId,
     shareId ? sharedProjectId : (projectId ?? undefined),
+  );
+  const {
+    data: extractedPreview,
+    isInitialLoading: extractedTextLoading,
+    isError: extractedTextError,
+    error: extractionError,
+  } = extractedQuery;
+  const extractedFailed =
+    (checkAccess && extractedTextError) ||
+    (showExtractedText &&
+      (extractedTextError ||
+        extractedPreview?.status === 'failed' ||
+        (extractedPreview?.status === 'ready' && extractedPreview.text == null)));
+  const extractedFailure = useQueryFailure(
+    {
+      ...extractedQuery,
+      data: extractedFailed ? undefined : extractedPreview,
+      isError: extractedFailed,
+      error: extractionError ?? (extractedFailed ? new Error('preview_failed') : null),
+    },
+    previewScope,
   );
   const downloadFilename = getDownloadFilename(fileName, fileId, fileSource, fileType);
   const displayedText = showExtractedText ? (extractedPreview?.text ?? null) : fileContent;
@@ -206,28 +226,49 @@ export default function FilePreviewDialog({
       ));
   const unavailable =
     showExtractedText || checkAccess
-      ? extractedTextError && isUnavailable(extractionError)
+      ? extractedFailure != null && isUnavailable(extractedFailure.error)
       : previewError === 'unavailable';
-  const hasPreviewError =
-    (checkAccess && extractedTextError) ||
-    (!showExtractedText && previewError != null) ||
-    (showExtractedText &&
-      (extractedTextError ||
-        extractedPreview?.status === 'failed' ||
-        (extractedPreview?.status === 'ready' && extractedPreview.text == null)));
+  let activeFailure: typeof extractedFailure = null;
+  if (showExtractedText || checkAccess) {
+    activeFailure = extractedFailure;
+  } else if (previewError != null) {
+    activeFailure = {
+      error: blobError ?? (previewError === 'unavailable' ? { status: 404 } : null),
+      isRetrying: blobRetrying,
+      manualRetryFailed: blobRetryFailed,
+      retry: () => {
+        if (blobRetrying) {
+          return;
+        }
+        setBlobRetrying(true);
+        setBlobAttempt((count) => count + 1);
+      },
+    };
+  }
+  const hasPreviewError = activeFailure != null;
+
+  useEffect(() => {
+    setFileContent(null);
+    setFileBlobUrl(null);
+    setPreviewError(null);
+    setBlobError(null);
+    setBlobRetrying(false);
+    setBlobRetryFailed(false);
+    setBlobAttempt(0);
+    setLoading(false);
+  }, [open, fileId, previewKind, shareId, user?.id, projectId, sharedProjectId]);
 
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | undefined;
-    setFileContent(null);
-    setFileBlobUrl(null);
-    setPreviewError(null);
-    setLoading(false);
     if (!open || !fileId || !previewKind) {
       return;
     }
 
-    setLoading(true);
+    const isRetry = blobAttempt > 0;
+    if (!isRetry) {
+      setLoading(true);
+    }
     const load = async () => {
       try {
         const { data: blob, error } = await previewFile();
@@ -246,6 +287,9 @@ export default function FilePreviewDialog({
         if (cancelled) {
           return;
         }
+        setPreviewError(null);
+        setBlobError(null);
+        setBlobRetryFailed(false);
         if (previewKind === 'text') {
           const text = await blob.text();
           if (!cancelled) {
@@ -257,11 +301,17 @@ export default function FilePreviewDialog({
         }
       } catch (error) {
         if (!cancelled) {
-          setPreviewError(isUnavailable(error) ? 'unavailable' : 'failed');
+          const isMissing = isUnavailable(error);
+          setBlobError(error);
+          setPreviewError(isMissing ? 'unavailable' : 'failed');
+          if (isRetry && !isMissing) {
+            setBlobRetryFailed(true);
+          }
         }
       } finally {
         if (!cancelled) {
           setLoading(false);
+          setBlobRetrying(false);
         }
       }
     };
@@ -272,7 +322,17 @@ export default function FilePreviewDialog({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [open, fileId, previewKind, previewFile, shareId, user?.id, projectId, sharedProjectId]);
+  }, [
+    open,
+    fileId,
+    previewKind,
+    previewFile,
+    shareId,
+    user?.id,
+    projectId,
+    sharedProjectId,
+    blobAttempt,
+  ]);
 
   const handleDownload = useCallback(async () => {
     if (!fileId) {
@@ -377,28 +437,22 @@ export default function FilePreviewDialog({
         </div>
 
         <div className="relative min-h-0 flex-1 overflow-y-auto pt-4">
-          {isLoading && (
+          {isLoading && !hasPreviewError && (
             <div className="bg-surface-secondary text-text-secondary flex h-60 items-center justify-center rounded-lg">
               <Shimmer className="text-sm">{localize('com_ui_loading')}</Shimmer>
             </div>
           )}
-          {hasPreviewError && !isLoading && (
-            <div className="bg-surface-secondary flex h-32 flex-col items-center justify-center gap-2 rounded-lg">
-              <span className="text-text-secondary text-sm">
-                {localize(unavailable ? 'com_ui_exhibit_shared_gone' : 'com_files_load_failed')}
-              </span>
-              {(showExtractedText || checkAccess) && !unavailable && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={extractedTextFetching}
-                  onClick={() => void refetchExtractedPreview()}
-                >
-                  {localize('com_ui_retry')}
-                </Button>
+          {hasPreviewError && activeFailure != null && (
+            <ErrorCard
+              inline
+              message={localize(
+                unavailable ? 'com_ui_exhibit_shared_gone' : 'com_files_load_failed',
               )}
-            </div>
+              manualRetryFailed={!unavailable && activeFailure.manualRetryFailed}
+              action={
+                unavailable ? undefined : retryAction(activeFailure, localize('com_ui_retry'))
+              }
+            />
           )}
           {fileBlobUrl && !showExtractedText && (
             <iframe

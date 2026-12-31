@@ -241,7 +241,7 @@ export default function VirtualizedModelList({
     <div
       ref={containerRef}
       data-endpoint-models={`${endpoint.value}${indexSuffix}`}
-      className="w-full"
+      className="w-0 min-w-full"
       style={{ height: total }}
     >
       {viewport.height > 0 && (

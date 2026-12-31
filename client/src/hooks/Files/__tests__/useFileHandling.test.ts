@@ -360,6 +360,8 @@ describe('useFileHandling', () => {
     ['com_error_files_document_unreadable', 422],
     ['com_error_files_documents_busy', 503],
     ['com_error_files_documents_unavailable', 503],
+    ['com_error_files_invalid_image', 422],
+    ['com_error_files_pictures_unavailable', 503],
   ])('shows the localized instructions for the upload error %s', async (message, status) => {
     const useFileHandling = await loadHook();
     const { result } = renderHook(() => useFileHandling());

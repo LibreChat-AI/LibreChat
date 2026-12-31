@@ -100,13 +100,13 @@ const stored = (toolCall: Record<string, unknown> = {}): ToolCallPartResponse =>
 });
 
 /** A card that opens through the same disclosure hook every tool card uses. */
-function Card({ part }: { part: TMessageContentParts }) {
-  const [expanded, setExpanded] = useToolExpansion(true);
+function Card({ part, failed }: { part: TMessageContentParts; failed?: boolean }) {
+  const [expanded, setExpanded] = useToolExpansion(true, failed);
   const pending = useToolContentPending();
   const toolCall = (part as { tool_call: Record<string, unknown> }).tool_call;
   return (
     <div>
-      <button type="button" onClick={() => setExpanded(!expanded)}>
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {'toggle'}
       </button>
       <span data-testid="output">{String(toolCall.output)}</span>
@@ -158,6 +158,26 @@ function renderPart(
 describe('previewed tool-call parts', () => {
   beforeEach(() => {
     getToolCallPart.mockReset();
+  });
+
+  it('opens a failed grouped call until the reader closes it, even after returning', () => {
+    const disclosures: ToolDisclosures = new Map();
+    const group = (
+      <InMessage partIndex={2}>
+        <ToolDisclosureContext.Provider value={disclosures}>
+          <ToolDisclosureKeyContext.Provider value="call_1">
+            <SoleToolContext.Provider value={false}>
+              <Card part={previewPart()} failed />
+            </SoleToolContext.Provider>
+          </ToolDisclosureKeyContext.Provider>
+        </ToolDisclosureContext.Provider>
+      </InMessage>
+    );
+    const { rerender } = render(group);
+    fireEvent.click(screen.getByRole('button', { expanded: true }));
+    rerender(<div />);
+    rerender(group);
+    expect(screen.getByRole('button', { expanded: false })).toBeVisible();
   });
 
   it('loads nothing while the card stays collapsed', () => {

@@ -454,9 +454,7 @@ describe('FollowedThread', () => {
       loadMessages.mockRejectedValueOnce(new Error('offline'));
 
       fireEvent.click(earlier()!);
-      expect(await screen.findByRole('alert')).toHaveTextContent(
-        "Earlier messages couldn't be loaded",
-      );
+      expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load earlier messages");
       expect(rows()).toHaveLength(2);
 
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));

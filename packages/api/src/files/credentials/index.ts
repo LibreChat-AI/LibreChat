@@ -185,7 +185,7 @@ function describeActions(
   label?: WatermarkLabel,
 ): SignJob['actions'] {
   const actions: SignJob['actions'] = [];
-  if (original.width && original.height) {
+  if (original.width && original.height && image.width && image.height) {
     if (original.width !== image.width || original.height !== image.height) {
       actions.push({ action: 'c2pa.resized.proportional' });
     }

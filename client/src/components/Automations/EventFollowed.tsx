@@ -2,10 +2,11 @@ import { useId, useRef } from 'react';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare, Rss, X } from 'lucide-react';
-import { Button, EmptyState, Label, TooltipAnchor } from '@librechat/client';
+import { Button, EmptyState, ErrorCard, Label, TooltipAnchor } from '@librechat/client';
 import type { ListedWatch, Subscription } from 'librechat-data-provider';
 import { eventLabels, watchPauses } from '~/components/SidePanel/Agents/Events/labels';
 import { useFollowedItems, useStopWatch } from '~/data-provider/Events';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useGetConvoIdQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -20,6 +21,7 @@ export default function EventFollowed({ subscription }: { subscription: Subscrip
   const { i18n } = useTranslation();
   const headingRef = useRef<HTMLElement>(null);
   const followed = useFollowedItems(subscription.id);
+  const failure = useQueryFailure(followed, subscription.id);
   const stop = useStopWatch();
   const items = followed.data ?? [];
 
@@ -52,26 +54,20 @@ export default function EventFollowed({ subscription }: { subscription: Subscrip
         {localize('com_ui_events_followed')}
       </Label>
       <p className="text-text-secondary text-xs">{localize('com_ui_events_followed_info')}</p>
-      {followed.isLoading && (
+      {followed.isLoading && !failure && (
         <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_events_followed_loading')}
         </p>
       )}
-      {followed.isError && (
-        <p role="alert" className="text-text-destructive flex items-center gap-2 text-xs">
-          <span>{localize('com_ui_events_followed_error')}</span>
-          <Button
-            type="button"
-            variant="link"
-            size="xs"
-            disabled={followed.isFetching}
-            onClick={() => void followed.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </p>
+      {failure && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_events_followed_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
-      {followed.isSuccess && items.length === 0 && (
+      {followed.isSuccess && !failure && items.length === 0 && (
         <EmptyState icon={Rss} title={localize('com_ui_events_followed_none')} />
       )}
       {items.length > 0 && (

@@ -129,13 +129,13 @@ export function useSentToolInputs(
   );
 }
 
-/** Why the server did not take an answer, by action: what its content protection found. */
-const refusedToolInputsAtom: PrimitiveAtom<Record<string, ErrorPayload | undefined>> = atom<
+/** Why the server did not take an answer or a decision, by action: what its content protection found. */
+const refusedAnswersAtom: PrimitiveAtom<Record<string, ErrorPayload | undefined>> = atom<
   Record<string, ErrorPayload | undefined>
 >({});
 
 /** Keeps the refusal in a failed response, if it is one. Without an error it forgets the last. */
-export function keepToolInputRefusal(
+export function keepAnswerRefusal(
   store: ReturnType<typeof useStore>,
   actionId: string,
   error?: unknown,
@@ -146,11 +146,11 @@ export function keepToolInputRefusal(
     code === ErrorTypes.CONTENT_FILTER_BLOCK || code === 'message_filter_pii_block'
       ? data
       : undefined;
-  store.set(refusedToolInputsAtom, (all) => ({ ...all, [actionId]: refused }));
+  store.set(refusedAnswersAtom, (all) => ({ ...all, [actionId]: refused }));
 }
 
-export function useToolInputRefusal(actionId: string): ErrorPayload | undefined {
-  return own(useAtomValue(refusedToolInputsAtom), actionId);
+export function useAnswerRefusal(actionId: string): ErrorPayload | undefined {
+  return own(useAtomValue(refusedAnswersAtom), actionId);
 }
 
 /** Tells whether the questions of an action were answered from here. */

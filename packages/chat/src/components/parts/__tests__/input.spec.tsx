@@ -6,12 +6,15 @@ import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { Agents, ToolInputForm } from 'librechat-data-provider';
 import type { ApprovalResumeCallbacks, ApprovalResumeHost } from '../../../react/approval';
+import type { ToolRenderProps } from '../../partTypes';
 import { ApprovalResumeHostProvider, pendingApprovalActionFamily } from '../../../react/approval';
+import { keepSentToolInputs, toolInputDraftsAtom } from '../../../react/parts/inputs';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { MessagesHostProvider } from '../../../react/messages/host';
-import { toolInputDraftsAtom } from '../../../react/parts/inputs';
+import { useToolPause } from '../../../react/parts/pause';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { HostedToolInput } from '../../approval/hosted';
+import { partRenderers } from '../../partRenderers';
 import AnsweredInputs from '../input/Answers';
 import NestedInputs from '../input/Nested';
 
@@ -116,6 +119,27 @@ describe('the question of a tool', () => {
     settle(({ onSuccess }) => onSuccess());
     expect(store.get(pendingApprovalActionFamily('chat'))).toBeNull();
     expect(store.get(toolInputDraftsAtom)).toEqual({});
+  });
+
+  it('lets the call run on once its answer is sent, although the stream still has the question', () => {
+    const store = createStore();
+    const toolCall = {
+      id: 'one',
+      name: 'book',
+      args: '{}',
+      inputs: [{ actionId: 'a1', form: event }],
+    };
+    const Card = () => <p>{useToolPause() ?? 'runs'}</p>;
+    render(
+      <Provider store={store}>
+        {partRenderers().wrapTool?.(<Card />, { toolCall, isSubmitting: true } as ToolRenderProps)}
+      </Provider>,
+    );
+    expect(screen.queryByText('runs')).toBeNull();
+    const request = { tool_call_id: 'one', name: 'book', arguments: {}, request: event, round: 1 };
+    const asked = { type: 'tool_input' as const, id: 'a1', requests: [request] };
+    act(() => keepSentToolInputs(store, 'a1', asked, { one: { replies: {} } }));
+    expect(screen.getByText('runs')).toBeInTheDocument();
   });
 
   it('sends nothing while a field is wrong, and leads to the first one', async () => {

@@ -144,6 +144,7 @@ describe('handleExistingUser', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'user123',
       input: avatarUrl,
+      wait: false,
     });
     expect(mockProcessAvatar).toHaveBeenCalledWith({
       buffer: Buffer.from('resized-image'),

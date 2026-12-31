@@ -4,6 +4,7 @@ import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { createStore, Provider as JotaiProvider, useAtomValue } from 'jotai';
 import { pendingComposerTextByConvoId, useChatSurface } from '@librechat/chat/react';
 import type { ChatSurface } from '@librechat/chat/react';
+import { reviewAtom } from '../Work/state';
 import AppChatSurface from '../Surface';
 import store from '~/store';
 
@@ -55,7 +56,7 @@ describe('AppChatSurface', () => {
         </RecoilRoot>
       </JotaiProvider>,
     );
-    return { seen, app };
+    return { seen, app, jotaiStore };
   };
 
   it('answers with the reader’s own preferences', () => {
@@ -69,13 +70,15 @@ describe('AppChatSurface', () => {
   });
 
   it('clears the slot the panel is about to take', () => {
-    const { seen, app } = renderSurface();
+    const { seen, app, jotaiStore } = renderSurface();
     expect(app.currentArtifactId).toBe('artifact-1');
+    act(() => jotaiStore.set(reviewAtom, { id: 'chat' }));
 
     act(() => seen.current?.claimForeground());
 
     expect(app.artifactsVisible).toBe(false);
     expect(app.currentArtifactId).toBeNull();
+    expect(jotaiStore.get(reviewAtom)).toBeNull();
   });
 
   it('hands unsent words to the conversation the host is opening', () => {

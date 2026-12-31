@@ -150,7 +150,7 @@ test.describe('rated tool calls', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/c/${conversationId}`);
     const header = messagesView(page).getByRole('button', { name: /^Looked into the last/ });
-    const notes = header.getByText('· 1 empty · 1 not run', { exact: true });
+    const notes = header.getByText('1 empty, 1 not run', { exact: true });
     const doubt = header.getByText('1 to look at', { exact: true });
     await expect(notes).toBeVisible();
     await expect(doubt).toBeVisible();

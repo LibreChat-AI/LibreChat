@@ -59,13 +59,13 @@ test('a prompt owner changes the usage period without retaining restricted data 
     await expect(block.getByText('Daily uses')).toHaveCount(0);
     await block.getByText('7 days').click();
     await page.getByRole('option', { name: '90 days' }).click();
-    await expect(block.getByText('Could not load usage')).toBeVisible();
+    await expect(block.getByText("Couldn't load usage")).toBeVisible();
     await expect(block.getByText('Limited data')).toHaveCount(0);
     await expect(block.getByText(/Retrying automatically in [345]s/)).toBeVisible({
       timeout: 10000,
     });
     await page.route('**/api/insights/usage/item?**', (route) => route.fulfill({ status: 404 }));
-    await block.getByRole('button', { name: 'Try again' }).click();
+    await block.getByRole('button', { name: 'Retry' }).click();
     await expect(block).toHaveCount(0);
   } finally {
     await requestJson(page, { token, method: 'DELETE', path: '/api/prompts/groups/' + group._id });

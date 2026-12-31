@@ -5,6 +5,8 @@ import {
   accountDeletionResponseSchema,
   messageResponseSchema,
   jsonParseErrorSchema,
+  requestBodyErrorSchema,
+  withRequestBodyErrors,
 } from './errors';
 import { conversationComponentSchemas, conversationContracts } from './conversations';
 import { agentComponentSchemas, agentContracts } from './agents';
@@ -28,6 +30,7 @@ export const componentSchemas: Record<string, ZodTypeAny> = {
   AccountDeletionConflict: accountDeletionResponseSchema,
   MessageError: messageResponseSchema,
   JsonParseError: jsonParseErrorSchema,
+  RequestBodyError: requestBodyErrorSchema,
 };
 
 /**
@@ -58,4 +61,4 @@ export const contracts: EndpointContract[] = [
   ...agentContracts,
   ...skillContracts,
   ...conversationContracts,
-];
+].map(withRequestBodyErrors);

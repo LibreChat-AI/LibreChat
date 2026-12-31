@@ -347,7 +347,7 @@ export function createResponseExecutionRuntime(
     failureReason?: (error: unknown) => ChannelRunFailureCode | undefined;
     jobs?: Pick<
       GenerationJobManagerClass,
-      'getJob' | 'abortJob' | 'finishProviderTerminalPersistence'
+      'getJob' | 'abortJob' | 'endWatch' | 'finishProviderTerminalPersistence'
     > &
       Partial<Pick<GenerationJobManagerClass, 'updateMetadata'>>;
     pluginHookSource?: MarkToolApprovalAllowAlwaysOptions['pluginHookSource'];

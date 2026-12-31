@@ -177,6 +177,7 @@ export default function useScheduleForm({
   const {
     items: loadedProjectItems,
     namesById: projectNames,
+    failure: projectsFailure,
     hasNextPage: hasMoreProjects,
     fetchNextPage: fetchMoreProjects,
     isFetchingNextPage: isFetchingMoreProjects,
@@ -703,6 +704,7 @@ export default function useScheduleForm({
       onOpenChange: setProjectPickerOpen,
       /** A page failed, the first or a later one: the picker stops draining, so it needs a
        *  way to ask again, for the page that failed. */
+      failure: projectsFailure,
       failed: isProjectsError,
       retry: retryProjects,
       retrying: isFetchingMoreProjects,

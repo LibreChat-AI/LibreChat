@@ -3,6 +3,7 @@ import { useSetAtom } from 'jotai';
 import {
   Alert,
   Button,
+  ErrorCard,
   Spinner,
   OGDialog,
   OGDialogTitle,
@@ -12,12 +13,12 @@ import {
 import type { MCPField } from './Field';
 import { getMcpStatus } from '~/components/SidePanel/Agents/Tools/items/auth';
 import { useMCPAuthValuesQuery } from '~/data-provider/Tools/queries';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize, useMCPServerManager } from '~/hooks';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import { getMCPControlState } from './mcpServerUtils';
 import { mcpFailureKeys } from '~/hooks/MCP/errors';
 import { mcpDialogServerAtom } from '~/store/mcp';
-import ErrorCard from '~/components/ui/ErrorCard';
 import ServerIcon from './ServerIcon';
 import Revoke from './Revoke';
 import SignIn from './SignIn';
@@ -75,6 +76,7 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
   const names = Object.keys(fields);
   /** The values are shown here, so a change made elsewhere has to arrive when the dialog opens. */
   const saved = useMCPAuthValuesQuery(serverName, { refetchOnMount: 'always' });
+  const savedFailure = useQueryFailure(saved, serverName);
   const flags = saved.data?.authValueFlags ?? {};
   const values = saved.data?.authValues ?? {};
   const unread = saved.data == null;
@@ -185,7 +187,8 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
   if (canDisconnect) secondLabel = localize('com_ui_disconnect');
   else if (hasValues) secondLabel = localize('com_ui_mcp_remove_values');
 
-  const loadFailed = names.length > 0 && unread && saved.isError;
+  const loadFailure = names.length > 0 ? savedFailure : null;
+  const loadFailed = loadFailure != null && unread;
   /** Values that could not be read must not be overwritten unseen. */
   const showsMain = !loadFailed || connected;
   const showsSecond = !waiting && removable && (!busy || removing);
@@ -237,16 +240,14 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
       >
         {names.length > 0 && (
           <div className="-mx-2 flex min-h-0 flex-col gap-4 overflow-y-auto px-2 pb-1">
-            {loadFailed ? (
+            {loadFailure != null && (
               <ErrorCard
                 message={localize('com_ui_mcp_error_load')}
-                action={{
-                  label: localize('com_ui_retry'),
-                  disabled: saved.isFetching,
-                  onClick: () => void saved.refetch(),
-                }}
+                manualRetryFailed={loadFailure.manualRetryFailed}
+                action={retryAction(loadFailure, localize('com_ui_retry'))}
               />
-            ) : (
+            )}
+            {!loadFailed &&
               names.map((name) => (
                 <Field
                   key={`${name}-${version}`}
@@ -271,8 +272,7 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
                     setRemoved((current) => ({ ...current, [name]: next }));
                   }}
                 />
-              ))
-            )}
+              ))}
           </div>
         )}
         {showsFailure && (

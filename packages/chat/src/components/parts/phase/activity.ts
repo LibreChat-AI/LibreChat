@@ -15,14 +15,15 @@ import {
   getBatchActivityLabelPart,
   getActivityLabelText,
 } from '../../../core/parts/activityLabels';
+import { firstErrorLine, imageVerdict, lostCallVerdict } from '../../../core/parts/output';
 import { getToolIconName, getToolMeta, summarizeSpan } from '../../../core/parts/outcome';
 import { withoutArrivingMarkers, withoutMarkers } from '../../../core/markdown/markers';
 import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../../core/pending';
 import { getToolDisplayLabel, parseToolName } from '../../../core/parts/toolLabels';
 import { boundIntentLabel, getToolCallIntent } from '../../../react/parts/intent';
 import { artifactLine, isArtifactWriter } from '../../../core/parts/exhibit';
-import { firstErrorLine, imageVerdict } from '../../../core/parts/output';
 import { getSubmittedAskAnswer } from '../../../core/parts/questions';
+import { awaitingRefusal } from '../../../react/parts/pause';
 import { ASK_USER_QUESTION } from '../../../core/ask';
 
 /** How often a live fold's header may repaint. A streamed intent moves the
@@ -70,6 +71,9 @@ type LiveActivityKey =
   | 'com_ui_background_running'
   | 'com_ui_background_tasks_checked'
   | 'com_ui_background_tasks_checking'
+  | 'com_ui_call_lost'
+  | 'com_ui_call_lost_unanswered'
+  | 'com_ui_call_lost_undelivered'
   | 'com_ui_cancelled'
   | 'com_ui_image_not_saved'
   | 'com_ui_image_partial_save'
@@ -317,13 +321,15 @@ function lastReasoningSentence(reasoning: string): string | undefined {
 }
 
 /**
- * A foreground subagent still running. Its card is a live surface of its own:
+ * The live header would animate a rejected call until the stream catches up.
+ * A foreground subagent also needs its own live surface:
  * the ticker and the terminal error/stop state come from the subagent progress
  * atom, not from the outer tool-call part, so a folded header could not follow
  * it. The span stays unfolded until the subagent settles.
  */
-function isLiveSubagent(part: StoredContentPart): boolean {
+function needsOwnRow(part: StoredContentPart): boolean {
   const toolCall = getStandardToolCall(part);
+  if (awaitingRefusal(toolCall)) return true;
   return (
     toolCall?.name === Constants.SUBAGENT &&
     (toolCall.output?.length ?? 0) === 0 &&
@@ -337,7 +343,7 @@ export function blocksLiveFold(part: StoredContentPart | undefined): boolean {
   if (part == null) {
     return false;
   }
-  return needsReader(part) || isLiveSubagent(part);
+  return needsReader(part) || needsOwnRow(part);
 }
 
 /** Icons the header stack can show. */
@@ -516,8 +522,9 @@ export function getLiveActivity(
   preferLabels = false,
   /** The host's words for a tool, said instead of its server's name. */
   findLabel?: FindToolLabel,
+  recovered?: ReadonlySet<string>,
 ): LiveActivity {
-  const span = summarizeSpan(parts, attachmentsById);
+  const span = summarizeSpan(parts, attachmentsById, recovered);
   return {
     ...newestLine(parts, localize, serverNames, span, preferLabels, findLabel),
     outcome: { failed: span.failed, cancelled: span.cancelled },
@@ -576,7 +583,9 @@ export function getFailedLines(
       detail:
         toolCall.name === A2A_STEP_TOOL
           ? ''
-          : (imageVerdict(toolCall.output, localize) ?? firstErrorLine(toolCall.output)),
+          : (imageVerdict(toolCall.output, localize) ??
+            lostCallVerdict(toolCall.output, localize) ??
+            firstErrorLine(toolCall.output)),
       iconName: meta.iconName,
       ...(failedAt != null && { failedAt }),
     });

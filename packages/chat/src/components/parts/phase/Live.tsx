@@ -89,15 +89,9 @@ export default function LivePhaseHeader({
           {/** The failure count is spoken here, as part of the header's name,
            *  and SHOWN by the pill beside the header, which is also the way to
            *  the failed rows. Only a stop count has no pill and stays visible.
-           *  The verdict is the span's, not the newest line's, so it keeps its
-           *  own separator from whatever the row happens to be saying. */}
-          {failedNote !== '' && <span className="sr-only">· {failedNote}</span>}
-          {cancelledNote !== '' && (
-            <>
-              <span className="text-text-secondary me-1">·</span>
-              <span>{cancelledNote}</span>
-            </>
-          )}
+           */}
+          {failedNote !== '' && <span className="sr-only">{failedNote}</span>}
+          {cancelledNote !== '' && <span>{cancelledNote}</span>}
         </span>
       )}
     </>

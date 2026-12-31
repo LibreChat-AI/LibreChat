@@ -40,7 +40,8 @@ export default function DrivenThread({
   const contract = useDrivenContract({ id, followed, index });
   /** Only an app that hosts the steer hooks has a queue for the reader to fill. */
   const queues = useOptionalSteerHost() != null;
-  const { chat, hasEarlier, isLoadingEarlier, isEarlierError, loadEarlier } = followed;
+  const { chat, hasEarlier, isLoadingEarlier, isEarlierError, earlierError, loadEarlier } =
+    followed;
   /**
    * One element for as long as what it is made of is the same. The conversation's rows change
    * on every frame of a reply, and the list subscribes to them itself, so a surface that is
@@ -51,12 +52,14 @@ export default function DrivenThread({
       <>
         {queues && <QueueDrain id={id} index={index} ask={contract.ask} />}
         <DrivenMessages
+          id={id}
           chat={chat}
           contract={contract}
           slots={slots}
           hasEarlier={hasEarlier}
           isLoadingEarlier={isLoadingEarlier}
           isEarlierError={isEarlierError}
+          earlierError={earlierError}
           loadEarlier={loadEarlier}
         />
       </>
@@ -70,6 +73,7 @@ export default function DrivenThread({
       contract,
       hasEarlier,
       loadEarlier,
+      earlierError,
       isEarlierError,
       isLoadingEarlier,
     ],
@@ -80,10 +84,10 @@ export default function DrivenThread({
 const noMessages: TMessage[] = [];
 const unsubscribed = () => () => undefined;
 
-type DrivenMessagesProps = Pick<DrivenThreadProps, 'slots'> &
+type DrivenMessagesProps = Pick<DrivenThreadProps, 'id' | 'slots'> &
   Pick<
     FollowedChat,
-    'chat' | 'hasEarlier' | 'isLoadingEarlier' | 'isEarlierError' | 'loadEarlier'
+    'chat' | 'hasEarlier' | 'isLoadingEarlier' | 'isEarlierError' | 'earlierError' | 'loadEarlier'
   > & { contract: ChatContract };
 
 /**
@@ -91,14 +95,26 @@ type DrivenMessagesProps = Pick<DrivenThreadProps, 'slots'> &
  * nothing above it. Not handed down by a context, which React would search everything under
  * its provider for on every change.
  */
-function DrivenMessages({ chat, contract, slots, ...earlier }: DrivenMessagesProps): ReactElement {
+function DrivenMessages({
+  id,
+  chat,
+  contract,
+  slots,
+  ...earlier
+}: DrivenMessagesProps): ReactElement {
   const subscribe = useCallback(
     (listener: () => void) => chat?.subscribe(listener) ?? unsubscribed(),
     [chat],
   );
   const messages = useSnapshot(subscribe, () => chat?.messages ?? noMessages);
   return (
-    <ContractThread contract={contract} followed={{ messages, ...earlier }} slots={slots} own />
+    <ContractThread
+      contract={contract}
+      followed={{ messages, ...earlier }}
+      slots={slots}
+      scope={id}
+      own
+    />
   );
 }
 

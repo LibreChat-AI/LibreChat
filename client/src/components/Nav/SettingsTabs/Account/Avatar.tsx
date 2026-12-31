@@ -18,7 +18,7 @@ import {
 } from '@librechat/client';
 import type { TUser } from 'librechat-data-provider';
 import { useUploadAvatarMutation, useGetFileConfig } from '~/data-provider';
-import { cn } from '~/utils';
+import { cn, getPictureErrorKey } from '~/utils';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 import Row from '~/components/Nav/Settings/Row';
@@ -83,7 +83,10 @@ function Avatar() {
     },
     onError: (error) => {
       console.error('Error:', error);
-      showToast({ message: localize('com_ui_upload_error'), status: 'error' });
+      showToast({
+        message: localize(getPictureErrorKey(error) ?? 'com_ui_upload_error'),
+        status: 'error',
+      });
     },
   });
 

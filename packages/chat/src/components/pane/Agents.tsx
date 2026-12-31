@@ -13,6 +13,7 @@ import type { ChatTarget } from './target';
 import { ProtectedImageContext, useMediaBase } from '../../react/parts/media';
 import { isLocalImagePath, toAbsoluteFilePath } from '../../core/media';
 import { agentTarget, sameTarget } from './target';
+import { isDeniedError } from '../../react/retry';
 import { useSpecLabel } from './config';
 import { backendId } from './backend';
 
@@ -199,7 +200,13 @@ export function AgentPicker({
   const localize = useLocalize();
   const menuId = useId();
   const [open, setOpen] = useState(false);
+  const [pageError, setPageError] = useState<unknown>();
   const agents = useAgentList({ backend, sessionKey });
+  const pageFailed = agents.isError && pageError !== undefined && pageError === agents.error;
+  const loadMore = async () => {
+    const result = await agents.fetchNextPage({ cancelRefetch: false });
+    setPageError(result.isError ? result.error : undefined);
+  };
   const options = useMemo(() => {
     const byId = new Map<string, Agent>();
     for (const page of agents.data?.pages ?? []) {
@@ -254,14 +261,18 @@ export function AgentPicker({
       className: 'aria-disabled:opacity-100',
     });
   } else if (agents.isError) {
-    items.push(
-      {
-        label: localize('com_agents_error_title'),
-        disabled: true,
-        className: 'aria-disabled:opacity-100',
-      },
-      { label: localize('com_ui_retry'), hideOnClick: false, onClick: () => void agents.refetch() },
-    );
+    items.push({
+      label: localize('com_ui_agents_load_error'),
+      disabled: true,
+      className: 'aria-disabled:opacity-100',
+    });
+    if (!isDeniedError(agents.error)) {
+      items.push({
+        label: localize('com_ui_retry'),
+        hideOnClick: false,
+        onClick: () => void (pageFailed ? loadMore() : agents.refetch({ cancelRefetch: false })),
+      });
+    }
   } else if (options.length === 0) {
     items.push({
       label: localize('com_agents_empty_state_heading'),
@@ -269,13 +280,13 @@ export function AgentPicker({
       className: 'aria-disabled:opacity-100',
     });
   }
-  if (agents.hasNextPage && !agents.isFetching) {
+  if (agents.hasNextPage && !agents.isFetching && !agents.isError) {
     /* `DropdownPopup` draws an item marked `separate` as the divider alone. */
     if (options.length > 0) items.push({ separate: true });
     items.push({
       label: localize('com_ui_load_more'),
       hideOnClick: false,
-      onClick: () => void agents.fetchNextPage(),
+      onClick: () => void loadMore(),
     });
   }
 

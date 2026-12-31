@@ -152,6 +152,7 @@ jest.mock('~/utils', () => ({
   getApiErrorAgentIds: jest.requireActual('~/utils/errors').getApiErrorAgentIds,
   getApiErrorMessage: jest.requireActual('~/utils/errors').getApiErrorMessage,
   getResponseStatus: jest.requireActual('~/utils/errors').getResponseStatus,
+  getPictureErrorKey: jest.requireActual('~/utils/errors').getPictureErrorKey,
   validateEmail: jest.requireActual('~/utils/email').validateEmail,
   getDefaultAgentFormValues: jest.fn(() => ({
     id: '',
@@ -1552,6 +1553,34 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         expect(mockShowToast).toHaveBeenCalledWith({
           message:
             'com_agents_update_error com_ui_error: Submitted content contains a secret. Remove it and try again.',
+          status: 'error',
+        });
+      });
+    });
+
+    it('shows localized copy for body-parser 413 rejections on update failure', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Test Agent',
+        version: 1,
+      });
+
+      mockUpdateAgent.mockRejectedValue({
+        response: {
+          status: 413,
+          data: {
+            code: 'request_too_large',
+            message: 'Request body is too large',
+          },
+        },
+      });
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith({
+          message: 'com_error_request_too_large',
           status: 'error',
         });
       });

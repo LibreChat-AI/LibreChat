@@ -6,7 +6,7 @@ import type { SetterOrUpdater } from 'recoil';
 import type { CodeWorkspaceResult, TranslationKeys } from '~/hooks';
 import {
   useCodeWorkspaceRefresh,
-  useCodeEnvironmentStatusQueries,
+  useWorkspaceAlternative,
   useMoveConversationCodeEnvironmentMutation,
   useReconcileConversationCodeEnvironmentMutation,
 } from '~/data-provider';
@@ -22,15 +22,15 @@ function transitionErrorKey(error: unknown): TranslationKeys {
   return 'com_ui_code_workspace_move_error';
 }
 
-/** One machine's workspace list, read while its menu is open. An idle machine is not queried. */
 function useMachineStatus(id: string | null, enabled: boolean): WorkspaceMachineQuery {
-  const queries = useCodeEnvironmentStatusQueries(id != null ? [id] : [], enabled && id != null);
-  const query = queries[0];
+  const query = useWorkspaceAlternative(id ?? '', enabled && id != null);
   return {
-    data: query?.data,
-    isLoading: query?.isLoading === true,
+    data: query.isError ? undefined : query.data,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    error: query.error,
     refetch: () => {
-      void query?.refetch();
+      void query.refetch({ cancelRefetch: false });
     },
   };
 }
@@ -40,22 +40,35 @@ export default function CodeWorkspaceMenu({
   workspace,
   disabled,
   session,
+  named,
+  header,
+  factsOnly,
+  inspectOnly,
 }: {
   setConversation: SetterOrUpdater<TConversation | null>;
   workspace: CodeWorkspaceResult;
   disabled: boolean;
   session?: CodeWorkspaceSelection[];
+  named?: boolean;
+  header?: boolean;
+  factsOnly?: boolean;
+  inspectOnly?: boolean;
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const moveMutation = useMoveConversationCodeEnvironmentMutation(setConversation);
   const reconcileMutation = useReconcileConversationCodeEnvironmentMutation(setConversation);
-  const { refresh, isRefreshing } = useCodeWorkspaceRefresh();
+  const { refresh, discover, isRefreshing } = useCodeWorkspaceRefresh();
   return (
     <WorkspaceMenu
       setConversation={setConversation}
       workspace={workspace}
       session={session}
+      named={named}
+      header={header}
+      factsOnly={factsOnly}
+      discover={discover}
+      inspectOnly={inspectOnly}
       disabled={disabled}
       localize={(phraseKey, options) => localize(phraseKey as TranslationKeys, options)}
       showToast={showToast}

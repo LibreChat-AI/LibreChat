@@ -4,6 +4,7 @@ import { dataService } from 'librechat-data-provider';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ListedWatch, Subscription } from 'librechat-data-provider';
+import en from '~/locales/en/translation.json';
 import EventFollowed from '../EventFollowed';
 
 jest.mock('~/hooks', () => ({
@@ -41,18 +42,29 @@ const watch = (overrides: Partial<ListedWatch> = {}): ListedWatch => ({
   ...overrides,
 });
 
-function open() {
+function open(id = 'sub_1') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <EventFollowed subscription={{ id: 'sub_1' } as Subscription} />
+        <EventFollowed subscription={{ id } as Subscription} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return {
+    ...view,
+    switchTo: (nextId: string) =>
+      view.rerender(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <EventFollowed subscription={{ id: nextId } as Subscription} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ),
+  };
 }
 const axiosError = (status: number) =>
   Object.assign(new Error('request failed'), { isAxiosError: true, response: { status } });
@@ -155,10 +167,41 @@ describe('EventFollowed', () => {
   test('offers another try when the list cannot be loaded', async () => {
     service.getAgentEventSubscriptionWatches
       .mockRejectedValueOnce(axiosError(500))
+      .mockRejectedValueOnce(axiosError(500))
       .mockResolvedValue({ watches: [watch()] });
     open();
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_followed_error');
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_events_followed_error');
+    expect(alert).not.toHaveTextContent(en.com_ui_retry_refresh_hint);
+
+    const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+    await userEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(en.com_ui_retry_refresh_hint),
+    );
+    await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+
+    await userEvent.click(retry);
     expect(await screen.findByRole('listitem')).toHaveTextContent('acme/widgets#7');
+  });
+
+  test('omits Retry on 403/404 and clears an active error when the subscription changes', async () => {
+    for (const status of [403, 404]) {
+      service.getAgentEventSubscriptionWatches.mockRejectedValueOnce(axiosError(status));
+      const view = open(`sub_${status}`);
+      expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_followed_error');
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
+      view.unmount();
+    }
+
+    service.getAgentEventSubscriptionWatches
+      .mockRejectedValueOnce(axiosError(500))
+      .mockReturnValueOnce(new Promise(() => {}));
+    const { switchTo } = open('sub_1');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_followed_error');
+
+    switchTo('sub_2');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_followed_loading');
   });
 });

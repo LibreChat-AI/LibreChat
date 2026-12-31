@@ -1,7 +1,8 @@
 import React from 'react';
 import { useRecoilState } from 'recoil';
-import { Button, Dropdown } from '@librechat/client';
+import { Dropdown, ErrorCard } from '@librechat/client';
 import type { Option } from '~/common';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize, useTTSBrowser, useTTSExternal } from '~/hooks';
 import Row from '~/components/Nav/Settings/Row';
 import { logger } from '~/utils';
@@ -80,32 +81,45 @@ export function ExternalVoiceDropdown({ disabled = false }: { disabled?: boolean
   const localize = useLocalize();
   const { voices, voicesQuery } = useTTSExternal();
   const [voice, setVoice] = useRecoilState(store.voice);
-  if (voices.length === 0 && voicesQuery.isError) {
+  const failure = useQueryFailure(voicesQuery);
+  const action = retryAction(
+    failure,
+    localize('com_ui_retry'),
+    disabled ? { disabled: true } : undefined,
+  );
+
+  if (voices.length === 0 && failure != null) {
     return (
-      <Row
-        label={localize('com_nav_voice_select')}
-        description={localize('com_nav_voice_load_error')}
-      >
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={disabled || voicesQuery.isFetching}
-          onClick={() => void voicesQuery.refetch()}
-        >
-          {localize('com_ui_retry')}
-        </Button>
+      <Row label={localize('com_nav_voice_select')}>
+        <ErrorCard
+          inline
+          message={localize('com_nav_voice_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={action}
+        />
       </Row>
     );
   }
   return (
-    <VoiceRow
-      kind="External"
-      voices={voices}
-      voice={voice}
-      onChange={setVoice}
-      isLoading={voicesQuery.isLoading}
-      disabled={disabled}
-    />
+    <>
+      <VoiceRow
+        kind="External"
+        voices={voices}
+        voice={voice}
+        onChange={setVoice}
+        isLoading={voicesQuery.isLoading && failure == null}
+        disabled={disabled}
+      />
+      {failure != null && (
+        <div className="px-2 pb-1.5">
+          <ErrorCard
+            inline
+            message={localize('com_nav_voice_load_error')}
+            manualRetryFailed={failure.manualRetryFailed}
+            action={action}
+          />
+        </div>
+      )}
+    </>
   );
 }

@@ -8,6 +8,7 @@ import {
   isError,
   extractText,
   isStructuredText,
+  lostCallVerdict,
   hasRenderableOutput,
 } from '../../core/parts/output';
 import { useToolContentPending } from '../../react/parts/disclosure';
@@ -50,7 +51,9 @@ export default function OutputRenderer({
       text === ImageDelivery.pending || text.startsWith(ImageDelivery.pending + '\n\n');
     const partial = text.startsWith(ImageDelivery.partial);
     if (terminal || (!pending && !partial && !text.startsWith(ImageDelivery.failed))) {
-      return { extracted: extractText(text, variant) };
+      const read = extractText(text, variant);
+      const lost = terminal ? undefined : lostCallVerdict(read.rawError || read.text, localize);
+      return { extracted: lost ? { ...read, text: lost } : read };
     }
     const message = pending
       ? localize('com_ui_image_save_pending')

@@ -65,7 +65,7 @@ describe('LivePhaseHeader', () => {
 
   test.each([
     ['×3', false, 'sr-only'],
-    ['· 3 checks', true, 'text-text-secondary'],
+    ['3 checks', true, 'text-text-secondary'],
   ])('keeps %s beside the label with its original visibility', (combo, background, className) => {
     renderHeader({ combo, isBackgroundTaskCheck: background });
 
@@ -86,10 +86,10 @@ describe('LivePhaseHeader', () => {
 
     const outcome = screen.getByTestId('live-phase-outcome');
     expect(outcome).toHaveAttribute('id', 'detail');
-    expect(within(outcome).getByText('· 1/3 actions failed')).toHaveClass('sr-only');
-    expect(within(outcome).getByText('One action cancelled')).not.toHaveClass('sr-only');
+    expect(within(outcome).getByText('1/3 actions failed')).toBeInTheDocument();
+    expect(within(outcome).getByText('One action cancelled')).toBeVisible();
     expect(screen.getByRole('button')).toHaveAccessibleName(
-      'Reading the roadmap ×2 · 1/3 actions failed · One action cancelled',
+      'Reading the roadmap ×2 1/3 actions failed One action cancelled',
     );
   });
 

@@ -52,6 +52,7 @@ export interface UploadFallbackTextExtractors {
   parseDocument: (params: {
     file: Express.Multer.File;
     req?: Pick<TurnCaller, 'config'>;
+    signal?: AbortSignal;
   }) => Promise<ExtractedText>;
   parseTextNative: (
     file: Express.Multer.File,
@@ -191,7 +192,7 @@ export async function resolveUploadFallback({
       filters,
       extract: () =>
         plan === UPLOAD_FALLBACK_TEXT_PLANS.documentParser
-          ? extractors.parseDocument({ file, req })
+          ? extractors.parseDocument({ file, req, signal })
           : extractors.parseTextNative(file, decodeOptions),
     });
     const text = result?.text;

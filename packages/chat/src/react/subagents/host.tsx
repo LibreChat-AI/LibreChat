@@ -39,30 +39,35 @@ export type SubagentRetainedControl = {
   message?: string;
   isFetching: boolean;
   isError: boolean;
-  refetch: () => void;
+  error?: unknown;
+  refetch: () => Promise<unknown> | void;
 };
 
 /** A task's recovered content, read from the parent-authorized task endpoint. */
 export type SubagentTaskContent = {
   data?: SubagentTaskContentSnapshot;
+  isFetching?: boolean;
   isError: boolean;
+  error?: unknown;
   /** The task predates content recovery, so there is nothing to retry. */
   isUnavailable: boolean;
   /** Reads the content again, settling once that read has. */
-  refetch: () => Promise<void>;
+  refetch: () => Promise<unknown> | void;
 };
 
 /** A child thread's durable view, read through the parent conversation. */
 export type SubagentThreadRead = {
   data?: SubagentThreadView;
   isLoading: boolean;
+  isFetching?: boolean;
   isError: boolean;
+  error?: unknown;
   /** `data` still describes the previous key while the new one loads. */
   isPreviousData: boolean;
   /** The child has not published its thread yet, inside the readiness window. */
   isReadinessPending: boolean;
   /** Stable across renders, so effects can depend on it. */
-  refetch: () => void;
+  refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown> | void;
 };
 
 export type SubagentThreadReadOptions = {
@@ -100,8 +105,10 @@ export type SubagentMutation<TVariables> = {
 /** A parent tool call's stored part. */
 export type SubagentToolCallPart = {
   data?: ToolCallPartResponse;
+  isFetching?: boolean;
   isError: boolean;
-  refetch: () => void;
+  error?: unknown;
+  refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown> | void;
 };
 
 /** Where the thread panel sends the reader. */

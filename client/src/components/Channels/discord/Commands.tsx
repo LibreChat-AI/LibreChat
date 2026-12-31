@@ -1,10 +1,12 @@
 import axios from 'axios';
-import { Alert, Button, labelVariants } from '@librechat/client';
+import { Button, ErrorCard, labelVariants } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import Refresh, { useRefresh } from './Refresh';
+import { readFailureMessage } from './failure';
 import { failedRead } from '~/utils/reload';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
@@ -20,7 +22,8 @@ export default function Commands({
   const localize = useLocalize();
   const client = useQueryClient();
   const notify = useNotify();
-  const key = [QueryKeys.discordCommands, principal, app.applicationId, app.revision];
+  const key = [QueryKeys.discordCommands, principal, app.applicationId, app.revision] as const;
+  const scope = `${app.applicationId}:${app.revision}`;
   /** Discord answers nothing for a rejected token, so the check waits for new credentials. */
   const rejected = app.healthStatus === 'token_invalid';
   const status = useQuery(
@@ -28,7 +31,8 @@ export default function Commands({
     () => dataService.getDiscordCommands(app.applicationId, app.revision),
     { retry: false, cacheTime: 0, enabled: !rejected },
   );
-  const check = useRefresh(status, app.applicationId + app.revision, { quiet: true });
+  const check = useRefresh(status, scope, { quiet: true });
+  const statusFailure = useQueryFailure(status, scope, key);
   const register = useMutation({
     mutationKey: [MutationKeys.discordRegister, principal, app.applicationId],
     mutationFn: () => dataService.registerDiscordCommands(app.applicationId, app.revision),
@@ -85,7 +89,7 @@ export default function Commands({
         )}
       </Button>
     );
-  else if (!rejected)
+  else if (!rejected && !statusFailure)
     action = (
       <Button
         type="button"
@@ -97,7 +101,7 @@ export default function Commands({
         onClick={check.run}
       >
         <Refresh spinning={check.busy} />
-        {localize(check.failed ? 'com_ui_retry' : 'com_ui_refresh')}
+        {localize('com_ui_refresh')}
       </Button>
     );
   return (
@@ -121,8 +125,22 @@ export default function Commands({
         </div>
         {action}
       </div>
-      <Reveal open={check.failed} gap={2}>
-        <Alert variant="error">{localize('com_ui_discord_commands_error')}</Alert>
+      <Reveal open={statusFailure != null} gap={2}>
+        <ErrorCard
+          message={localize(
+            readFailureMessage(
+              statusFailure?.error,
+              'com_ui_discord_commands_error',
+              'com_ui_discord_token_invalid',
+            ),
+          )}
+          manualRetryFailed={statusFailure?.manualRetryFailed}
+          action={retryAction(
+            statusFailure,
+            localize('com_ui_retry'),
+            register.isLoading ? { disabled: true } : undefined,
+          )}
+        />
       </Reveal>
     </section>
   );

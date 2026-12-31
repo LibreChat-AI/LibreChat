@@ -1,10 +1,12 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useToolPause } from './pause';
 
 export default function useProgress(
   initialProgress = 0.01,
   increment = 0.007,
   fileSize?: number,
 ): number {
+  const paused = useToolPause() != null;
   const calculateIncrement = useCallback(
     (size?: number) => {
       const baseRate = 0.05;
@@ -45,6 +47,7 @@ export default function useProgress(
   );
 
   useEffect(() => {
+    if (paused) return;
     let timeout: ReturnType<typeof setTimeout>;
     let timer: ReturnType<typeof setInterval>;
     if (initialProgress >= 1 && progress >= 1) {
@@ -71,7 +74,7 @@ export default function useProgress(
       clearInterval(timer);
       clearTimeout(timeout);
     };
-  }, [progress, initialProgress, incrementValue, fileSize, getDynamicIncrement]);
+  }, [paused, progress, initialProgress, incrementValue, fileSize, getDynamicIncrement]);
 
   return progress;
 }

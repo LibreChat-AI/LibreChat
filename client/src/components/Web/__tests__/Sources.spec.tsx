@@ -143,4 +143,38 @@ describe('Web Sources narrowed transitions', () => {
     expect(dialog.querySelectorAll('[class*="transition-all"]')).toHaveLength(0);
     expect(container.querySelectorAll('[class*="transition-all"]')).toHaveLength(0);
   });
+
+  test('shows ErrorCard on render error and clears it when messageId changes', () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const brokenResults = {
+      '0': {
+        get organic() {
+          throw new Error('corrupt search result');
+        },
+      },
+    } as unknown as Record<string, SearchResultData>;
+
+    const { rerender } = render(
+      <RecoilRoot>
+        <SearchContext.Provider value={{ searchResults: brokenResults }}>
+          <Sources messageId="msg-1" conversationId="convo-1" />
+        </SearchContext.Provider>
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_sources_temporarily_unavailable');
+    expect(screen.getByRole('button', { name: 'com_ui_reload_page' })).toBeInTheDocument();
+
+    rerender(
+      <RecoilRoot>
+        <SearchContext.Provider value={{ searchResults }}>
+          <Sources messageId="msg-2" conversationId="convo-1" />
+        </SearchContext.Provider>
+      </RecoilRoot>,
+    );
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Source One')).toBeInTheDocument();
+    consoleSpy.mockRestore();
+  });
 });

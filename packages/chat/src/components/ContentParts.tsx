@@ -53,15 +53,18 @@ import { PreviewedToolCallPart, isPreviewedToolCallPart } from './parts/hydratio
 import { memberKeys, ReplyContext, useReplyMemory } from '../react/parts/memory';
 import { mapAttachments, partitionWorkspaceChanges } from '../core/attachments';
 import MemoryArtifacts, { hasMemoryArtifacts } from './parts/MemoryArtifacts';
+import ViewedPictures, { isViewedPicture } from './parts/ViewedPictures';
 import { hasParallelLanes, parallelLaneGroups } from '../core/lanes';
 import { getPartKeyIndex, isEmptyTextPart } from '../core/content';
 import { advanceRenderIdentity } from '../core/parts/identity';
+import { RecoveredContext } from '../react/parts/disclosure';
 import { AppSuppressionContext } from '../react/parts/apps';
 import ActivityPhaseGroup from './parts/ActivityPhaseGroup';
 import { sameItems, sameMap, sameSet } from '../core/same';
 import { hasPendingApprovalInPart } from '../core/pending';
 import { ResourceContext } from '../react/parts/resources';
 import { AGENT_STYLE_TOOLS } from '../core/parts/routing';
+import { recoveredCalls } from '../core/parts/recovered';
 import { HiddenAttachmentsContext } from './parts/media';
 import { withoutQuietGuide } from '../core/parts/guide';
 import { blocksLiveFold } from './parts/phase/activity';
@@ -585,14 +588,25 @@ const ContentPartsBody = memo(function ContentPartsBody({
   const hiddenFiles = hiddenFilesRef.current;
   const renderFiles = (parts: ReadonlyArray<StoredContentPart | undefined>): ReactElement[] => {
     const rows: ReactElement[] = [];
+    /** Pictures of consecutive steps share one line, so that before and after are side by side. */
+    const viewed: TAttachment[] = [];
+    let viewedKey = '';
     for (const part of parts) {
       const row = part == null ? undefined : fileRows.get(part);
       if (row == null || row.files.length === 0) continue;
+      if (row.files.every(isViewedPicture)) {
+        viewedKey ||= `viewed-${row.key}`;
+        viewed.push(...row.files);
+        continue;
+      }
       rows.push(
         <HiddenAttachmentsContext.Provider key={row.key} value={inheritedHiddenFiles}>
           <AttachmentGroup attachments={row.files} />
         </HiddenAttachmentsContext.Provider>,
       );
+    }
+    if (viewed.length > 0) {
+      rows.push(<ViewedPictures key={viewedKey} pictures={viewed} />);
     }
     return rows;
   };
@@ -1465,6 +1479,10 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
     }),
     [messageId, conversationId, isSubmitting, isLatestMessage],
   );
+  const recovered = useMemo(() => {
+    const ids = recoveredCalls(props.content ?? []);
+    return ids.size ? ids : NO_RECOVERY;
+  }, [props.content]);
   const memory = useReplyMemory(messageId, conversationId, isLatestMessage === true, props.content);
   const keys = useRef<Map<number, string>>(new Map());
   keys.current = useMemo(
@@ -1600,45 +1618,55 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
     [renderResource, messageId, conversationId, ownResources],
   );
   return (
-    <NestedContentContext.Provider value={nested}>
-      <ReplyContext.Provider value={reply}>
-        <MessageContext.Provider value={messageContext}>
-          <MediaContext.Provider value={media}>
-            <ResourceContext.Provider value={resourceScope}>
-              <ReasoningDisclosureContext.Provider value={memory.reasoning}>
-                <ToolDisclosureContext.Provider value={memory.tools}>
-                  {!props.edit &&
-                    renderSources != null &&
-                    hasParallelLanes(props.content, props.laneGroups) && (
-                      <SearchContext.Provider value={{ searchResults: props.searchResults }}>
-                        {renderSources({ messageId, conversationId: conversationId || undefined })}
-                      </SearchContext.Provider>
-                    )}
-                  <SubagentAttachmentsContext.Provider value={nestedAttachments}>
-                    {appContent ?? (
-                      <AppSuppressionContext.Provider key="body-0" value={suppressedAppAttachments}>
-                        <SoleToolContext.Provider value={undefined}>
-                          <ContentPartsBody
-                            {...props}
-                            mediaScope={appRenderScope}
-                            resumeAuthors={props.resumeAuthors ?? resumeAuthors}
-                            toolCallStepOwnersById={owners}
-                          />
-                        </SoleToolContext.Provider>
-                      </AppSuppressionContext.Provider>
-                    )}
-                  </SubagentAttachmentsContext.Provider>
-                  {!props.edit &&
-                    !props.isCreatedByUser &&
-                    !props.isSubmitting &&
-                    isLatestMessage === true &&
-                    renderAfter?.({ content: props.content, messageId })}
-                </ToolDisclosureContext.Provider>
-              </ReasoningDisclosureContext.Provider>
-            </ResourceContext.Provider>
-          </MediaContext.Provider>
-        </MessageContext.Provider>
-      </ReplyContext.Provider>
-    </NestedContentContext.Provider>
+    <RecoveredContext.Provider value={recovered}>
+      <NestedContentContext.Provider value={nested}>
+        <ReplyContext.Provider value={reply}>
+          <MessageContext.Provider value={messageContext}>
+            <MediaContext.Provider value={media}>
+              <ResourceContext.Provider value={resourceScope}>
+                <ReasoningDisclosureContext.Provider value={memory.reasoning}>
+                  <ToolDisclosureContext.Provider value={memory.tools}>
+                    {!props.edit &&
+                      renderSources != null &&
+                      hasParallelLanes(props.content, props.laneGroups) && (
+                        <SearchContext.Provider value={{ searchResults: props.searchResults }}>
+                          {renderSources({
+                            messageId,
+                            conversationId: conversationId || undefined,
+                          })}
+                        </SearchContext.Provider>
+                      )}
+                    <SubagentAttachmentsContext.Provider value={nestedAttachments}>
+                      {appContent ?? (
+                        <AppSuppressionContext.Provider
+                          key="body-0"
+                          value={suppressedAppAttachments}
+                        >
+                          <SoleToolContext.Provider value={undefined}>
+                            <ContentPartsBody
+                              {...props}
+                              mediaScope={appRenderScope}
+                              resumeAuthors={props.resumeAuthors ?? resumeAuthors}
+                              toolCallStepOwnersById={owners}
+                            />
+                          </SoleToolContext.Provider>
+                        </AppSuppressionContext.Provider>
+                      )}
+                    </SubagentAttachmentsContext.Provider>
+                    {!props.edit &&
+                      !props.isCreatedByUser &&
+                      !props.isSubmitting &&
+                      isLatestMessage === true &&
+                      renderAfter?.({ content: props.content, messageId })}
+                  </ToolDisclosureContext.Provider>
+                </ReasoningDisclosureContext.Provider>
+              </ResourceContext.Provider>
+            </MediaContext.Provider>
+          </MessageContext.Provider>
+        </ReplyContext.Provider>
+      </NestedContentContext.Provider>
+    </RecoveredContext.Provider>
   );
 });
+
+const NO_RECOVERY: ReadonlySet<string> = new Set();

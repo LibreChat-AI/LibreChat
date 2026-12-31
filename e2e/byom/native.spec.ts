@@ -359,9 +359,19 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       await expect(page.getByTestId('code-approval-mode')).toBeVisible();
       await expect(page.getByTestId('code-machine-status')).toHaveCount(0);
       const workspaces = await openSession();
-      await expect(workspaces.getByText('fixture/shared (primary)', { exact: true })).toBeVisible();
-      await workspaces.getByRole('button', { name: /^Attach workspace/ }).click();
-      await page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' }).click();
+      const primary = workspaces.getByRole('button', {
+        name: 'primary, Default: fixture/shared (primary)',
+        exact: true,
+      });
+      await expect(primary).toBeVisible();
+      await expect(primary).toHaveText('primary');
+      await primary.focus();
+      await expect(
+        page.getByText('Default: fixture/shared (primary)', { exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'Acceptance a, primary', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Add librechat', exact: true }).click();
       await expect(
         workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
       ).toBeVisible();
@@ -436,10 +446,10 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       const mobile = await openSession();
       const sheet = page.getByRole('dialog', { name: 'Session' });
       await expect(sheet).toBeVisible();
-      const attach = mobile.getByRole('button', { name: /^Attach workspace/ });
+      const attach = mobile.getByRole('button', { name: /^Workspace options/ });
       await attach.focus();
       await page.keyboard.press('ArrowDown');
-      const option = page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' });
+      const option = page.getByRole('menuitem', { name: 'Add librechat', exact: true });
       await expect(option).toBeFocused();
       /** The menu has to lie above the sheet, so whatever is drawn at its option belongs to it. */
       await expect
@@ -454,7 +464,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       await expect(sheet).toBeVisible();
       await expect(attach).toBeFocused();
       await attach.click();
-      await page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' }).click();
+      await page.getByRole('menuitem', { name: 'Add librechat', exact: true }).click();
       await mobile.getByRole('button', { name: 'Detach fixture/shared (librechat)' }).click();
       await expect(
         mobile.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
@@ -470,7 +480,13 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
         });
       });
       await page.reload();
-      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toBeVisible();
+      const menu = page.getByRole('button', { name: 'Acceptance a, primary', exact: true });
+      await expect(menu).toBeVisible();
+      await menu.click();
+      await expect(
+        page.getByRole('menuitem', { name: 'Add librechat', exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press('Escape');
       await expect(page.getByTestId('session-rail')).toHaveCount(0);
       return;
     }
@@ -632,14 +648,13 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     expect(updated.code_environment_id).toBe(a.environmentId);
     expect(updated.code_environment_ids).toEqual([b.environmentId]);
     await page.goto(`/c/new?agent_id=${encodeURIComponent(coding.id)}`);
-    await expect(page.getByTestId('code-machine')).toContainText('Acceptance a');
-    await page.getByTestId('code-machine').click();
-    await page.getByRole('menuitem', { name: 'Acceptance b', exact: true }).click();
+    await expect(page.getByTestId('code-workspace')).toContainText('Acceptance a');
+    await page.getByTestId('code-workspace').click();
     await page
       .locator(`[data-code-environment-id="${b.environmentId}"]`)
       .getByRole('menuitemradio', { name: /workspace/ })
       .click();
-    await expect(page.getByTestId('code-machine')).toContainText('Acceptance b');
+    await expect(page.getByTestId('code-workspace')).toContainText('Acceptance b');
     selectedWorker = b;
     expect(await turn('read')).toContain('native-original');
     const runtimeChat = new URL(page.url()).pathname.slice(3);
@@ -652,7 +667,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     ]);
     expect(await turn('read')).toContain('native-original');
     await page.goto(`/c/new?agent_id=${encodeURIComponent(coding.id)}`);
-    await expect(page.getByTestId('code-machine')).toContainText('Acceptance a');
+    await expect(page.getByTestId('code-workspace')).toContainText('Acceptance a');
     selectedWorker = a;
     expect(await turn('read')).toContain('native-edited');
     const applicationChat = new URL(page.url()).pathname.slice(3);
@@ -683,16 +698,15 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       body: { subagents: { enabled: true, allowSelf: false, agent_ids: [reviewer.id] } },
     });
     await page.goto(`/c/new?agent_id=${encodeURIComponent(coding.id)}`);
-    await page.getByTestId('code-machine').click();
-    await page.getByRole('menuitem', { name: 'Acceptance b', exact: true }).click();
+    await page.getByTestId('code-workspace').click();
     await page
       .locator(`[data-code-environment-id="${b.environmentId}"]`)
       .getByRole('menuitemradio', { name: /workspace/ })
       .click();
     await expect(page.getByTestId('code-workspace')).toContainText('2 code workspaces');
     await page.getByTestId('code-workspace').click();
-    await expect(page.getByText('Used by PR Reviewer', { exact: true })).toBeVisible();
-    await expect(page.getByText('Used by Lia', { exact: true })).toBeVisible();
+    await expect(page.getByRole('menu').getByText('PR Reviewer', { exact: true })).toBeVisible();
+    await expect(page.getByRole('menu').getByText('Lia', { exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     selectedWorker = b;
     expect(await turn('read')).toContain('native-original');

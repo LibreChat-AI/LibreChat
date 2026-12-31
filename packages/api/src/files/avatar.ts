@@ -77,6 +77,7 @@ export async function fetchAvatarBuffer(
  * @param input - The image, or the address to fetch it from.
  * @param resolveProxy - The proxy that an address is fetched through, if any.
  * @param fetchOptions - Headers for a trusted avatar address.
+ * @param wait - With `false` it does not wait for a service that is away, for example at sign-in.
  */
 export async function resizeAvatar({
   userId,
@@ -84,12 +85,14 @@ export async function resizeAvatar({
   resolveProxy,
   desiredFormat = EImageOutputType.PNG,
   fetchOptions,
+  wait,
 }: {
   userId: string;
   input: string | Buffer;
   resolveProxy: AvatarDownloadOptions['resolveProxy'];
   desiredFormat?: `${EImageOutputType}`;
   fetchOptions?: { headers?: Record<string, string> };
+  wait?: boolean;
 }): Promise<Buffer> {
   try {
     if (userId === undefined) {
@@ -118,6 +121,7 @@ export async function resizeAvatar({
             { upright: true, square: true },
             { fit: { to: 'exactly', width: 150 }, format: desiredFormat },
           ],
+      { wait },
     );
     return buffer;
   } catch (error) {

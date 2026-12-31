@@ -90,6 +90,10 @@ jest.mock('~/components/Sharing', () => ({
 }));
 let mockMayCreate: boolean;
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => mockMayCreate }));
+const mockSave = jest.fn();
+jest.mock('~/utils/downloadFile', () => ({
+  triggerDownload: (target: string, name: string) => mockSave(target, name),
+}));
 const mockToast = jest.fn();
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -1392,6 +1396,19 @@ describe('editing the text', () => {
     expect(mockCopy).toHaveBeenCalledWith('<h1>Mine</h1>');
   });
 
+  it('downloads the text as it is shown while editing, without asking the server', async () => {
+    const create = jest.fn((_file: Blob) => 'blob:file');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create });
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    const asked = read.mock.calls.length;
+    await userEvent.click(screen.getByRole('button', { name: 'Download index.html' }));
+    await waitFor(() => expect(mockSave).toHaveBeenCalledWith('blob:file', 'index.html'));
+    expect(create.mock.calls[0][0].size).toBe('<h1>Mine</h1>'.length);
+    expect(read).toHaveBeenCalledTimes(asked);
+  });
+
   it('says so before sending more than one request carries', async () => {
     start(3);
     await frame(3);
@@ -1399,6 +1416,23 @@ describe('editing the text', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText(/too large to send at once/)).toBeInTheDocument();
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('says so when the server refuses a save as too large', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Large</h1>');
+    const config = { headers: new AxiosHeaders() };
+    const response: AxiosResponse = {
+      status: 413,
+      data: { code: 'request_too_large', message: 'Request body is too large' },
+      config,
+      headers: {},
+      statusText: 'Payload Too Large',
+    };
+    publish.mockRejectedValueOnce(new AxiosError('failed', undefined, config, undefined, response));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/too large to send at once/)).toBeInTheDocument();
   });
 
   const refusal = (status: number, error: TArtifactError['error']): AxiosError => {

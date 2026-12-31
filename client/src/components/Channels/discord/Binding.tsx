@@ -7,6 +7,7 @@ import {
   Button,
   ControlCombobox,
   DiscordIcon,
+  ErrorCard,
   InfoHoverCard,
   Input,
   Label,
@@ -14,10 +15,10 @@ import {
   labelVariants,
 } from '@librechat/client';
 import type { DiscordBindingChange } from 'librechat-data-provider';
-import { failureCode, failureMessage } from './failure';
+import { failureCode, failureMessage, readFailureMessage } from './failure';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useDebounce, useLocalize } from '~/hooks';
 import { discordChannelId } from './destination';
-import Refresh, { useRefresh } from './Refresh';
 import { failedRead } from '~/utils/reload';
 import useNotify from '../useNotify';
 import Confirm from '../Confirm';
@@ -50,8 +51,9 @@ export default function Binding({
     subject: string;
     change: DiscordBindingChange;
   } | null>(null);
+  const guildsKey = [QueryKeys.discordGuilds, principal] as const;
   const guilds = useInfiniteQuery(
-    [QueryKeys.discordGuilds, principal],
+    guildsKey,
     ({ pageParam }) => dataService.getDiscordGuilds(pageParam),
     {
       getNextPageParam: (page) => page.next,
@@ -59,8 +61,9 @@ export default function Binding({
       retry: false,
     },
   );
+  const existingKey = [QueryKeys.discordAgentBindings, principal, agentId] as const;
   const existing = useInfiniteQuery(
-    [QueryKeys.discordAgentBindings, principal, agentId],
+    existingKey,
     ({ pageParam }) => dataService.getDiscordAgentBindings(agentId, pageParam),
     {
       getNextPageParam: (page) => page.next,
@@ -101,7 +104,7 @@ export default function Binding({
     (picked?.installationId === installationId ? picked : null);
   const channel = selected && discordChannelId(input, selected.guildId);
   const stable = useDebounce(channel ?? '', 250);
-  const key = [QueryKeys.discordBinding, principal, agentId, installationId, stable];
+  const key = [QueryKeys.discordBinding, principal, agentId, installationId, stable] as const;
   const status = useQuery(
     key,
     () =>
@@ -209,9 +212,13 @@ export default function Binding({
     const action = actionRef.current;
     (action && !action.disabled ? action : channelRef.current)?.focus();
   };
-  const retryBindings = useRefresh(existing);
-  const retryGuilds = useRefresh(guilds);
-  const retryStatus = useRefresh(status, stable);
+  const bindingsFailure = useQueryFailure(existing, `${principal}:${agentId}`, existingKey);
+  const guildsFailure = useQueryFailure(guilds, principal, guildsKey);
+  const statusFailure = useQueryFailure(
+    status,
+    `${principal}:${agentId}:${installationId}:${stable}`,
+    key,
+  );
   /* A list on screen stays as it is through a failed reload; a failed later page still says so. */
   const unlisted = (list: typeof existing | typeof guilds) =>
     !list.data || failedRead(list) || list.hasNextPage === true;
@@ -260,42 +267,26 @@ export default function Binding({
               type="button"
               variant="outline"
               disabled={existing.isFetchingNextPage}
-              onClick={() => void existing.fetchNextPage()}
+              onClick={() => void existing.fetchNextPage({ cancelRefetch: false })}
             >
               {localize('com_ui_load_more')}
             </Button>
           )}
         </section>
       )}
-      <Reveal open={retryBindings.failed && unlisted(existing)} gap={3}>
-        <Alert variant="error">
-          {localize('com_ui_discord_bindings_error')}{' '}
-          <Button
-            type="button"
-            variant="alert-action"
-            disabled={retryBindings.busy}
-            aria-busy={retryBindings.busy}
-            onClick={retryBindings.run}
-          >
-            <Refresh spinning={retryBindings.busy} />
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+      <Reveal open={bindingsFailure != null && unlisted(existing)} gap={3}>
+        <ErrorCard
+          message={localize('com_ui_discord_bindings_error')}
+          manualRetryFailed={bindingsFailure?.manualRetryFailed}
+          action={retryAction(bindingsFailure, localize('com_ui_retry'))}
+        />
       </Reveal>
-      <Reveal open={retryGuilds.failed && unlisted(guilds)} gap={3}>
-        <Alert variant="error">
-          {localize('com_ui_discord_guild_error')}{' '}
-          <Button
-            type="button"
-            variant="alert-action"
-            disabled={retryGuilds.busy}
-            aria-busy={retryGuilds.busy}
-            onClick={retryGuilds.run}
-          >
-            <Refresh spinning={retryGuilds.busy} />
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+      <Reveal open={guildsFailure != null && unlisted(guilds)} gap={3}>
+        <ErrorCard
+          message={localize('com_ui_discord_guild_error')}
+          manualRetryFailed={guildsFailure?.manualRetryFailed}
+          action={retryAction(guildsFailure, localize('com_ui_retry'))}
+        />
       </Reveal>
       {guilds.data && !active.length && !guilds.hasNextPage && (
         <Alert variant="warning">
@@ -339,7 +330,7 @@ export default function Binding({
               type="button"
               variant="outline"
               disabled={guilds.isFetchingNextPage}
-              onClick={() => void guilds.fetchNextPage()}
+              onClick={() => void guilds.fetchNextPage({ cancelRefetch: false })}
             >
               {localize('com_ui_load_more')}
             </Button>
@@ -368,22 +359,22 @@ export default function Binding({
             {localize('com_ui_discord_copy_channel')}
           </p>
           <Reveal
-            open={retryStatus.failed && channel === stable && (!status.data || failedRead(status))}
+            open={
+              statusFailure != null && channel === stable && (!status.data || failedRead(status))
+            }
             gap={3}
           >
-            <Alert variant="error">
-              {localize('com_ui_discord_inspect_failed')}{' '}
-              <Button
-                type="button"
-                variant="alert-action"
-                disabled={retryStatus.busy}
-                aria-busy={retryStatus.busy}
-                onClick={retryStatus.run}
-              >
-                <Refresh spinning={retryStatus.busy} />
-                {localize('com_ui_retry')}
-              </Button>
-            </Alert>
+            <ErrorCard
+              message={localize(
+                readFailureMessage(
+                  statusFailure?.error,
+                  'com_ui_discord_inspect_failed',
+                  'com_ui_discord_access_needed',
+                ),
+              )}
+              manualRetryFailed={statusFailure?.manualRetryFailed}
+              action={retryAction(statusFailure, localize('com_ui_retry'))}
+            />
           </Reveal>
         </>
       )}

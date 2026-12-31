@@ -1,11 +1,10 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Folder, Trash2 } from 'lucide-react';
 import * as Toast from '@radix-ui/react-toast';
-import { useQueryClient } from '@tanstack/react-query';
 import { dataService, FileContext, QueryKeys } from 'librechat-data-provider';
 import {
-  Alert,
   Button,
+  ErrorCard,
   OGDialog,
   OGDialogContent,
   OGDialogTitle,
@@ -15,9 +14,11 @@ import {
 import type { FileListSortBy, FileListSortOrder, TFile } from 'librechat-data-provider';
 import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 import type { RestoreAttachments } from '~/hooks/Files/useDraftUndo';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import { useFilesInfiniteQuery } from '~/data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
+import LoadError from '~/components/ui/LoadError';
 import { useLocalize } from '~/hooks';
 import { displayName } from './name';
 import { DataTable } from './Table';
@@ -38,7 +39,6 @@ export function MyFilesModal({
   triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
   const localize = useLocalize();
-  const queryClient = useQueryClient();
   const [trash, setTrash] = useState(false);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [searchInput, setSearchInput] = useState('');
@@ -77,6 +77,11 @@ export function MyFilesModal({
   );
 
   const query = useFilesInfiniteQuery(queryParams, { enabled: open });
+  const filesQueryKey = useMemo(() => [QueryKeys.filesPage, queryParams] as const, [queryParams]);
+  const queryScope = `${open ? '1' : '0'}:${JSON.stringify(queryParams)}`;
+  const loadFailure = useLoadFailure(query, queryScope, filesQueryKey);
+  const staleFailure = useStaleFailure(query, queryScope, filesQueryKey);
+  const failure = loadFailure ?? staleFailure;
 
   useEffect(() => {
     if (query.data) {
@@ -107,20 +112,19 @@ export function MyFilesModal({
   const total = firstPage?.total;
   const facets = firstPage?.facets;
 
-  const { fetchNextPage, refetch, isError: isQueryError } = query;
+  const { fetchNextPage, refetch } = query;
 
   const handleFetchNextPage = useCallback(() => {
     void fetchNextPage({ cancelRefetch: false });
   }, [fetchNextPage]);
 
   const handleRetry = useCallback(() => {
-    const fetch = queryClient.getQueryState([QueryKeys.filesPage, queryParams])?.fetchMeta;
-    if (isQueryError && fetch?.fetchMore?.direction === 'forward') {
-      void fetchNextPage({ cancelRefetch: false });
+    if (failure) {
+      failure.retry();
     } else {
-      void refetch();
+      void refetch({ cancelRefetch: false });
     }
-  }, [isQueryError, fetchNextPage, refetch, queryClient, queryParams]);
+  }, [failure, refetch]);
 
   const { reset: resetUndo } = undo;
 
@@ -276,7 +280,8 @@ export function MyFilesModal({
                 isLoading={query.isLoading}
                 isFetching={query.isFetching}
                 isFetchingNextPage={query.isFetchingNextPage}
-                isError={query.isError}
+                isError={failure != null}
+                failure={failure}
                 onFetchNextPage={handleFetchNextPage}
                 onRetry={handleRetry}
                 pagesLoaded={query.data?.pages.length ?? 0}
@@ -284,15 +289,10 @@ export function MyFilesModal({
                 capture={capture}
               />
             )}
-            {!showTable && query.isError && (
-              <Alert variant="error">
-                {localize('com_files_load_error')}
-                <Button variant="outline" onClick={handleRetry}>
-                  {localize('com_ui_retry')}
-                </Button>
-              </Alert>
+            {!showTable && loadFailure != null && (
+              <LoadError title={localize('com_files_load_error')} failure={loadFailure} />
             )}
-            {!showTable && !query.isError && <Loading />}
+            {!showTable && loadFailure == null && <Loading />}
           </div>
         </div>
         <Toast.Provider>
@@ -326,12 +326,14 @@ export function MyFilesModal({
           <ToastViewport className="absolute inset-x-2 top-auto bottom-2" />
         </Toast.Provider>
         {offer?.retry && (
-          <Alert variant="error">
-            {localize('com_files_trash_change_error')}
-            <Button variant="outline" disabled={undo.isLoading} onClick={() => void restoreFiles()}>
-              {localize('com_ui_retry')}
-            </Button>
-          </Alert>
+          <ErrorCard
+            message={localize('com_files_trash_change_error')}
+            action={{
+              label: localize('com_ui_retry'),
+              onClick: () => void restoreFiles(),
+              'aria-busy': undo.isLoading,
+            }}
+          />
         )}
       </OGDialogContent>
     </OGDialog>

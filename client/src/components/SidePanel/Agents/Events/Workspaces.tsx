@@ -68,7 +68,12 @@ export default function Workspaces({
   return (
     <div className="space-y-2">
       {workspace.visible ? (
-        <CodeWorkspaceMenu setConversation={setDraft} workspace={workspace} disabled={saving} />
+        <CodeWorkspaceMenu
+          setConversation={setDraft}
+          workspace={workspace}
+          disabled={saving}
+          named
+        />
       ) : (
         <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_events_workspaces_unavailable')}

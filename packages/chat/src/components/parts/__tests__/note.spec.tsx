@@ -46,10 +46,10 @@ describe('the row of a call that gave no result', () => {
     [TRACKER, 'empty', '· empty result', false],
     ['file_search', 'empty', '· nothing found', false],
     ['web_search', 'empty', '· nothing found', false],
-    [TRACKER, 'unstarted', '· not started', true],
-    [TRACKER, 'timeout', '· timed out', true],
-    [TRACKER, 'failed', '· failed', true],
-    ['web_search', 'failed', '· failed', true],
+    [TRACKER, 'unstarted', 'not started', true],
+    [TRACKER, 'timeout', 'timed out', true],
+    [TRACKER, 'failed', 'Failed', true],
+    ['web_search', 'failed', 'Failed', true],
   ])('says for %s that ended as %s: "%s"', (name, cause, words, failed) => {
     const button = row(call(name, cause));
     expect(button).toHaveTextContent(words);
@@ -93,7 +93,7 @@ describe('the header above calls that gave no result', () => {
       />,
     );
     const header = screen.getAllByRole('button', { expanded: false })[0];
-    expect(header.getAttribute('aria-label')).toMatch(/ · 2\/4 failed · 1 empty$/);
+    expect(header.getAttribute('aria-label')).toMatch(/, 2\/4 failed, 1 empty$/);
     expect(header).toHaveTextContent('1 empty');
   });
 });

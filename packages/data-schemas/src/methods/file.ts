@@ -1692,7 +1692,14 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       const filter = withOwnerScope(
         {
           file_id: { $in: fileIds },
-          context: { $nin: [FileContext.execute_code, FileContext.execute_code_snapshot] },
+          context: {
+            $nin: [
+              FileContext.execute_code,
+              FileContext.execute_code_snapshot,
+              /* A copy for the chat only: the original is where the agent read it. */
+              FileContext.viewed_image,
+            ],
+          },
           ...(hydrateEverything ? {} : { $or: missingConditions }),
         },
         ownerScope,

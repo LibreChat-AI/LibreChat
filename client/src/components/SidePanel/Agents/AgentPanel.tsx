@@ -34,6 +34,7 @@ import {
   getInitialAgentSelection,
   getApiErrorAgentIds,
   getApiErrorMessage,
+  getPictureErrorKey,
 } from '~/utils';
 import {
   useCreateAgentMutation,
@@ -68,6 +69,7 @@ import { ErrorCard, PanelTransition } from '~/components/ui';
 import BackButton from '~/components/SidePanel/BackButton';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
+import { getBodyParserErrorKey } from '~/utils/errors';
 import { LoadError } from './InstructionsPromptFields';
 import { sameField } from './Version/isActiveVersion';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
@@ -106,6 +108,14 @@ function getSaveErrorToastMessage(
   const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
   if (instructionsPromptErrorCode) {
     return localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]);
+  }
+  const bodyErrorKey = getBodyParserErrorKey(err);
+  if (bodyErrorKey) {
+    return localize(bodyErrorKey);
+  }
+  const pictureErrorKey = getPictureErrorKey(err);
+  if (pictureErrorKey) {
+    return localize(pictureErrorKey);
   }
   const fallback =
     err != null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
@@ -877,8 +887,11 @@ function AgentPanelBody({
         setValue('agent', savedOption(agentOption, updatedAgent), { shouldDirty: false });
       }
     },
-    onError: () => {
-      showToast({ message: localize('com_ui_upload_error'), status: 'error' });
+    onError: (error) => {
+      showToast({
+        message: localize(getPictureErrorKey(error) ?? 'com_ui_upload_error'),
+        status: 'error',
+      });
     },
   });
 
@@ -1202,7 +1215,7 @@ function AgentPanelBody({
           } catch (error) {
             console.error('[AgentPanel] Avatar upload failed for avatar-only submission', error);
             showToast({
-              message: localize('com_agents_avatar_upload_error'),
+              message: localize(getPictureErrorKey(error) ?? 'com_agents_avatar_upload_error'),
               status: 'error',
             });
           }

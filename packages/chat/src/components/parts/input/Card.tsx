@@ -5,12 +5,11 @@ import type { Agents, ToolInputIssue, ToolInputQuestion } from 'librechat-data-p
 import type { FormEvent, ReactNode } from 'react';
 import type { ApprovalResumeHost } from '../../../react/approval';
 import { describePage, own, readForm, wasVisited } from '../../../core/parts/inputs';
-import { useQuestionDraft, useToolInputRefusal } from '../../../react/parts/inputs';
 import { useAskSubmitStatus, useResumeSubmit } from '../../approval/context';
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
-import { getSubmitFailure } from '../../../react/parts/ask';
+import { useQuestionDraft } from '../../../react/parts/inputs';
 import { useMessagePartsHost } from '../../../react/host';
-import { useFinding } from '../../errors/finding';
+import { useSubmitFailure } from '../../approval/failure';
 import { Answers } from './Answers';
 import Fields from './Fields';
 import Note from './Note';
@@ -63,11 +62,7 @@ function Question({
   const [draft, update] = useQuestionDraft(actionId, toolCallId, question.key);
   const { canAnswerTools, submitToolInputs } = useResumeSubmit(resumeHost);
   const status = useAskSubmitStatus().getAskStatus(actionId);
-  const finding = useFinding(useToolInputRefusal(actionId));
-  const failure = getSubmitFailure(
-    status,
-    finding ? 'com_ui_tool_input_refused' : 'com_ui_tool_input_error',
-  );
+  const failure = useSubmitFailure(actionId, status, 'com_ui_tool_input_error');
   const sending = status === 'submitting' || status === 'submitted';
   const { reply } = draft;
   const page = question.kind === 'link' ? describePage(question.url).host : '';
@@ -220,8 +215,7 @@ function Question({
       {!reply && question.kind === 'link' && <Page url={question.url} />}
       {failure && (
         <p role="alert" className="text-text-destructive px-3 pt-3 text-xs">
-          {localize(failure)}
-          {finding && status === 'error' && ` ${finding}`}
+          {failure}
         </p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2 p-3">

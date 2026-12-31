@@ -47,6 +47,8 @@ const referenceSchema = controlSchema
     actorId: z.string().min(1).max(256),
     expiresAt: z.number().finite(),
     savedIntentId: z.string().min(1).optional(),
+    /** The thread the request stands in, which a window does not say when it is sent. */
+    threadTs: z.string().max(64).optional(),
   })
   .strict();
 const choiceSchema = referenceSchema.extend({ choice: z.number().int().min(0).max(3) }).strict();
@@ -345,7 +347,11 @@ export function approvalCardMessage(
   };
 }
 
-export function reviewModal(ref: Reference, action: PendingAction): ModalView | null {
+export function reviewModal(
+  ref: Reference,
+  action: PendingAction,
+  askingAgent?: string,
+): ModalView | null {
   if (action.actionId !== ref.actionId || !action.expiresAt || action.expiresAt <= Date.now())
     throw new Error('Review expired');
   const blocks: SlackBlocks = [];
@@ -432,7 +438,7 @@ export function reviewModal(ref: Reference, action: PendingAction): ModalView | 
       );
     }
   } else {
-    const inputs = createInputBlocks(payload);
+    const inputs = createInputBlocks(payload, askingAgent);
     const value = JSON.stringify({ ...ref, decision: 'reject', scope: 'once' });
     if (!inputs || value.length > MAX_BUTTON_VALUE_LENGTH) return null;
     blocks.push(...inputs, {
@@ -681,6 +687,7 @@ export class ReviewFlow {
           channelId: interaction.channelId,
           actorId: interaction.actorId,
           expiresAt: review.pendingAction.expiresAt,
+          ...(interaction.threadTs && { threadTs: interaction.threadTs }),
         };
         if (!matches(ref, review) || !validReference(ref, interaction, bundle))
           throw new Error('Review changed');
@@ -727,7 +734,7 @@ export class ReviewFlow {
               throw new Error('Invalid saved decision');
             ref.savedIntentId = review.pendingDecision.intentId;
             modal = decisionReceipt(ref, review.pendingAction, review.pendingDecision.decision);
-          } else modal = reviewModal(ref, review.pendingAction);
+          } else modal = reviewModal(ref, review.pendingAction, review.askingAgent);
           if (modal) {
             if (safePrivateURL(review.url)) {
               const open: Button = {
@@ -1121,6 +1128,7 @@ export class ReviewFlow {
           bundle,
           undefined,
           signal,
+          ref.threadTs,
         )
         .catch(() => {});
       return done;

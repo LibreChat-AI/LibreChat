@@ -175,11 +175,46 @@ it('copies the file as it was stored', async () => {
   expect(copy).toHaveBeenCalledWith(text, { format: 'text/plain' });
 });
 
+it('downloads the file that is shown, also an empty one, and by keyboard', async () => {
+  const create = jest.fn((_file: Blob) => 'blob:file');
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create });
+  read.mockImplementation(async (_id, _number, path) => bytes(path === 'app.js' ? '' : '<p>1</p>'));
+  await open(version(2, { 'index.html': 8, 'app.js': 0 }));
+  await content('index.html');
+  screen.getByRole('button', { name: 'Download index.html' }).focus();
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(mockSave).toHaveBeenCalledWith('blob:file', 'index.html'));
+  expect(create.mock.calls[0][0]).toMatchObject({ type: 'application/octet-stream', size: 8 });
+  expect(await screen.findByRole('button', { name: 'Downloaded!' })).toHaveFocus();
+
+  await userEvent.click(screen.getByRole('button', { name: /choose another/ }));
+  await userEvent.click(await screen.findByRole('menuitemradio', { name: 'app.js' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Download app.js' }));
+  await waitFor(() => expect(mockSave).toHaveBeenLastCalledWith('blob:file', 'app.js'));
+});
+
+it('says when the file that is shown could not be downloaded', async () => {
+  get.mockResolvedValue({ artifact, version: null });
+  read.mockResolvedValueOnce(bytes('text')).mockRejectedValue(new Error('offline'));
+  await open(version(2, { 'index.html': 4 }));
+  await content('index.html');
+  await userEvent.click(screen.getByRole('button', { name: 'Download index.html' }));
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith({
+      status: 'error',
+      message: "Couldn't load this file",
+    }),
+  );
+  expect(mockSave).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Downloaded!' })).toBeNull();
+});
+
 it('says that a file is not text', async () => {
   read.mockResolvedValue(bytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff])));
   await open(version(2, { 'index.html': 5 }));
   expect(await screen.findByText(/not text/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Copy code' })).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Download index.html' })).toHaveLength(1);
 });
 
 it('does not ask for a file that is too large to show', async () => {
@@ -219,7 +254,7 @@ describe('a file that is not shown', () => {
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith({
         status: 'error',
-        message: 'The file could not be loaded',
+        message: "Couldn't load this file",
       }),
     );
     expect(get).toHaveBeenCalledWith('one');

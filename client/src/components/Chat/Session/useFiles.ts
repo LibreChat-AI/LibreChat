@@ -2,8 +2,10 @@ import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { FileRow } from './rows';
 import { useFileExclusionMutation, useFileExclusionQuery } from '~/data-provider';
+import useLoadFailure from '~/hooks/useLoadFailure';
 import { collectFiles } from './rows';
 
 export type SessionFilesView = {
@@ -22,6 +24,8 @@ export type SessionFilesView = {
    * when because too many files are already left out.
    */
   failed: false | 'load' | 'error' | 'full';
+  /** Present when the stored exclusion list could not be read. */
+  loadFailure: LoadFailure | null;
   /** Reads the stored list again. */
   retry: () => void;
 };
@@ -52,11 +56,11 @@ export default function useSessionFiles({
     enabled: false,
     select,
   });
-  const {
-    data,
-    refetch,
-    isError: loadFailed,
-  } = useFileExclusionQuery(conversationId, { enabled: enabled && rows.length > 0 });
+  const exclusionQuery = useFileExclusionQuery(conversationId, {
+    enabled: enabled && rows.length > 0,
+  });
+  const { data, refetch } = exclusionQuery;
+  const loadFailure = useLoadFailure(exclusionQuery, conversationId);
   const { mutate, error, isError } = useFileExclusionMutation();
   const known = data != null;
   const excluded = useMemo(() => new Set(data?.excludedFiles ?? []), [data?.excludedFiles]);
@@ -68,15 +72,18 @@ export default function useSessionFiles({
     },
     [conversationId, known, mutate],
   );
-  const retry = useCallback(() => void refetch(), [refetch]);
+  const retry = useCallback(
+    () => (loadFailure ? loadFailure.retry() : void refetch({ cancelRefetch: false })),
+    [loadFailure, refetch],
+  );
   let failed: SessionFilesView['failed'] = false;
-  if (!known && loadFailed) {
+  if (!known && loadFailure != null) {
     failed = 'load';
   } else if (isError) {
     failed = statusOf(error) === 409 ? 'full' : 'error';
   }
   return useMemo(
-    () => ({ rows, excluded, known, setExcluded, failed, retry }),
-    [rows, excluded, known, setExcluded, failed, retry],
+    () => ({ rows, excluded, known, setExcluded, failed, loadFailure, retry }),
+    [rows, excluded, known, setExcluded, failed, loadFailure, retry],
   );
 }

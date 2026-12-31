@@ -164,3 +164,42 @@ p.whitespace-pre-wrap a {
 .dark p.whitespace-pre-wrap a {
   color: rgb(var(--link-inline));
 }
+
+/* When text enlargement leaves less than a phone's usual width in the chat
+   column, keep the icon targets touch-sized and let the labels yield first. */
+@container (width < 18rem) {
+  [data-chat-header],
+  [data-chat-header] > div {
+    gap: 4px;
+  }
+
+  [data-chat-header] {
+    padding-inline: 4px;
+  }
+
+  [data-chat-header] button {
+    min-width: 44px;
+    max-width: 44px;
+    height: 44px;
+    padding-inline: 0;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  [data-chat-header] button svg {
+    max-width: 24px;
+    max-height: 24px;
+  }
+
+  [data-workspace-header] > svg:first-child {
+    display: block;
+  }
+
+  [data-workspace-header] > span {
+    display: none;
+  }
+
+  [data-chat-header] :has(> [data-workspace-header]) {
+    min-width: 44px;
+  }
+}

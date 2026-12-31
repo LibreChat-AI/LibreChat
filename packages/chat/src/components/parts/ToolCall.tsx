@@ -21,6 +21,7 @@ import {
 import {
   isError,
   imageVerdict,
+  lostCallVerdict,
   firstErrorLine,
   hasRenderableOutput,
 } from '../../core/parts/output';
@@ -34,6 +35,7 @@ import { useToolCallIntent } from '../../react/parts/intent';
 import { useToolInputs } from '../../react/parts/inputs';
 import useProgress from '../../react/parts/useProgress';
 import { hasToolParams } from '../../core/parts/params';
+import { useToolPause } from '../../react/parts/pause';
 import { useMessagePartsHost } from '../../react/host';
 import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
@@ -326,7 +328,9 @@ export default function ToolCall({
    * cancellation inference read `initialProgress` while the label read the
    * animated `rawProgress`.
    */
+  const pause = useToolPause();
   const phase = resolveToolCallPhase({
+    waiting: pause != null,
     runStepStatus,
     clientToolPending,
     displayProgress: rawProgress,
@@ -351,6 +355,7 @@ export default function ToolCall({
 
   const [expandedInfo, setShowInfo, closed] = useToolExpansion(
     soleTool ? hasInfo : (output?.length ?? 0) > 0,
+    phase === 'failed',
   );
   /** A generated title can replace even a named MCP or action row. */
   const generatedLabel = useContext(GeneratedToolLabelContext);
@@ -473,7 +478,8 @@ export default function ToolCall({
     if (declined) {
       return localize('com_ui_tool_input_declined');
     }
-    const errorLine = phase === 'failed' ? firstErrorLine(output) : '';
+    const errorLine =
+      phase === 'failed' ? (lostCallVerdict(output, localize) ?? firstErrorLine(output)) : '';
     if (errorLine.length > 0) {
       return errorLine;
     }
@@ -529,7 +535,9 @@ export default function ToolCall({
       ? localize('com_ui_running_var', { 0: displayFunctionName })
       : localize('com_ui_running_action'));
   let inProgressText = intent ?? runningText;
-  if (toolDispatchedAt != null) {
+  if (phase === 'waiting') {
+    inProgressText = subject;
+  } else if (toolDispatchedAt != null) {
     inProgressText = label ? inProgressText : localize('com_ui_tool_calling', { 0: subject });
   } else if (preparing) {
     inProgressText =
@@ -599,6 +607,9 @@ export default function ToolCall({
           announced once via getFinishedText. */}
       <span className="sr-only" aria-live="polite" aria-atomic="true">
         {(() => {
+          if (pause) {
+            return `${displayFunctionName}: ${pause}`;
+          }
           if (phase === 'running') {
             if (question) {
               return `${displayFunctionName}: ${waitingText}`;

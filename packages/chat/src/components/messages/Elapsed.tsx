@@ -2,7 +2,9 @@ import { memo, useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { Shimmer, useLocalize, useLanguage } from '@librechat/client';
 import type { NamedExoticComponent } from 'react';
+import { pendingApprovalActionFamily } from '../../react/approval';
 import { submissionStartFamily } from '../../react/generation';
+import { useMessagePartsHost } from '../../react/host';
 import { getElapsedDurationLabels } from './duration';
 
 const elapsedSeconds = (start: number): number =>
@@ -53,7 +55,11 @@ const Elapsed: NamedExoticComponent<{ index: number }> = memo(function Elapsed({
 }: {
   index: number;
 }) {
+  const { usePaneConversationId } = useMessagePartsHost();
+  const conversationId = usePaneConversationId(index);
+  const pending = useAtomValue(pendingApprovalActionFamily(conversationId ?? ''));
   const submissionStart = useAtomValue(submissionStartFamily(index));
+  if (pending != null) return null;
   return <ElapsedTimer start={submissionStart ?? undefined} />;
 });
 

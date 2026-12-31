@@ -242,6 +242,9 @@ export async function resolveCodeExecutionWorkspaceContext({
       ...(status.editFileFeatures?.length
         ? { editFileFeatures: [...status.editFileFeatures] }
         : {}),
+      ...(status.readFileFeatures?.length
+        ? { readFileFeatures: [...status.readFileFeatures] }
+        : {}),
       ...(status.commandFeatures?.includes('detached') === true &&
       context.codeEnvironmentConfigSchema?.workspaces?.detachedCommands !== false
         ? { detachedCommands: true }

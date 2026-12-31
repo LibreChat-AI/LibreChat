@@ -3,7 +3,14 @@ import axios from 'axios';
 import { useAtom } from 'jotai';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, resolveTraceViewerConfig } from 'librechat-data-provider';
-import { Button, Spinner, EmptyState, FilterInput, buttonVariants } from '@librechat/client';
+import {
+  Button,
+  Spinner,
+  ErrorCard,
+  EmptyState,
+  FilterInput,
+  buttonVariants,
+} from '@librechat/client';
 import {
   SearchX,
   X,
@@ -44,12 +51,12 @@ import {
   collapsibleKeys,
 } from './model';
 import { alignTurns, buildPreviews, buildPreviewIndex, buildActivityIndex } from './preview';
+import useLoadFailure, { retryAction, useStaleFailure } from '~/hooks/useLoadFailure';
 import { useMCPIconMap, useMCPServerNames } from '~/hooks/MCP';
 import { traceModeAtom, traceScaleAtom } from './store';
 import { presentTool, presentRecord } from './present';
 import { appearanceOf, STATUS_LABEL } from './kinds';
 import { useAgentsMapContext } from '~/Providers';
-import { ErrorCard } from '~/components/ui';
 import { useTraceFormat } from './format';
 import { useLocalize } from '~/hooks';
 import Inspector from './Inspector';
@@ -130,19 +137,38 @@ export default function Viewer({
   const [query, setQuery] = useState('');
   const [view, setView] = useState<TraceWindow | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [lastRead, setLastRead] = useState<'refresh' | 'older'>('refresh');
+  const traceQueryKey = useMemo(
+    () => [QueryKeys.conversationTraceRecords, conversationId] as const,
+    [conversationId],
+  );
   /** Rereads only the newest page; older pages cannot change and reload on demand. */
-  const refresh = useCallback(() => {
-    setLastRead('refresh');
-    keepNewestTracePage(queryClient, conversationId);
-    recordsQuery.refetch();
-    /** An open record may have finished or finished ingesting since its detail loaded. */
-    queryClient.invalidateQueries([QueryKeys.conversationTraceRecord, conversationId]);
-  }, [queryClient, conversationId, recordsQuery]);
-  const loadOlder = useCallback(() => {
-    setLastRead('older');
-    recordsQuery.fetchNextPage();
-  }, [recordsQuery]);
+  const refresh = useCallback(
+    (options?: { cancelRefetch: boolean }) => {
+      keepNewestTracePage(queryClient, conversationId);
+      /** An open record may have finished or finished ingesting since its detail loaded. */
+      void queryClient.invalidateQueries([QueryKeys.conversationTraceRecord, conversationId]);
+      return recordsQuery.refetch(options ?? { cancelRefetch: false });
+    },
+    [queryClient, conversationId, recordsQuery],
+  );
+  const loadOlder = useCallback(
+    (options?: { cancelRefetch: boolean }) =>
+      recordsQuery.fetchNextPage(options ?? { cancelRefetch: false }),
+    [recordsQuery],
+  );
+  /** A continuation the trace no longer matches can only be reloaded from the newest page. */
+  const invalidCursor =
+    recordsQuery.isError && errorCodeOf(recordsQuery.error) === 'invalid_request';
+  const traceQuery = useMemo(
+    () => ({
+      ...recordsQuery,
+      refetch: refresh,
+      fetchNextPage: invalidCursor ? refresh : loadOlder,
+    }),
+    [recordsQuery, refresh, loadOlder, invalidCursor],
+  );
+  const loadFailure = useLoadFailure(traceQuery, conversationId, traceQueryKey);
+  const staleFailure = useStaleFailure(traceQuery, conversationId, traceQueryKey);
   const deferredQuery = useDeferredValue(query);
 
   const pages = recordsQuery.data?.pages;
@@ -346,7 +372,7 @@ export default function Viewer({
       variant="outline"
       aria-label={localize('com_ui_trace_refresh')}
       disabled={recordsQuery.isFetching}
-      onClick={refresh}
+      onClick={() => void refresh()}
     >
       <RefreshCw
         aria-hidden="true"
@@ -375,27 +401,29 @@ export default function Viewer({
   };
 
   const renderBody = () => {
-    if (recordsQuery.isLoading) {
-      return (
-        <div role="status" className="flex flex-1 items-center justify-center gap-2">
-          <Spinner tone="secondary" className="size-5" />
-          <span className="sr-only">{localize('com_ui_trace_loading')}</span>
-        </div>
-      );
-    }
-
-    if (recordsQuery.isError && recordsQuery.data == null) {
+    const emptyFailure = loadFailure ?? (model.nodes.size === 0 ? staleFailure : null);
+    if (emptyFailure != null) {
       return (
         <div className="flex flex-1 items-center justify-center p-4">
           <ErrorCard
             message={
               <>
                 <strong>{localize('com_ui_trace_error_title')}</strong>
-                <p>{localize(errorMessageKey(recordsQuery.error))}</p>
+                <p>{localize(errorMessageKey(emptyFailure.error))}</p>
               </>
             }
-            action={{ label: localize('com_ui_retry'), onClick: refresh }}
+            manualRetryFailed={emptyFailure.manualRetryFailed}
+            action={retryAction(emptyFailure, localize('com_ui_retry'))}
           />
+        </div>
+      );
+    }
+
+    if (recordsQuery.isLoading) {
+      return (
+        <div role="status" className="flex flex-1 items-center justify-center gap-2">
+          <Spinner tone="secondary" className="size-5" />
+          <span className="sr-only">{localize('com_ui_trace_loading')}</span>
         </div>
       );
     }
@@ -412,8 +440,6 @@ export default function Viewer({
       );
     }
 
-    /** A refresh or an older page failed while earlier results stay on screen. */
-    const cachedReadFailed = recordsQuery.isError && recordsQuery.data != null;
     return (
       <>
         <div className="border-border-light flex flex-col gap-3 border-b px-3 py-3 md:px-4">
@@ -546,35 +572,22 @@ export default function Viewer({
                 onToggle={toggle}
               />
             )}
-            {(recordsQuery.hasNextPage === true || cachedReadFailed) && (
+            {(recordsQuery.hasNextPage === true || staleFailure != null) && (
               <div className="border-border-light flex flex-wrap items-center justify-center gap-2 border-t p-2">
-                {cachedReadFailed && (
-                  <>
-                    <span role="alert" className="text-status-error text-xs">
-                      {localize(errorMessageKey(recordsQuery.error))}
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={recordsQuery.isFetching}
-                      onClick={
-                        /** A continuation the trace no longer matches can only be reloaded from the newest page. */
-                        lastRead === 'older' &&
-                        errorCodeOf(recordsQuery.error) !== 'invalid_request'
-                          ? loadOlder
-                          : refresh
-                      }
-                    >
-                      {localize('com_ui_retry')}
-                    </Button>
-                  </>
+                {staleFailure != null && (
+                  <ErrorCard
+                    inline
+                    message={localize(errorMessageKey(staleFailure.error))}
+                    manualRetryFailed={staleFailure.manualRetryFailed}
+                    action={retryAction(staleFailure, localize('com_ui_retry'))}
+                  />
                 )}
-                {recordsQuery.hasNextPage === true && (
+                {recordsQuery.hasNextPage === true && staleFailure == null && (
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={recordsQuery.isFetchingNextPage}
-                    onClick={loadOlder}
+                    disabled={recordsQuery.isFetching}
+                    onClick={() => void loadOlder()}
                   >
                     {recordsQuery.isFetchingNextPage && <Spinner className="size-3.5" />}
                     {localize('com_ui_trace_load_older')}

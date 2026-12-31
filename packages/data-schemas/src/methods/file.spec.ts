@@ -3626,6 +3626,26 @@ describe('File Methods', () => {
       expect(results.map((file) => file.file_id)).toEqual([deferredId]);
     });
 
+    it.each([{}, { hydrateProvisioned: true }])(
+      'leaves the copy of a picture that an agent looked at in the chat (%j)',
+      async (options) => {
+        const ownerId = new mongoose.Types.ObjectId();
+        const viewedId = uuidv4();
+        await makeFile(viewedId, ownerId, {
+          context: FileContext.viewed_image,
+          type: 'image/png',
+        });
+
+        const results = await fileMethods.getDeferredProvisionFiles(
+          [viewedId],
+          { userId: ownerId.toString(), tenantId: 'tenant-a' },
+          { code: true, search: true, ...options },
+        );
+
+        expect(results).toEqual([]);
+      },
+    );
+
     it('returns an agent file embedded only in another agent namespace', async () => {
       /* Its vectors are under the other agent's entity, so the namespace this turn
        * searches has none of them. The record-wide flag cannot say that, and skipping

@@ -75,7 +75,8 @@ function useRetainedControl(
     message: query.data?.receipt.message,
     isFetching: query.isFetching,
     isError: query.isError,
-    refetch: () => void query.refetch(),
+    error: query.error,
+    refetch: () => query.refetch({ cancelRefetch: false }),
   };
 }
 
@@ -87,12 +88,12 @@ function useTaskContent(
   const query = useSubagentTaskContentQuery(scope, { enabled });
   return {
     data: query.data,
+    isFetching: query.isFetching,
     isError: query.isError,
+    error: query.error,
     isUnavailable: query.isUnavailable,
     /** React Query settles a failed read into `isError` instead of rejecting. */
-    refetch: async () => {
-      await query.refetch();
-    },
+    refetch: () => query.refetch({ cancelRefetch: false }),
   };
 }
 
@@ -118,7 +119,9 @@ function useThread(
   return {
     data: query.data,
     isLoading: query.isLoading,
+    isFetching: query.isFetching,
     isError: query.isError,
+    error: query.error,
     isPreviousData: query.isPreviousData,
     isReadinessPending: query.isReadinessPending,
     refetch: query.refetch,
@@ -182,7 +185,9 @@ function useToolCallPart(
   const query = useToolCallPartQuery(params, options, revision);
   return {
     data: query.data,
+    isFetching: query.isFetching,
     isError: query.isError,
+    error: query.error,
     refetch: query.refetch,
   };
 }

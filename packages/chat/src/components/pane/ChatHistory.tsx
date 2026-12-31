@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
-import { Button, useLocalize } from '@librechat/client';
 import { useInfiniteQuery } from '@tanstack/react-query';
+import { Button, ErrorCard, useLocalize } from '@librechat/client';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
+import { useRetryLoad } from '../../react/retry';
 import { backendId } from './backend';
 
 export type ChatHistoryProps = {
@@ -45,7 +46,17 @@ function History({
   async function next() {
     const result = await history.fetchNextPage({ cancelRefetch: false });
     setFailed(result.isError ? { backend, error: result.error } : undefined);
+    return result;
   }
+
+  const scope = `${backendId(backend) ?? ''}:${sessionKey}`;
+  const failure = useRetryLoad({
+    isError: history.isError,
+    error: history.error,
+    isFetching: history.isFetching,
+    scope,
+    retry: pageFailed ? next : () => history.refetch({ cancelRefetch: false }),
+  });
 
   const rows = useMemo(() => {
     const rows = new Map<string, string | null | undefined>();
@@ -77,19 +88,21 @@ function History({
           ))}
         </ul>
       )}
-      {history.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
+      {history.isFetching && !failure.visible && <p role="status">{localize('com_ui_loading')}</p>}
       {history.isSuccess && !history.isFetching && rows.length === 0 && (
         <p>{localize('com_ui_workspace_no_chats')}</p>
       )}
-      {history.isError && <p role="alert">{localize('com_ui_chats_load_error')}</p>}
-      {history.isError && !pageFailed && (
-        <Button type="button" disabled={history.isFetching} onClick={() => void history.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
+      {failure.visible && (
+        <ErrorCard
+          className="my-2"
+          message={localize('com_ui_chats_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={failure.action(localize('com_ui_retry'))}
+        />
       )}
-      {history.hasNextPage && (
+      {history.hasNextPage && !failure.visible && (
         <Button type="button" disabled={history.isFetching} onClick={() => void next()}>
-          {localize(pageFailed ? 'com_ui_retry' : 'com_ui_load_more')}
+          {localize('com_ui_load_more')}
         </Button>
       )}
       {children}

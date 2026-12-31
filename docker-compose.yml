@@ -188,11 +188,12 @@ services:
     env_file:
       - .env
 
-  # Reads uploaded documents for LibreChat, each file in a process of its own. It holds no keys and
-  # reaches no other network. To read them inside LibreChat instead, set EXTRACTION_URL= in .env.
+  # Reads uploaded documents and processes pictures for LibreChat, each file in a process of its own.
+  # It holds no keys and reaches no other network. To open them inside LibreChat instead, set
+  # EXTRACTION_URL= in .env.
   # Also remove the fileConfig.extractionService block from librechat.yaml, even if it has no URL.
   extraction:
-    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.382}
+    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.387}
     restart: always
     depends_on:
       extraction-init:
@@ -205,18 +206,20 @@ services:
     networks: [extraction]
     environment:
       - EXTRACTION_CONCURRENCY=${EXTRACTION_CONCURRENCY:-}
+      - EXTRACTION_PICTURE_CONCURRENCY=${EXTRACTION_PICTURE_CONCURRENCY:-}
+      - EXTRACTION_PICTURE_MB=${EXTRACTION_PICTURE_MB:-}
       - EXTRACTION_DEADLINE_MS=${EXTRACTION_DEADLINE_MS:-}
       - EXTRACTION_REQUIRE_LANDLOCK=${EXTRACTION_REQUIRE_LANDLOCK:-}
     mem_limit: 2g
     cpus: 2
     pids_limit: 256
     tmpfs:
-      - /jobs:rw,noexec,nosuid,nodev,size=256m,nr_inodes=1024,uid=10001,gid=10001,mode=0700
+      - /jobs:rw,noexec,nosuid,nodev,size=512m,nr_inodes=1024,uid=10001,gid=10001,mode=0700
     volumes:
       - extraction-verifier:/run/extraction-verifier:ro
   # Creates the token between the two once. LibreChat gets the token, the service only its SHA-256.
   extraction-init:
-    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.382}
+    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.387}
     command: [node, dist/provision.js]
     restart: 'no'
     healthcheck:

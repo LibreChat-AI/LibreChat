@@ -59,6 +59,7 @@ export * from './stt';
 export * from './sweep';
 export * from './usage';
 export * from './validation';
+export * from './view';
 export * from './text';
 export * from './list';
 export * from './access';
@@ -67,9 +68,11 @@ export {
   DocumentReadError,
   EmptyExtractedTextError,
   InvalidImageError,
+  PictureServiceError,
   SpreadsheetBusyError,
   UnsupportedTextEncodingError,
   UploadRefusalError,
+  pictureFailure,
 } from './upload/errors';
 export { decodeTextBuffer, tryDecodeTextBuffer } from './decode';
 export { SpreadsheetLimitError } from './documents/workbook';

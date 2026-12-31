@@ -26,7 +26,9 @@ afterEach(() => jest.restoreAllMocks());
 
 it.each([
   ['mcp', 'staging', '/api/mcp/staging/oauth/bind'],
+  ['mcp', 'team%20alpha', '/api/mcp/team%20alpha/oauth/bind'],
   ['actions', 'action-id', '/api/actions/action-id/oauth/bind'],
+  ['actions', 'act%3A1%25', '/api/actions/act%3A1%25/oauth/bind'],
 ])(
   'binds the trusted %s callback before enabling and opening the exact URL',
   async (kind, id, endpoint) => {

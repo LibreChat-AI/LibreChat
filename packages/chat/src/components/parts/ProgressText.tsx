@@ -18,11 +18,13 @@ import { ToolDisclosureKeyContext } from '../../react/parts/disclosure';
 import { getRunStepDurationLabels } from '../messages/duration';
 import { phaseReceipts } from '../../react/stream/receipt';
 import { useKeptFocus } from '../../react/parts/memory';
+import { useToolPause } from '../../react/parts/pause';
 import { ElapsedTimer } from '../messages/Elapsed';
 import { useToolPreparation } from './preparation';
 import { QuietNote, useToolNote } from './note';
 import CancelledIcon from './CancelledIcon';
 import { useFailedReveal } from './reveal';
+import { FOLD_ARROW } from './rows';
 
 const wrapperClass = PROGRESS_TEXT_WRAPPER;
 
@@ -123,6 +125,7 @@ export default function ProgressText({
   /** Locale of the active translation, for the sub-10s duration decimal. */
   const language = useLanguage();
   const preparationText = useToolPreparation();
+  const pause = useToolPause();
   const isRunning = phase === 'running';
   const receiptStore = useStore();
   /** Stream receipts are recorded before the matching phase reaches the message renderer. */
@@ -171,11 +174,12 @@ export default function ProgressText({
   /** Every branch below reads `phase`, so the label, the icon, the shimmer,
    *  the failure suffix and the duration cannot disagree about what state
    *  the card is in. */
-  const text = isRunning ? (authText ?? preparationText ?? inProgressText) : finishedText;
+  const label = phase === 'waiting' ? inProgressText : finishedText;
+  const text = isRunning ? (authText ?? preparationText ?? inProgressText) : label;
   const icon = phase === 'cancelled' ? <CancelledIcon /> : (iconProp ?? null);
   const showShimmer = isRunning;
   const note = useToolNote();
-  const errorSuffix = phase === 'failed' ? (note ?? localize('com_ui_tool_failed')) : undefined;
+  const errorSuffix = phase === 'failed' ? (note ?? localize('com_ui_failed')) : undefined;
   const hasSubtitle = keepEmptySubtitle ? subtitle != null : Boolean(subtitle);
   /**
    * Shown only on a settled, successful card. While the step is still running
@@ -265,12 +269,15 @@ export default function ProgressText({
         {/* A reason ("timed out", "exit code 2") already says the call failed,
             so it replaces the generic word instead of following it. */}
         {errorSuffix && (
-          <span className="text-status-error shrink-0 font-normal">· {verdict || errorSuffix}</span>
+          <span className="text-status-error shrink-0 font-normal">{verdict || errorSuffix}</span>
+        )}
+        {phase === 'waiting' && (
+          <span className="text-text-secondary shrink-0 font-normal">{pause}</span>
         )}
         {phase === 'completed' && note && <QuietNote>{note}</QuietNote>}
         {/* Pinned to the row's end so every row's time and chevron line up. */}
         <span className="ms-auto flex shrink-0 items-center gap-2">
-          {timer}
+          {phase !== 'waiting' && timer}
           {timer == null && isRunning && phaseStartAt != null && localPhaseStart != null && (
             <ElapsedTimer start={localPhaseStart} />
           )}
@@ -293,6 +300,7 @@ export default function ProgressText({
           {hasInput && (
             <ChevronDown
               className={cn(
+                FOLD_ARROW,
                 disclosureChevronVariants({ expanded: isExpanded }),
                 'size-4 shrink-0 translate-y-[0.0625rem]',
               )}

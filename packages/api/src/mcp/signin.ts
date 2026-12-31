@@ -17,12 +17,19 @@ import { readMCPLoad } from '~/agents/authority/readiness';
 import { guardUnattendedOAuth } from './oauth/unattended';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { MCPOAuthHandler } from './oauth/handler';
+import { ISSUER_MISMATCH } from './oauth/issuer';
 import { isFlowCancelled } from '~/flow/manager';
 import { detachOnAbort } from '~/utils/promises';
 import { isMCPAllPlaceholder } from './utils';
 
 /** How a sign-in the model asked for ended. Each has one fixed sentence. */
-export type MCPSignInOutcome = 'signed_in' | 'declined' | 'timed_out' | 'failed' | 'unattended';
+export type MCPSignInOutcome =
+  | 'signed_in'
+  | 'declined'
+  | 'timed_out'
+  | 'stopped'
+  | 'failed'
+  | 'unattended';
 
 /** The tool call a sign-in is made for: its prompt is shown with that call. */
 export interface MCPSignInCall extends OAuthPromptCall {
@@ -97,6 +104,8 @@ const FAILURE_TEXT: Record<Exclude<MCPSignInOutcome, 'signed_in'>, (server: stri
     `The user declined to sign in to "${server}". Its tools are not available. Continue without them.`,
   timed_out: (server) =>
     `The user did not finish signing in to "${server}" in time. Its tools are not available. Continue without them.`,
+  stopped: (server) =>
+    `LibreChat stopped the sign-in to "${server}" because it could not confirm the provider that answered. Trying again will not help: an administrator has to check the sign-in settings of this server. Its tools are not available. Continue without them.`,
   failed: (server) =>
     `Signing in to "${server}" did not work. Its tools are not available. Continue without them.`,
   unattended: unattendedText,
@@ -169,8 +178,11 @@ const isDeclined = (flow: SignInFlow | null | undefined): boolean =>
   isFlowCancelled(flow) || (flow?.status === 'FAILED' && DECLINED.test(flow.error ?? ''));
 
 /** How an attempt the user did not complete ended, as far as its record says so. */
-function readAnswer(flow: SignInFlow | null | undefined): 'declined' | 'timed_out' | undefined {
+function readAnswer(
+  flow: SignInFlow | null | undefined,
+): 'declined' | 'timed_out' | 'stopped' | undefined {
   if (isDeclined(flow)) return 'declined';
+  if (flow?.status === 'FAILED' && flow.error === ISSUER_MISMATCH) return 'stopped';
   /** Still waiting: nobody came back to it. */
   if (flow?.status === 'PENDING') return 'timed_out';
   return flow?.status === 'FAILED' && EXPIRED.test(flow.error ?? '') ? 'timed_out' : undefined;
@@ -185,7 +197,7 @@ async function readFailure(
   flowId: string,
   /** When the flow that had already failed before this sign-in was started. */
   failedBefore: number | undefined,
-): Promise<'declined' | 'timed_out' | 'failed'> {
+): Promise<'declined' | 'timed_out' | 'stopped' | 'failed'> {
   const flow = await flows.getFlowState(flowId, OAUTH_FLOW);
   /** Its record ran out: nobody came back to it. */
   if (!flow) return 'timed_out';
