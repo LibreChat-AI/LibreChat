@@ -118,7 +118,8 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
                   413,
                   {
                     code: 'DECOMPRESSION_LIMIT',
-                    redactedMessage: `Presentation exceeds the ${limitMB}MB decompressed size limit. Try a shorter presentation.`,
+                    userMessage: 'com_error_files_presentation_decompressed_limit',
+                    userMessageParams: { 0: limitMB },
                   },
                 ),
               );
@@ -363,11 +364,15 @@ export async function readSlides(buffer: Buffer): Promise<PptxSlide[]> {
 export async function pptxToText(buffer: Buffer): Promise<string> {
   const parts = await extractPptxParts(buffer);
   if (parts.truncated) {
-    const message = `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`;
-    throw new UploadRefusalError(message, 413, {
-      code: 'STRUCTURE_LIMIT',
-      redactedMessage: message,
-    });
+    throw new UploadRefusalError(
+      `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`,
+      413,
+      {
+        code: 'STRUCTURE_LIMIT',
+        userMessage: 'com_error_files_presentation_slide_limit',
+        userMessageParams: { 0: PPTX_MAX_SLIDES },
+      },
+    );
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
   const order = slideOrder(parts) ?? [...xml.keys()];

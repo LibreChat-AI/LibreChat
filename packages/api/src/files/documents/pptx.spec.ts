@@ -1,5 +1,9 @@
 import JSZip from 'jszip';
-import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
+import {
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+} from '~/utils/files';
 import { UploadRefusalError } from '../upload/errors';
 import { pptxToText, readSlides } from './pptx';
 
@@ -291,11 +295,12 @@ describe('pptxToText', () => {
     expect(thrown).toBeInstanceOf(UploadRefusalError);
     expect(resolveUploadErrorStatus(thrown)).toBe(413);
     expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
-      'Presentation exceeds the 500 slide document parser limit. Try a shorter presentation.',
+      'com_error_files_presentation_slide_limit',
     );
     expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
-      'Presentation exceeds the 500 slide document parser limit. Try a shorter presentation.',
+      'com_error_files_presentation_slide_limit',
     );
+    expect(resolveUploadErrorParams(thrown)).toEqual({ 0: 500 });
   });
 
   it('rejects a slide entry exceeding the 50MB decompressed limit with 413 and the decompressed limit reason', async () => {
@@ -315,11 +320,12 @@ describe('pptxToText', () => {
     expect(thrown).toBeInstanceOf(UploadRefusalError);
     expect(resolveUploadErrorStatus(thrown)).toBe(413);
     expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
-      'PPTX slide1.xml exceeds the 50MB decompressed limit. Try a shorter presentation.',
+      'com_error_files_presentation_decompressed_limit',
     );
     expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
-      'Presentation exceeds the 50MB decompressed size limit. Try a shorter presentation.',
+      'com_error_files_presentation_decompressed_limit',
     );
+    expect(resolveUploadErrorParams(thrown)).toEqual({ 0: 50 });
   });
 
   it('joins the runs of one paragraph and decodes XML entities', async () => {

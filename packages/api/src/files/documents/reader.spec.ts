@@ -14,8 +14,12 @@ import {
   countPdfPages,
   extractInspectableFileText,
 } from '~/files';
+import {
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+} from '~/utils/files';
 import { checkDocumentService, getDocumentService, setDocumentService } from './service';
-import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
 import { parseDocument, renderOfficePreview } from './reader';
 import { getClientFileConfig } from '~/files/credentials';
 
@@ -222,30 +226,34 @@ describe('documents read by the extraction service', () => {
       'sample.pptx',
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       'STRUCTURE_LIMIT',
-      'Presentation exceeds the 500 slide document parser limit. Try a shorter presentation.',
+      'com_error_files_presentation_slide_limit',
+      { 0: 500 },
     ],
     [
       'sample.odt',
       'application/vnd.oasis.opendocument.text',
       'DECOMPRESSION_LIMIT',
-      'Document exceeds the 50MB decompressed size limit. Try a shorter document.',
+      'com_error_files_decompressed_size_limit',
+      { 0: 50 },
     ],
     [
       'sample.pptx',
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       'DECOMPRESSION_LIMIT',
-      'Presentation exceeds the decompressed size limit. Try a shorter presentation.',
+      'com_error_files_presentation_decompressed',
+      undefined,
     ],
   ])(
     'preserves 413 limit refusals for %s (%s) across the document service',
-    async (name, mimetype, code, expectedMessage) => {
+    async (name, mimetype, code, expectedKey, expectedParams) => {
       answer = refuse(413, code);
       const error = await parseDocument({ file: await upload(name, mimetype) }).catch(
         (reason) => reason,
       );
       expect(resolveUploadErrorStatus(error)).toBe(413);
-      expect(resolveUploadErrorMessage(error, undefined, false)).toBe(expectedMessage);
-      expect(resolveUploadErrorMessage(error, undefined, true)).toBe(expectedMessage);
+      expect(resolveUploadErrorMessage(error, undefined, false)).toBe(expectedKey);
+      expect(resolveUploadErrorMessage(error, undefined, true)).toBe(expectedKey);
+      expect(resolveUploadErrorParams(error)).toEqual(expectedParams);
     },
   );
 

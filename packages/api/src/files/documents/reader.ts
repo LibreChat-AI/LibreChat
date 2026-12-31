@@ -34,25 +34,37 @@ function toReadError(error: unknown, mimeType: string): unknown {
     return new SpreadsheetLimitError();
   }
   if (mimeType === PPTX && error.code === 'STRUCTURE_LIMIT') {
-    const message = `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`;
-    return new UploadRefusalError(message, 413, {
-      code: 'STRUCTURE_LIMIT',
-      redactedMessage: message,
-    });
+    return new UploadRefusalError(
+      `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`,
+      413,
+      {
+        code: 'STRUCTURE_LIMIT',
+        userMessage: 'com_error_files_presentation_slide_limit',
+        userMessageParams: { 0: PPTX_MAX_SLIDES },
+      },
+    );
   }
   if (mimeType === ODT && error.code === 'DECOMPRESSION_LIMIT') {
-    const message = `Document exceeds the ${ODT_MAX_DECOMPRESSED_SIZE / megabyte}MB decompressed size limit. Try a shorter document.`;
-    return new UploadRefusalError(message, 413, {
-      code: 'DECOMPRESSION_LIMIT',
-      redactedMessage: message,
-    });
+    const limitMB = ODT_MAX_DECOMPRESSED_SIZE / megabyte;
+    return new UploadRefusalError(
+      `Document exceeds the ${limitMB}MB decompressed size limit. Try a shorter document.`,
+      413,
+      {
+        code: 'DECOMPRESSION_LIMIT',
+        userMessage: 'com_error_files_decompressed_size_limit',
+        userMessageParams: { 0: limitMB },
+      },
+    );
   }
   if (mimeType === PPTX && error.code === 'DECOMPRESSION_LIMIT') {
-    const message = 'Presentation exceeds the decompressed size limit. Try a shorter presentation.';
-    return new UploadRefusalError(message, 413, {
-      code: 'DECOMPRESSION_LIMIT',
-      redactedMessage: message,
-    });
+    return new UploadRefusalError(
+      'Presentation exceeds the decompressed size limit. Try a shorter presentation.',
+      413,
+      {
+        code: 'DECOMPRESSION_LIMIT',
+        userMessage: 'com_error_files_presentation_decompressed',
+      },
+    );
   }
   return new DocumentReadError(error.code);
 }

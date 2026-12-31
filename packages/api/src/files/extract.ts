@@ -241,7 +241,8 @@ export async function persistExtractedTextFile<TResult>({
       `Extracted text from "${filename}" exceeds the ${limitMB}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
       413,
       {
-        redactedMessage: `Extracted text exceeds the ${limitMB}MB storage limit. Try a shorter document.`,
+        userMessage: 'com_error_files_extracted_text_limit',
+        userMessageParams: { 0: limitMB },
       },
     );
   }

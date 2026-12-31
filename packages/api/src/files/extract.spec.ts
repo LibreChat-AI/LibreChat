@@ -8,8 +8,12 @@ import {
   hasUsableExtractedText,
   persistExtractedTextFile,
 } from './extract';
+import {
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+} from '~/utils/files';
 import { EmptyExtractedTextError, SpreadsheetBusyError, UploadRefusalError } from './upload/errors';
-import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
 import { SpreadsheetLimitError } from './documents/workbook';
 import { UninspectableFileError } from '~/protection/files';
 
@@ -283,11 +287,12 @@ describe('extracted file text inspection boundary', () => {
     expect(thrown).toBeInstanceOf(UploadRefusalError);
     expect(resolveUploadErrorStatus(thrown)).toBe(413);
     expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
-      'Extracted text from "long-report.pdf" exceeds the 1MB storage limit (2MB). Try a shorter document.',
+      'com_error_files_extracted_text_limit',
     );
     expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
-      'Extracted text exceeds the 1MB storage limit. Try a shorter document.',
+      'com_error_files_extracted_text_limit',
     );
+    expect(resolveUploadErrorParams(thrown)).toEqual({ 0: 1 });
     expect(store).not.toHaveBeenCalled();
   });
 });

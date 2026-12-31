@@ -592,6 +592,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           }));
         }
         const serverMessage = error?.response?.data?.message;
+        const messageParams = error?.response?.data?.messageParams;
         const uploadedFile = body.get('file');
         const filename =
           uploadLifecycle.filename ??
@@ -600,7 +601,10 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           setError('com_error_files_upload_canceled');
         } else if (serverMessage) {
           /** The server sends either a translation key or its own plain-text message */
-          const reason = localize(serverMessage as TranslationKeys) || serverMessage;
+          const reason =
+            (messageParams
+              ? localize(serverMessage as TranslationKeys, messageParams)
+              : localize(serverMessage as TranslationKeys)) || serverMessage;
           pushError(formatFileError(filename, reason));
         } else {
           pushError(formatFileError(filename, localize('com_error_files_upload')));

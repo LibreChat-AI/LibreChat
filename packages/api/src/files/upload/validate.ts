@@ -148,9 +148,11 @@ export function validateUploadedFile({
   if (fileSizeLimit != null && file.size > fileSizeLimit) {
     const limitMB = Number((fileSizeLimit / megabyte).toFixed(2));
     const target = isAvatar ? 'avatar upload' : `${endpoint} endpoint`;
-    const redactedTarget = isAvatar ? 'avatar upload' : 'this endpoint';
     throw new UploadRefusalError(`File size limit of ${limitMB} MB exceeded for ${target}.`, 413, {
-      redactedMessage: `File size limit of ${limitMB} MB exceeded for ${redactedTarget}.`,
+      userMessage: isAvatar
+        ? 'com_error_files_avatar_size_limit'
+        : 'com_error_files_endpoint_size_limit',
+      userMessageParams: { 0: limitMB },
     });
   }
 

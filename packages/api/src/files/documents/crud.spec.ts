@@ -2,8 +2,12 @@ import os from 'os';
 import path from 'path';
 import * as fs from 'fs';
 import JSZip from 'jszip';
+import {
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+} from '~/utils/files';
 import { EmptyExtractedTextError, DocumentReadError, UploadRefusalError } from '../upload/errors';
-import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
 import { docx, grid, paragraph } from './docx.helper';
 import * as opendocument from './odt.helper';
 import { parseDocument } from './crud';
@@ -251,11 +255,12 @@ describe('Document Parser', () => {
       expect(thrown).toBeInstanceOf(UploadRefusalError);
       expect(resolveUploadErrorStatus(thrown)).toBe(413);
       expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
-        'ODT content.xml exceeds the 50MB decompressed limit. Try a shorter document.',
+        'com_error_files_decompressed_size_limit',
       );
       expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
-        'Document exceeds the 50MB decompressed size limit. Try a shorter document.',
+        'com_error_files_decompressed_size_limit',
       );
+      expect(resolveUploadErrorParams(thrown)).toEqual({ 0: 50 });
     } finally {
       await fs.promises.unlink(tmpPath);
     }
@@ -370,12 +375,14 @@ describe('Document Parser', () => {
 
     expect(thrown).toBeInstanceOf(UploadRefusalError);
     expect(resolveUploadErrorStatus(thrown)).toBe(413);
+    expect((thrown as Error).message).toMatch(/exceeds the 15MB document parser limit \(16MB\)/);
     expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
-      'File "oversized.docx" exceeds the 15MB document parser limit (16MB). Try a shorter document.',
+      'com_error_files_document_parser_limit',
     );
     expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
-      'File exceeds the 15MB document parser limit. Try a shorter document.',
+      'com_error_files_document_parser_limit',
     );
+    expect(resolveUploadErrorParams(thrown)).toEqual({ 0: 15 });
   });
 
   test('parseDocument() allows files exactly at the size limit boundary', async () => {

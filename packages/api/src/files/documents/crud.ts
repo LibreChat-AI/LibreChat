@@ -98,7 +98,8 @@ export async function parseDocument({
       413,
       {
         code: 'INPUT_LIMIT',
-        redactedMessage: `File exceeds the ${limitMB}MB document parser limit. Try a shorter document.`,
+        userMessage: 'com_error_files_document_parser_limit',
+        userMessageParams: { 0: limitMB },
       },
     );
   }
@@ -296,7 +297,8 @@ function extractOdtContentXml(filePath: string): Promise<string> {
                   413,
                   {
                     code: 'DECOMPRESSION_LIMIT',
-                    redactedMessage: `Document exceeds the ${limitMB}MB decompressed size limit. Try a shorter document.`,
+                    userMessage: 'com_error_files_decompressed_size_limit',
+                    userMessageParams: { 0: limitMB },
                   },
                 ),
               );

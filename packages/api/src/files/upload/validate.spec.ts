@@ -7,7 +7,11 @@ import {
   assertAgentUploadDestination,
   assertLegacyAgentToolResource,
 } from './validate';
-import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
+import {
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+} from '~/utils/files';
 import { UploadRefusalError } from './errors';
 
 const VALID_UUID = '00000000-0000-4000-8000-000000000000';
@@ -101,11 +105,12 @@ describe('upload validation and refusal contracts', () => {
     ) as UploadRefusalError;
     expect(resolveUploadErrorStatus(oversized)).toBe(413);
     expect(resolveUploadErrorMessage(oversized, undefined, false)).toBe(
-      'File size limit of 1 MB exceeded for openAI endpoint.',
+      'com_error_files_endpoint_size_limit',
     );
     expect(resolveUploadErrorMessage(oversized, undefined, true)).toBe(
-      'File size limit of 1 MB exceeded for this endpoint.',
+      'com_error_files_endpoint_size_limit',
     );
+    expect(resolveUploadErrorParams(oversized)).toEqual({ 0: 1 });
 
     const oversizedAvatar = catchError(() =>
       validateUploadedFile({
@@ -118,11 +123,12 @@ describe('upload validation and refusal contracts', () => {
     ) as UploadRefusalError;
     expect(resolveUploadErrorStatus(oversizedAvatar)).toBe(413);
     expect(resolveUploadErrorMessage(oversizedAvatar, undefined, false)).toBe(
-      'File size limit of 2 MB exceeded for avatar upload.',
+      'com_error_files_avatar_size_limit',
     );
     expect(resolveUploadErrorMessage(oversizedAvatar, undefined, true)).toBe(
-      'File size limit of 2 MB exceeded for avatar upload.',
+      'com_error_files_avatar_size_limit',
     );
+    expect(resolveUploadErrorParams(oversizedAvatar)).toEqual({ 0: 2 });
 
     const unsupported = catchError(() =>
       validateUploadedFile({

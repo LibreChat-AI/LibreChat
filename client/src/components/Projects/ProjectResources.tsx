@@ -102,7 +102,12 @@ const getUploadErrorMessage = (error: unknown, localize: LocalizeFunction): stri
   const responseData = uploadError?.response?.data;
   if (typeof responseData?.message === 'string' && responseData.message.trim().length > 0) {
     const serverMessage = responseData.message.trim();
-    return localize(serverMessage as TranslationKeys) || serverMessage;
+    const messageParams = responseData.messageParams;
+    return (
+      (messageParams
+        ? localize(serverMessage as TranslationKeys, messageParams)
+        : localize(serverMessage as TranslationKeys)) || serverMessage
+    );
   }
   return localize('com_error_files_upload');
 };

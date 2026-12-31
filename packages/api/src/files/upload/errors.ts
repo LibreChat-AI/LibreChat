@@ -103,18 +103,25 @@ export class UploadRefusalError extends Error {
   readonly userErrorStatusCode: number;
   readonly code?: string;
   readonly userMessage?: string;
+  readonly userMessageParams?: Record<string, string | number>;
   readonly redactedMessage?: string;
 
   constructor(
     message: string,
     statusCode: number,
-    options?: { code?: string; userMessage?: string; redactedMessage?: string },
+    options?: {
+      code?: string;
+      userMessage?: string;
+      userMessageParams?: Record<string, string | number>;
+      redactedMessage?: string;
+    },
   ) {
     super(message);
     this.name = 'UploadRefusalError';
     this.userErrorStatusCode = statusCode;
     this.code = options?.code;
     this.userMessage = options?.userMessage;
+    this.userMessageParams = options?.userMessageParams;
     this.redactedMessage = options?.redactedMessage;
   }
 }
