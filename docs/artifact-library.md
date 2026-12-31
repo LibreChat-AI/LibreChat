@@ -255,6 +255,10 @@ original is changed or deleted. Files that belong only to the agent are not copi
 person cannot open them either. The content rules under `filters` hold for each copied file. If one
 file cannot be copied, nothing is saved.
 
+Copying a workspace file into an artifact follows the rules for reading that file: what
+`endpoints.agents.toolApproval` and hooks say of `read_file` also holds for the copy. The person is
+asked once for the whole call.
+
 One call copies at most `tools.maxReferences` files, within `fileSizeLimit` and `versionSizeLimit`.
 
 ## Limits

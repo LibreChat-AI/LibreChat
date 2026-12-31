@@ -1,0 +1,281 @@
+import { AppService } from '@librechat/data-schemas';
+import { tool } from '@librechat/agents/langchain/tools';
+import { agentsEndpointSchema } from 'librechat-data-provider';
+import { GraphEvents, HookRegistry, executeHooks } from '@librechat/agents';
+import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
+import type { HookCallback } from '@librechat/agents';
+import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
+import { registerPluginHooks } from '~/agents/hooks/runtime';
+import { setPluginHookSource } from '~/agents/hooks/source';
+import { createToolExecuteHandler } from '../handlers';
+import { applyReadRulesToCopies } from './copies';
+import { createRun } from '../run';
+
+const schema = { type: 'object' as const, properties: {}, additionalProperties: true };
+const allowed = ['create_artifact', 'update_artifact'];
+const copying = (...paths: string[]) => ({ from_workspace: paths.map((path) => ({ path })) });
+
+interface Turn {
+  name?: string;
+  args?: Record<string, unknown>;
+  rules?: Record<string, unknown>;
+  hooks?: Parameters<typeof createRun>[0]['resolvedToolApprovalHooks'];
+  /** Whether a person follows the run and can answer. */
+  attended?: boolean;
+}
+
+let threads = 0;
+
+/** One turn in which the model writes an artifact. The tool only notes what it was called with. */
+function startTurn({
+  name = 'create_artifact',
+  args = copying('a.txt'),
+  rules,
+  hooks,
+  attended = false,
+}: Turn) {
+  const ran: unknown[] = [];
+  const thread_id = `copies-${threads++}`;
+  const build = async () => {
+    const write = tool(
+      async (input) => {
+        ran.push(input);
+        return 'saved';
+      },
+      { name, description: 'Writes an artifact', schema },
+    );
+    const definition = { name, description: 'Writes an artifact', parameters: schema };
+    const base = await AppService({ config: {} });
+    const toolApproval = { enabled: true, mode: 'default', allow: allowed, ...rules };
+    const agents = agentsEndpointSchema.parse({ toolApproval, checkpointer: { type: 'memory' } });
+    const messages = [new HumanMessage('Make a page')];
+    const run = await createRun({
+      runId: thread_id,
+      messages,
+      signal: new AbortController().signal,
+      streaming: false,
+      hitlCapable: attended,
+      conversationId: thread_id,
+      resolvedToolApprovalHooks: hooks,
+      appConfig: { ...base, endpoints: { ...base.endpoints, agents } },
+      customHandlers: {
+        [GraphEvents.ON_TOOL_EXECUTE]: createToolExecuteHandler({
+          loadTools: async () => ({ loadedTools: [write] }),
+        }),
+      },
+      agents: [
+        {
+          id: 'agent_writer',
+          name: 'Writer',
+          provider: 'openAI',
+          endpoint: 'openAI',
+          model: 'scripted',
+          tools: [],
+          toolContextMap: {},
+          toolDefinitions: [definition],
+          toolRegistry: new Map([[name, definition]]),
+          maxContextTokens: 100_000,
+          model_parameters: { model: 'scripted', apiKey: 'unused' },
+        },
+      ],
+    } as never);
+    if (run.Graph == null) throw new Error('Missing graph');
+    run.Graph.overrideModel = {
+      invoke: async (sent: { getType: () => string }[]) =>
+        sent.some((message) => message.getType() === 'tool')
+          ? new AIMessageChunk('Done.')
+          : new AIMessageChunk({ content: '', tool_calls: [{ id: 'call', name, args }] }),
+    } as never;
+    return run;
+  };
+  const config = { configurable: { thread_id }, version: 'v2' as const };
+  const started = build();
+  return {
+    ran,
+    async play() {
+      const run = await started;
+      await run.processStream({ messages: [new HumanMessage('Make a page')] }, config);
+      return run;
+    },
+    async answer(decision: object) {
+      const run = await started;
+      await run.resume({ call: decision } as never, config);
+      return run;
+    },
+  };
+}
+
+/** What became of the call in a run that nobody follows: it ran, or it did not. */
+async function playAlone(turn: Turn): Promise<boolean> {
+  const { ran, play } = startTurn(turn);
+  await play();
+  return ran.length === 1;
+}
+
+afterEach(() => setPluginHookSource(undefined));
+
+describe.each(ARTIFACT_WRITE_TOOL_NAMES)('%s with files of the workspace', (name) => {
+  it('is refused, asked about or run as the rules say of reading', async () => {
+    expect(await playAlone({ name, rules: { deny: ['read_file'] } })).toBe(false);
+    /** Nobody can be asked in this run, such as a scheduled one. */
+    expect(await playAlone({ name, rules: { ask: ['read_file'] } })).toBe(false);
+    expect(await playAlone({ name, rules: { allow: [...allowed, 'read_file'] } })).toBe(true);
+  });
+
+  it('is not covered by a permission that only names the tool itself', async () => {
+    expect(await playAlone({ name })).toBe(false);
+  });
+
+  it('follows its own rules as before when it copies nothing', async () => {
+    for (const args of [{}, { from_attachments: [{ file: 'a.txt' }] }]) {
+      expect(await playAlone({ name, args, rules: { deny: ['read_file'] } })).toBe(true);
+      expect(await playAlone({ name, args, rules: { allow: [], deny: [name] } })).toBe(false);
+    }
+  });
+
+  it('is still refused by its own rules when reading is allowed', async () => {
+    const rules = { allow: ['read_file'], deny: [name] };
+    expect(await playAlone({ name, rules })).toBe(false);
+  });
+});
+
+describe('a person who follows the run', () => {
+  const rules = { ask: ['read_file'] };
+
+  it('is asked once, and is told which files are read', async () => {
+    const turn = startTurn({
+      attended: true,
+      args: copying('a.txt', 'b.txt'),
+      rules: { allow: [], ask: ['read_file', 'create_artifact'] },
+    });
+    const payload = (await turn.play()).getInterrupt()?.payload;
+    expect(payload).toMatchObject({
+      type: 'tool_approval',
+      action_requests: [{ tool_call_id: 'call', arguments: copying('a.txt', 'b.txt') }],
+    });
+    expect(turn.ran).toEqual([]);
+
+    const resumed = await turn.answer({ type: 'approve' });
+    expect(resumed.getInterrupt()).toBeUndefined();
+    expect(turn.ran).toHaveLength(1);
+  });
+
+  it('is told so in the question when only reading is asked about', async () => {
+    const turn = startTurn({ attended: true, args: copying('a.txt', 'b.txt'), rules });
+    const payload = (await turn.play()).getInterrupt()?.payload;
+    expect(JSON.stringify(payload)).toContain('Reads from the workspace: a.txt, b.txt');
+  });
+
+  it('is asked nothing when both are allowed', async () => {
+    const both = { allow: [...allowed, 'read_file'] };
+    const turn = startTurn({ attended: true, rules: both });
+    expect((await turn.play()).getInterrupt()).toBeUndefined();
+    expect(turn.ran).toHaveLength(1);
+  });
+
+  it('cannot change the paths to one that a rule refuses', async () => {
+    const guard: HookCallback<'PreToolUse'> = async ({ toolInput }) =>
+      toolInput.path === 'secret.txt' ? { decision: 'deny' } : {};
+    const hooks = [{ hook: guard, matcher: '^read_file$' }];
+    const change = async (path: string) => {
+      const turn = startTurn({ attended: true, rules, hooks });
+      await turn.play();
+      await turn.answer({ type: 'edit', updatedInput: copying(path) });
+      return turn.ran;
+    };
+    expect(await change('secret.txt')).toEqual([]);
+    expect(await change('other.txt')).toEqual([copying('other.txt')]);
+  });
+});
+
+describe('a hook for reading', () => {
+  const free = { mode: 'bypass', allow: [] };
+  const matcher = '^read_file$';
+
+  it('sees every path once, as a read, and can refuse the whole call', async () => {
+    const seen: unknown[] = [];
+    const hook: HookCallback<'PreToolUse'> = async ({ toolName, toolInput }) => {
+      seen.push([toolName, toolInput]);
+      return toolInput.path === 'b.txt' ? { decision: 'deny' } : {};
+    };
+    const hooks = [{ hook, matcher }];
+    expect(await playAlone({ rules: free, hooks, args: copying('a.txt', 'b.txt') })).toBe(false);
+    expect(seen).toEqual([
+      ['read_file', { path: 'a.txt' }],
+      ['read_file', { path: 'b.txt' }],
+    ]);
+    expect(await playAlone({ rules: free, hooks })).toBe(true);
+  });
+
+  it('refuses the copy when it fails or would read another file', async () => {
+    const failing = { hook: async () => Promise.reject(new Error('down')), matcher };
+    const moving = { hook: async () => ({ updatedInput: { path: 'other.txt' } }), matcher };
+    expect(await playAlone({ rules: free, hooks: [failing] })).toBe(false);
+    expect(await playAlone({ rules: free, hooks: [moving] })).toBe(false);
+  });
+
+  it('counts when it comes from a plugin, without any approval policy', async () => {
+    const execute = jest.fn(async () => ({ decision: 'deny' as const }));
+    const command = { type: 'command', command: 'check' };
+    setPluginHookSource({
+      hasHooks: () => true,
+      register: ({ registry, context, names }) =>
+        registerPluginHooks({
+          pluginId: 'reads',
+          registry,
+          context,
+          names,
+          document: { hooks: { PreToolUse: [{ matcher, hooks: [command] }] } },
+          executor: {
+            capabilities: {
+              handlerTypes: new Set(['command']),
+              translateMatcher: ({ matcher }) => matcher,
+            },
+            execute,
+          },
+        }).registered,
+    });
+    expect(await playAlone({ rules: { enabled: false } })).toBe(false);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(await playAlone({ rules: { enabled: false }, args: {} })).toBe(true);
+  });
+});
+
+describe('the rules of a run', () => {
+  /** A program's calls and those of a subagent are checked against the same registry. */
+  const ask = (registry: HookRegistry) =>
+    executeHooks({
+      registry,
+      matchQuery: 'create_artifact',
+      input: {
+        hook_event_name: 'PreToolUse',
+        runId: 'run',
+        agentId: 'agent_child',
+        executingAgentId: 'agent_child',
+        toolName: 'create_artifact',
+        toolInput: copying('a.txt'),
+        toolUseId: 'inner',
+      },
+    });
+
+  it.each(['deny', 'ask', 'allow'] as const)(
+    'answer %s for a call of a program',
+    async (decision) => {
+      const registry = new HookRegistry();
+      const read = jest.fn(async () => ({ decision }));
+      registry.register('PreToolUse', { pattern: '^read_file$', hooks: [read] });
+      applyReadRulesToCopies(registry);
+      expect((await ask(registry)).decision ?? 'allow').toBe(decision);
+      expect(read).toHaveBeenCalledWith(
+        expect.objectContaining({ executingAgentId: 'agent_child' }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it('stay empty when there are none, so that nothing is held up', () => {
+    const registry = new HookRegistry();
+    applyReadRulesToCopies(registry);
+    expect(registry.hasHookFor('PreToolUse')).toBe(false);
+  });
+});

@@ -287,6 +287,7 @@ import { createToolNames, withPresentName } from '~/agents/hitl/names';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { isObjectOption, isTransportOption } from '~/app/rebinding';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
+import { applyReadRulesToCopies } from '~/agents/hitl/copies';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getReasoningReplayTarget } from './reasoningReplay';
@@ -5762,6 +5763,7 @@ export async function createRun({
     // the run on an un-resumable interrupt.
     askDecisionSupported: hitl != null,
   });
+  if (hooks) applyReadRulesToCopies(hooks, resolvedRunId);
 
   /** A remote subagent asks through its own graph, which waits only in a run that can. */
   const childrenAsk =
