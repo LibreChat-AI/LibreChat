@@ -556,5 +556,5 @@ export type TArtifactError = {
   };
 };
 
-/** Whether taking an artifact out of the archive makes it public again. */
+/** Whether taking an artifact out of the archive lets others open it again through a link or chat. */
 export type TArtifactExposure = { waiting: 'yes' | 'no' | 'maybe' };

@@ -594,7 +594,7 @@ describe('bringing back an artifact whose public link then works again', () => {
     openArchive({ isLinked: true });
     await choose('Garden', 'Unarchive');
     const asking = await question();
-    expect(asking).toHaveAccessibleDescription(/^Anyone with a public link/);
+    expect(asking).toHaveAccessibleDescription(/public link or a shared chat/);
     expect(archived).not.toHaveBeenCalled();
     await userEvent.click(within(asking).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());

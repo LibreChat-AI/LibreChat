@@ -123,8 +123,7 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
   ) {
     const SharedLink: Model<ISharedLink> = mongoose.models.SharedLink;
     const rows = await SharedLink.find({
-      ...tenantPartitionFilter('getArtifactChats'),
-      ...activeExpirationFilter<ISharedLink>(),
+      $and: [tenantPartitionFilter('getArtifactChats'), activeExpirationFilter<ISharedLink>()],
       'artifacts.artifactId': artifactId,
       projectId: null,
       shareId: { $type: 'string', $ne: '' },
