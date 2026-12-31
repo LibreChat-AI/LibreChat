@@ -132,6 +132,10 @@ export function wrapFileUploadMiddleware(parse: RequestHandler): RequestHandler 
             res.status(413).json({ message: 'com_error_files_server_size_limit' });
             return;
           }
+          if (record.code === 'LIMIT_FIELD_COUNT') {
+            res.status(400).json({ message: 'Too many form fields' });
+            return;
+          }
           res.status(400).json({ message: 'com_error_files_upload' });
           return;
         }

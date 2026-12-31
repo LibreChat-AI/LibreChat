@@ -30,6 +30,25 @@ describe('wrapFileUploadMiddleware', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it('preserves the 400 Too many form fields refusal on LIMIT_FIELD_COUNT', () => {
+    const parse = jest.fn((_req, _res, cb) =>
+      cb(
+        Object.assign(new Error('Too many fields'), {
+          name: 'MulterError',
+          code: 'LIMIT_FIELD_COUNT',
+        }),
+      ),
+    );
+    const res = createResponse();
+    const next = jest.fn() as NextFunction;
+
+    wrapFileUploadMiddleware(parse)({} as Request, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Too many form fields' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('returns 400 with a localized key for non-size Multer and malformed multipart errors', () => {
     const cases = [
       Object.assign(new Error('Unexpected field'), {
