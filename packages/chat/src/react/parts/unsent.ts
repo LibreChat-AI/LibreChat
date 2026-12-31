@@ -3,9 +3,8 @@ import type { PrimitiveAtom, useStore } from 'jotai';
 import { askQuestionsFormFamily } from './questionsForm';
 
 /**
- * Text typed into approval cards and not sent yet, by action and then by call and field. The
- * cards hold their own drafts for as long as they show; this copy outlives them, so the composer
- * can be handed the text when the request expires under the reader.
+ * Text typed into approval cards and not sent yet, by action and then by call and field. This
+ * outlives the cards so the composer can recover the text when a request expires.
  */
 export const approvalTextAtom: PrimitiveAtom<Record<string, Record<string, string>>> = atom<
   Record<string, Record<string, string>>
@@ -61,6 +60,22 @@ export function bindPauseCardText(
     stopNotes();
   };
 }
+
+/**
+ * Words that were typed while an answer was on its way and are not part of it, by conversation. The
+ * answer is over once it arrives, so the message field gives them back beside its own draft.
+ */
+export const lateTextAtom: PrimitiveAtom<Record<string, string>> = atom<Record<string, string>>({});
+
+/**
+ * The stop that the message field answers now. Its answer can be sent from a card as well, by Retry
+ * or by the last decision, and the field has to be emptied the same way then: `begin` is called as
+ * the answer leaves, and what it returns once it has arrived.
+ */
+export const fieldAnswerAtom: PrimitiveAtom<{
+  actionId: string;
+  begin: () => () => void;
+} | null> = atom<{ actionId: string; begin: () => () => void } | null>(null);
 
 /** Takes what was typed into the cards of one expired pause: batch answers and approval notes. */
 export function takePauseCardText(store: ReturnType<typeof useStore>, actionId: string): string {

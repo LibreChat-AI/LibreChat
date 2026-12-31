@@ -196,6 +196,8 @@ export interface ApprovalResumeHost {
     },
     callbacks: ApprovalResumeCallbacks,
   ) => void;
+  /** An answer failed after its chat was left. It is still there to be sent again. */
+  onUnsent?: (conversationId: string) => void;
   /** The thread the ordinary transport may patch after an ask answer. */
   readMessages: () => {
     messages: TMessage[];
@@ -209,7 +211,7 @@ export function ApprovalResumeHostProvider({
   host,
   children,
 }: {
-  host: ApprovalResumeHost;
+  host: ApprovalResumeHost | null;
   children?: ReactNode;
 }): ReactNode {
   return createElement(ApprovalResumeHostContext.Provider, { value: host }, children);

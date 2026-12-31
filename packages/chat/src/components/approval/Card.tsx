@@ -136,11 +136,13 @@ function Terms({
   testId,
   localize,
   isCompact = false,
+  bare = false,
 }: {
   rows: ReadonlyArray<readonly [label: string, value: string]>;
   agent?: string;
   /** Short ones share a line, for a card whose question has to stay in view. */
   isCompact?: boolean;
+  bare?: boolean;
   testId: string;
   localize: ApprovalReviewCopy;
 }): ReactElement {
@@ -148,10 +150,12 @@ function Terms({
     <dl
       data-testid={testId}
       className={classes(
-        'px-3 text-sm',
+        'text-sm',
+        !bare && 'px-3',
         isCompact
-          ? 'flex flex-wrap gap-x-5 gap-y-0.5 pb-2'
-          : 'grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 pb-3',
+          ? 'flex flex-wrap gap-x-5 gap-y-0.5'
+          : 'grid grid-cols-[auto_1fr] gap-x-3 gap-y-1',
+        !bare && (isCompact ? 'pb-2' : 'pb-3'),
       )}
     >
       {agent != null && (
@@ -178,6 +182,7 @@ function ScheduleTerms({
   agent,
   days,
   asksTools,
+  bare,
   localize,
 }: {
   schedule: ScheduleRequest;
@@ -185,6 +190,7 @@ function ScheduleTerms({
   agent?: string;
   /** The question below names the agent. */
   asksTools: boolean;
+  bare: boolean;
   localize: ApprovalReviewCopy;
 }): ReactElement {
   const { maxRuns } = schedule;
@@ -195,6 +201,7 @@ function ScheduleTerms({
   return (
     <Terms
       testId="approval-schedule"
+      bare={bare}
       isCompact={asksTools}
       agent={asksTools ? undefined : agent}
       localize={localize}
@@ -216,12 +223,14 @@ function SubscribeTerms({
   subscribe: { events, days, actors, bots, botsAdded, checks, conditions },
   agent,
   asksTools,
+  bare,
   localize,
 }: {
   subscribe: SubscribeRequest;
   agent?: string;
   /** The question below names the agent and what it may do, and the title says where. */
   asksTools: boolean;
+  bare: boolean;
   localize: ApprovalReviewCopy;
 }): ReactElement {
   let from: string | undefined;
@@ -245,6 +254,7 @@ function SubscribeTerms({
   return (
     <Terms
       testId="approval-subscribe"
+      bare={bare}
       isCompact={asksTools}
       agent={asksTools ? undefined : agent}
       localize={localize}
@@ -328,6 +338,184 @@ export function ActionMark({
   );
 }
 
+/** What a call will do: its terms, its changes, or its command or arguments. */
+export function ApprovalBody({
+  preview,
+  localize,
+  bare = false,
+  asksTools = false,
+}: {
+  preview: ApprovalPreview;
+  localize: ApprovalReviewCopy;
+  /** The controls ask what the agent may do, so this keeps to what they do not say. */
+  asksTools?: boolean;
+  /** The frame around it says what this is and scrolls it, so it has no lines or room of its own,
+   *  and a caption only where other text stands above. */
+  bare?: boolean;
+}): ReactElement {
+  /** Folded to one line beside the question, which has to stay in view. */
+  const [isOpen, setIsOpen] = useState(!asksTools);
+  /** A batch that spent its preview budget leaves an empty body, which reads as no arguments. */
+  const diff = useMemo(
+    () => (preview.skill != null && preview.body ? parseUnifiedDiff(preview.body) : undefined),
+    [preview.skill, preview.body],
+  );
+  /** A skill's title already names it, so its folder and the generic ask add nothing. */
+  const skillFolder = preview.skill != null ? `skills/${preview.skill}/` : undefined;
+  const target =
+    skillFolder != null && preview.target?.startsWith(skillFolder)
+      ? preview.target.slice(skillFolder.length)
+      : preview.target;
+  /** Commands, code and JSON read left to right in every locale; a prompt follows its own text. */
+  const codeDirection = preview.body ? 'ltr' : undefined;
+  const isPrompt = preview.kind === 'schedule' || preview.kind === 'subscribe';
+  const direction = isPrompt ? 'auto' : codeDirection;
+  const empty =
+    preview.kind === 'subscribe'
+      ? 'com_ui_approval_subscribe_no_instructions'
+      : 'com_ui_no_arguments';
+
+  const hasTerms = preview.schedule != null || preview.subscribe != null;
+  const terms = (
+    <>
+      {preview.schedule != null && (
+        <ScheduleTerms
+          schedule={preview.schedule}
+          agent={preview.agent}
+          days={preview.days}
+          asksTools={asksTools}
+          bare={bare}
+          localize={localize}
+        />
+      )}
+      {preview.schedule?.allTools && preview.agent != null && (
+        <p
+          className={classes(
+            'text-text-primary text-sm wrap-anywhere',
+            bare ? 'pt-1' : 'px-3 pb-3',
+          )}
+        >
+          {localize('com_ui_schedule_all_tools', { agent: preview.agent })}
+        </p>
+      )}
+      {preview.subscribe != null && (
+        <SubscribeTerms
+          subscribe={preview.subscribe}
+          agent={preview.agent}
+          asksTools={asksTools}
+          bare={bare}
+          localize={localize}
+        />
+      )}
+    </>
+  );
+
+  return (
+    <>
+      {bare && hasTerms ? <div className="pb-2">{terms}</div> : terms}
+      {diff != null && target ? (
+        <DiffBand
+          file={target}
+          parsed={diff}
+          localize={localize}
+          label={localize(KIND_LABELS[preview.kind])}
+        >
+          {preview.truncated && (
+            <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">
+              {localize('com_ui_preview_truncated')}
+            </p>
+          )}
+        </DiffBand>
+      ) : (
+        <div className={bare ? undefined : 'border-border-medium border-y'}>
+          {asksTools ? (
+            <div className={bare ? 'pb-1' : 'px-3 py-1'}>
+              <Button
+                type="button"
+                size="bare-xs"
+                variant="text-action"
+                aria-expanded={isOpen}
+                className="max-w-full min-w-0"
+                onClick={() => setIsOpen((value) => !value)}
+              >
+                <ChevronRight
+                  aria-hidden="true"
+                  className={classes(
+                    'size-3.5 shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none',
+                    isOpen ? 'rotate-90' : 'rtl:-scale-x-100',
+                  )}
+                />
+                <span className="shrink-0">{localize(KIND_LABELS[preview.kind])}</span>
+                {!isOpen && (
+                  <span aria-hidden="true" dir="auto" className="min-w-0 truncate font-normal">
+                    {preview.body.slice(0, LINE) || localize(empty)}
+                  </span>
+                )}
+              </Button>
+            </div>
+          ) : (
+            (!bare || isPrompt) && (
+              <p
+                className={classes(
+                  'text-text-secondary text-xs font-medium',
+                  bare ? 'pb-1' : 'px-3 pt-2 pb-1',
+                )}
+              >
+                {localize(KIND_LABELS[preview.kind])}
+              </p>
+            )
+          )}
+          {isOpen && (
+            <pre
+              /* A whole prompt can be longer than its box, which the keyboard has to scroll too. A
+               * bare one scrolls in the frame around it. */
+              {...(isPrompt &&
+                !bare && {
+                  role: 'region',
+                  tabIndex: 0,
+                  'aria-label': localize(KIND_LABELS[preview.kind]),
+                })}
+              dir={direction}
+              className={classes(
+                'text-text-primary text-xs leading-5 break-words whitespace-pre-wrap',
+                !bare && 'max-h-52 overflow-auto px-3 pt-0.5 pb-2.5',
+                isPrompt ? 'font-sans' : 'font-mono',
+              )}
+            >
+              {preview.body || localize(empty)}
+            </pre>
+          )}
+          {preview.truncated && (
+            <p
+              className={classes(
+                'text-text-secondary text-xs',
+                bare ? 'pt-1' : 'border-border-medium border-t px-3 py-1.5',
+              )}
+            >
+              {localize('com_ui_preview_truncated')}
+            </p>
+          )}
+        </div>
+      )}
+      {bare && preview.workspace && (
+        <p className="text-text-secondary pt-1 text-xs wrap-anywhere">
+          {localize('com_ui_code_workspace')}: <bdi>{preview.workspace}</bdi>
+        </p>
+      )}
+      {bare && preview.folder && (
+        <p
+          className={classes(
+            'text-text-secondary text-xs wrap-anywhere',
+            !preview.workspace && 'pt-1',
+          )}
+        >
+          {localize('com_ui_command_folder')}: <bdi>{preview.folder}</bdi>
+        </p>
+      )}
+    </>
+  );
+}
+
 export type ApprovalCardProps = {
   actionId: string;
   toolCallId: string;
@@ -361,31 +549,10 @@ export default function ApprovalCard({
   children,
 }: ApprovalCardProps): ReactElement {
   const { getDecision } = useApprovalContext();
-  /** Folded to one line beside the question, which has to stay in view. */
-  const [isOpen, setIsOpen] = useState(!asksTools);
   const descriptionKey =
     preview.skill == null ? approvalDescriptionKey(preview.description) : undefined;
   const description = descriptionKey != null ? localize(descriptionKey) : preview.description;
   const titleId = `approval-${toolCallId}`;
-  /** A batch that spent its preview budget leaves an empty body, which reads as no arguments. */
-  const diff = useMemo(
-    () => (preview.skill != null && preview.body ? parseUnifiedDiff(preview.body) : undefined),
-    [preview.skill, preview.body],
-  );
-  /** A skill's title already names it, so its folder and the generic ask add nothing. */
-  const skillFolder = preview.skill != null ? `skills/${preview.skill}/` : undefined;
-  const target =
-    skillFolder != null && preview.target?.startsWith(skillFolder)
-      ? preview.target.slice(skillFolder.length)
-      : preview.target;
-  /** Commands, code and JSON read left to right in every locale; a prompt follows its own text. */
-  const codeDirection = preview.body ? 'ltr' : undefined;
-  const isPrompt = preview.kind === 'schedule' || preview.kind === 'subscribe';
-  const direction = isPrompt ? 'auto' : codeDirection;
-  const empty =
-    preview.kind === 'subscribe'
-      ? 'com_ui_approval_subscribe_no_instructions'
-      : 'com_ui_no_arguments';
 
   return (
     <section
@@ -424,97 +591,7 @@ export default function ApprovalCard({
           )}
         </div>
       </div>
-      {preview.schedule != null && (
-        <ScheduleTerms
-          schedule={preview.schedule}
-          agent={preview.agent}
-          days={preview.days}
-          asksTools={asksTools}
-          localize={localize}
-        />
-      )}
-      {preview.schedule?.allTools && preview.agent != null && (
-        <p className="text-text-primary px-3 pb-3 text-sm wrap-anywhere">
-          {localize('com_ui_schedule_all_tools', { agent: preview.agent })}
-        </p>
-      )}
-      {preview.subscribe != null && (
-        <SubscribeTerms
-          subscribe={preview.subscribe}
-          agent={preview.agent}
-          asksTools={asksTools}
-          localize={localize}
-        />
-      )}
-      {diff != null && target ? (
-        <DiffBand
-          file={target}
-          parsed={diff}
-          localize={localize}
-          label={localize(KIND_LABELS[preview.kind])}
-        >
-          {preview.truncated && (
-            <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">
-              {localize('com_ui_preview_truncated')}
-            </p>
-          )}
-        </DiffBand>
-      ) : (
-        <div className="border-border-medium border-y">
-          {asksTools ? (
-            <div className="px-3 py-1">
-              <Button
-                type="button"
-                size="bare-xs"
-                variant="text-action"
-                aria-expanded={isOpen}
-                className="max-w-full min-w-0"
-                onClick={() => setIsOpen((value) => !value)}
-              >
-                <ChevronRight
-                  aria-hidden="true"
-                  className={classes(
-                    'size-3.5 shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none',
-                    isOpen ? 'rotate-90' : 'rtl:-scale-x-100',
-                  )}
-                />
-                <span className="shrink-0">{localize(KIND_LABELS[preview.kind])}</span>
-                {!isOpen && (
-                  <span aria-hidden="true" dir="auto" className="min-w-0 truncate font-normal">
-                    {preview.body.slice(0, LINE) || localize(empty)}
-                  </span>
-                )}
-              </Button>
-            </div>
-          ) : (
-            <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
-              {localize(KIND_LABELS[preview.kind])}
-            </p>
-          )}
-          {isOpen && (
-            <pre
-              /* A whole prompt can be longer than its box, which the keyboard has to scroll too. */
-              {...(isPrompt && {
-                role: 'region',
-                tabIndex: 0,
-                'aria-label': localize(KIND_LABELS[preview.kind]),
-              })}
-              dir={direction}
-              className={classes(
-                'text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 text-xs leading-5 break-words whitespace-pre-wrap',
-                isPrompt ? 'font-sans' : 'font-mono',
-              )}
-            >
-              {preview.body || localize(empty)}
-            </pre>
-          )}
-          {preview.truncated && (
-            <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">
-              {localize('com_ui_preview_truncated')}
-            </p>
-          )}
-        </div>
-      )}
+      <ApprovalBody preview={preview} asksTools={asksTools} localize={localize} />
       <div className="p-3">{children}</div>
     </section>
   );

@@ -7,27 +7,32 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useAtom, useStore } from 'jotai';
+import { useAtom, useAtomValue, useStore } from 'jotai';
 import { ViolationTypes } from 'librechat-data-provider';
 import type { Agents, ToolInputAnswer } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ApprovalResumeHost } from '../../react/approval';
 import type { AskAnswerStatus } from '../../react/parts/ask';
+import type { RequestDraft } from './kept';
 import {
   collectToolInputs,
   releaseToolInputs,
   keepSentToolInputs,
   keepAnswerRefusal,
 } from '../../react/parts/inputs';
+import { approvalTextAtom, fieldAnswerAtom, takePauseCardText } from '../../react/parts/unsent';
 import { pendingApprovalActionFamily, useApprovalResumeHost } from '../../react/approval';
+import { dropStop, failStop, isCurrent, keepStop, keptStopsAtom } from './kept';
 import { resolveAskUserQuestionPart } from '../../core/parts/questions';
 import { isServerNotReadyError } from '../../core/resumable/start';
-import { takePauseCardText } from '../../react/parts/unsent';
+import { heldActionsAtom, shownAsksAtom } from '../../react/seats';
 import { askSubmitStatusAtom } from '../../react/parts/ask';
 import { markApproval } from '../../core/pending';
 import { own } from '../../core/parts/inputs';
 
 export interface ResumeSubmitTransport {
+  /** The page explains rejected answers and decisions itself, including whether another try is safe. */
+  reportsFailure?: boolean;
   submitToolApproval: (
     actionId: string,
     decisions: Agents.ToolApprovalResolution[],
@@ -86,6 +91,11 @@ interface ApprovalContextValue {
     toolCallId: string,
     draft: ToolApprovalDecisionDraft,
   ) => void;
+  /** What is typed on a card that one press decides. It is no decision before that press, so it is
+   *  kept apart from the state of the cards that record one with every key. */
+  getRequestDraft: (actionId: string, toolCallId: string) => Partial<RequestDraft> | undefined;
+  /** Changes what is given and leaves the rest. */
+  setRequestDraft: (actionId: string, toolCallId: string, updates: Partial<RequestDraft>) => void;
   /** Every recorded decision for an action, in registration order (the submit batch). */
   getDecisions: (actionId: string) => Agents.ToolApprovalResolution[];
   /** Declare that a tool_call belongs to an action so submit can require all. */
@@ -140,6 +150,8 @@ const FALLBACK: ApprovalContextValue = {
   getDecision: () => undefined,
   getDecisionDraft: () => undefined,
   setDecisionDraft: () => undefined,
+  getRequestDraft: () => undefined,
+  setRequestDraft: () => undefined,
   getDecisions: () => [],
   registerToolCall: () => undefined,
   unregisterToolCall: () => undefined,
@@ -213,6 +225,7 @@ function ApprovalStateProvider({
    *  never propagate past the memoized value). */
   const decisionsRef = useRef(new Map<string, Map<string, Agents.ToolApprovalResolution>>());
   const decisionDraftsRef = useRef(new Map<string, Map<string, ToolApprovalDecisionDraft>>());
+  const fieldsRef = useRef(new Map<string, Map<string, RequestDraft['field']>>());
   const registeredRef = useRef(new Map<string, Map<string, number>>());
   /** Server-owned batch membership. Unlike card registrations, this survives
    *  folding, virtualization, late tool parts, and a second composer surface. */
@@ -223,6 +236,8 @@ function ApprovalStateProvider({
   const [version, bump] = useState(0);
   const rerender = useCallback(() => bump((v) => v + 1), []);
   const [statusByAction, setStatusByAction] = useState<Record<string, AskAnswerStatus>>({});
+  const store = useStore();
+  const kept = useAtomValue(keptStopsAtom)[pendingAction?.actionId ?? ''];
 
   useEffect(() => {
     if (pendingAction?.payload.type !== 'tool_approval') {
@@ -238,6 +253,7 @@ function ApprovalStateProvider({
     if (authoritativeActionIdRef.current !== actionId) {
       decisionsRef.current.clear();
       decisionDraftsRef.current.clear();
+      fieldsRef.current.clear();
       registeredRef.current.clear();
       authoritativeRef.current.clear();
       submittingToolActionIdsRef.current.clear();
@@ -247,6 +263,26 @@ function ApprovalStateProvider({
     authoritativeRef.current.set(actionId, nextIds);
     rerender();
   }, [pendingAction, rerender]);
+
+  /** An answer that was on its way when its chat was left: what was decided is here again, and so is
+   *  how it went, also if that is only known after the return. */
+  useEffect(() => {
+    const actionId = authoritativeActionIdRef.current;
+    if (kept == null || actionId == null || actionId !== pendingAction?.actionId) return;
+    decisionsRef.current.set(actionId, kept.decisions);
+    fieldsRef.current.set(actionId, kept.fields);
+    setStatusByAction((prev) => ({ ...prev, [actionId]: kept.status }));
+    if (kept.status === 'submitting') {
+      submittingToolActionIdsRef.current.add(actionId);
+      return;
+    }
+    if (kept.status === 'expired') {
+      submittingToolActionIdsRef.current.add(actionId);
+    } else {
+      submittingToolActionIdsRef.current.delete(actionId);
+    }
+    dropStop(store, actionId);
+  }, [kept, pendingAction, store]);
 
   const registerToolCall = useCallback(
     (actionId: string, toolCallId: string) => {
@@ -335,6 +371,46 @@ function ApprovalStateProvider({
     [rerender],
   );
 
+  // Keep the open field with the decision. Its contents always come from the same
+  // per-call notes that are restored on reload and recovered on expiry.
+  const texts = useAtomValue(approvalTextAtom);
+  const getRequestDraft = useCallback(
+    (actionId: string, call: string) => ({
+      field: fieldsRef.current.get(actionId)?.get(call) ?? null,
+      editText: texts[actionId]?.[`${call}:editText`],
+      responseText: texts[actionId]?.[`${call}:responseText`],
+    }),
+    [texts],
+  );
+
+  const setRequestDraft = useCallback(
+    (actionId: string, call: string, { field, ...words }: Partial<RequestDraft>) => {
+      if (field !== undefined) {
+        const fields = fieldsRef.current.get(actionId) ?? new Map<string, RequestDraft['field']>();
+        fields.set(call, field);
+        fieldsRef.current.set(actionId, fields);
+        rerender();
+      }
+      if (words.editText == null && words.responseText == null) return;
+      store.set(approvalTextAtom, (all) => {
+        const notes = { ...all[actionId] };
+        if (words.editText != null) notes[`${call}:editText`] = words.editText;
+        if (words.responseText != null) notes[`${call}:responseText`] = words.responseText;
+        return { ...all, [actionId]: notes };
+      });
+      const decisions = decisionsRef.current.get(actionId);
+      const decision = decisions?.get(call);
+      if (
+        decision &&
+        !submittingToolActionIdsRef.current.has(actionId) &&
+        !isCurrent(decision, words.responseText)
+      ) {
+        decisions?.delete(call);
+      }
+    },
+    [rerender, store],
+  );
+
   const getDecisions = useCallback((actionId: string) => {
     const required = authoritativeRef.current.get(actionId) ?? [
       ...(registeredRef.current.get(actionId)?.keys() ?? []),
@@ -374,13 +450,22 @@ function ApprovalStateProvider({
     setStatusByAction((prev) => ({ ...prev, [actionId]: status }));
   }, []);
 
-  const beginToolSubmission = useCallback((actionId: string): boolean => {
-    if (submittingToolActionIdsRef.current.has(actionId)) {
-      return false;
-    }
-    submittingToolActionIdsRef.current.add(actionId);
-    return true;
-  }, []);
+  const beginToolSubmission = useCallback(
+    (actionId: string): boolean => {
+      if (submittingToolActionIdsRef.current.has(actionId)) {
+        return false;
+      }
+      submittingToolActionIdsRef.current.add(actionId);
+      const decisions = decisionsRef.current.get(actionId);
+      if (decisions != null && store.get(heldActionsAtom).includes(actionId)) {
+        const fields = fieldsRef.current.get(actionId) ?? new Map();
+        fieldsRef.current.set(actionId, fields);
+        keepStop(store, actionId, { decisions, fields, status: 'submitting' });
+      }
+      return true;
+    },
+    [store],
+  );
 
   const endToolSubmission = useCallback((actionId: string) => {
     submittingToolActionIdsRef.current.delete(actionId);
@@ -391,13 +476,17 @@ function ApprovalStateProvider({
     [],
   );
 
-  const setAskAnswerDraft = useCallback((actionId: string, answer: string) => {
-    if (answer.length === 0) {
-      askAnswerDraftsRef.current.delete(actionId);
-      return;
-    }
-    askAnswerDraftsRef.current.set(actionId, answer);
-  }, []);
+  const setAskAnswerDraft = useCallback(
+    (actionId: string, answer: string) => {
+      rerender();
+      if (answer.length === 0) {
+        askAnswerDraftsRef.current.delete(actionId);
+        return;
+      }
+      askAnswerDraftsRef.current.set(actionId, answer);
+    },
+    [rerender],
+  );
 
   const value = useMemo<ApprovalContextValue>(
     () => ({
@@ -406,6 +495,8 @@ function ApprovalStateProvider({
       getDecision,
       getDecisionDraft,
       setDecisionDraft,
+      getRequestDraft,
+      setRequestDraft,
       getDecisions,
       registerToolCall,
       unregisterToolCall,
@@ -425,6 +516,8 @@ function ApprovalStateProvider({
       getDecision,
       getDecisionDraft,
       setDecisionDraft,
+      getRequestDraft,
+      setRequestDraft,
       getDecisions,
       registerToolCall,
       unregisterToolCall,
@@ -470,7 +563,7 @@ function submitHost(
 export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
   /** Whether this view has any way to resume the run: a resume transport or a resume host. */
   available: boolean;
-  submitToolApproval: (actionId: string) => void;
+  submitToolApproval: (actionId: string, opts?: { onSuccess?: () => void }) => void;
   submitAskAnswer: (
     actionId: string,
     resolution: string | Record<string, string>,
@@ -492,17 +585,22 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
   const { setAskStatus } = useAskSubmitStatus();
 
   const submitToolApproval = useCallback(
-    (actionId: string) => {
+    (actionId: string, opts?: { onSuccess?: () => void }) => {
       const fields = transport ? null : (resumeHost?.readFields() ?? null);
       const decisions = getDecisions(actionId);
       if ((!transport && !fields) || decisions.length === 0 || !isReady(actionId)) return;
       if (!beginToolSubmission(actionId)) return;
+      const field = jotaiStore.get(fieldAnswerAtom);
+      const settleField = field?.actionId === actionId ? field.begin() : undefined;
       setStatus(actionId, 'submitting');
       keepAnswerRefusal(jotaiStore, actionId);
       const callbacks = {
         onSuccess: () => {
           setStatus(actionId, 'submitted');
+          dropStop(jotaiStore, actionId);
           takePauseCardText(jotaiStore, actionId);
+          settleField?.();
+          opts?.onSuccess?.();
           if (!fields) return;
           if (resumeHost?.readFields()?.conversationId === fields.conversationId) {
             const thread = resumeHost.readMessages();
@@ -517,6 +615,11 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
           if (failed !== 'expired') endToolSubmission(actionId);
           keepAnswerRefusal(jotaiStore, actionId, error);
           setStatus(actionId, failed);
+          if (!failStop(jotaiStore, actionId, failed) || !fields) return;
+          if (jotaiStore.get(heldActionsAtom).includes(actionId)) return;
+          const waiting = jotaiStore.get(pendingApprovalActionFamily(fields.conversationId));
+          /** Over by now, or replaced by another one: there is nothing to come back to. */
+          if (waiting?.actionId === actionId) resumeHost?.onUnsent?.(fields.conversationId);
         },
       };
       if (transport) {
@@ -551,6 +654,8 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       // not both enter before React publishes their next render.
       const status = own(jotaiStore.get(askSubmitStatusAtom), actionId);
       if (status === 'submitting' || status === 'submitted' || status === 'expired') return;
+      const isShown = () => jotaiStore.get(shownAsksAtom).includes(actionId);
+      const wasShown = isShown();
       setAskStatus(actionId, 'submitting');
       keepAnswerRefusal(jotaiStore, actionId);
       const callbacks = {
@@ -575,7 +680,10 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
         },
         onError: (error: unknown) => {
           keepAnswerRefusal(jotaiStore, actionId, error);
-          setAskStatus(actionId, getFailedStatus(error));
+          const failed = getFailedStatus(error);
+          setAskStatus(actionId, transport?.reportsFailure ? 'idle' : failed);
+          if (fields && wasShown && !isShown() && failed !== 'expired')
+            resumeHost?.onUnsent?.(fields.conversationId);
         },
       };
       if (transport) {
