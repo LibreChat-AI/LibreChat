@@ -1277,6 +1277,29 @@ describe('Message Operations', () => {
   });
 
   describe('saveMessage', () => {
+    it('persists a provider block only from server metadata across saves, edits and imports', async () => {
+      const reply = { ...mockMessageData, isCreatedByUser: false };
+      const forged = { providerBlock: 'output', 'providerBlock.value': 'fake' };
+      await saveMessage(mockCtx, { ...reply, ...forged });
+      const read = async (messageId = reply.messageId) =>
+        (await getMessages({ messageId }, '+providerBlock'))[0]?.providerBlock;
+      expect(await read()).toBeUndefined();
+      await saveMessage(mockCtx, reply, { providerBlock: 'original' });
+      await saveMessage(mockCtx, { ...reply, ...forged });
+      await updateMessage('user123', { messageId: reply.messageId, providerBlock: '' });
+      expect(await read()).toBe('original');
+      expect(
+        (await getMessages({ messageId: reply.messageId }, CLIENT_MESSAGE_SELECT))[0],
+      ).not.toHaveProperty('providerBlock');
+      await bulkSaveMessages([{ ...reply, messageId: 'import', ...forged }]);
+      expect(await read('import')).toBeUndefined();
+      await bulkSaveMessages([{ ...reply, messageId: 'copy' }], true, {
+        privateTextTokens: new Map(),
+        providerBlocks: new Map([['copy', 'original']]),
+      });
+      expect(await read('copy')).toBe('original');
+    });
+
     describe('context updates and anchors', () => {
       const updates = [
         { key: 'artifacts', value: 'default' },

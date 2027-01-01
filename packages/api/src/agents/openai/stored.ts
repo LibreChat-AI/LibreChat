@@ -8,10 +8,12 @@ import type { ChatMessage, ChatCompletionResponse, ToolCall, ServerToolResult } 
 import type { ConversationWriteContext } from '~/conversations/save';
 import type { FinishedCall, FinishedPart } from '../aggregation';
 import type { FindKeyAnswer } from '~/apiKeys/chats';
+import type { Intervention } from '../intervention';
 import type { UsageRecord } from '../meter';
 import { requireResponseStorageWrite } from '../responses/foreground';
 import { getConversationWriteContext } from '~/conversations/save';
 import { buildResponseInputChain } from '../responses/persistence';
+import { providerBlockFields } from '../intervention';
 import { getLimitedKeyId } from '~/apiKeys/chats';
 import { MAX_STORED_CHAT_INPUTS } from './limits';
 import { sendErrorResponse } from './service';
@@ -116,6 +118,7 @@ type RowFields = Partial<MessageRow> & { messageId: string; sender: string };
 type SaveRow = (
   fields: RowFields,
   receipt?: (reservation: ChatReservation) => Record<string, unknown>,
+  providerBlock?: string,
 ) => Promise<void>;
 /** A message of the request, with what plugins added to it. */
 export type StoredChatInput = ChatMessage & { pluginContext?: PluginNote[] };
@@ -141,6 +144,7 @@ interface WriteDeps {
       context: string;
       insertOnly: true;
       chatCompletionReceipt?: Record<string, unknown>;
+      providerBlock?: string;
       chatPublicationRow: string;
     },
   ): Promise<unknown>;
@@ -297,6 +301,7 @@ export interface StoredChat {
     /** What the run wrote and which calls it finished. The answer sent to the caller lacks the calls,
      *  unless it asked for them, and always what subagents did. */
     finished?: FinishedPart[];
+    intervention?: Intervention;
   }): Promise<void>;
 }
 
@@ -363,7 +368,7 @@ export function createStoredChat({
           });
       }, 60_000);
       heartbeat.unref();
-      await write(async (fields, receipt) => {
+      await write(async (fields, receipt, providerBlock) => {
         signal?.throwIfAborted();
         const saved = await requireResponseStorageWrite(
           deps.saveMessage(
@@ -373,6 +378,7 @@ export function createStoredChat({
               ...options,
               chatPublicationRow: held.messageRefs[savedIds.length],
               ...(receipt && { chatCompletionReceipt: receipt(held) }),
+              ...(providerBlock && { providerBlock }),
             },
           ),
           { conversationId, messageId: fields.messageId },
@@ -436,7 +442,7 @@ export function createStoredChat({
         throw error;
       }
     },
-    async answer({ messages, response, signal, record, finished }) {
+    async answer({ messages, response, signal, record, finished, intervention }) {
       if (unsettled) {
         const stored = await unsettled.settle().catch(() => {
           throw new ChatStorageError();
@@ -477,6 +483,7 @@ export function createStoredChat({
             ...(response.refused_calls && { refused_calls: response.refused_calls }),
             ...(keyId && { keyId }),
           }),
+          providerBlockFields({ intervention }, rows[rows.length - 1]).providerBlock,
         );
       });
     },

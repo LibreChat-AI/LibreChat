@@ -11,6 +11,7 @@ const {
 const {
   checkAccess,
   resumedPersistence,
+  providerBlockFields,
   isResumedUserStop,
   refreshResumedSignal,
   createHandoffResumeObserver,
@@ -616,6 +617,7 @@ async function finalizeResumedTurn({
       },
       responseMessage,
       {
+        ...providerBlockFields(client?.truncationSink, userMessage),
         context: 'api/server/controllers/agents/resume.js - resumed response end',
         appendAttachments: append,
       },

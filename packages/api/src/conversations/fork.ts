@@ -74,6 +74,7 @@ type AnchorOptions = Omit<Options, 'records'> & {
 
 type SourceMessage = TMessage & {
   privateTextTokens?: readonly string[];
+  providerBlock?: string;
   tenantId?: string;
 };
 
@@ -206,6 +207,7 @@ function transcript(message: SourceMessage): SourceMessage | null {
     // The native copy uses these only to inspect/reseal the retained text, not as clone fields.
     privacyRevision: message.privacyRevision,
     privateTextTokens: message.privateTextTokens,
+    providerBlock: message.providerBlock,
   };
 }
 
@@ -244,7 +246,7 @@ const MAX_TRANSCRIPT_ROWS = 64;
 const MAX_TRANSCRIPT_BYTES = 512 * 1024;
 const TRANSCRIPT_FIELDS =
   'messageId parentMessageId createdAt isCreatedByUser sender text content isUserSubmitted ' +
-  'userSubmittedPaths userSubmittedMessageFieldPaths privacyRevision privateTextTokens tenantId isTemporary expiredAt';
+  'userSubmittedPaths userSubmittedMessageFieldPaths privacyRevision privateTextTokens providerBlock tenantId isTemporary expiredAt';
 
 function fingerprint(rows: readonly SourceMessage[]): string | null {
   const hash = createHash('sha256');
@@ -355,7 +357,7 @@ export function createNativeFork(deps: Deps): NativeFork {
         }
         let messages = await deps.getMessages(
           { user, conversationId: originalConvoId },
-          '+privateTextTokens',
+          '+privateTextTokens +providerBlock',
         );
         if (splitAtTarget && latestMessageId) {
           const split = deps.splitAtLevel(messages, target);

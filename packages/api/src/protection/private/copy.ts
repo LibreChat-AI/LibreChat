@@ -9,8 +9,10 @@ type CopyMessage = {
   readonly text?: string;
   readonly privacyRevision?: string;
   readonly privateTextTokens?: readonly string[];
+  readonly providerBlock?: string;
 };
 const storedMarker = new RegExp(PRIVATE_TEXT_MARKER, 'g');
+const copiedBlocks = new WeakMap<object, string>();
 const copiedTokens = new WeakMap<object, readonly string[]>();
 
 /** Only native callers supply server-loaded source rows. External imports use the default. */
@@ -24,6 +26,8 @@ export function saveCopiedMessage<T extends object>(
   if (!nativeCopy) {
     return;
   }
+  const block = copiedBlocks.get(source) ?? source.providerBlock;
+  if (block) copiedBlocks.set(message, block);
   const trusted = copiedTokens.get(source) ?? [...getPrivateTextInspectionTokens([source])];
   const tokens = trusted.filter((token) => message.text?.includes(token));
   if (tokens.length > 0) {
@@ -33,15 +37,19 @@ export function saveCopiedMessage<T extends object>(
 
 export function getNativeCopyProvenance(messages: readonly CopyMessage[]): {
   privateTextTokens: ReadonlyMap<string, readonly string[]>;
+  providerBlocks?: ReadonlyMap<string, string>;
 } {
   const tokens = new Map<string, readonly string[]>();
+  const blocks = new Map<string, string>();
   for (const message of messages) {
+    const block = copiedBlocks.get(message);
+    if (block && message.messageId) blocks.set(message.messageId, block);
     const trusted = copiedTokens.get(message);
     if (message.messageId && trusted != null) {
       tokens.set(message.messageId, trusted);
     }
   }
-  return { privateTextTokens: tokens };
+  return { privateTextTokens: tokens, ...(blocks.size && { providerBlocks: blocks }) };
 }
 
 export function getNativeCopyInspectionTokens(
@@ -62,12 +70,14 @@ export function saveNativeCopyMessages(
   messages: Parameters<MessageMethods['bulkSaveMessages']>[0],
 ): Promise<unknown> {
   const provenance = getNativeCopyProvenance(messages);
-  return provenance.privateTextTokens.size > 0
+  return provenance.providerBlocks || provenance.privateTextTokens.size > 0
     ? save(messages, true, provenance)
     : save(messages, true);
 }
 
 export function transferNativeCopyProvenance<T extends object>(source: object, target: T): T {
+  const block = copiedBlocks.get(source);
+  if (block) copiedBlocks.set(target, block);
   const tokens = copiedTokens.get(source);
   if (tokens != null) {
     copiedTokens.set(target, tokens);
@@ -82,7 +92,10 @@ export function createNativeCopyPreflight(
   return async (snapshot, context) => {
     await preflight?.(snapshot, context);
     const trusted = getPrivateTextInspectionTokens(context?.canonicalMessages ?? []);
-    for (const message of snapshot.messages) {
+    // The share projection anonymizes ids in place, preserving canonical row order.
+    for (const [index, message] of snapshot.messages.entries()) {
+      const block = context?.canonicalMessages[index]?.providerBlock;
+      if (block) copiedBlocks.set(message, block);
       const tokens: string[] = [];
       if (message.isCreatedByUser === true && typeof message.text === 'string') {
         for (const match of message.text.matchAll(storedMarker)) {

@@ -40,6 +40,7 @@ const {
   saveTurnMessageAfterConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
+  providerBlockFields,
   withInputModel,
   stampPrivateTextMessage,
   deferPrivateTextStart,
@@ -1271,6 +1272,7 @@ class BaseClient {
     let _messages = this.constructor.getMessagesForConversation({
       messages,
       parentMessageId,
+      purpose: 'load',
       mapMethod,
       reusedUserMessage,
     });
@@ -1300,6 +1302,7 @@ class BaseClient {
       _messages = this.constructor.getMessagesForConversation({
         messages,
         parentMessageId,
+        purpose: 'load',
         mapMethod,
         summary: true,
       });
@@ -1365,11 +1368,14 @@ class BaseClient {
             user,
             ...(hasAddedConvo && { addedConvo: true }),
           },
-          getTurnSaveMetadata(
-            req,
-            'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
-            message,
-          ),
+          {
+            ...getTurnSaveMetadata(
+              req,
+              'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
+              message,
+            ),
+            ...providerBlockFields(this.truncationSink, this.currentMessages?.at(-1)),
+          },
         ),
     );
 

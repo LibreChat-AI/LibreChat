@@ -69,6 +69,8 @@ const messageSchema: Schema<IMessage> = new Schema(
     responseFileReplay: { type: String, select: false },
     privacyRevision: { type: String },
     privateTextTokens: { type: [String], select: false, default: undefined },
+    /** On an intervened reply, the input text digest or "output" for an answer-only block. */
+    providerBlock: { type: String, select: false },
     /** Server-written only (`saveMessage` metadata, `setMessageContextAnchor`); may hold memory
      *  text, so both stay out of ordinary reads, shares and forks. */
     contextUpdates: { type: [contextEntrySchema], select: false, default: undefined },

@@ -95,6 +95,7 @@ const {
   saveTerminalUserMessage,
   persistPausedUserMessage,
   getTurnSaveMetadata,
+  providerBlockFields,
   withContextAnchorRead,
   withInputModel,
   inputForStream,
@@ -3353,6 +3354,7 @@ async function continueRequest({
             }),
           },
           {
+            ...providerBlockFields(client.truncationSink, userMessage),
             context: responseIsUnfinished
               ? 'api/server/controllers/agents/request.js - terminal response unfinished'
               : 'api/server/controllers/agents/request.js - resumable response end',

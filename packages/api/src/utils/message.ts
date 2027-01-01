@@ -481,7 +481,12 @@ export function withoutServerRecords<T extends object>(
   > & { langfuseSampled: false };
 }
 
-type ForkPrivateFields = 'privateText' | 'privacyRevision' | 'privateTextTokens' | 'providerItems';
+type ForkPrivateFields =
+  | 'providerBlock'
+  | 'privateText'
+  | 'privacyRevision'
+  | 'privateTextTokens'
+  | 'providerItems';
 
 /**
  * Removes server-private provenance, trace refs, and provider items from a cloned message
@@ -495,6 +500,7 @@ export function withoutForkPrivateFields<T extends object>(
 ): Omit<T, ForkPrivateFields> & { langfuseSampled: false } {
   const {
     privateText: _privateText,
+    providerBlock: _providerBlock,
     privacyRevision: _privacyRevision,
     privateTextTokens: _privateTextTokens,
     providerItems: _providerItems,

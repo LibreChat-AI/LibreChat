@@ -48,6 +48,7 @@ import { ContentFilterError } from '~/middleware/contentFilter';
 import { createStoredForegroundResponseReader } from './stored';
 import { prepareResponseRunPrompt } from '../remote/prompt';
 import { stopUserGenerations } from '~/user/generations';
+import { providerBlockFields } from '../intervention';
 import { createAgentRunEnvelope } from '../envelope';
 import { executeAgentRun } from '../remote/host';
 import { responseSignatures } from './types';
@@ -121,7 +122,7 @@ function result(): ResponsesBody {
     ],
   });
 }
-async function save(response: ResponsesBody) {
+async function save(response: ResponsesBody, metadata?: { providerBlock?: string }) {
   const context = { userId: owner.userId };
   await requireResponseStorageWrite(
     db.saveConvo(context, { conversationId, endpoint: 'agents', agent_id: 'agent' }),
@@ -136,15 +137,19 @@ async function save(response: ResponsesBody) {
     db,
   );
   return requireResponseStorageWrite(
-    db.saveMessage(context, {
-      messageId: response.id,
-      conversationId,
-      ...projectStoredResponseMessage(response, chain.parentMessageId),
-      isCreatedByUser: false,
-      sender: 'Agent',
-      endpoint: 'agents',
-      model: response.model,
-    }),
+    db.saveMessage(
+      context,
+      {
+        messageId: response.id,
+        conversationId,
+        ...projectStoredResponseMessage(response, chain.parentMessageId),
+        isCreatedByUser: false,
+        sender: 'Agent',
+        endpoint: 'agents',
+        model: response.model,
+      },
+      metadata,
+    ),
     { conversationId, messageId: response.id },
   );
 }
@@ -204,6 +209,22 @@ it.each([conversationId, responseId])('preserves legacy tokenCount usage for %s'
     expect(read.body.accounting).toMatchObject({ status: 'unavailable', calls: [] });
   }),
 );
+
+it('keeps a blocked response readable but starts its continuation with empty history', () =>
+  scoped(async () => {
+    await save(result(), providerBlockFields({ intervention: 'input' }, { text: 'input' }));
+    const restarted = createMethods(mongoose);
+    const history = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId, previousResponseId: responseId },
+      restarted,
+    );
+    expect(history).toEqual([]);
+    const read = await request(appFor())
+      .get('/' + responseId)
+      .expect(200);
+    expect(read.body.id).toBe(responseId);
+    expect(JSON.stringify(read.body)).not.toContain('providerBlock');
+  }));
 
 it('stores canonical tool history and accounting, resolves the returned response ID and retrieves that exact turn', () =>
   scoped(async () => {

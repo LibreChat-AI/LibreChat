@@ -96,12 +96,12 @@ const MAX_SUBAGENT_CONTROL_MESSAGE_LENGTH = 4 * 1024;
 const MAX_SUBAGENT_CONTROL_RECEIPT_CAS_ATTEMPTS = 64;
 const HITL_MESSAGE_FILTER_FIELD_SET = new Set<string>(HITL_MESSAGE_FILTER_FIELDS);
 
-const CONTEXT_PRIVATE_FIELDS = ['contextUpdates', 'contextAnchor'] as const;
+const SERVER_PRIVATE_FIELDS = ['contextUpdates', 'contextAnchor', 'providerBlock'] as const;
 
 /** Written only through `saveMessage` metadata and `setMessageContextAnchor`, never from input. */
-function stripContextFields(record: Record<string, unknown>): void {
+function stripServerFields(record: Record<string, unknown>): void {
   for (const key of Object.keys(record)) {
-    if (CONTEXT_PRIVATE_FIELDS.some((field) => key === field || key.startsWith(`${field}.`))) {
+    if (SERVER_PRIVATE_FIELDS.some((field) => key === field || key.startsWith(`${field}.`))) {
       delete record[key];
     }
   }
@@ -939,6 +939,7 @@ export interface PrivateTextRead {
 }
 
 interface MessageSaveMetadata {
+  providerBlock?: string;
   responseFileReplay?: string;
   /** Stored files that a message of an API request names. Those that its sender owns are saved as
    *  the `files` of the message. */
@@ -1072,7 +1073,10 @@ export interface MessageMethods {
   bulkSaveMessages(
     messages: Array<Partial<IMessage>>,
     overrideTimestamp?: boolean,
-    provenance?: { privateTextTokens: ReadonlyMap<string, readonly string[]> },
+    provenance?: {
+      privateTextTokens: ReadonlyMap<string, readonly string[]>;
+      providerBlocks?: ReadonlyMap<string, string>;
+    },
   ): Promise<unknown>;
   /**
    * Stores the anchor of the context segment a summary opens, on the user's message carrying it.
@@ -1690,7 +1694,10 @@ export function createMessageMethods(
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
-      stripContextFields(update);
+      stripServerFields(update);
+      if (metadata?.providerBlock && params.isCreatedByUser === false) {
+        update.providerBlock = metadata.providerBlock;
+      }
       if (metadata?.contextUpdates != null && params.isCreatedByUser === true) {
         update.contextUpdates = metadata.contextUpdates;
       }
@@ -2141,7 +2148,10 @@ export function createMessageMethods(
   async function bulkSaveMessages(
     messages: Array<Record<string, unknown>>,
     overrideTimestamp = false,
-    provenance?: { privateTextTokens: ReadonlyMap<string, readonly string[]> },
+    provenance?: {
+      privateTextTokens: ReadonlyMap<string, readonly string[]>;
+      providerBlocks?: ReadonlyMap<string, string>;
+    },
   ) {
     const claim = fixedScheduleClaim(deps);
     try {
@@ -2179,7 +2189,9 @@ export function createMessageMethods(
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
-        stripContextFields(normalizedMessage);
+        stripServerFields(normalizedMessage);
+        const block = provenance?.providerBlocks?.get(String(message.messageId));
+        if (block && !message.isCreatedByUser) normalizedMessage.providerBlock = block;
         const tokens = provenance?.privateTextTokens.get(String(message.messageId));
         const text = message.text;
         if (
@@ -3537,7 +3549,7 @@ export function createMessageMethods(
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
-      stripContextFields(update);
+      stripServerFields(update);
       const protectedFields = [
         'text',
         'content',

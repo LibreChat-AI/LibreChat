@@ -1066,6 +1066,7 @@ export async function runRemoteResponse(
           causes: answer.readCauses(),
           ratings: answer.readRatings(),
           forwards: answer.readForwards(),
+          intervention: answer.intervention,
           signatures: answer.readSignatures(),
           summary: answer.readSummary(),
           contextMeta: answer.readContextMeta(),
@@ -1081,6 +1082,7 @@ export async function runRemoteResponse(
           forwards,
           summary,
           signatures,
+          intervention,
           contextMeta,
         }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
@@ -1091,6 +1093,7 @@ export async function runRemoteResponse(
         return turn.stage(
           {
             ...turnInput,
+            intervention,
             run,
             execution,
             response: {
@@ -1110,7 +1113,7 @@ export async function runRemoteResponse(
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
             transport,
-            onStored: (stored) => title?.start(run, stored),
+            onStored: (stored) => (intervention ? title?.skip() : title?.start(run, stored)),
           },
           turnStorage,
         );

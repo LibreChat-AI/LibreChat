@@ -4,6 +4,7 @@ import type { IContextEntry } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { blockedInput } from '../agents/intervention';
 
 /**
  * Fields the history read selects beyond the default projection. `trigger` is read so a model
@@ -11,7 +12,7 @@ import { getSafeErrorMetadata } from '../utils/errors';
  * (`appendEvent`); nothing else of it reaches a model. `providerItems` are the provider output
  * items of the stored tool rounds, replayed to the model as it sent them.
  */
-const HISTORY_SELECT = '+privateTextTokens +trigger +providerItems';
+const HISTORY_SELECT = '+privateTextTokens +trigger +providerItems +providerBlock';
 
 /**
  * Share of a conversation's rows a branch-only read must skip to be worth issuing. The narrowed
@@ -121,6 +122,7 @@ export function indexHistoryRows<T extends StoredRow>(
 export function orderHistory({
   messages,
   parentMessageId,
+  purpose,
   prepareRow,
   mapMethod,
   mapCondition,
@@ -128,7 +130,9 @@ export function orderHistory({
   reusedUserMessage,
   omit,
 }: {
-  messages?: readonly TMessage[] | null;
+  messages?: readonly (TMessage & { providerBlock?: string })[] | null;
+  /** Keep empty links until the next message has been attached to the saved branch tip. */
+  purpose?: 'load' | 'prompt';
   parentMessageId?: string | null;
   prepareRow?: ((row: TMessage) => TMessage) | null;
   mapMethod?: ((row: TMessage) => TMessage) | null;
@@ -146,6 +150,29 @@ export function orderHistory({
     const row = byId.get(id);
     if (!row) break;
     visited.add(id);
+    if (purpose && row.providerBlock && !row.isCreatedByUser) {
+      const parent = byId.get(row.parentMessageId ?? undefined);
+      if (parent && blockedInput(row, parent)) {
+        visited.add(parent.messageId);
+        id = parent.parentMessageId;
+      } else {
+        id = row.parentMessageId;
+      }
+      if (purpose === 'load') {
+        // A follow-up still points at this exact reply. Only the link is needed
+        // before attachment hydration, summary selection and the final prompt walk.
+        const link = {
+          messageId: row.messageId,
+          conversationId: row.conversationId,
+          parentMessageId: id ?? null,
+          isCreatedByUser: false,
+          text: '',
+          providerBlock: 'output',
+        };
+        ordered.push(link);
+      }
+      continue;
+    }
     if (!omit?.(row)) {
       const prepared = prepareRow != null ? prepareRow(row) : row;
       const checkpoint = checkpointFor?.(prepared);

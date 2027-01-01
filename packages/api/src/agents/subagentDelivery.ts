@@ -1,4 +1,5 @@
 import { Constants } from '@librechat/agents';
+import { isAIMessage } from '@librechat/agents/langchain/messages';
 import { isEphemeralAgentId, SubagentNotice } from 'librechat-data-provider';
 import type {
   HookCallback,
@@ -7,6 +8,25 @@ import type {
   SubagentContextAdapter,
 } from '@librechat/agents';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
+import type { OutputTruncationSink } from './truncation';
+import { recordIntervention } from './truncation';
+
+/** Child model ends are isolated from the parent's event stream. The SDK
+ * delivers their original messages when the child returns its tool result. */
+export function withChildInterventions(
+  sink: OutputTruncationSink,
+  next?: SubagentContextAdapter,
+): SubagentContextAdapter {
+  return {
+    prepare: next?.prepare ?? (async () => ({})),
+    complete: async (input, result) => {
+      for (const message of result.messages) {
+        if (isAIMessage(message)) recordIntervention(sink, message);
+      }
+      return (await next?.complete?.(input, result)) ?? result;
+    },
+  };
+}
 
 export const SUBAGENT_COMPLETION_DELIVERY = 'wakeup';
 

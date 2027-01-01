@@ -125,6 +125,7 @@ export type ShareContentPreflight = (
       readonly isCreatedByUser?: boolean;
       readonly privacyRevision?: string;
       readonly privateTextTokens?: readonly string[];
+      readonly providerBlock?: string;
     }[];
   },
 ) => Promise<void>;

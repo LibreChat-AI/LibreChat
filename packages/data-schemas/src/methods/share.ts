@@ -199,6 +199,7 @@ export type SharedMessagesPreflight = (
       readonly isCreatedByUser?: boolean;
       readonly privacyRevision?: string;
       readonly privateTextTokens?: readonly string[];
+      readonly providerBlock?: string;
     }[];
   },
 ) => void | Promise<void>;
@@ -1497,7 +1498,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           .clone()
           .populate({
             path: 'messages',
-            select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens`,
+            select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens +providerBlock`,
           })
           .select(includeSpec ? '+spec' : '')
           .lean<Omit<t.ISharedLink, 'messages'> & { messages: t.IMessage[] }>(),

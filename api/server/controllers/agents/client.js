@@ -2165,6 +2165,7 @@ class AgentClient extends BaseClient {
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
+      purpose: 'prompt',
       omit: excludeAssistantPrefix,
       ...createHistoryRowMapping(createMultiAgentMapper(this.options.agent, this.agentConfigs)),
     });
@@ -4407,6 +4408,7 @@ class AgentClient extends BaseClient {
           interactiveAssistant: isInteractiveAssistantRequest(this.options.req),
           appConfig,
           tokenCounter,
+          interventionSink: this.truncationSink,
           /** Bills subagent child-run model calls — foreground usage joins
            *  the parent batch, while detached usage is recorded per call and
            *  persisted with its child result because it may outlive this turn.
@@ -5208,6 +5210,7 @@ class AgentClient extends BaseClient {
         summarizationConfig: appConfig?.summarization,
         appConfig,
         tokenCounter,
+        interventionSink: this.truncationSink,
         subagentUsageSink: charger.sink(
           createSubagentUsageSink(
             this.collectedUsage,

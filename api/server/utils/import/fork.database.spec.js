@@ -4,6 +4,8 @@ const { Constants, EModelEndpoint, ForkOptions } = require('librechat-data-provi
 const {
   assertModelBoundContent,
   createSessionHandoff,
+  providerBlockFields,
+  orderHistory,
   extractDiscoveredToolsFromHistory,
   isContentFilterError,
 } = require('@librechat/api');
@@ -187,6 +189,34 @@ describe('forkConversation with excludeFiles (database)', () => {
     expect(answer.parentMessageId).toBe(question.messageId);
     expect(answer.attachments ?? []).toEqual([]);
     expect(result.anchor).toEqual({ sourceMessageId: 'assistant-1', messageId: answer.messageId });
+  });
+
+  it('keeps the original messages visible and the same model history in forks and duplicates', async () => {
+    await runAsSystem(() =>
+      mongoose.models.Message.updateOne(
+        { conversationId, messageId: 'assistant-1' },
+        { $set: providerBlockFields({ intervention: 'input' }, sourceMessages[0]) },
+      ),
+    );
+    const copies = [
+      await fork(),
+      await tenantStorage.run({ tenantId, userId: owner }, () =>
+        duplicateConversation({ userId: owner, conversationId }),
+      ),
+    ];
+    for (const { conversation } of copies) {
+      const rows = await runAsSystem(() =>
+        mongoose.models.Message.find({ conversationId: conversation.conversationId })
+          .select('+providerBlock')
+          .lean(),
+      );
+      const head = rows.find((row) => row.text === sourceMessages[2].text);
+      const branch = { messages: rows, parentMessageId: head.messageId };
+      expect(orderHistory(branch).map((row) => row.text)).toEqual(
+        sourceMessages.slice(0, 3).map((row) => row.text),
+      );
+      expect(orderHistory({ ...branch, purpose: 'prompt' })).toEqual([head]);
+    }
   });
 
   it('leaves the remote agent’s context with the original chat', async () => {

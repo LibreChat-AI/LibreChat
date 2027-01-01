@@ -32,6 +32,7 @@ export interface ResponseTurnWrites {
     | 'model'
     | 'metadata'
     | 'responseFileReplay'
+    | 'providerBlock'
     | 'unfinished'
     | 'finish_reason'
     | 'tokenCount'

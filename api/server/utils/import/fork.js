@@ -320,7 +320,7 @@ async function duplicateConversation({
       user: userId,
       conversationId,
     },
-    '+privateTextTokens',
+    '+privateTextTokens +providerBlock',
   );
 
   const importBatchBuilder =
