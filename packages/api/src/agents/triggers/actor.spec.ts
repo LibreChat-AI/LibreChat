@@ -11,7 +11,12 @@ import {
   forkAgentEventCheckpoint,
   getAgentCheckpointer,
 } from '../checkpointer';
-import { cancelAgentEventActor, executeAgentEventActor, resumeAgentEventActor } from './actor';
+import {
+  cancelAgentEventActor,
+  executeAgentEventActor,
+  resumeAgentEventActor,
+  readReusableActorContext,
+} from './actor';
 import { createAgentEventActionRecorder, findAgentEventAppliedAction } from './outcome';
 import { checkpointOwnerNamespacePrefix } from '../../stream/checkpoints';
 import { createAgentContextFingerprint } from '../compatibility';
@@ -668,6 +673,34 @@ describe('event actor host adapter', () => {
       status: 'applied',
       result: { action: { toolName: 'submit_move', toolCallId: 'call-detached' } },
     });
+  });
+
+  it('rebuilds from durable history after a block and can reuse the next successful turn', async () => {
+    const fingerprint = createAgentContextFingerprint({ agents: [{ id: 'agent-1', version: 2 }] });
+    const dependencies = deps();
+    const continuations = [];
+    for (const invocationId of ['blocked', 'next', 'later']) {
+      const result = await executeAgentEventActor(
+        {
+          user: 'user-1',
+          conversationId,
+          invocationId,
+          event: { id: invocationId, type: 'turn' },
+          signal: new AbortController().signal,
+          contextFingerprint: fingerprint,
+          readResultContext: () =>
+            readReusableActorContext({
+              truncationSink: invocationId === 'blocked' ? { intervention: 'input' } : {},
+              getEventActorContext: async () => ({ fingerprint, skillManifest: [] }),
+            }),
+          invoke: async ({ continuation }) => continuation,
+          readAppliedAction: () => ({ toolName: 'submit_move', toolCallId: invocationId }),
+        },
+        dependencies,
+      );
+      continuations.push(result.value);
+    }
+    expect(continuations).toEqual(['cold', 'cold', 'warm']);
   });
 
   it('cold-starts once, then forks and warm-continues only the next event', async () => {

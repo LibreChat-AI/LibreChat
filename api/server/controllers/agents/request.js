@@ -96,6 +96,7 @@ const {
   persistPausedUserMessage,
   getTurnSaveMetadata,
   providerBlockFields,
+  readReusableActorContext,
   withContextAnchorRead,
   withInputModel,
   inputForStream,
@@ -2883,7 +2884,7 @@ async function continueRequest({
               readAppliedAction: readAppliedEventAction,
               readSuspension: () =>
                 eventActorDetachedAction?.readSuspension() ?? client.readEventActorSuspension(),
-              readResultContext: () => client.getEventActorContext(),
+              readResultContext: () => readReusableActorContext(client),
             },
           };
         } else if (usesCheckpointStrategy) {
@@ -2900,7 +2901,7 @@ async function continueRequest({
               signal: job.abortController.signal,
               checkpointer: req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer,
               resolveContext: (state) => client.prepareEventActorContext(state),
-              readResultContext: () => client.getEventActorContext(),
+              readResultContext: () => readReusableActorContext(client),
               invoke: async (actorContext) => {
                 client.checkpointNamespace = actorContext.checkpointNamespace;
                 client.eventActorCheckpointId = actorContext.checkpointId;

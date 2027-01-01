@@ -22,6 +22,7 @@ import type { AgentEventCheckpointMessageOverlay } from '../checkpointer';
 import type { AgentContextFingerprint } from '../compatibility';
 import type { AgentTriggerExpectedAction } from './envelope';
 import type { AgentEventAppliedAction } from './types';
+import type { Intervention } from '../intervention';
 import { getAgentCheckpointer, getApprovalTtlMs } from '../checkpointer';
 import { createOwnedActorCheckpoints } from '../checkpoints/actor';
 import { agentContextFingerprintsMatch } from '../compatibility';
@@ -76,6 +77,16 @@ export interface AgentEventActorContext {
   contextMeta?: IAgentEventActorState['contextMeta'];
   compactionSemanticIndex?: IAgentEventActorState['compactionSemanticIndex'];
   checkpointMessageOverlay?: AgentEventCheckpointMessageOverlay;
+}
+
+/** An unfiltered checkpoint would replay the blocked turn. Omit its fingerprint
+ * so the next event must rebuild from the saved branch. */
+export async function readReusableActorContext(client?: {
+  truncationSink?: { intervention?: Intervention };
+  getEventActorContext(): Promise<AgentEventActorContext>;
+}): Promise<AgentEventActorContext | undefined> {
+  if (client?.truncationSink?.intervention) return;
+  return client?.getEventActorContext();
 }
 
 export interface ExecuteAgentEventActorResult<T> {

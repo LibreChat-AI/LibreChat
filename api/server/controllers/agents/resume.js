@@ -12,6 +12,7 @@ const {
   checkAccess,
   resumedPersistence,
   providerBlockFields,
+  readReusableActorContext,
   isResumedUserStop,
   refreshResumedSignal,
   createHandoffResumeObserver,
@@ -1664,7 +1665,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             readSuspension: () =>
               req._agentEventDetachedActionLifecycle?.readSuspension() ??
               client?.readEventActorSuspension(),
-            readResultContext: () => client?.getEventActorContext(),
+            readResultContext: () => readReusableActorContext(client),
           },
           {
             getSnapshot: getAgentEventActorSnapshot,
