@@ -5,8 +5,8 @@ import {
 } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
 import { answerTasks, answerText, createAnswerPreview, joinAnswer } from './preview';
+import { createHandoffTitles, handoffOutcomes, nameHandoffs } from './handoffs';
 import { responseOutputText } from '~/agents/responses/segments';
-import { createHandoffTitles } from './handoffs';
 
 const text = (value: string): MessageContentComplex => ({ type: 'text', text: value });
 
@@ -110,56 +110,6 @@ describe('createAnswerPreview', () => {
     preview.close();
   });
 
-  it('reads distinct targets in one batch and keeps failed reads generic', async () => {
-    const calls = new Map(
-      ['first', 'second', 'first'].map((target, i) => {
-        const id = String(i);
-        return [id, { id, name: 'lc_transfer_to_' + target, arguments: '{}' }] as const;
-      }),
-    );
-    const titles = createHandoffTitles({ userId: 'viewer' }, async (ids) =>
-      ids.join(',') === 'first,second' ? new Map([['first', 'Writer']]) : new Map(),
-    );
-    expect((await titles.finish(calls))?.map((task) => task.name)).toEqual([
-      'Writer',
-      'Agent',
-      'Writer',
-    ]);
-    const failed = createHandoffTitles({ userId: 'viewer' }, async () => {
-      throw new Error('offline');
-    });
-    expect((await failed.finish(calls))?.map((task) => task.name)).toEqual([
-      'Agent',
-      'Agent',
-      'Agent',
-    ]);
-  });
-
-  it('shares one short deadline across all terminal name reads and ignores late names', async () => {
-    let release!: (name: string) => void;
-    const pending = new Promise<string>((resolve) => {
-      release = resolve;
-    });
-    const titles = createHandoffTitles(
-      { userId: 'viewer' },
-      async () => new Map([['0', await pending]]),
-      undefined,
-      250,
-    );
-    const calls = new Map(
-      Array.from({ length: 10 }, (_, index) => {
-        const id = String(index);
-        return [id, { id, name: 'lc_transfer_to_' + id, arguments: '{}' }] as const;
-      }),
-    );
-    const done = titles.finish(calls);
-    await advance(250);
-    expect((await done)?.map((task) => task.name)).toEqual(Array(10).fill('Agent'));
-    release('Late');
-    await settle();
-    expect(titles.name('0')).toBeUndefined();
-  });
-
   const handoffs = (...targets: string[]) =>
     new Map(
       targets.map((target, i) => {
@@ -167,57 +117,51 @@ describe('createAnswerPreview', () => {
         return [id, { id, name: 'lc_transfer_to_' + target, arguments: '{}' }] as const;
       }),
     );
+  /** The cards of a run that handed over to each target, as they are before a name is read. */
+  const ended = (...targets: string[]) => {
+    const rows = handoffOutcomes(handoffs(...targets))!;
+    const cards = rows.map(({ id, status }) => ({ id, name: 'Agent', status }));
+    return { rows, cards };
+  };
 
-  it('reads every name once more at the end, in one read that a later look repeats', async () => {
-    let visible = new Map([
-      ['loaded', 'Editor'],
-      ['found', 'Writer'],
+  it('keeps the target and the outcome of each handoff, and no name', () => {
+    expect(
+      handoffOutcomes(handoffs('first', 'second'), [{ toolCallId: '1', targetAgentId: 'second' }]),
+    ).toEqual([
+      { id: '0', target: 'first', status: 'error' },
+      { id: '1', target: 'second', status: 'complete' },
     ]);
-    const reads: string[] = [];
-    const titles = createHandoffTitles(
-      { userId: 'viewer' },
-      async (ids) => {
-        reads.push(ids.join(','));
-        return visible;
-      },
-      (id) => (id === 'loaded' ? 'Editor' : undefined),
-    );
-    expect(titles.name('loaded')).toBe('Editor');
-    titles.name('found');
-    await settle();
-    expect(titles.name('found')).toBe('Writer');
-
-    visible = new Map();
-    const calls = handoffs('loaded', 'found');
-    const names = async () => (await titles.finish(calls))?.map((task) => task.name);
-    expect(await names()).toEqual(['Agent', 'Agent']);
-    visible = new Map([['found', 'Writer']]);
-    expect(await names()).toEqual(['Agent', 'Agent']);
-    expect(reads).toEqual(['found', 'loaded,found']);
+    expect(handoffOutcomes(new Map())).toBeUndefined();
   });
 
-  it.each(['fails', 'runs out of time'])(
-    'shows only the names the run loaded when the last read %s',
-    async (ending) => {
-      let last = false;
-      const titles = createHandoffTitles(
-        { userId: 'viewer' },
-        async () => {
-          if (!last) return new Map([['found', 'Writer']]);
-          if (ending === 'fails') throw new Error('offline');
-          return new Promise<Map<string, string>>(() => {});
-        },
-        (id) => (id === 'loaded' ? 'Editor' : undefined),
-        250,
-      );
-      titles.name('found');
-      await settle();
-      last = true;
-      const done = titles.finish(handoffs('loaded', 'found'));
-      await advance(250);
-      expect((await done)?.map((task) => task.name)).toEqual(['Editor', 'Agent']);
-    },
-  );
+  it('names distinct targets in one batch and keeps failed reads generic', async () => {
+    const { rows, cards } = ended('first', 'second', 'first');
+    const names = async (read: Parameters<typeof nameHandoffs>[3]) =>
+      (await nameHandoffs(cards, rows, { userId: 'viewer' }, read)).map((task) => task.name);
+    expect(
+      await names(async (ids) =>
+        ids.join(',') === 'first,second' ? new Map([['first', ' Team\nWriter ']]) : new Map(),
+      ),
+    ).toEqual(['Team Writer', 'Agent', 'Team Writer']);
+    expect(
+      await names(async () => {
+        throw new Error('offline');
+      }),
+    ).toEqual(['Agent', 'Agent', 'Agent']);
+  });
+
+  it('shows no name that is not confirmed within one short deadline', async () => {
+    const { rows, cards } = ended(...Array.from({ length: 10 }, (_, index) => String(index)));
+    const done = nameHandoffs(
+      cards,
+      rows,
+      { userId: 'viewer' },
+      () => new Promise<Map<string, string>>(() => {}),
+      250,
+    );
+    await advance(250);
+    expect((await done).map((task) => task.name)).toEqual(Array(10).fill('Agent'));
+  });
 
   it('writes the first text at once, then at most once per interval, ending with the latest', async () => {
     const write = jest.fn(async () => {});

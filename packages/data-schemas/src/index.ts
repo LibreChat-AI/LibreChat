@@ -206,6 +206,7 @@ export type {
   ResponseReservationResult,
   ResponseMutationResult,
   ResponseReviewCheckpoint,
+  ResponseHandoff,
   ResponseResumeIntent,
   ResponseResumeReservation,
   ResponseResumeResult,

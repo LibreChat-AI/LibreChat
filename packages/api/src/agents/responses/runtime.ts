@@ -85,6 +85,7 @@ import { markNativeCodeToolApprovalRequests, resolveStoredCodeApprovalMode } fro
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { createsAutomation, resolveRunApproval } from '../automations/approval';
 import { captureAuthoredSkills, restoreAuthoredSkills } from '../authored';
+import { createHandoffTitles, handoffOutcomes } from '../remote/handoffs';
 import { AgentRunBalanceError, getAgentErrorMetadata } from '../errors';
 import { isToolInputResume, readAnsweredInputs } from '../hitl/input';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
@@ -102,7 +103,6 @@ import { resolveResponseContinuation } from './persistence';
 import { SubmissionRefusedError } from '../hooks/refusal';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
-import { createHandoffTitles } from '../remote/handoffs';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { isNothingToSendError } from '../remote/empty';
@@ -399,12 +399,10 @@ export function createResponseExecutionRuntime(
   let handoffs: ReturnType<typeof createHandoffTitles> | undefined;
   let outcome: Run<IState>['getHandoffOutcome'] | undefined;
   /** The handoffs of this answer as they stand. One confirmed before a pause stays confirmed,
-   *  however little the run that goes on from it got to do. */
-  async function channelTasks() {
+   *  however little the run that goes on from it got to do. Nothing here waits. */
+  function channelTasks() {
     const tasks =
-      handoffs && live
-        ? await handoffs.finish(live.toolCalls, outcome?.()?.transitions)
-        : undefined;
+      handoffs && live ? handoffOutcomes(live.toolCalls, outcome?.()?.transitions) : undefined;
     const paused = admission?.resume ? admission.record.review?.channelHandoffs : undefined;
     if (!paused) return tasks;
     const merged = new Map(tasks?.map((task) => [task.id, task]));
@@ -723,7 +721,7 @@ export function createResponseExecutionRuntime(
             ...identity,
             status: final.status,
             responseJSON: JSON.stringify(final),
-            channelHandoffs: await channelTasks(),
+            channelHandoffs: channelTasks(),
             ...(paused?.stoppedTurnJSON != null && { turnJSON: paused.stoppedTurnJSON }),
             ...(!candidate && kept && { turnJSON: kept.turnJSON }),
             ...(checkpoint ??
@@ -756,7 +754,7 @@ export function createResponseExecutionRuntime(
       ...enrolledExecution.getPersistenceIdentity(),
       status: prepared.status,
       responseJSON: JSON.stringify(prepared),
-      channelHandoffs: await channelTasks(),
+      channelHandoffs: channelTasks(),
       ...(turnJSON == null ? {} : { turnJSON }),
       ...(checkpoint ??
         (admission.resume && admission.record.review?.checkpointConfigJSON
@@ -823,7 +821,7 @@ export function createResponseExecutionRuntime(
     const job = await continuation.jobs?.getJob(admission.record.responseId);
     if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
     // A handoff can come before any output, and its outcome is only here until it is saved.
-    if (!output.length && !(await channelTasks())?.length) return;
+    if (!output.length && !channelTasks()?.length) return;
     const response = {
       ...stoppedResponse(previous() ?? pending, output),
       ...kept,
@@ -1120,7 +1118,7 @@ export function createResponseExecutionRuntime(
         background: true,
         store: true,
       };
-      const handedOver = (await channelTasks())?.filter((task) => task.status === 'complete');
+      const handedOver = channelTasks()?.filter((task) => task.status === 'complete');
       const paused = await pauseResponseForReview(
         {
           run: input.run,
@@ -1324,7 +1322,6 @@ export function createResponseExecutionRuntime(
           admission.record,
           continuation.getRemoteAgentNames,
           handoffName,
-          intervalMs,
         );
       }
       return createAnswerPreview({

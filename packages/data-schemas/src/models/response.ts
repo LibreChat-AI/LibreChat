@@ -1,5 +1,4 @@
 import { Schema } from 'mongoose';
-import type { ChannelRunLiveTask } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
@@ -22,6 +21,13 @@ export type StoredResponseStatus =
   | 'incomplete'
   | 'cancelled';
 
+/** A handoff as a run left it. It holds no name: saving one never waits for a name. */
+export interface ResponseHandoff {
+  id: string;
+  status: 'complete' | 'error';
+  target?: string;
+}
+
 export interface ResponseReviewCheckpoint {
   actionId: string;
   providerExecutionId: string;
@@ -33,7 +39,7 @@ export interface ResponseReviewCheckpoint {
   /** The turn as it is saved if the run is stopped while it waits; its questions are stored. */
   stoppedTurnJSON?: string;
   /** Handoffs confirmed before the pause, for an end written without the run that made them. */
-  channelHandoffs?: ChannelRunLiveTask[];
+  channelHandoffs?: ResponseHandoff[];
   /** Visible assistant token counter, separate from billed multi-model usage. */
   visibleOutputTokens?: number;
   /** Private reviewed graph/tool/checkpoint bindings retained after the job consumes its action. */
@@ -66,8 +72,8 @@ export interface ResponseTerminalReceipt {
   ownerId?: string;
   status: 'completed' | 'failed' | 'incomplete' | 'cancelled';
   responseJSON: string;
-  /** Private, viewer-scoped handoff outcomes. Never part of the Responses wire output. */
-  channelHandoffs?: ChannelRunLiveTask[];
+  /** Private handoff outcomes. Never part of the Responses wire output. */
+  channelHandoffs?: ResponseHandoff[];
   /** Private immutable projection facts for canonical history recovery. */
   turnJSON?: string;
   checkpointNamespace?: string;
@@ -112,7 +118,7 @@ export interface StoredResponseRecord {
   /** The process executing the run; `ProcessPresence` says whether it still lives. */
   processId?: string;
   responseJSON?: string;
-  channelHandoffs?: ChannelRunLiveTask[];
+  channelHandoffs?: ResponseHandoff[];
   cancellationRequestedAt?: number;
   review?: ResponseReviewCheckpoint;
   resume?: ResponseResumeIntent;
@@ -128,11 +134,11 @@ export function createStoredResponseModel(
 ): Model<StoredResponseRecord> {
   const channelHandoffs = {
     type: [
-      new Schema<ChannelRunLiveTask>(
+      new Schema<ResponseHandoff>(
         {
           id: { type: String, required: true, maxlength: 64 },
-          name: { type: String, required: true, maxlength: 160 },
           status: { type: String, required: true, enum: ['complete', 'error'] },
+          target: String,
         },
         { _id: false },
       ),

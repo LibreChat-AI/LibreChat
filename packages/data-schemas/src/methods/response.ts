@@ -33,6 +33,7 @@ export type {
   StoredResponseRecord,
   StoredResponseStatus,
   ResponseReviewCheckpoint,
+  ResponseHandoff,
   ResponseResumeIntent,
   ResponseTerminalReceipt,
 } from '~/models/response';

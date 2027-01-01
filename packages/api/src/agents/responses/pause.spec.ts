@@ -681,10 +681,13 @@ it('captures a real SDK question interrupt and cancels its actual durable checkp
 
 describe('a handoff before a pause', () => {
   const transfer = { id: 'handoff', name: 'lc_transfer_to_child', arguments: '{}' };
-  const confirmed = [{ id: 'handoff', name: 'Writer', status: 'complete' }];
+  const confirmed = [{ id: 'handoff', target: 'child', status: 'complete' }];
+  const writer = { id: 'handoff', name: 'Writer', status: 'complete' };
 
   /** A channel run whose Agent handed over and then paused, through the runtime's own hooks. */
   async function pausedAfterHandoff() {
+    /* A name lookup that never answers: saving the pause must not wait for it. */
+    const lookup = jest.fn(() => new Promise<Map<string, string>>(() => {}));
     const reserved = await reserveOriginal('channel:run-1');
     if (!reserved.ok) throw new Error('Reservation failed');
     const secret = 'handoff-pause-test-secret';
@@ -730,7 +733,7 @@ describe('a handoff before a pause', () => {
           describeFailure: () => 'It failed.',
           getMessage: async () => null,
           jobs: manager,
-          getRemoteAgentNames: async () => new Map([['child', 'Writer']]),
+          getRemoteAgentNames: lookup,
         });
         runtime.inputChain({
           messages: [{ messageId: 'original-user-message' }],
@@ -833,6 +836,7 @@ describe('a handoff before a pause', () => {
     const paused = (await storage.read(owner, responseId))!;
     expect(paused.status).toBe('requires_action');
     expect(paused.channelHandoffs).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
     return paused;
   }
 
@@ -865,10 +869,12 @@ describe('a handoff before a pause', () => {
         },
         cancel: async () => {},
       });
+      let visible = new Map([['child', 'Writer']]);
       const project = createChannelResponseProjection({
         storage,
         readResponse: service.retrieve,
         cancelResponse: service.cancel,
+        getRemoteAgentNames: async () => visible,
       });
       const run = {
         tenantId: owner.tenantId,
@@ -887,11 +893,12 @@ describe('a handoff before a pause', () => {
       } as Parameters<typeof project>[0];
       const shown = await project(run);
       expect(shown.snapshot.status).toBe('requires_action');
-      expect(shown.tasks).toEqual(confirmed);
+      expect(await shown.tasks?.()).toEqual([writer]);
+      const anonymous = [{ id: 'handoff', name: 'Agent', status: 'complete' }];
       const untitled = channelPreviewConfigSchema.parse({ taskDisplayMode: 'off' });
-      expect((await project(run, untitled)).tasks).toEqual([
-        { id: 'handoff', name: 'Agent', status: 'complete' },
-      ]);
+      expect(await (await project(run, untitled)).tasks?.()).toEqual(anonymous);
+      visible = new Map();
+      expect(await (await project(run)).tasks?.()).toEqual(anonymous);
     }));
 
   it('keeps it when the owner stops the paused run', () =>

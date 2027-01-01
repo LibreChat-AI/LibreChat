@@ -77,6 +77,7 @@ const execution = createChannelExecutionAdapter({
     readResponse: readBackgroundResponse,
     cancelResponse: cancelBackgroundResponse,
     readJob: (responseId) => GenerationJobManager.getJob(responseId),
+    getRemoteAgentNames: db.getRemoteAgentNames,
   }),
 });
 const artifactReader = createChannelArtifactReader({
