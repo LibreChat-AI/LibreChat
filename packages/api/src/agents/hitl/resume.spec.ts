@@ -1,4 +1,3 @@
-import { ContentTypes as PartTypes } from 'librechat-data-provider';
 import {
   ContentTypes,
   GraphEvents,
@@ -6,7 +5,7 @@ import {
   createContentAggregator,
   type RunStep,
 } from '@librechat/agents';
-import type { Agents, TMessageContentParts } from 'librechat-data-provider';
+import type { Agents } from 'librechat-data-provider';
 import {
   mapToolApprovalResolutions,
   mapAskUserAnswer,
@@ -32,9 +31,7 @@ import {
   attachToolApprovals,
   parseResolvedToolApprovals,
   findAskUserQuestionContentIndex,
-  endWithoutFile,
 } from './resume';
-import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { buildToolApprovalPayload } from './__fixtures__/approval';
 import { captureChatTurnOrigin } from '~/agents/chat/origin';
 
@@ -1249,43 +1246,5 @@ describe('durable tool approvals', () => {
     expect(content).toEqual(before);
     expect(attachResolvedDecisions(content, {})).toBe(content);
     expect(attachToolApprovals(content, [{ toolCallId: 'other', approval }])).toBe(content);
-  });
-});
-
-describe('endWithoutFile', () => {
-  const turn = (): TMessageContentParts[] => [
-    {
-      type: PartTypes.TOOL_CALL,
-      tool_call: { id: 'ran', name: 'search', args: '{}', output: 'found' },
-    },
-    {
-      type: PartTypes.TOOL_CALL,
-      tool_call: { id: 'waited', name: 'send', args: '{}', awaitingApproval: true },
-    },
-  ];
-
-  it('says that a file is gone, and that only the call that waited did not run', () => {
-    const content = turn();
-    expect(endWithoutFile(new AttachmentObjectNotFoundError('file-1'), content)).toBe(true);
-    expect(content).toEqual([
-      turn()[0],
-      {
-        type: 'tool_call',
-        tool_call: {
-          id: 'waited',
-          name: 'send',
-          args: '{}',
-          progress: 1,
-          output: expect.stringMatching(/^Blocked: /),
-        },
-      },
-      { type: 'error', error: '{"type":"file_unavailable"}' },
-    ]);
-  });
-
-  it('leaves the turn to others for any other error', () => {
-    const content = turn();
-    expect(endWithoutFile(new Error('down'), content)).toBe(false);
-    expect(content).toEqual(turn());
   });
 });
