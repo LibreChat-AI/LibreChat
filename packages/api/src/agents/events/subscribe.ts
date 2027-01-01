@@ -8,6 +8,17 @@ import {
   refusedPlaceholders,
   SUBSCRIPTION_SHAPES,
   SUBSCRIBE_INSTRUCTIONS_MAX,
+  toolNeedsSchema,
+} from 'librechat-data-provider';
+import type {
+  AgentEventProvider,
+  SubscriptionIdentity,
+  ToolNeeds,
+  ConfirmRunGrant,
+  FollowAccess,
+  Subscription,
+  Connection,
+  Watch,
 } from 'librechat-data-provider';
 import type {
   Subscriptions,
@@ -16,7 +27,6 @@ import type {
   Watches,
   IRole,
 } from '@librechat/data-schemas';
-import type { AgentEventProvider, Subscription, Connection, Watch } from 'librechat-data-provider';
 import type {
   AutomationCallerDeps,
   AutomationTools,
@@ -27,6 +37,8 @@ import type {
 import type { SubscribeLimits } from '~/agents/automations/settings';
 import type { PreviewFollow } from '~/agents/automations/approval';
 import type { Described, Providers, Referred } from './providers';
+import type { RunGrantService } from '~/agents/authority/service';
+import type { IJobStore } from '~/stream/interfaces/IJobStore';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { People, Person, Unseen } from './person';
 import type { Followed, Follows } from './provider';
@@ -43,7 +55,9 @@ import {
 import { DEFAULT_MAX_PER_USER, eventSettings, followLimits } from './settings';
 import { resolveSubscribeToolLimits } from '~/agents/automations/settings';
 import { SUBSCRIBE_FAMILY } from '~/agents/automations/approval';
+import { RunGrantError } from '~/agents/authority/service';
 import { hasChannelName } from '~/agents/responses/person';
+import { grantNeeds } from '~/agents/authority/markers';
 import { readRunFacts } from '~/agents/automations/run';
 import { isChannelMessage } from '~/agents/chat/origin';
 import { getRunSecrets } from '~/agents/host/context';
@@ -82,6 +96,15 @@ const subscribeSchema = z
       .optional()
       .describe('What to do when an event arrives. The event and this chat are shown with it'),
     days: z.number().int().min(1).optional().describe('How long to follow. Default: the longest'),
+    bots: z
+      .boolean()
+      .optional()
+      .describe('Also events by bots, such as a review bot. The person sees this on the card'),
+    needs: toolNeedsSchema
+      .optional()
+      .describe(
+        'The few tools you need when an event arrives, by the names you call them by, and why in one short sentence. The person decides on the card; naming them allows nothing',
+      ),
   })
   .strict();
 const approvedSchema = subscribeSchema.extend({
@@ -111,6 +134,10 @@ export interface SubscribeToolDeps {
   /** Asks for a token connection's webhooks to deliver what is followed through it now. */
   changed: TokenUpkeep['changed'];
   getConvo: (userId: string, conversationId: string) => Promise<object | null>;
+  /** The service behind Tool access, which stores what the person chose on the card. */
+  grants: () => Pick<RunGrantService<SubscriptionIdentity>, 'draft' | 'view' | 'confirm'>;
+  /** Where a chat's turn keeps what its person decided. */
+  jobs: { getJobStore: () => Pick<IJobStore, 'getJob'> | null | undefined };
   /** The address of the app, for links into Automations. */
   clientUrl?: string;
 }
@@ -165,6 +192,11 @@ const CHANNEL = refuse(
   'This chat runs in Slack or Discord, and answers to events cannot go there yet. The person can ask for this in a chat in LibreChat.',
 );
 const NOTHING = refuse('not_following', 'This chat does not follow that item.');
+
+const ACCESS_CHANGED = refuse(
+  'access_changed',
+  'The tools or their access changed after the person was asked. Nothing was followed. Ask again.',
+);
 
 /** What an unconfirmed access means to a person in a chat. */
 const UNSEEN: Record<Unseen, string> = {
@@ -272,13 +304,58 @@ function shown(watch: Watch): Record<string, unknown> {
 }
 
 /** Which events a subscription, as its owner has set it by now, keeps from the chats under it. */
-function undelivered({ bots, actors, when }: Subscription): string | undefined {
+function undelivered({ actors, when }: Subscription, bots: boolean): string | undefined {
   const left = [
     ...(bots ? [] : ['by bots']),
     ...(actors === 'write' ? ['by people who may not write to the repository'] : []),
     ...(when == null ? [] : ['that do not meet the conditions the person set at the link']),
   ];
   return left.length === 0 ? undefined : `Events ${left.join(', and ')}.`;
+}
+
+/** The person's yes to this very call, with the tool access they chose. Never read from arguments. */
+async function readApproval(
+  { jobs }: SubscribeToolDeps,
+  { user, conversationId, toolCallId, preview }: SubscribeRun,
+): Promise<{ access?: FollowAccess } | undefined> {
+  if (preview || !conversationId || !toolCallId) return undefined;
+  const job = await jobs.getJobStore()?.getJob(conversationId);
+  if (job?.userId !== user.id) return undefined;
+  const decided = job.resolvedToolApprovals?.find((entry) => entry.toolCallId === toolCallId);
+  return decided?.approval.decision === 'approve' ? { access: decided.access } : undefined;
+}
+
+/** What the agent asked for that the person did not turn down: leaving a tool out is an answer. */
+function openNeeds(asked?: ToolNeeds, access?: FollowAccess): ToolNeeds | undefined {
+  if (!asked || access === 'none' || access === 'keep') return undefined;
+  const needs = grantNeeds(asked);
+  const tools = needs.tools.filter((tool) => access?.tools?.includes(tool) ?? true);
+  return tools.length > 0 ? { ...needs, tools } : undefined;
+}
+
+const sameTools = (left: readonly string[], right: readonly string[]): boolean =>
+  new Set(left).size === new Set(right).size && left.every((tool) => right.includes(tool));
+
+/**
+ * Stores the access the person chose. False when what they saw no longer holds, unless the same
+ * tools are allowed by now: by another card of the same batch, or by this call run before.
+ */
+async function storeAccess(
+  grants: ReturnType<SubscribeToolDeps['grants']>,
+  identity: SubscriptionIdentity,
+  choice: ConfirmRunGrant,
+  isDrafted: boolean,
+): Promise<boolean> {
+  try {
+    const digest = isDrafted ? (await grants.view(identity)).offer?.digest : choice.offerDigest;
+    if (digest == null) return false;
+    await grants.confirm(identity, { ...choice, offerDigest: digest });
+    return true;
+  } catch (error) {
+    if (!(error instanceof RunGrantError)) throw error;
+    const { state, tools } = await grants.view(identity);
+    return state === 'active' && sameTools(tools.allowed, choice.tools ?? []);
+  }
 }
 
 const sameItem = (watch: Watch, reference: string): boolean =>
@@ -376,6 +453,8 @@ async function subscribe(
     );
   }
   const { connection, found } = match;
+  const approval = await readApproval(deps, run);
+  const mayAddBots = SUBSCRIPTION_SHAPES[named.provider].bots && args.bots === true;
   const days = Math.min(args.days ?? allowed.maxDays, allowed.maxDays);
   const draft = {
     agentId,
@@ -408,6 +487,25 @@ async function subscribe(
     const current = await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser);
     if (current !== 'limit' && key(current) !== args.approvalKey) return changed();
   }
+  const choice = typeof approval?.access === 'object' ? approval.access : undefined;
+  const identity = (id: string): SubscriptionIdentity => ({
+    subscriptionId: id,
+    ownerId: userId,
+    tenantId: user.tenantId ?? null,
+    agentId,
+    invocationMode: 'delegated',
+  });
+  // Made from the offer for a trigger that was not there yet, which is checked before one is.
+  const isDrafted =
+    choice?.expectedRevision === null &&
+    (await deps.grants().draft(identity('draft'))).offer?.digest === choice.offerDigest;
+  if (
+    choice?.expectedRevision === null &&
+    !isDrafted &&
+    (await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)) == null
+  ) {
+    return ACCESS_CHANGED;
+  }
   const subscription =
     run.preview || !found
       ? await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)
@@ -434,12 +532,19 @@ async function subscribe(
       terms: {
         days,
         actors: onlyChecks ? 'any' : actors,
-        bots: onlyChecks || bots,
+        bots: onlyChecks || bots || mayAddBots,
+        ...(!onlyChecks && subscription && !bots && mayAddBots && { botsAdded: true }),
+        agentId,
+        ...(subscription && { subscription: subscription.id }),
         ...(subscription?.when && { conditions: true }),
         ...(actorless.includes('github.check_suite.completed') && { checks: true }),
       },
     };
   }
+  if (choice && !(await storeAccess(deps.grants(), identity(subscription.id), choice, isDrafted))) {
+    return ACCESS_CHANGED;
+  }
+  const needs = openNeeds(args.needs, approval?.access);
   const link = subscriptionLink(deps, subscription.id);
   const added = await deps.watches.add(
     userId,
@@ -454,6 +559,10 @@ async function subscribe(
       ...(found.url != null && { url: found.url }),
       ...(instructions && { instructions }),
       ...(events.types != null && { events: events.types }),
+      ...(approval && { bots: mayAddBots, needs: needs ?? null }),
+      ...(approval?.access != null && { tools: approval.access !== 'none' }),
+      // Without a card nobody was asked, so only what the agent needs is kept, to offer later.
+      ...(!approval && needs && { needs }),
     },
     {
       max: allowed.maxPerChat,
@@ -463,12 +572,14 @@ async function subscribe(
   if (!added.ok) return LIMIT;
   // The webhook that covers the item may have been made for a trigger that needs fewer events.
   if (connection.kind === 'github_token') await deps.changed(connection.id);
-  const missing = undelivered(subscription);
+  const missing = undelivered(subscription, subscription.bots || added.value.bots === true);
   return {
     subscribed: shown(added.value),
     ...(!added.created && { renewed: true }),
     in_those_turns:
-      'You can read the event and answer in this chat. You can use no tools unless the person has allowed them for this at the link. Tell them so if the task needs tools.',
+      added.value.tools === false
+        ? 'You can read the event and answer in this chat. The person chose no tools for this item.'
+        : 'You can read the event and answer in this chat, with only the tools the person allowed for it: on the card, under an event here, or at the link. Tell them if the task needs more.',
     ...(missing != null && { not_delivered: missing }),
     link,
   };

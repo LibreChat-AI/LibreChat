@@ -644,6 +644,15 @@ describe('reviewing a subscription', () => {
     expect(until).toHaveTextContent('com_ui_approval_subscribe_days 2');
   });
 
+  test('says that the yes lets bots in, where the trigger has them out', async () => {
+    const [, , from] = await review(
+      { bots: true },
+      subscribeReason('Helper', { days: 2, actors: 'write', bots: true, botsAdded: true }),
+    );
+    expect(from).toHaveTextContent('com_ui_approval_subscribe_write');
+    expect(from).toHaveTextContent('com_ui_approval_subscribe_bots_added');
+  });
+
   test('names an unrestricted audience, except for checks without a sender', async () => {
     const [, events, from] = await review(
       {},

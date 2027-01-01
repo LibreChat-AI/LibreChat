@@ -1,8 +1,9 @@
-import { useContext } from 'react';
-import { getPendingToolInput } from 'librechat-data-provider';
+import { useMemo, useContext } from 'react';
+import { SUBSCRIBE, getPendingToolInput } from 'librechat-data-provider';
 import type { ComponentProps, ReactNode } from 'react';
 import type { Agents } from 'librechat-data-provider';
 import type { PausedQuestionProps } from '../parts/ask/Paused';
+import { buildApprovalPreview } from '../../core/parts/approval';
 import { useToolInputs } from '../../react/parts/inputs';
 import { ChatContext } from '../../react/chat/context';
 import { useMessagePartsHost } from '../../react/host';
@@ -45,10 +46,30 @@ export function HostedToolInput({
 }
 
 /** Approval controls for a tool call paused inside a message, resumed as the host says. */
-export function HostedToolApproval(
-  props: Omit<ComponentProps<typeof ToolApproval>, 'resumeHost' | 'surface'>,
-): ReactNode {
-  const { useApprovalResumeHost = useNoResumeHost } = useMessagePartsHost();
+export function HostedToolApproval({
+  name,
+  ...props
+}: Pick<ComponentProps<typeof ToolApproval>, 'approval' | 'toolCallId' | 'args' | 'framed'> & {
+  name?: string;
+}): ReactNode {
+  const { useApprovalResumeHost = useNoResumeHost, renderFollowChoice } = useMessagePartsHost();
   const resumeHost = useApprovalResumeHost();
-  return <ToolApproval {...props} resumeHost={resumeHost} />;
+  const { approval, toolCallId, args = {} } = props;
+  const { description } = approval;
+  const preview = useMemo(
+    () =>
+      name === SUBSCRIBE
+        ? buildApprovalPreview({ name, arguments: args, tool_call_id: toolCallId, description })
+        : undefined,
+    [name, args, toolCallId, description],
+  );
+  return (
+    <ToolApproval
+      {...props}
+      agent={preview?.agent}
+      subscribe={preview?.subscribe}
+      resumeHost={resumeHost}
+      renderFollowChoice={renderFollowChoice}
+    />
+  );
 }

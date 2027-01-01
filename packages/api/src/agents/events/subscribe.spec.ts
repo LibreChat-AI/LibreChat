@@ -206,6 +206,10 @@ async function open(setup: Setup = {}) {
     usable: async () => true,
     changed: async () => undefined,
     getConvo: async () => ({}),
+    grants: () => {
+      throw new Error('No access was chosen');
+    },
+    jobs: { getJobStore: () => null },
     clientUrl: 'https://chat.example.com/',
     ...setup.deps,
   };

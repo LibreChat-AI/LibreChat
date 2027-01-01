@@ -392,13 +392,14 @@ export function createRoute(deps: RouteDeps): Route {
     subscription: Subscription,
     occurrence: Occurrence,
     installation: number | string,
+    bots = subscription.bots,
   ): Promise<Skip | null> => {
     const provider = known(occurrence.item.provider);
     if (provider?.actorless?.includes(occurrence.type)) return null;
     const { actor } = occurrence;
     // An event that names nobody can only pass a rule that lets anyone in.
     if (actor == null) return subscription.actors === 'any' ? null : 'unknown';
-    if (actor.bot) return subscription.bots ? null : 'bot';
+    if (actor.bot) return bots ? null : 'bot';
     if (subscription.actors === 'any') return null;
     if (subscription.actors === 'linked') return 'linked';
     if (deps.access == null) return 'unknown';
@@ -822,7 +823,8 @@ export function createRoute(deps: RouteDeps): Route {
         }
         tasks.push(
           (async () => {
-            const refused = await admits(subscription, occurrence, installation);
+            const bots = subscription.bots || watch.bots === true;
+            const refused = await admits(subscription, occurrence, installation, bots);
             if (refused != null) {
               skip(refused, about);
               return;

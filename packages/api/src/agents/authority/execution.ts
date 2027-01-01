@@ -351,6 +351,8 @@ export interface RunGrantExecutionDeps<Identity extends RunGrantIdentity = Sched
 }
 
 export interface RunGrantExecutionOptions {
+  /** The run uses nothing of the grant, as its owner chose for what it is about. */
+  bare?: boolean;
   /**
    * The user the run acts for, as the host that places the run holds it: the user the request
    * authenticated, or the owner a readiness check loaded. Each tool call is held to it. A run
@@ -442,7 +444,11 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     stage: RunGrantExecution['stage'],
     options: RunGrantExecutionOptions = {},
   ): Promise<RunGrantExecution<Identity> | undefined> {
-    const snapshot = await deps.storage.readRunGrant(identity);
+    const read = async () => {
+      const stored = await deps.storage.readRunGrant(identity);
+      return stored && options.bare === true ? { ...stored, enrollment: null } : stored;
+    };
+    const snapshot = await read();
     const revision = options.requiredConfigRevision;
     if (revision != null) requireCurrentGrant(identity, revision, snapshot);
     if (snapshot?.compatible === false) throw new RunGrantPolicyError('binding_mismatch', '');
@@ -670,10 +676,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       if (enrolled) return;
       if (fenced) throw new RunGrantPolicyError('binding_mismatch', '');
       // No allow decision cached.
-      const observed = await waitUntilDeadline(
-        deps.storage.readRunGrant(capturedIdentity),
-        deadline,
-      );
+      const observed = await waitUntilDeadline(read(), deadline);
       if (!observed.settled) throw new RunGrantPolicyError('dependency_unavailable', '');
       if (
         !observed.value ||

@@ -266,6 +266,38 @@ describe('hasInvalidToolApprovalResolutions', () => {
     ).toBe(true);
   });
 
+  test('takes tool access with the yes to a follow and with nothing else', () => {
+    const asked = (name: string): Agents.ToolApprovalInterruptPayload => ({
+      ...payload,
+      action_requests: [{ tool_call_id: 'a', name, arguments: {} }],
+    });
+    const grant = {
+      offerDigest: 'a'.repeat(64),
+      expectedRevision: null,
+      lifetimeHours: 168,
+      allow: {},
+      tools: ['web_search'],
+    };
+    const yes = { tool_call_id: 'a', decision: 'approve' as const };
+    for (const access of ['none' as const, 'keep' as const, grant])
+      expect(hasInvalidToolApprovalResolutions(asked('subscribe'), [{ ...yes, access }])).toBe(
+        false,
+      );
+    expect(hasInvalidToolApprovalResolutions(asked('write'), [{ ...yes, access: grant }])).toBe(
+      true,
+    );
+    expect(
+      hasInvalidToolApprovalResolutions(asked('subscribe'), [
+        { ...yes, decision: 'reject', access: grant },
+      ]),
+    ).toBe(true);
+    expect(
+      hasInvalidToolApprovalResolutions(asked('subscribe'), [
+        { ...yes, access: { ...grant, tools: [] } },
+      ]),
+    ).toBe(true);
+  });
+
   test('accepts one decision for each requested tool call', () => {
     expect(
       hasInvalidToolApprovalResolutions(payload, [
@@ -1104,6 +1136,24 @@ describe('durable tool approvals', () => {
       },
     ]);
     expect(parseResolvedToolApprovals(JSON.stringify(both))).toStrictEqual(both);
+  });
+
+  it('keeps the tool access of a yes on the job and out of the message', () => {
+    const pause = action('a-1', ['call-1']);
+    const resolutions = [
+      { tool_call_id: 'call-1', decision: 'approve' as const, access: 'none' as const },
+    ];
+    const records = appendResolvedToolApprovals(undefined, pause, resolutions);
+    expect(records).toMatchObject([{ toolCallId: 'call-1', access: 'none' }]);
+    expect(parseResolvedToolApprovals(JSON.stringify(records))).toMatchObject([{ access: 'none' }]);
+    const content = [{ type: 'tool_call', tool_call: { id: 'call-1', name: 'search' } }];
+    expect(attachToolApprovals(content, records ?? [])).toEqual([
+      {
+        type: 'tool_call',
+        tool_call: { ...content[0].tool_call, approval: records?.[0].approval },
+      },
+    ]);
+    expect(records?.[0].approval).not.toHaveProperty('access');
   });
 
   it('has no records without a decision, and drops a malformed value', () => {

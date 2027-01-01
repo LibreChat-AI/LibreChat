@@ -281,6 +281,9 @@ export function buildApprovalPreview(
     target = subscribe.item;
     rawBody = subscribe.instructions ?? '';
   }
+  if (subscribe?.needs?.why != null) {
+    subscribe.needs.why = revealControlCharacters(subscribe.needs.why);
+  }
   const automation = schedule ?? subscribe;
 
   /** A write to a skill's files reads as a change to that skill, in the diff the tool call shows. */

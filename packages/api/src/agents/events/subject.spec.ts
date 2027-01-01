@@ -2703,7 +2703,7 @@ describe('saving a subscription, and the tool access it renews', () => {
       groups: {
         listTools: async () => {
           if (serverTools instanceof Error) throw serverTools;
-          return serverTools;
+          return Object.fromEntries((await serverTools).map((key) => [key, {}]));
         },
         listSkills: createSkillLister<string>({
           getRoleByName: async () =>
@@ -3548,6 +3548,59 @@ describe('saving a subscription, and the tool access it renews', () => {
       await subscriptions.update(subscription.id, OWNER, { enabled: true });
     };
     expect(await resumedAfter(subscription, toggle)).toBe(result);
+  });
+
+  describe('an item its person chose no tools for', () => {
+    const ITEM = 'github:pr:1#42';
+    async function follow(item: string, tools?: boolean) {
+      const made = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        madeBy: 'agent',
+      });
+      await grant(made, { tools: [{ agentId: AGENT, tools: ['web_search'] }] });
+      const req = delivery(made.id);
+      const watches = createWatches(mongoose);
+      await watches.add(
+        OWNER,
+        {
+          item,
+          tools,
+          label: item,
+          madeBy: 'agent',
+          agentId: AGENT,
+          subscription: made.id,
+          connection: connectionId,
+          conversationId: String(req.body?.conversationId),
+        },
+        { max: 5, ttlMs: HOUR },
+      );
+      host = build({ watches });
+      return req;
+    }
+    const loads = async (req: ReturnType<typeof delivery>, detail?: object) => {
+      if (detail) req.body = { ...req.body, agentTrigger: undefined, agentEvent: { detail } };
+      const input = inputFor(req);
+      await place(input);
+      return grantExecution(input.context)!.narrow(AGENT, ['web_search']);
+    };
+
+    it('runs its turns without the tools the trigger allows', async () => {
+      expect(await loads(await follow(ITEM, false), { item: { key: ITEM } })).toEqual([]);
+    });
+
+    it('runs the turns of another item in the same chat with them', async () => {
+      const req = await follow('github:pr:1#43', false);
+      expect(await loads(req, { item: { key: ITEM } })).toEqual(['web_search']);
+    });
+
+    it('goes without where the turn does not say which item it is about', async () => {
+      expect(await loads(await follow(ITEM, false))).toEqual([]);
+    });
+
+    it('uses them where nothing was said against it', async () => {
+      expect(await loads(await follow(ITEM), { item: { key: ITEM } })).toEqual(['web_search']);
+    });
   });
 
   describe('what a run that went without its tools leaves on record', () => {

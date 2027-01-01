@@ -5,12 +5,13 @@ import React from 'react';
 import { Provider, createStore, useAtomValue } from 'jotai';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import {
+  subscribeReason,
   SCHEDULE_APPROVAL_REASON,
   HOOK_FAILURE_APPROVAL_REASON,
   SUBSCRIPTION_APPROVAL_REASON,
 } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
-import type { ApprovalResumeHost } from '../../../react/approval';
+import type { ApprovalResumeHost, FollowChoiceProps } from '../../../react/approval';
 import type { ShortcutBinding } from '../../../core/shortcuts';
 import {
   approvalPanelOpenFamily,
@@ -807,5 +808,64 @@ describe('ToolApproval', () => {
       expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
       expect(screen.getByText("This request can't be answered from here.")).toBeInTheDocument();
     });
+  });
+});
+
+describe('the yes to follow something', () => {
+  const args = { item: 'acme/widget#42', needs: { tools: ['execute_code'] } };
+  const description = subscribeReason('Lia', {
+    days: 7,
+    actors: 'write',
+    bots: false,
+    agentId: 'agent_1',
+  });
+  const renderFollowChoice = ({ subscribe, agent, onDecide }: FollowChoiceProps) => (
+    <div>
+      <p>{`${agent} asks for ${subscribe.needs?.tools.join()}`}</p>
+      <button onClick={() => onDecide('approve')}>Only yes</button>
+      <button onClick={() => onDecide('approve', 'none')}>Without tools</button>
+      <button onClick={() => onDecide('reject')}>No</button>
+    </div>
+  );
+  const show = (name: string, allowAlways = false) =>
+    renderCards(
+      <MessagePartsHostProvider host={createMessagePartsHost({ renderFollowChoice })}>
+        <HostedToolApproval
+          name={name}
+          args={args}
+          toolCallId="call-1"
+          approval={{ ...approval(), description, allow_always: allowAlways }}
+        />
+        <DecisionProbe />
+      </MessagePartsHostProvider>,
+    );
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+  test('counts only with a choice about tools, which goes beside the decision', () => {
+    show('subscribe');
+    expect(screen.getByText('Lia asks for execute_code')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    press('Only yes');
+    expect(decisions()).toEqual([]);
+    press('Without tools');
+    expect(decisions()).toEqual([{ tool_call_id: 'call-1', decision: 'approve', access: 'none' }]);
+    press('No');
+    expect(decisions()).toEqual([{ tool_call_id: 'call-1', decision: 'reject' }]);
+  });
+
+  test('changes no tool access when it is given for every later call', () => {
+    show('subscribe', true);
+    press('Without tools');
+    press('Always allow');
+    expect(decisions()).toEqual([
+      { tool_call_id: 'call-1', decision: 'approve', scope: 'session' },
+    ]);
+  });
+
+  test('is asked of no other tool, whatever its description says', () => {
+    show('other_tool');
+    expect(screen.queryByText(/asks for/)).toBeNull();
+    press('Approve');
+    expect(decisions()).toEqual([{ tool_call_id: 'call-1', decision: 'approve' }]);
   });
 });

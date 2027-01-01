@@ -155,6 +155,7 @@ router.get('/subscriptions/:id/grant', checkUse, handlers.grant.get);
 router.post('/subscriptions/:id/grant', checkCreate, handlers.grant.confirm);
 router.delete('/subscriptions/:id/grant', checkUse, handlers.grant.revoke);
 router.get('/watches', checkUse, watches.list);
+router.patch('/watches/:id', checkCreate, watches.allow);
 router.delete('/watches/:id', checkUse, watches.remove);
 
 module.exports = router;

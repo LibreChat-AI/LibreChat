@@ -302,6 +302,7 @@ export enum MutationKeys {
   runAgentEventSubscription = 'runAgentEventSubscription',
   testAgentEventSubscription = 'testAgentEventSubscription',
   deleteAgentEventWatch = 'deleteAgentEventWatch',
+  allowAgentEventWatch = 'allowAgentEventWatch',
   confirmAgentEventSubscriptionGrant = 'confirmAgentEventSubscriptionGrant',
   revokeAgentEventSubscriptionGrant = 'revokeAgentEventSubscriptionGrant',
   startAgentEventInstall = 'startAgentEventInstall',

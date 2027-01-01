@@ -718,6 +718,8 @@ class WatchRequestRefusal extends Error {
 export interface WatchHandlers {
   /** The caller's watches in one conversation or, with `?subscription=`, under one trigger. */
   list: (req: ServerRequest, res: Response) => Promise<void>;
+  /** Lets the turns of the caller's watch use the tools its trigger allows. */
+  allow: (req: ServerRequest, res: Response) => Promise<void>;
   /** Ends the caller's watch named in the path. */
   remove: (req: ServerRequest, res: Response) => Promise<void>;
 }
@@ -728,7 +730,7 @@ export interface WatchHandlers {
  * it did not exist.
  */
 export function createWatchHandlers(deps: {
-  watches: Pick<Watches, 'list' | 'under' | 'get' | 'remove'>;
+  watches: Pick<Watches, 'list' | 'under' | 'get' | 'allow' | 'remove'>;
   /** Each listed watch's governing subscription, so a paused one is not shown as live. */
   subscriptions: Pick<Subscriptions, 'get'>;
 }): WatchHandlers {
@@ -772,6 +774,13 @@ export function createWatchHandlers(deps: {
         return paused == null ? watch : { ...watch, paused };
       });
       res.json({ watches });
+    }),
+    allow: handler(async (req, res) => {
+      const { id } = req.params as { id?: string };
+      const watch = id ? await deps.watches.get(id, req.user.id) : null;
+      const allowed = mine(watch, req.user) && (await deps.watches.allow(watch.id, req.user.id));
+      if (!allowed) throw new WatchRequestRefusal('watch_not_found');
+      res.json(allowed);
     }),
     remove: handler(async (req, res) => {
       const { id } = req.params as { id?: string };

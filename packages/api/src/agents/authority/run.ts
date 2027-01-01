@@ -1,28 +1,14 @@
 import { Constants, DEFAULT_HOOK_TIMEOUT_MS } from '@librechat/agents';
-import {
-  Tools,
-  AgentCapabilities,
-  normalizeServerName,
-  Constants as ProviderConstants,
-} from 'librechat-data-provider';
+import { normalizeServerName, Constants as ProviderConstants } from 'librechat-data-provider';
 import type { RunGrantIdentity } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type { RunGrantExecution, PolicyWording } from './execution';
 import { ASK_USER_QUESTION_TOOL_NAME } from '~/agents/hitl/askUserQuestionTool';
-import { SET_MEMORY_TOOL_NAME, DELETE_MEMORY_TOOL_NAME } from '~/agents/memory';
-import { isStatefulCodeEnvironmentToolName } from '~/agents/hitl/byom';
-import { AGENT_BUILDER_READ_TOOL_NAMES } from '~/agents/builder';
-import { ARTIFACT_READ_TOOL_NAMES } from '~/exhibit/tools/names';
 import { CHECK_BACKGROUND_TASK_NAME } from '~/agents/background';
-import { SUBSCRIBE_TOOL_NAMES } from '~/agents/events/names';
-import { SCHEDULE_TOOL_NAMES } from '~/schedules/names';
 import { WATCH_TOOLS } from '~/agents/events/controls';
 import { getMCPSignInRunner } from '~/mcp/signin';
 import { RunGrantPolicyError } from './policy';
-
-const MEMORY_TOOL_NAMES = new Set<string>([SET_MEMORY_TOOL_NAME, DELETE_MEMORY_TOOL_NAME]);
-/** What the skill catalog registers for an agent: the tool that runs a skill, and its file reader. */
-const SKILL_TOOL_NAMES = new Set<string>([Constants.SKILL_TOOL, Constants.READ_FILE]);
+import { grantMarkers } from './markers';
 
 interface HandoffEdge {
   from: string | string[];
@@ -179,26 +165,9 @@ export function createRunPolicy(
     CHECK_BACKGROUND_TASK_NAME,
     ...WATCH_TOOLS,
   ]);
-  /**
-   * Whether the grant lists this tool of the agent's, one that is not an MCP tool. Some items
-   * the owner allows run as tools of other names: the code environment's tools are all allowed
-   * by code execution, the two memory tools by memory, and the tools an agent reads and
-   * runs its skills with by skills, and the read tools of the Agent Builder and of the
-   * artifact library, and the schedule and subscribe tools the run holds, by their markers.
-   */
+  /** Whether the grant lists this tool of the agent's, one that is not an MCP tool. */
   const allowsTool = (agentId: string, name: string): boolean =>
-    execution.grantsTool(agentId, name) ||
-    (isStatefulCodeEnvironmentToolName(name) &&
-      execution.grantsTool(agentId, Tools.execute_code)) ||
-    (MEMORY_TOOL_NAMES.has(name) && execution.grantsTool(agentId, Tools.memory)) ||
-    (SKILL_TOOL_NAMES.has(name) && execution.grantsTool(agentId, AgentCapabilities.skills)) ||
-    (AGENT_BUILDER_READ_TOOL_NAMES.has(name) &&
-      execution.grantsTool(agentId, AgentCapabilities.agent_builder)) ||
-    (ARTIFACT_READ_TOOL_NAMES.has(name) &&
-      execution.grantsTool(agentId, AgentCapabilities.artifact_tools)) ||
-    // All of them: a run without the operator's leave to write holds only the one that lists.
-    (SCHEDULE_TOOL_NAMES.has(name) && execution.grantsTool(agentId, AgentCapabilities.schedule)) ||
-    (SUBSCRIBE_TOOL_NAMES.has(name) && execution.grantsTool(agentId, AgentCapabilities.subscribe));
+    [name, ...grantMarkers(name)].some((item) => execution.grantsTool(agentId, item));
   // A run held without a grant starts nothing in the background: what it started would
   // finish in a turn of its own, after this hook. Under a grant whose subject that turn can
   // find again (`detaches`), the turn resolves the grant itself, so background work is

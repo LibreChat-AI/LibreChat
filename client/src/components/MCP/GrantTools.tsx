@@ -11,6 +11,8 @@ import type { RunGrantTarget, RunGrantView, ConfirmRunGrant } from 'librechat-da
 import type { LocalizeFunction } from '~/common';
 import { builtinName } from '~/components/SidePanel/Agents/Tools/items/names';
 import { useAvailableToolsQuery } from '~/data-provider/queries';
+import { readingTools } from './access';
+import EffectLabel from './EffectLabel';
 import { useLocalize } from '~/hooks';
 
 /** One box and its name. On a phone each row grows to a 44px target, clear of the one beside it. */
@@ -166,13 +168,13 @@ function startsWhole(data: RunGrantView): boolean {
 }
 
 /**
- * Whether every box starts ticked. Where a grant names its tools (`listed`) there is no whole
- * agent to start from: a new grant starts from the tools the agent has now, and so does one
- * stored for the whole agent before, unless its owner took that back.
+ * Whether every box starts ticked. Where a grant names its tools (`listed`), other people write
+ * what its runs read, so a new one starts with nothing ticked. One stored for the whole agent
+ * before starts from the tools of now, unless its owner took that back.
  */
 function startsFull(data: RunGrantView, listed: boolean): boolean {
   if (!listed) return startsWhole(data);
-  return data.revision == null || (data.everything && data.state !== 'revoked');
+  return data.revision != null && data.everything && data.state !== 'revoked';
 }
 
 /**
@@ -515,7 +517,8 @@ export default function GrantTools({
     select: (tools) => new Map(tools.map((tool) => [tool.pluginKey, tool.name ?? tool.pluginKey])),
   });
   const toolLabel = (tool: string) => grantToolLabel(tool, data.tools, localize, listed, plugins);
-  /** Where a grant names its tools they start ticked, so the shortcut waits until one is not. */
+  const reading = readingTools(offeredOther, data.tools);
+  /** Where a grant names its tools, the shortcut is there while one is not ticked. */
   const shortcut = !standing && !(listed && other.length === offeredOther.length);
   return (
     <>
@@ -570,6 +573,17 @@ export default function GrantTools({
         >
           {/* A listed grant holds only what is ticked; elsewhere the boxes also cover later additions. */}
           {localize(listed ? 'com_ui_tools_mcp_select_all' : 'com_ui_schedule_consent_allow_all')}
+        </Button>
+      )}
+      {choosing && listed && reading.length > 0 && (
+        <Button
+          size="compact"
+          variant="outline"
+          className="self-start"
+          disabled={busy}
+          onClick={() => setOther(reading)}
+        >
+          {localize('com_ui_access_only_reading', { count: reading.length })}
         </Button>
       )}
       {(!choosing || (listed && data.state === 'active')) && data.everything && (
@@ -701,6 +715,7 @@ export default function GrantTools({
                 >
                   {toolLabel(tool)}
                 </Label>
+                {listed && <EffectLabel tool={tool} tools={data.tools} />}
               </li>
             ))}
           </ul>

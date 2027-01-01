@@ -5,6 +5,7 @@ import { ChevronDown, ShieldQuestion, TriangleAlert } from 'lucide-react';
 import { ChevronDown as ChevronDownNode, ChevronUp as ChevronUpNode } from 'lucide';
 import type { RefObject, ReactNode, ReactElement, MemoExoticComponent } from 'react';
 import type { Agents } from 'librechat-data-provider';
+import type { ApprovalPreview } from '../../core/parts/approval';
 import type { ApprovalReviewCopy } from './Card';
 import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../react/approval';
 import { buildApprovalPreviews } from '../../core/parts/approval';
@@ -22,6 +23,9 @@ export type ApprovalRequestRenderProps = {
   approval: NonNullable<Agents.ToolCall['approval']>;
   toolCallId: string;
   args: Agents.ToolApprovalRequest['arguments'];
+  /** What a `subscribe` call asks for, and the agent that asks. */
+  subscribe?: ApprovalPreview['subscribe'];
+  agent?: string;
 };
 
 function usePendingToolApproval(conversationId: string) {
@@ -206,6 +210,8 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
                   },
                   toolCallId: request.tool_call_id,
                   args: request.arguments,
+                  subscribe: preview.subscribe,
+                  agent: preview.agent,
                 })
               ) : (
                 <p className="text-text-warning flex items-center gap-1.5 text-xs" role="alert">

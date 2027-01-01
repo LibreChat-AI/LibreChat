@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Connection, Watch, WatchHold } from 'librechat-data-provider';
+import type { Connection, ToolNeeds, Watch, WatchHold } from 'librechat-data-provider';
 import type { WatchRecord } from '~/models/watch';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventWatchModel } from '~/models/watch';
@@ -19,7 +19,14 @@ export type WatchDraft = Pick<
   | 'madeBy'
   | 'instructions'
   | 'events'
->;
+> & {
+  /** `false` keeps tools from the item's turns, `true` lifts that. Absent: as it was. */
+  tools?: boolean;
+  /** Absent: as it was. */
+  bots?: boolean;
+  /** `null` forgets what was asked for. Absent: as it was. */
+  needs?: ToolNeeds | null;
+};
 
 /** How many watches a conversation may hold, and how long a new or renewed one lasts. */
 export interface WatchBounds {
@@ -63,6 +70,8 @@ export type Watches = {
   under: (subscription: string, owner: string, limit: number, now?: Date) => Promise<Watch[]>;
   /** Keeps why a watch's event did not reach its conversation; `null` once one may again. */
   hold: (id: string, owner: string, held: WatchHold | null) => Promise<void>;
+  /** Lets the turns of an owner's watch use what its trigger allows; `null` when there is none. */
+  allow: (id: string, owner: string, now?: Date) => Promise<Watch | null>;
   /** Ends an owner's watch; `false` when the owner had none by that id. */
   remove: (id: string, owner: string) => Promise<boolean>;
   /** Ends the watches the `subscribe` tool made under one of an owner's subscriptions. */
@@ -127,6 +136,9 @@ function view(row: WatchRecord): Watch {
     ...(row.madeBy != null && { madeBy: row.madeBy }),
     ...(row.instructions != null && { instructions: row.instructions }),
     ...(row.events != null && { events: row.events }),
+    ...(row.tools === false && { tools: false }),
+    ...(row.bots === true && { bots: true }),
+    ...(row.needs != null && { needs: row.needs }),
     ...(row.held != null && { held: row.held }),
     createdAt: new Date(row.createdAt).toISOString(),
     expiresAt: new Date(row.expiresAt).toISOString(),
@@ -164,7 +176,7 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
       item: draft.item,
       expiresAt: { $gt: now },
     };
-    const { madeBy, instructions, events } = draft;
+    const { madeBy, instructions, events, tools, bots, needs } = draft;
     if (madeBy == null) {
       const claimed = await Model.findOneAndUpdate(
         { ...mine, origin: { $type: 'string' as const }, subscription: draft.subscription },
@@ -186,10 +198,16 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
           ...(madeBy != null && { madeBy }),
           ...(instructions != null && { instructions }),
           ...(events != null && { events }),
+          ...(tools === false && { tools }),
+          ...(bots === true && { bots }),
+          ...(needs != null && { needs }),
         },
         $unset: {
           origin: 1,
           pending: 1,
+          ...(tools === true && { tools: 1 }),
+          ...(bots === false && { bots: 1 }),
+          ...(needs === null && { needs: 1 }),
           ...(madeBy != null && {
             held: 1,
             ...(instructions == null && { instructions: 1 }),
@@ -241,6 +259,9 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
           madeBy: draft.madeBy,
           instructions: draft.instructions,
           events: draft.events,
+          ...(draft.tools === false && { tools: false }),
+          ...(draft.bots === true && { bots: true }),
+          ...(draft.needs != null && { needs: draft.needs }),
           expiresAt,
         });
         return { ok: true, value: view(doc.toObject()), created: true };
@@ -289,6 +310,15 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
       { id, user: owner, madeBy: 'agent' },
       held == null ? { $unset: { held: 1 } } : { $set: { held } },
     );
+  }
+
+  async function allow(id: string, owner: string, now = new Date()): Promise<Watch | null> {
+    const row = await Model.findOneAndUpdate(
+      { id, user: owner, expiresAt: { $gt: now } },
+      { $unset: { tools: 1 } },
+      { returnDocument: 'after' },
+    ).lean<WatchRecord>();
+    return row == null ? null : view(row);
   }
 
   async function remove(id: string, owner: string): Promise<boolean> {
@@ -430,6 +460,7 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     list,
     under,
     hold,
+    allow,
     remove,
     end,
     drop,
