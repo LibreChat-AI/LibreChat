@@ -1,7 +1,7 @@
 import type { RunGrantView } from './types/runGrant';
 import { Constants, AgentCapabilities, splitMCPToolKey, buildServerNameAliases } from './config';
 import { MAX_RUN_GRANT_ITEM_LENGTH } from './types/runGrant';
-import { isActionTool } from './types/tools';
+import { isActionTool, Tools } from './types/tools';
 
 /** What one entry of a grant's list of tools stands for. */
 export type GrantItem =
@@ -92,6 +92,28 @@ export function isUnclearGrantItem(item: string): boolean {
   const first = item.indexOf(Constants.mcp_delimiter);
   if (first < 0) return false;
   return first !== item.lastIndexOf(Constants.mcp_delimiter) || isActionTool(item);
+}
+
+/** Tools that come with more than one item, by the order in which an offer is looked up. */
+const SHARED: Readonly<Record<string, readonly string[]>> = {
+  read_file: [Tools.execute_code, AgentCapabilities.skills],
+};
+
+/**
+ * The tools an agent asks for, by the items of `offered`. All of an agent's skills become the
+ * single ones on offer. What is not on offer stays as it was asked for.
+ */
+export function offeredItems(asked: readonly string[], offered: readonly string[]): string[] {
+  const open = new Set(offered);
+  const find = (item: string): string[] => {
+    if (open.has(item)) return [item];
+    return item === AgentCapabilities.skills
+      ? offered.filter((entry) => SKILL_ITEM.test(entry))
+      : [];
+  };
+  const resolve = (tool: string): string[] =>
+    (SHARED[tool] ?? [tool]).map(find).find((items) => items.length > 0) ?? [tool];
+  return [...new Set(asked.flatMap(resolve))];
 }
 
 /** Whether an item stands for others: every tool of a server, or all of an agent's skills. */

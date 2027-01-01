@@ -1,3 +1,4 @@
+import { offeredItems } from 'librechat-data-provider';
 import type { ConfirmRunGrant, RunGrantView, ToolEffect } from 'librechat-data-provider';
 
 type Known = Pick<RunGrantView['tools'], 'effects'>;
@@ -30,8 +31,9 @@ export interface Asked {
   absent: string[];
 }
 
-export function readAsked(view: RunGrantView | undefined, asked: readonly string[] = []): Asked {
+export function readAsked(view: RunGrantView | undefined, needs: readonly string[] = []): Asked {
   if (!view) return { held: [], missing: [], absent: [] };
+  const asked = offeredItems(needs, view.tools.offered);
   const held = heldTools(view);
   const has = new Set(held);
   const open = new Set(view.tools.offered);

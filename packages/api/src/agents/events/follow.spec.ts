@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { SUBSCRIBE, AgentCapabilities } from 'librechat-data-provider';
+import { SUBSCRIBE, skillItem, AgentCapabilities } from 'librechat-data-provider';
 import type {
   Watch,
   Connection,
@@ -288,6 +288,31 @@ it('takes the same choice of two cards answered at once, and no other', async ()
   });
   expect(held).toHaveLength(2);
   expect(await allowed()).toEqual(['web_search']);
+});
+
+it('lasts as long as each card said when two with the same tools are answered at once', async () => {
+  const { choose, decide, run, held, allowed, service, identity } = setup();
+  const end = async () => (await service.view(identity)).expiresAtMs ?? 0;
+  for (const [index, hours] of [24, 168, 24].entries())
+    decide(`call_${index}`, await choose(['web_search'], hours));
+  await run({}, 'call_0');
+  expect(await end()).toBeLessThanOrEqual(Date.now() + 24 * HOUR);
+  expect(await run({ item: 'acme/widget#43' }, 'call_1')).toHaveProperty('subscribed');
+  const longest = await end();
+  expect(longest).toBeGreaterThan(Date.now() + 167 * HOUR);
+  expect(await run({ item: 'acme/widget#44' }, 'call_2')).toHaveProperty('subscribed');
+  expect(await end()).toBe(longest);
+  expect(held).toHaveLength(3);
+  expect(await allowed()).toEqual(['web_search']);
+});
+
+it('keeps the skills a person chose of those the agent asked for', async () => {
+  const { choose, decide, run, held, offered } = setup();
+  const [refunds, orders] = ['a', 'b'].map((id) => skillItem(id.repeat(24)));
+  offered.push(refunds, orders);
+  decide('call_1', await choose([refunds]));
+  await run({ needs: { tools: ['skill'] } }, 'call_1');
+  expect(held[0].needs?.tools).toEqual([refunds]);
 });
 
 it('adds to what is there already, and leaves it alone when kept', async () => {

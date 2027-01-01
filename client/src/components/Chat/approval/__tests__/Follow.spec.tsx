@@ -122,6 +122,22 @@ it('shows what the agent asks for and chooses none of it', async () => {
   });
 });
 
+it('names each skill on offer where the agent asks for its skills', async () => {
+  const refunds = `skills:${'a'.repeat(24)}`;
+  const offered = ['web_search', refunds];
+  mockOffer.mockReturnValue(
+    view({ tools: { offered, allowed: [], labels: { [refunds]: 'refunds' } } }),
+  );
+  show({ needs: { tools: ['skills'] } });
+  expect(screen.getByText('com_ui_events_skill:refunds')).toBeInTheDocument();
+  expect(screen.queryByText(/^com_ui_access_absent/)).toBeNull();
+  await userEvent.click(button('com_ui_follow_with:1'));
+  expect(onDecide).toHaveBeenLastCalledWith(
+    'approve',
+    expect.objectContaining({ tools: [refunds] }),
+  );
+});
+
 it('guesses nothing when the agent names no tools', async () => {
   show();
   expect(answers()[0]).toBe('com_ui_follow_without');

@@ -11,6 +11,7 @@ const mockGrant = jest.fn();
 const mockConfirm = jest.fn();
 const mockAllow = jest.fn();
 let mockWatch: object | undefined;
+let mockKey: string | undefined;
 let mockAllowed: string[] = [];
 
 jest.mock('~/hooks', () => ({
@@ -38,7 +39,7 @@ jest.mock('~/Providers/ChatContext', () => {
         trigger: {
           event: { type: 'github.issue_comment.created', occurredAt: '2026-01-01T00:00:00.000Z' },
           subject: { kind: 'subscription', id: 'sub_1' },
-          detail: { repo: 'acme/widget', number: 42, actor: 'octocat' },
+          detail: { repo: 'acme/widget', number: 42, actor: 'octocat', key: mockKey },
         },
       },
       { messageId: 'reply', parentMessageId: 'event' },
@@ -95,6 +96,7 @@ beforeEach(() => {
   mockLatest = 'reply';
   mockCreate = true;
   mockWatch = undefined;
+  mockKey = undefined;
   mockAllowed = [];
 });
 
@@ -202,6 +204,19 @@ describe('on an item the agent asked tools for', () => {
     view.rerender(<EventNotice subscription="sub_1" agentId="agent_1" messageId="event" />);
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_notice_continue' }));
     expect(mockAsk).toHaveBeenCalled();
+  });
+
+  it('knows an item by its key once its repository has another name', () => {
+    mockState = 'active';
+    mockKey = 'github:pr:7#42';
+    mockWatch = asked({
+      needs: undefined,
+      tools: false,
+      item: 'github:pr:7#42',
+      label: 'acme/old-name#42',
+    });
+    show();
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_notice_without');
   });
 
   it('leaves an item without tools until its person says otherwise', async () => {

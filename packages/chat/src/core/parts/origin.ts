@@ -9,6 +9,8 @@ export type EventOrigin = {
    * or another provider's item as that provider spells it, such as `ENG-123`.
    */
   item: string;
+  /** The item's own key. Turns from before it was stored have none. */
+  key?: string;
   /** True when the item is a pull request. */
   pull: boolean;
   /** The account that caused the event. */
@@ -61,6 +63,7 @@ export function parseEventOrigin(
     actor: detail.actor,
     at: trigger.event.occurredAt,
     subscription: trigger.subject.id,
+    ...(detail.key != null && { key: detail.key }),
     ...(url != null && { url }),
     ...(more.length > 0 && { count: more.length + 1 }),
     ...(more.some((event) => event?.number != null || event?.item != null) && { mixed: true }),

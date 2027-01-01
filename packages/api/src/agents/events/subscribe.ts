@@ -9,13 +9,13 @@ import {
   SUBSCRIPTION_SHAPES,
   SUBSCRIBE_INSTRUCTIONS_MAX,
   toolNeedsSchema,
+  offeredItems,
 } from 'librechat-data-provider';
 import type {
   AgentEventProvider,
   SubscriptionIdentity,
   ToolNeeds,
   ConfirmRunGrant,
-  RunGrantView,
   FollowAccess,
   Subscription,
   Connection,
@@ -67,7 +67,8 @@ import { ProviderError } from './provider';
 import { pauseOf } from './controls';
 
 const PREVIEW_SUBSCRIBE = 'preview_subscribe';
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 /** The most connections asked about one item. The one of the item's own account is asked first. */
 const ASKED = 10;
 /**
@@ -330,17 +331,25 @@ async function readApproval(
 function openNeeds(asked?: ToolNeeds, access?: FollowAccess): ToolNeeds | undefined {
   if (!asked || access === 'none' || access === 'keep') return undefined;
   const needs = grantNeeds(asked);
-  const tools = needs.tools.filter((tool) => access?.tools?.includes(tool) ?? true);
+  const chosen = access?.tools;
+  const tools = chosen
+    ? offeredItems(needs.tools, chosen).filter((tool) => chosen.includes(tool))
+    : needs.tools;
   return tools.length > 0 ? { ...needs, tools } : undefined;
 }
 
 const sameTools = (left: readonly string[], right: readonly string[]): boolean =>
   new Set(left).size === new Set(right).size && left.every((tool) => right.includes(tool));
 
+/** Calls of one batch run one after another, so the same hours end a little later in each. */
+const BATCH_MS = 5 * 60_000;
+const ACCESS_TRIES = 3;
+
 /**
- * Has the trigger allow what the person chose. False when what they saw no longer holds, unless
- * the same tools are allowed by now: stored as the trigger was made, by another card of the same
- * batch, or by this call run before.
+ * Has the trigger allow what the person chose, for as long as the card said. Where the same tools
+ * are allowed by now (stored as the trigger was made, by another card of the same batch, or by
+ * this call run before) they are kept, and only made to last longer where they would end sooner.
+ * False when what the person saw no longer holds.
  */
 async function storeAccess(
   grants: ReturnType<SubscribeToolDeps['grants']>,
@@ -348,18 +357,30 @@ async function storeAccess(
   choice: ConfirmRunGrant,
   isStored: boolean,
 ): Promise<boolean> {
-  const view = isStored ? await grants.view(identity) : undefined;
-  const holds = ({ state, tools }: RunGrantView) =>
-    state === 'active' && sameTools(tools.allowed, choice.tools ?? []);
-  if (view && holds(view)) return true;
-  try {
-    const offerDigest = view?.offer?.digest ?? choice.offerDigest;
-    await grants.confirm(identity, { ...choice, offerDigest });
-    return true;
-  } catch (error) {
-    if (!(error instanceof RunGrantError)) throw error;
-    return holds(await grants.view(identity));
+  const confirm = async (basis: Partial<ConfirmRunGrant>): Promise<boolean> => {
+    try {
+      await grants.confirm(identity, { ...choice, ...basis });
+      return true;
+    } catch (error) {
+      if (!(error instanceof RunGrantError)) throw error;
+      return false;
+    }
+  };
+  let view = isStored ? await grants.view(identity) : undefined;
+  if (view?.revision == null) {
+    if (await confirm(view?.offer ? { offerDigest: view.offer.digest } : {})) return true;
+    view = undefined;
   }
+  for (let tries = 0; tries < ACCESS_TRIES; tries++) {
+    const { state, tools, offer, revision, expiresAtMs } = view ?? (await grants.view(identity));
+    if (state !== 'active' || !sameTools(tools.allowed, choice.tools ?? [])) return false;
+    const endsAt = Date.now() + choice.lifetimeHours * HOUR_MS;
+    if ((expiresAtMs ?? 0) + BATCH_MS >= endsAt) return true;
+    if (!offer) return false;
+    if (await confirm({ offerDigest: offer.digest, expectedRevision: revision })) return true;
+    view = undefined;
+  }
+  return false;
 }
 
 const sameItem = (watch: Watch, reference: string): boolean =>

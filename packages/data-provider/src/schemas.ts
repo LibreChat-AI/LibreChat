@@ -1107,6 +1107,8 @@ export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
 export const tTriggerDetailSchema = z.object({
   ...triggerItemFields,
   ...triggerDetailFields,
+  /** The item's own key, which a new name of its repository leaves as it is. */
+  key: z.string().optional(),
   /**
    * On a turn that answers several events at once: the others, oldest
    * first. The fields beside this one describe the event the turn's delivery carried. A client

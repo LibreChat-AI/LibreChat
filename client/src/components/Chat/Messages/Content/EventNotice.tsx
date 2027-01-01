@@ -56,9 +56,12 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
   const watches = useEventWatches(conversation?.conversationId ?? undefined);
   const allow = useAllowWatch();
   const message = getMessages()?.find((entry) => entry.messageId === messageId);
-  const item = message && parseEventOrigin(message)?.item;
+  const origin = message && parseEventOrigin(message);
+  /** By its key, since a repository can get another name. Only older turns have none. */
   const watch = watches.data?.find(
-    ({ subscription: id, label }) => id === subscription.id && label === item,
+    ({ subscription: id, item, label }) =>
+      id === subscription.id &&
+      (origin?.key == null ? label === origin?.item : item === origin.key),
   );
   const connections = useEventConnections(open);
   const workspaces =

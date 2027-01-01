@@ -51,6 +51,7 @@ type MessageTriggerItem = { repo?: string; number?: number; kind?: 'issue'; item
 /** What an outside event was about. See `tTriggerDetailSchema` for each field. */
 export type MessageTriggerDetail = MessageTriggerFields &
   MessageTriggerItem & {
+    key?: string;
     more?: Array<MessageTriggerEvent & MessageTriggerFields & MessageTriggerItem>;
   };
 

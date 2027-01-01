@@ -33,8 +33,18 @@ const MARKERS: ReadonlyArray<readonly [item: string, runs: (name: string) => boo
 export const grantMarkers = (name: string): string[] =>
   MARKERS.flatMap(([item, runs]) => (runs(name) ? [item] : []));
 
-/** The same needs by the items a grant names, where the agent named tools as it calls them. */
+/**
+ * The same needs by the items a grant names, where the agent named tools as it calls them. A tool
+ * that comes with more than one item keeps its name until `offeredItems` sees what is on offer.
+ */
 export const grantNeeds = ({ tools, ...needs }: ToolNeeds): ToolNeeds => ({
   ...needs,
-  tools: [...new Set(tools.map((name) => grantMarkers(name)[0] ?? name))],
+  tools: [
+    ...new Set(
+      tools.map((name) => {
+        const markers = grantMarkers(name);
+        return markers.length === 1 ? markers[0] : name;
+      }),
+    ),
+  ],
 });
