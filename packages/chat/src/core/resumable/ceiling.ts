@@ -92,8 +92,22 @@ export async function settleAfterRetryCeiling(ctx: TerminalContext): Promise<voi
     return;
   }
 
-  // The status endpoint proved the job terminal. Reconcile persisted
-  // content before recovering leftovers, just like the 404 path.
+  await settleTerminalRun(ctx, status);
+}
+
+/**
+ * The status endpoint proved the conversation's run terminal, be it this attachment's own or a
+ * newer one that replaced it. Reconciles persisted content before recovering leftovers, just
+ * like the 404 path, and releases the pane.
+ */
+export async function settleTerminalRun(
+  ctx: TerminalContext,
+  status: StreamStatusResponse,
+): Promise<void> {
+  const { sub, host } = ctx;
+  const { run, generationCreatedAt, generationProtocolVersion } = sub;
+  const currentStreamId = sub.streamId;
+  const recoveryConvoId = sub.conversationId();
   run.cancelSteerRetryFrames();
   const history = await readTerminalHistory(ctx, recoveryConvoId, {
     fallback: true,
@@ -172,6 +186,9 @@ export async function settleAfterRetryCeiling(ctx: TerminalContext): Promise<voi
       responseMessageId: recoveredResponseMessageId,
     }),
   });
+  /** Resume-on-load reads the cached status once the pane is free: the one this run was attached
+   *  by still calls it active. */
+  host.cache.removeStreamStatus(recoveryConvoId);
   host.pane.setSubmission(null);
   host.pane.setStreamId(null);
   run.releaseStream(currentStreamId);
