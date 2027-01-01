@@ -1496,6 +1496,7 @@ it('includes a child charge once without sharing its parent conversation or reas
   });
   const mixed = await read('agent-b');
   expect(mixed.models).toMatchObject([{ model: 'child', promptTokens: 40 }]);
+  expect(mixed.timeline.reduce((sum, point) => sum + point.totalTokens, 0)).toBe(20);
   expect(mixed.summary.totalCost).toBe(2 * child.summary.totalCost!);
   expect((await read('agent-a', 'agent-b')).summary.totalCost).toBe(
     (await read()).summary.totalCost,
@@ -1568,11 +1569,35 @@ it('counts visible answers once alongside hidden calls and uncharged messages in
   await answer('late-save', after);
   const saved = await read();
   expect([saved.summary.totalTokens, saved.previous.totalTokens]).toEqual([48, 37]);
+  const tokens = (line: typeof saved.timeline) =>
+    line.reduce((sum, point) => sum + point.totalTokens, 0);
+  expect([tokens(saved.timeline), tokens(saved.previousTimeline)]).toEqual([48, 37]);
   await answer('late-charge', before);
   await charge('late-charge', 20, after);
   const charged = await read();
   expect([charged.summary.totalTokens, charged.previous.totalTokens]).toEqual([75, 37]);
+  expect([tokens(charged.timeline), tokens(charged.previousTimeline)]).toEqual([75, 37]);
   await charge('late-save', 3, after);
   const split = await read();
   expect([split.summary.totalTokens, split.previous.totalTokens]).toEqual([85, 37]);
+  expect([tokens(split.timeline), tokens(split.previousTimeline)]).toEqual([85, 37]);
+
+  // Both charges are on January 3 UTC, on opposite sides of midnight in Kolkata.
+  const midnight = new Date('2026-01-03T18:30:00Z');
+  await charge('midnight', 20, new Date(midnight.getTime() - 1));
+  await answer('midnight', midnight);
+  await charge('midnight', 3, midnight);
+  const local = await getInsights({
+    scope: 'agents',
+    agentIds: [agentId],
+    timeZone: 'Asia/Kolkata',
+    range: 'custom',
+    fromTimestamp: '2026-01-02T18:30:00Z',
+    toTimestamp: '2026-01-04T18:29:59Z',
+  });
+  expect(local.timeline).toMatchObject([
+    { date: '2026-01-03', totalTokens: 139 },
+    { date: '2026-01-04', totalTokens: 10 },
+  ]);
+  expect(local.summary.totalTokens).toBe(149);
 });

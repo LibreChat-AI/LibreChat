@@ -65,9 +65,12 @@ type UserActivity = { _id: string; messages: number; conversations: number };
 type EndpointCount = { _id: string | null; conversations: number };
 type AgentCount = { _id: string; conversations: number; users: number };
 type SpendRow = {
-  delegatedTokens?: number;
-  currentOverlap?: number;
-  previousOverlap?: number;
+  buckets?: {
+    date: string | null;
+    tokens: number;
+    answer: BucketRow['_id'] | null;
+    overlap: number;
+  }[];
   _id: { model: string | null; current: boolean };
   promptTokens: number;
   completionTokens: number;
@@ -403,6 +406,8 @@ function spendStages(
   from: Date,
   to: Date,
   previousFrom: Date,
+  bucket: 'hour' | 'day',
+  timeZone: string,
 ): PipelineStage[] {
   const selected = scope === 'agents';
   const root = {
@@ -435,7 +440,14 @@ function spendStages(
   };
   const totals: PipelineStage = {
     $group: {
-      _id: { model: '$model', current, ...(selected && { response }) },
+      _id: {
+        model: '$model',
+        current,
+        ...(selected && {
+          response,
+          date: { $cond: [delegated, bucketExpression(bucket, timeZone), null] },
+        }),
+      },
       ...(selected && { delegated: { $sum: { $cond: [delegated, amount, 0] } } }),
       promptTokens: { $sum: { $cond: [completion, 0, amount] } },
       completionTokens: { $sum: { $cond: [completion, amount, 0] } },
@@ -444,22 +456,6 @@ function spendStages(
     },
   };
   if (!selected) return [totals];
-  // Charges keep their own dates. Remove the overlap once from the window
-  // where the message was saved, even if all its charges are in the other one.
-  const overlap = (inCurrent: boolean) => ({
-    $sum: {
-      $cond: [
-        {
-          $and: [
-            { $eq: ['$index', 0] },
-            { $eq: [{ $gte: ['$answer.createdAt', from] }, inCurrent] },
-          ],
-        },
-        { $min: ['$delegated', { $ifNull: ['$answer.tokenCount', 0] }] },
-        0,
-      ],
-    },
-  });
   return [
     totals,
     {
@@ -508,14 +504,46 @@ function spendStages(
     { $unwind: { path: '$charges', includeArrayIndex: 'index' } },
     {
       $group: {
-        _id: { model: '$charges._id.model', current: '$charges._id.current' },
+        // Collapse date pairs before collecting buckets. The number of entries
+        // per model depends on the window, never on the number of responses.
+        _id: {
+          model: '$charges._id.model',
+          current: '$charges._id.current',
+          date: '$charges._id.date',
+          answer: {
+            $cond: [
+              { $and: [{ $eq: ['$index', 0] }, { $gt: ['$answer.tokenCount', 0] }] },
+              {
+                current: { $gte: ['$answer.createdAt', from] },
+                date: bucketExpression(bucket, timeZone, '$answer.createdAt'),
+              },
+              null,
+            ],
+          },
+        },
         promptTokens: { $sum: '$charges.promptTokens' },
         completionTokens: { $sum: '$charges.completionTokens' },
         cost: { $sum: '$charges.cost' },
         calls: { $sum: '$charges.calls' },
-        delegatedTokens: { $sum: '$charges.delegated' },
-        currentOverlap: overlap(true),
-        previousOverlap: overlap(false),
+        tokens: { $sum: '$charges.delegated' },
+        overlap: { $sum: { $min: ['$delegated', { $ifNull: ['$answer.tokenCount', 0] }] } },
+      },
+    },
+    {
+      $group: {
+        _id: { model: '$_id.model', current: '$_id.current' },
+        promptTokens: { $sum: '$promptTokens' },
+        completionTokens: { $sum: '$completionTokens' },
+        cost: { $sum: '$cost' },
+        calls: { $sum: '$calls' },
+        buckets: {
+          $push: {
+            date: '$_id.date',
+            tokens: '$tokens',
+            answer: '$_id.answer',
+            overlap: '$overlap',
+          },
+        },
       },
     },
   ];
@@ -527,11 +555,11 @@ const tokenCount = { $ifNull: ['$tokenCount', 0] };
 const withMessages = { 'messages.0': { $exists: true } };
 const sumWhen = (condition: unknown) => ({ $sum: { $cond: [condition, 1, 0] } });
 
-function bucketExpression(bucket: 'hour' | 'day', timeZone: string) {
+function bucketExpression(bucket: 'hour' | 'day', timeZone: string, date = '$createdAt') {
   return {
     $dateToString: {
       format: bucket === 'hour' ? '%Y-%m-%dT%H' : '%Y-%m-%d',
-      date: '$createdAt',
+      date,
       timezone: timeZone,
     },
   };
@@ -851,7 +879,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
             agentIds,
             options.tenantId,
           ),
-          ...spendStages(scope, agentIds, from, to, previousFrom),
+          ...spendStages(scope, agentIds, from, to, previousFrom, bucket, timeZone),
         ],
         { allowDiskUse: true },
       ),
@@ -936,6 +964,14 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         totalTokens: row.totalTokens,
       });
     }
+    // Charges belong to their billing dates. Remove the visible answer once
+    // from its save date, even across a window boundary.
+    for (const { _id, buckets } of spendRows) {
+      for (const { date, tokens, answer, overlap } of buckets ?? []) {
+        if (date) into({ date, current: _id.current }).totalTokens += tokens;
+        if (answer) into(answer).totalTokens -= overlap;
+      }
+    }
     const ordered = (line: Map<string, TInsightsPoint>) =>
       [...line.values()].sort((a, b) => a.date.localeCompare(b.date));
     const points = ordered(timeline);
@@ -950,19 +986,11 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         ? rows.reduce((total, row) => total + row.cost, 0) / creditsPerDollar
         : null;
     };
-    const delegated = (current: boolean) =>
-      spendRows.reduce(
-        (tokens, row) =>
-          tokens +
-          (row._id.current === current ? (row.delegatedTokens ?? 0) : 0) -
-          ((current ? row.currentOverlap : row.previousOverlap) ?? 0),
-        0,
-      );
     const summary: TInsightsSummary = {
       totalUsers: people.reduce((total, row) => total + row.current, 0),
       totalConversations: sum('conversations'),
       totalMessages: sum('messages'),
-      totalTokens: sum('totalTokens') + delegated(true),
+      totalTokens: sum('totalTokens'),
       totalCost: spend(true),
       newUsers: newUsers?.[0] ?? null,
     };
@@ -970,7 +998,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       totalUsers: people.reduce((total, row) => total + row.previous, 0),
       totalConversations: total(previousPoints, 'conversations'),
       totalMessages: total(previousPoints, 'messages'),
-      totalTokens: total(previousPoints, 'totalTokens') + delegated(false),
+      totalTokens: total(previousPoints, 'totalTokens'),
       totalCost: spend(false),
       newUsers: newUsers?.[1] ?? null,
     };

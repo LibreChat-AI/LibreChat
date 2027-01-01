@@ -8,6 +8,7 @@ import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider
 import Conversations from '../Conversations';
 import { InsightsView } from '../Insights';
 import { usageEnd } from '../state';
+import Activity from '../Activity';
 
 const quiet = {
   totalUsers: 0,
@@ -369,4 +370,18 @@ it('ends usage at the current instant when a local date ends tomorrow in UTC', (
   expect(usageEnd('2026-12-17T23:59:59.999-08:00', now)).toBe(
     Date.parse('2026-12-18T07:59:59.999Z'),
   );
+});
+
+it('keeps the last comparison bucket when a local period spans fewer dates', async () => {
+  const user = userEvent.setup();
+  const data: TInsightsResponse = {
+    ...insights,
+    scope: 'agents',
+    timeline: [point('2026-03-08', 1)],
+    previousTimeline: [point('2026-03-06', 0), point('2026-03-07', 3)],
+  };
+  render(<Activity data={data} locale="en" />);
+  await user.click(screen.getByRole('radio', { name: 'com_insights_total_tokens' }));
+  const chart = screen.getByRole('table', { name: 'com_insights_activity_chart' });
+  expect(within(chart).getByRole('cell', { name: '30' })).toBeInTheDocument();
 });
