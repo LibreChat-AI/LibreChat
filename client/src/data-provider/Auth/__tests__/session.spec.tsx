@@ -2,8 +2,8 @@
 import React from 'react';
 import axios from 'axios';
 import { RecoilRoot } from 'recoil';
-import { MemoryRouter } from 'react-router-dom';
-import { act, renderHook } from '@testing-library/react';
+import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom';
+import { act, render, renderHook, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { request, QueryKeys, LocalStorageKeys, setTokenHeader } from 'librechat-data-provider';
 import type { TUser, TLogoutResponse } from 'librechat-data-provider';
@@ -11,6 +11,7 @@ import { AuthContextProvider, useAuthContext } from '~/hooks/AuthContext';
 import { claimLocalStorage } from '~/utils/localStorage';
 import { useDeleteUserMutation } from '../mutations';
 import { isLogoutPending } from '~/utils/logout';
+import Login from '~/components/Auth/Login';
 
 const adapter = axios.defaults.adapter;
 const account = (id: string): TUser => ({
@@ -77,7 +78,7 @@ async function start(operation = 'logout', beforeRequest?: () => void) {
     if (operation.includes('delete')) {
       result.current.deletion.mutate(undefined);
     } else {
-      result.current.auth.logout();
+      result.current.auth.logout(operation === 'decline' ? '/login?redirect=false' : undefined);
     }
   });
   const finish = (redirect?: string) =>
@@ -151,6 +152,66 @@ it.each([
   await finish();
   expect(localStorage.getItem(draft)).toBe('other tab');
   expect(isLogoutPending()).toBe(false);
+});
+
+it.each([
+  [
+    'decline',
+    '/login',
+    'https://idp.example/logout?post_logout_redirect_uri=http://localhost:3080/login',
+  ],
+  ['reload', '/login', undefined],
+  ['another tab', '/login?redirect_to=%2Fc%2Fnew', undefined],
+] as const)('waits for manual sign-in after logout (%s)', async (operation, path, redirect) => {
+  const { client, finish, unmount } = await start(operation);
+  const replace = jest.spyOn(window.location, 'replace').mockImplementation(() => {});
+  document.cookie = 'session_hint=; path=/; max-age=0';
+  await finish(redirect);
+  if (redirect) {
+    expect(replace).toHaveBeenCalledWith(redirect);
+  }
+  unmount();
+  window.history.replaceState({}, '', path);
+  const startupConfig = {
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    openidLabel: 'OpenID',
+    serverDomain: window.location.origin,
+    socialLoginEnabled: true,
+    socialLogins: operation === 'reload' ? [] : ['openid'],
+  };
+  const page = () =>
+    render(
+      <QueryClientProvider client={client}>
+        <RecoilRoot>
+          <MemoryRouter initialEntries={[path]}>
+            <AuthContextProvider authConfig={{ test: true, loginRedirect: '/login' }}>
+              <Routes>
+                <Route element={<Outlet context={{ startupConfig }} />}>
+                  <Route path="/login" element={<Login />} />
+                </Route>
+              </Routes>
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+  const manual = page();
+  expect(window.location.pathname).toBe('/login');
+  expect(screen.getByRole('link', { name: 'OpenID' })).toHaveAttribute(
+    'href',
+    'http://localhost:3080/oauth/openid',
+  );
+  manual.unmount();
+  if (operation === 'decline') {
+    document.cookie = 'provider_sign_in=new; path=/';
+    claimLocalStorage('alice');
+  } else {
+    claimLocalStorage('alice', { signIn: true });
+  }
+  page();
+  expect(window.location.pathname).toBe('/oauth/openid');
+  window.history.replaceState({}, '', '/');
 });
 
 it('leaves the tab signed out while the logout request has no answer', async () => {

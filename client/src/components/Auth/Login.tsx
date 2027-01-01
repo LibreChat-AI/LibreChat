@@ -11,7 +11,12 @@ import {
 } from '@librechat/client';
 import type { TLoginLayoutContext } from '~/common';
 import type { TranslationKeys } from '~/hooks';
-import { getLoginError, isLogoutPending, persistRedirectToSession } from '~/utils';
+import {
+  getLoginError,
+  isLogoutPending,
+  persistRedirectToSession,
+  requiresManualSignIn,
+} from '~/utils';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { useResendVerificationEmail } from '~/data-provider';
 import SocialButton from '~/components/Auth/SocialButton';
@@ -49,6 +54,7 @@ function Resend({ email, onSend }: { email: string; onSend: () => void }) {
 
 interface LoginLocationState {
   redirect_to?: string;
+  manualLogin?: boolean;
 }
 
 /** Error codes the server appends to the login redirect when an OAuth navigation is rejected. */
@@ -66,22 +72,18 @@ function Login() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
+  const state = location.state as LoginLocationState | null;
   const disableAutoRedirect = searchParams.get('redirect') === 'false';
 
-  /** Leaving for OpenID would cancel the request that returns the provider's sign-out URL. */
-  const [isAutoRedirectDisabled, setIsAutoRedirectDisabled] = useState(
-    () => disableAutoRedirect || isLogoutPending(),
-  );
+  /** Stay on this page even if the sign-out finishes or a failed login replaces the URL. */
+  const [manual, setManual] = useState(() => state?.manualLogin || isLogoutPending());
 
   useEffect(() => {
     const redirectTo = searchParams.get('redirect_to');
     if (redirectTo) {
       persistRedirectToSession(redirectTo);
-    } else {
-      const state = location.state as LoginLocationState | null;
-      if (state?.redirect_to) {
-        persistRedirectToSession(state.redirect_to);
-      }
+    } else if (state?.redirect_to) {
+      persistRedirectToSession(state.redirect_to);
     }
 
     const oauthError = searchParams?.get('error');
@@ -95,20 +97,23 @@ function Login() {
         message: localize(oauthErrorKey),
         status: 'error',
       });
-      const newParams = new URLSearchParams(searchParams);
-      newParams.delete('error');
-      setSearchParams(newParams, { replace: true });
     }
-  }, [searchParams, setSearchParams, showToast, localize, location.state]);
-
-  useEffect(() => {
-    if (disableAutoRedirect) {
-      setIsAutoRedirectDisabled(true);
+    if (disableAutoRedirect || oauthErrorKey != null) {
       const newParams = new URLSearchParams(searchParams);
-      newParams.delete('redirect');
-      setSearchParams(newParams, { replace: true });
+      if (oauthErrorKey != null) {
+        newParams.delete('error');
+      }
+      if (disableAutoRedirect) {
+        setManual(true);
+        newParams.delete('redirect');
+      }
+      /** Config retry remounts Login on the same history entry. */
+      setSearchParams(newParams, {
+        replace: true,
+        state: disableAutoRedirect ? { ...state, manualLogin: true } : state,
+      });
     }
-  }, [disableAutoRedirect, searchParams, setSearchParams]);
+  }, [disableAutoRedirect, searchParams, setSearchParams, showToast, localize, state]);
 
   const {
     src: openidImageSrc,
@@ -133,11 +138,12 @@ function Login() {
     [openidImageSrc, showOpenIdImage, handleOpenIdImageError],
   );
 
-  const shouldAutoRedirect =
+  const autoOpenId =
     startupConfig?.openidLoginEnabled &&
     startupConfig?.openidAutoRedirect &&
-    startupConfig?.serverDomain &&
-    !isAutoRedirectDisabled;
+    startupConfig?.serverDomain;
+  const signedOut = autoOpenId && requiresManualSignIn();
+  const shouldAutoRedirect = autoOpenId && !disableAutoRedirect && !manual && !signedOut;
 
   useEffect(() => {
     if (shouldAutoRedirect) {
@@ -149,6 +155,22 @@ function Login() {
   /** The address the last attempt signed in with, for resending its verification email. */
   const submitted = useRef<string | undefined>(undefined);
 
+  /** Auto-redirect can be the only way in when the social list omits OpenID. */
+  const showFallback =
+    signedOut &&
+    (!startupConfig.socialLoginEnabled || !startupConfig.socialLogins?.includes('openid'));
+  const openidButton = (shouldAutoRedirect || showFallback) && (
+    <SocialButton
+      key="openid"
+      enabled={startupConfig.openidLoginEnabled}
+      serverDomain={startupConfig.serverDomain}
+      oauthPath="openid"
+      Icon={renderOpenIdIcon}
+      label={startupConfig.openidLabel}
+      id="openid"
+    />
+  );
+
   if (shouldAutoRedirect) {
     return (
       <AuthStatus
@@ -157,15 +179,7 @@ function Login() {
       >
         <Spinner className="size-5" aria-label={localize('com_ui_loading')} />
         <div className="mt-6 flex w-full flex-col items-center gap-6">
-          <SocialButton
-            key="openid"
-            enabled={startupConfig.openidLoginEnabled}
-            serverDomain={startupConfig.serverDomain}
-            oauthPath="openid"
-            Icon={renderOpenIdIcon}
-            label={startupConfig.openidLabel}
-            id="openid"
-          />
+          {openidButton}
           <a href={withBasePath('/login?redirect=false')} className={linkClassName}>
             {localize('com_auth_other_ways')}
           </a>
@@ -223,6 +237,7 @@ function Login() {
           error={error}
         />
       )}
+      {showFallback && openidButton}
       <SocialLoginRender
         startupConfig={startupConfig}
         hasForm={startupConfig?.emailLoginEnabled}
