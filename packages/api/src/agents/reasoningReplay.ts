@@ -64,8 +64,9 @@ export function getReasoningReplayTarget(agent: {
 }
 
 /**
- * History format options for signed reasoning: the Anthropic / Bedrock reasoning of earlier turns goes back as it was sent, to the model that signed it only. Empty
- * when it is not replayed, so the options stay as without it.
+ * History format options for signed reasoning: the Anthropic / Bedrock reasoning of earlier turns
+ * goes back as it was sent, to the model that signed it only. Empty when it is not replayed, so the
+ * options stay as without it.
  */
 export function getReasoningReplayFormatOptions(
   agent: Parameters<typeof getReasoningReplayTarget>[0],
