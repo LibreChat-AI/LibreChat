@@ -264,12 +264,6 @@
   content: '\200b';
 }
 
-@media (any-pointer: coarse) {
-  [data-composer-field-placeholder] {
-    font-size: max(16px, var(--markdown-font-size, var(--font-size-base, 1rem)));
-  }
-}
-
 /** Note: ensure KaTeX can spread across visible space */
 .message-content pre:has(> span.katex):not(:where([class~='not-prose'] *)) {
   overflow: visible !important;

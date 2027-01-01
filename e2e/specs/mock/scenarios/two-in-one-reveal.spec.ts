@@ -59,6 +59,24 @@ async function openWithSidebar(page: Page, path: string) {
   await page.goto(path, { timeout: 15000 });
 }
 
+test('a touchscreen laptop keeps desktop field sizes @scenario:two-in-one-field-scale', async ({
+  page,
+}) => {
+  await page.goto('/c/new');
+  await expectTwoInOne(page);
+  await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+
+  const sizes = await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.className = 'text-sm h-theme-field';
+    document.body.appendChild(field);
+    const font = getComputedStyle(field).fontSize;
+    document.documentElement.style.fontSize = '8px';
+    return { font, scaledHeight: field.getBoundingClientRect().height };
+  });
+  expect(sizes).toEqual({ font: '14px', scaledHeight: 20 });
+});
+
 test('a 2-in-1 shows message actions and the timestamp without hover @scenario:two-in-one-message-actions-visible', async ({
   page,
 }) => {
