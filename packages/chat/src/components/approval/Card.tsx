@@ -384,6 +384,11 @@ export default function ApprovalCard({
               {localize('com_ui_code_workspace')}: <bdi>{preview.workspace}</bdi>
             </p>
           )}
+          {preview.folder && (
+            <p className="text-text-secondary text-xs wrap-anywhere">
+              {localize('com_ui_command_folder')}: <bdi>{preview.folder}</bdi>
+            </p>
+          )}
         </div>
       </div>
       {preview.schedule != null && (

@@ -28,6 +28,8 @@ export interface ApprovalPreview {
   description?: string;
   target?: string;
   workspace?: string;
+  /** Where a command starts, when the call names a folder instead of the workspace root. */
+  folder?: string;
   /** Set when a create or edit writes a file of this skill; `body` is then a diff of the change. */
   skill?: string;
   /** When and where a proposed schedule runs; `target` is its name and `body` its prompt. */
@@ -242,6 +244,7 @@ export function buildApprovalPreview(
   const parsed = parseArguments(request.arguments);
   let kind: ApprovalPreview['kind'] = 'generic';
   let target: string | undefined;
+  let folder = '';
   let rawBody = stringifyArguments(request.arguments);
 
   if (
@@ -251,6 +254,7 @@ export function buildApprovalPreview(
     parsed.environmentAction === undefined
   ) {
     kind = 'command';
+    folder = stringField(parsed, 'cwd');
     rawBody = stringField(parsed, 'command');
   } else if (request.source === 'librechat_code' && request.name === 'create_file' && parsed) {
     kind = 'create';
@@ -297,6 +301,10 @@ export function buildApprovalPreview(
     ? boundApprovalLabel(workspace, Math.min(MAX_TARGET_CHARS, remainingBudget))
     : undefined;
   remainingBudget = Math.max(0, remainingBudget - (boundedWorkspace?.label.length ?? 0));
+  const boundedFolder = folder
+    ? boundApprovalLabel(folder, Math.min(MAX_TARGET_CHARS, remainingBudget))
+    : undefined;
+  remainingBudget = Math.max(0, remainingBudget - (boundedFolder?.label.length ?? 0));
   const description = diff == null ? request.description : diff.title;
   const boundedDescription =
     description == null
@@ -324,6 +332,7 @@ export function buildApprovalPreview(
     description: agent == null ? boundedDescription?.label : undefined,
     target: boundedTarget?.label,
     ...(boundedWorkspace?.label && { workspace: boundedWorkspace.label }),
+    ...(boundedFolder?.label && { folder: boundedFolder.label }),
     ...(skill != null && { skill }),
     ...(schedule != null && { schedule }),
     ...(reason?.days != null && { days: reason.days }),
@@ -334,6 +343,7 @@ export function buildApprovalPreview(
       boundedBody.truncated ||
       boundedTarget?.truncated === true ||
       boundedWorkspace?.truncated === true ||
+      boundedFolder?.truncated === true ||
       boundedDescription?.truncated === true ||
       boundedToolName.truncated,
   };
@@ -352,6 +362,7 @@ export function buildApprovalPreviews(requests: Agents.ToolApprovalRequest[]): A
         preview.toolName.length -
         (preview.description?.length ?? 0) -
         (preview.workspace?.length ?? 0) -
+        (preview.folder?.length ?? 0) -
         (preview.target?.length ?? 0),
     );
     return preview;

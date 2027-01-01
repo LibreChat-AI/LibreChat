@@ -29,6 +29,22 @@ describe('buildApprovalPreview', () => {
     });
   });
 
+  test('names the folder a command starts in, with its controls revealed', () => {
+    const command = (cwd?: string) =>
+      buildApprovalPreview({
+        name: 'bash_tool',
+        source: 'librechat_code',
+        tool_call_id: 'call-1',
+        arguments: { command: 'npm run clean', ...(cwd != null && { cwd }) },
+      });
+
+    expect(command('workspace/packages/api').folder).toBe('workspace/packages/api');
+    expect(command('docs\u202eipa\nx').folder).toBe('docs\\u202eipa\\u000ax');
+    expect(command()).not.toHaveProperty('folder');
+    expect(command('')).not.toHaveProperty('folder');
+    expect(command('a'.repeat(2000))).toMatchObject({ truncated: true });
+  });
+
   test('renders ordered edit replacements as proposals', () => {
     const preview = buildApprovalPreview({
       name: 'edit_file',

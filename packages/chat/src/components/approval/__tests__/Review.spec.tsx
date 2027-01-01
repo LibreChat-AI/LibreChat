@@ -28,6 +28,7 @@ const localize: ApprovalReviewCopy = (key, values) => {
     com_ui_review_edit_file: `Edit ${values?.[0]}`,
     com_ui_review_improve_skill: `Improve skill ${values?.[0]}`,
     com_ui_review_edit_file_generic: 'Edit file',
+    com_ui_command_folder: 'Folder',
     com_ui_proposed_command: 'Proposed command',
     com_ui_proposed_contents: 'Proposed contents',
     com_ui_proposed_replacements: 'Proposed replacements',
@@ -110,7 +111,7 @@ const pendingAction: Agents.PendingAction = {
         name: 'bash_tool',
         source: 'librechat_code',
         tool_call_id: 'call-2',
-        arguments: { command: 'npm test -- new' },
+        arguments: { command: 'npm test -- new', cwd: 'packages/api' },
       },
     ],
     review_configs: [
@@ -149,6 +150,7 @@ describe('PendingToolApproval', () => {
     expect(jotaiStore.get(composerOverlayCountFamily('conversation-1'))).toBe(1);
     expect(screen.getByText(/Create src\/new\.ts/)).toBeInTheDocument();
     expect(screen.getByText('npm test -- new')).toHaveAttribute('dir', 'ltr');
+    expect(screen.getByText('packages/api').closest('p')).toHaveTextContent('Folder: packages/api');
     expect(screen.getByText('0 of 2 decisions selected')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
 
