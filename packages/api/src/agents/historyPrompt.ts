@@ -106,7 +106,8 @@ export function renderHistoryNotes({
 }): Map<number, string> {
   const { messages, ledger } = history;
   const shown = [...indices].filter((i) => prompt[i] != null);
-  if (ledger?.setTokenCounts != null) {
+  /** The counts tell which earlier messages still fit, so a first message needs none. */
+  if (messages.length > 1 && ledger?.setTokenCounts != null) {
     const estimated: Record<number, number> = { ...counts };
     const preview =
       ledger.previewLines &&

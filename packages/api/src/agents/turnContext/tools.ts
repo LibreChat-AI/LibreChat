@@ -292,7 +292,8 @@ export function hasMissingAnchoredMCPGroup(
   toolGroups: LiveToolGroups,
 ): boolean {
   for (const { key, value } of anchor) {
-    if (!isMcpKey(key)) {
+    /** As loaded now: its servers are there, without reading the value. */
+    if (!isMcpKey(key) || toolGroups.groups.get(key)?.value === value) {
       continue;
     }
     const names = anchoredServerNames(readGroupValue(value));
@@ -321,6 +322,7 @@ export function findHiddenGroups(
   const isHidden = ({ key, value }: IContextEntry) =>
     value != null &&
     isMcpKey(key) &&
+    toolGroups.groups.get(key)?.value !== value &&
     isInaccessibleMCPGroup(key, toolGroups, anchoredServerNames(readGroupValue(value)));
   return told.filter(isHidden).map(({ key }) => key);
 }

@@ -85,6 +85,41 @@ describe('the copy of a history that memory learns from', () => {
   });
 });
 
+describe('the estimate of which earlier messages still fit', () => {
+  it.each([
+    [1, 0],
+    [2, 1],
+  ])('with %i messages is made %i times', (length, times) => {
+    const messages = Array.from(
+      { length },
+      (_, i): Row => ({
+        ...words,
+        role: 'user',
+        messageId: `m${i}`,
+        isCreatedByUser: true,
+      }),
+    );
+    const setTokenCounts = jest.fn();
+    const ledger = {
+      segment: { carrier: -1, visibleFrom: 0 },
+      lines: () => ['A new tool.'],
+      previewLines: () => ['A new tool.'],
+      setTokenCounts,
+    };
+    const history = createHistoryPrompt({
+      req: {},
+      agents: [],
+      messages,
+      encoding: 'o200k_base',
+      countTokens: () => 5,
+    });
+    const prompt = messages.map((row, i) => history.format(row, i).message);
+    history.complete(prompt, {}, undefined, ledger);
+    expect(setTokenCounts).toHaveBeenCalledTimes(times);
+    expect(prompt[length - 1].content).toContain('A new tool.');
+  });
+});
+
 const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,abc' } };
 const pdf = {
   type: 'file',

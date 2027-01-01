@@ -122,3 +122,25 @@ it('gives a subagent and a copy of the agent the time of the run, as they see no
   /** The agent the person talks to reads it with each message. */
   expect(root.additional_instructions).not.toContain(time);
 });
+
+it('formats no time for a run whose agents state none', async () => {
+  const format = jest.spyOn(Intl, 'DateTimeFormat');
+  try {
+    await createRun({
+      agents: [
+        {
+          ...agent,
+          dynamicToolContextMap: undefined,
+          subagents: { enabled: true },
+          subagentAgentConfigs: [{ ...agent, dynamicToolContextMap: undefined, id: 'agent_child' }],
+        },
+      ],
+      signal: new AbortController().signal,
+      messages: [new HumanMessage('Plan my day')],
+      promptClock: clock,
+    });
+    expect(format).not.toHaveBeenCalled();
+  } finally {
+    format.mockRestore();
+  }
+});

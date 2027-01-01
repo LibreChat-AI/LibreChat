@@ -3274,7 +3274,7 @@ interface SubagentBuildState {
   /** Set for a run that shares files. */
   members?: RunFileMembers;
   /** The time of the run, for a copy of an agent whose instructions state that of the chat. */
-  time?: string;
+  getTime?: () => string | undefined;
 }
 
 function countSubagentConfig(state: SubagentBuildState): void {
@@ -3829,7 +3829,7 @@ function buildSubagentConfigs(
      * Provided even when nothing needs sanitizing while a cache key is in play.
      */
     const quietInput = withoutVisuals(agentInput);
-    const time = agent.statesTime ? state.time : undefined;
+    const time = agent.statesTime ? state.getTime?.() : undefined;
     const needsOwnInputs =
       time != null ||
       quietInput !== agentInput ||
@@ -5357,7 +5357,7 @@ export async function createRun({
     configCount: 0,
     rootAgentIds: agents.map((agent) => agent.id),
     members: fileMembers,
-    time: formatRunDateContext(promptClock, true),
+    getTime: () => formatRunDateContext(promptClock, true),
   };
   const prebuiltGraphInputs = new Map<string, AgentInputs>();
   const visitedConfigIds = new Set<string>();
