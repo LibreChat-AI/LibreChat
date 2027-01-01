@@ -1,14 +1,25 @@
-import { Children, Suspense, isValidElement, lazy, useCallback, useId, useMemo } from 'react';
+import {
+  Children,
+  Suspense,
+  isValidElement,
+  lazy,
+  useCallback,
+  useContext,
+  useId,
+  useMemo,
+} from 'react';
 import { cn, useLocalize } from '@librechat/client';
 import type { ComponentType, LazyExoticComponent, ReactElement, ReactNode } from 'react';
 import type { VisualKind } from '../../core/visual';
 import type { LazyImport } from '../../react/lazy';
 import type { DrawingProps } from './Drawing';
 import { VISUAL_LANGUAGE, describeVisual, readVisual, visualWords } from '../../core/visual';
+import { announceLate } from '../../react/messages/late';
 import { useMessagePartsHost } from '../../react/host';
 import { Boundary } from '../clickhouse/Boundary';
 import { useLazyImport } from '../../react/lazy';
 import CodeBlock from '../parts/CodeBlock';
+import { ReplyContext } from './reply';
 import { VisualText } from './Text';
 
 type LazyDrawing = LazyExoticComponent<ComponentType<DrawingProps>>;
@@ -56,7 +67,7 @@ function Placeholder({ kind }: { kind?: VisualKind }) {
       role="status"
       aria-label={localize('com_ui_visual_drawing')}
       className={cn(
-        'bg-surface-secondary animate-pulse rounded-xl motion-reduce:animate-none',
+        'bg-surface-tertiary animate-pulse rounded-xl motion-reduce:animate-none',
         kind === 'line' || kind === 'area' ? 'h-64' : 'h-20',
       )}
     />
@@ -65,13 +76,15 @@ function Placeholder({ kind }: { kind?: VisualKind }) {
 
 /**
  * A `visual` block of a reply: a small drawing described in JSON and drawn here, in the chat's own
- * font and colors, as part of the text around it. Nothing in it is run or fetched. What cannot be
- * drawn is shown in words, and what holds no words stays the code it is.
+ * font and colors, as part of the text around it. Nothing in it is run or fetched here: one that is a
+ * page of its own goes to the host, which may have a place for it. What cannot be drawn is shown in
+ * words, and what holds no words stays the code it is.
  */
 export default function Visual({ children }: { children: ReactNode }): ReactElement {
   const localize = useLocalize();
   const titleId = useId();
-  const { useMessage, onBoundaryError } = useMessagePartsHost();
+  const isReply = useContext(ReplyContext);
+  const { useMessage, onBoundaryError, renderVisual } = useMessagePartsHost();
   const { isSubmitting = false, isLatestMessage = true } = useMessage();
   const Drawing = loadDrawing(useLazyImport());
   const source = sourceOf(children);
@@ -83,8 +96,10 @@ export default function Visual({ children }: { children: ReactNode }): ReactElem
     [onBoundaryError],
   );
 
-  const { visual, whole, drawable, title } = reading;
-  const writing = !whole && isSubmitting && isLatestMessage;
+  const { visual, whole, drawable, title, html } = reading;
+  const isAnswering = isSubmitting && isLatestMessage;
+  /** Nothing in a page tells that it is finished, so it waits for the end of the reply. */
+  const writing = isAnswering && (!whole || html !== undefined);
   const drawn = visual && drawable && (whole || writing) ? visual : null;
   if (!drawn && !writing && !text) {
     return <CodeBlock lang={VISUAL_LANGUAGE} codeChildren={source} allowExecution={false} />;
@@ -113,6 +128,14 @@ export default function Visual({ children }: { children: ReactNode }): ReactElem
     );
   } else if (writing) {
     body = <Placeholder kind={visual?.kind} />;
+  } else if (html && whole && isReply && renderVisual) {
+    const describe = (hidden: boolean) =>
+      text && <VisualText {...text} title={undefined} hidden={hidden} />;
+    body = (
+      <Boundary resetKey={source} onError={report} fallback={describe(false)}>
+        {renderVisual({ html, title, size: source.length, describe, onSize: announceLate })}
+      </Boundary>
+    );
   } else if (text) {
     body = <VisualText {...text} title={undefined} />;
   }

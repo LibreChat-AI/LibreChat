@@ -89,7 +89,7 @@ beforeAll(async () => {
   const bundle = { 'src/exhibit/reader/main.tsx': { file: 'main-1.js' } };
   await Promise.all([
     fs.writeFile(path.join(root, 'exhibit/manifest.json'), JSON.stringify(bundle)),
-    ...['view', 'shim', 'mark', 'check'].map((name) =>
+    ...['view', 'shim', 'mark', 'check', 'visual'].map((name) =>
       fs.writeFile(path.join(root, `exhibit/${name}.js`), ''),
     ),
   ]);

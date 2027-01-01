@@ -7,6 +7,7 @@ export * from './service';
 export * from './origin';
 export * from './origin/mount';
 export * from './public';
+export * from './visuals';
 export * from './chat';
 export * from './links';
 export * from './check';

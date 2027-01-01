@@ -298,6 +298,7 @@ export const appMessagePartsHost: MessagePartsHost = {
   useToolCallChrome: useAppToolCallChrome,
   renderCodeBlock: (props) => getAppMarkdownSlots()?.renderCodeBlock(props) ?? null,
   renderMermaid: (props) => getAppMarkdownSlots()?.renderMermaid(props) ?? null,
+  renderVisual: (props) => getAppMarkdownSlots()?.renderVisual(props) ?? props.describe(false),
   renderFileLink: (props) => getAppMarkdownSlots()?.renderFileLink(props) ?? null,
   useFileDownload: useAppFileDownload,
   useImageArea,

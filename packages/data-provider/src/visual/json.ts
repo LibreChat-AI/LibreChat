@@ -3,6 +3,8 @@ export interface JsonReading {
   value: unknown;
   /** The object was closed. Until then more of it may still arrive. */
   closed: boolean;
+  /** What stands after the object, once that is closed. */
+  rest: string;
 }
 
 /** Deep enough for every visual, and far from the depth at which a browser's stack ends. */
@@ -21,12 +23,12 @@ class Reader {
   read(): JsonReading {
     this.space();
     if (this.text[this.at] !== '{') {
-      return { value: undefined, closed: false };
+      return { value: undefined, closed: false, rest: '' };
     }
     const value = this.value(0);
     this.space();
-    const ended = !this.open && this.at === this.text.length;
-    return { value, closed: ended };
+    const rest = this.open ? '' : this.text.slice(this.at);
+    return { value, closed: !this.open && rest === '', rest };
   }
 
   /** The text ended inside something. */

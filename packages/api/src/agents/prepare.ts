@@ -4,8 +4,8 @@ import {
   AgentCapabilities,
   resolveAllowedStatefulCodeEnvironments,
 } from 'librechat-data-provider';
+import type { Agent, TCustomVisuals } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { Agent } from 'librechat-data-provider';
 import type {
   GraphSubagentHostConfig,
   OnAgentInitializedCallback,
@@ -58,6 +58,8 @@ export interface RunAccess extends SkillAccess<SkillIds[number]> {
   toolIntentsAvailable: boolean;
   /** The deployment's switch, for an entry point whose answers are shown with their visuals. */
   visualsAvailable: boolean;
+  /** Set when the caller's deployment, role and tenant let agents draw visuals of their own. */
+  customVisuals?: TCustomVisuals;
   backgroundToolsAvailable: boolean;
   statefulSessionsAvailable: boolean;
   skillsCapabilityEnabled: boolean;
@@ -86,6 +88,8 @@ export interface AgentRun {
   backgroundEndsWithRun: boolean;
   /** Whether whoever shows the answer draws the visuals in it. */
   drawsVisuals: boolean;
+  /** The same for the ones that an agent draws itself. Only a browser chat can show them. */
+  customVisuals?: TCustomVisuals;
   /** Whether the deprecated chain of an agent is followed besides its handoffs. */
   agentChain: boolean;
 }
@@ -276,6 +280,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     fileSearchAvailable: fileSearchEnabled && toolRoleGrants?.fileSearch === true,
     toolIntentsAvailable: capabilities.has(AgentCapabilities.tool_intents),
     visualsAvailable: run.drawsVisuals && capabilities.has(AgentCapabilities.visuals),
+    customVisuals: run.customVisuals,
     backgroundToolsAvailable: capabilities.has(AgentCapabilities.run_in_background),
     statefulSessionsAvailable: capabilities.has(AgentCapabilities.stateful_code_sessions),
     skillsCapabilityEnabled,
@@ -303,6 +308,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     fileSearchAvailable: access.fileSearchAvailable,
     toolIntentsAvailable: access.toolIntentsAvailable,
     visualsAvailable: access.visualsAvailable,
+    customVisuals: access.customVisuals,
     backgroundToolsAvailable: access.backgroundToolsAvailable,
     backgroundEndsWithRun: run.backgroundEndsWithRun,
     statefulSessionsAvailable: access.statefulSessionsAvailable,

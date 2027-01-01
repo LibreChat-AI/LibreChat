@@ -3,7 +3,7 @@ import type { ContextEntry, SendSnapshot, TurnContextAgent } from './registry';
 import type { TurnContextMessage } from './anchor';
 import type { TurnPlan } from './ledger';
 import { assembleSystemPrompt, contributeContext, ContextPartKeys } from '../systemParts';
-import { generateArtifactsPrompt, visualsPrompt } from '~/prompts';
+import { generateArtifactsPrompt, generateVisualsPrompt, visualsPrompt } from '~/prompts';
 import { formatContextUpdate } from '../contextUpdates';
 import { formatMemoryContext } from '../memory';
 import { applyTurnContext } from './anchor';
@@ -19,7 +19,7 @@ const WEB_SEARCH_RUNTIME = '# `web_search` Runtime Context\nConversation started
 
 interface State {
   artifacts?: boolean;
-  visuals?: boolean;
+  visuals?: boolean | string;
   project?: string;
   skills?: string;
   guard?: string;
@@ -46,7 +46,11 @@ function buildAgent(state: State): TurnContextAgent {
     contributeContext(agent, ContextPartKeys.artifacts, ARTIFACTS);
   }
   if (state.visuals) {
-    contributeContext(agent, ContextPartKeys.visuals, visualsPrompt);
+    contributeContext(
+      agent,
+      ContextPartKeys.visuals,
+      state.visuals === true ? visualsPrompt : state.visuals,
+    );
   }
   if (state.skills) {
     contributeContext(agent, ContextPartKeys.skills, state.skills);
@@ -216,6 +220,22 @@ describe('planTurnContext', () => {
 
     const fresh = new Conversation().send({ ...base, visuals: true }, minutes(0));
     expect(fresh.plan.block).toContain(visualsPrompt);
+  });
+
+  it('announces the instructions for visuals again when their limits change', () => {
+    const textFor = (maxHeight: number) =>
+      generateVisualsPrompt({
+        kinds: true,
+        custom: { maxCharacters: 24_000, maxPerAnswer: 2, maxHeight },
+      });
+    const convo = new Conversation();
+    const first = convo.send({ ...base, visuals: textFor(800) }, minutes(0)).plan;
+    expect(first.block).toContain('Stay under 800 px high');
+    const same = convo.send({ ...base, visuals: textFor(800) }, minutes(1));
+    expect(same.plan.currentEntries).toEqual([]);
+    const lower = convo.send({ ...base, visuals: textFor(400) }, minutes(2));
+    expect(lower.plan.block).toBe(first.block);
+    expect(last(lower.texts)).toContain('Stay under 400 px high');
   });
 
   describe('toggles flipped before sending', () => {

@@ -254,6 +254,11 @@ block with nothing to read stays code. For a surface that draws no visuals, `vis
 puts those words in place of each block, as a copied reply has them, and `visualsToSpeech(markdown)`
 puts the sentence alone.
 
+A visual of the kind `html` is a page that the model wrote itself. It stands below the JSON, in the
+same fence. The package never runs it. A host with a place that cannot reach the chat or the network
+draws it with `renderVisual`, and shows `describe(false)` where it does not. Without that slot people
+read its title and its sentence.
+
 To build a renderer of your own, the pieces are exported: `markdownElements` and
 `markdownPreviewElements` (the elements, in the shape `react-markdown` takes), `MarkdownBlocks`,
 `MarkdownErrorBoundary`, the plugin lists `BASE_REMARK`, `MATH_REMARK` and `replyRemark`, and

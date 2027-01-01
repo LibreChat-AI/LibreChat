@@ -111,6 +111,7 @@ const fields = [
   'allow_parameter_overrides',
   'allow_caller_instructions',
   'visuals',
+  'custom_visuals',
   ...objects,
   ...booleans,
   ...agentVersionLists,

@@ -44,6 +44,7 @@ export type {
   MessagePartsFilePreviewProps,
   MarkdownCodeBlockProps,
   MarkdownMermaidProps,
+  MessagePartsVisualProps,
   MarkdownExtensions,
   MessagePartsUserTextPreferences,
   ExhibitPanel,

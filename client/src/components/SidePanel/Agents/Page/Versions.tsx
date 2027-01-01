@@ -39,6 +39,7 @@ const fields: [TranslationKeys, string[]][] = [
   ['com_ui_agent_recursion_limit', ['recursion_limit']],
   ['com_ui_agent_callers', ['allow_parameter_overrides', 'allow_caller_instructions']],
   ['com_ui_agent_visuals', ['visuals']],
+  ['com_ui_agent_custom_visuals', ['custom_visuals']],
 ];
 
 function changes(

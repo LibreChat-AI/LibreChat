@@ -205,6 +205,7 @@ const OPTIONAL_FIELDS = [
   'allow_parameter_overrides',
   'allow_caller_instructions',
   'visuals',
+  'custom_visuals',
   'memory_access',
 ] as const;
 
@@ -247,6 +248,7 @@ function fieldsOf(payload: AgentPayload, resolved: Resolved): Record<string, unk
     allow_parameter_overrides: payload.allow_parameter_overrides,
     allow_caller_instructions: payload.allow_caller_instructions,
     visuals: payload.visuals,
+    custom_visuals: payload.custom_visuals,
     memory_access: payload.memory_access,
   };
   return {

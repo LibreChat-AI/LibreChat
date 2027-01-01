@@ -1094,6 +1094,11 @@ export enum AgentCapabilities {
   /** Tells agents how to draw small visuals inside an answer, such as a chart or a flow. Without it
    * none is told; a visual that is already in a chat is still drawn. */
   visuals = 'visuals',
+  /** Lets agents draw a visual of their own as a small page with scripts, where no kind of
+   * `visuals` fits; off unless listed in `endpoints.agents.capabilities`. It runs on the address of
+   * artifacts, so it also needs `exhibits.origin.url`. Without either, a visual like this that is
+   * already in a chat is shown in words. Limits: `visuals.custom`. */
+  custom_visuals = 'custom_visuals',
 }
 
 /**
@@ -6183,6 +6188,8 @@ export type TStartupConfig = {
   /** `exhibits.publicLinks.enabled`, and shared links are on; signed in only. Making one also
    *  needs the role's SHARE_PUBLIC and the right to share the artifact. */
   exhibitsPublicLinks?: boolean;
+  /** Present while the `custom_visuals` capability is on and there is an address to draw them on. */
+  customVisuals?: TCustomVisuals;
   /** Present only when the server entrypoint cannot run Automations. */
   automationsUnavailable?: 'clustered';
   /** Whether pull requests are active (on unless turned off, with a token and a repository scope);
@@ -6340,7 +6347,7 @@ export type TSharedLinkStartupInterface = Pick<
 export type TSharedLinkStartupConfig = Pick<TStartupConfig, 'appTitle'> &
   Pick<
     Partial<TStartupConfig>,
-    'analyticsGtmId' | 'bundlerURL' | 'customFooter' | 'staticBundlerURL'
+    'analyticsGtmId' | 'bundlerURL' | 'customFooter' | 'customVisuals' | 'staticBundlerURL'
   > & {
     interface?: TSharedLinkStartupInterface;
   };
@@ -7450,6 +7457,27 @@ export const protectedSearchPoolSchema = z
   })
   .strict();
 
+/** Limits of the visuals that a model draws itself, for the `custom_visuals` capability. */
+export const customVisualsSchema = z
+  .object({
+    /** Characters of one, with its title and sentence. A longer one is shown in words. */
+    maxCharacters: z.number().int().min(1_000).max(24_000).default(24_000),
+    /** How many of one answer are drawn. The others are shown in words. */
+    maxPerAnswer: z.number().int().min(1).max(10).default(2),
+    /** Pixels. A taller one scrolls inside. */
+    maxHeight: z.number().int().min(100).max(2_000).default(800),
+    /** Milliseconds without a sign of life, while it can be seen, after which one is closed. */
+    silentMs: z.number().int().min(1_000).max(60_000).default(3_000),
+  })
+  .strict();
+
+export const visualsConfigSchema = z
+  .object({ custom: customVisualsSchema.default(() => customVisualsSchema.parse({})) })
+  .strict();
+
+/** What the browser needs to draw them: their limits, and the page that they are drawn in. */
+export type TCustomVisuals = z.infer<typeof customVisualsSchema> & { url: string };
+
 /**
  * Section for the standalone artifact library, separate from the `artifacts` agent
  * capability that renders artifacts written inside a message. Readers go through this
@@ -7862,6 +7890,7 @@ export const configSchema = z.object({
       recheckIntervalMs: 3_600_000,
     })),
   [EXHIBITS_CONFIG_KEY]: exhibitsConfigSchema.default(() => exhibitsConfigSchema.parse({})),
+  visuals: visualsConfigSchema.optional(),
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
   conversationImports: conversationImportsSchema.optional(),

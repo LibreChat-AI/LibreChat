@@ -162,6 +162,7 @@ export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = Ser
   toolIntentsAvailable?: InitializeAgentParams['toolIntentsAvailable'];
   /** Forwarded like the gate above. */
   visualsAvailable?: InitializeAgentParams['visualsAvailable'];
+  customVisuals?: InitializeAgentParams['customVisuals'];
 }
 
 export interface DiscoverConnectedAgentsDeps {
@@ -347,6 +348,7 @@ export async function initializeLoadedAgent(
         backgroundEndsWithRun: params.backgroundEndsWithRun,
         toolIntentsAvailable: params.toolIntentsAvailable,
         visualsAvailable: params.visualsAvailable,
+        customVisuals: params.customVisuals,
         statefulSessionsAvailable: params.statefulSessionsAvailable,
         allowedStatefulCodeEnvironments: params.allowedStatefulCodeEnvironments,
         memoryAvailable: params.memoryAvailable,

@@ -222,6 +222,8 @@ const toolGroupSource: ContextSource = {
   renderUpdate: renderToolGroupUpdate,
 };
 
+const VISUALS_ON = 'on';
+
 /** Registry order is the order of lines in an update and of parts in a new anchor. */
 const SOURCES: ContextSource[] = [
   toolGroupSource,
@@ -247,10 +249,13 @@ const SOURCES: ContextSource[] = [
   {
     key: ContextPartKeys.visuals,
     kind: 'state',
-    /** Stored as a mark: the text is long and the same for every agent. */
-    collect: ({ agent }) =>
-      agent.contextParts?.[ContextPartKeys.visuals] ? [[ContextPartKeys.visuals, 'on']] : [],
-    renderAnchor: () => visualsPrompt,
+    /** Stored as a mark, as the text is long and mostly the same. With visuals that the agent draws
+     *  itself it depends on their limits, and is stored as it is. */
+    collect: ({ agent }) => {
+      const text = agent.contextParts?.[ContextPartKeys.visuals];
+      return text ? [[ContextPartKeys.visuals, text === visualsPrompt ? VISUALS_ON : text]] : [];
+    },
+    renderAnchor: (_key, value) => (value === VISUALS_ON ? visualsPrompt : value),
     renderUpdate: describeText(() => 'Instructions for visuals'),
   },
   {

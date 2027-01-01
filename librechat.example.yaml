@@ -1638,7 +1638,11 @@ endpoints:
   #   # "visuals" tells agents how to draw small charts, comparisons, flows, timelines and calculators
   #   # inside an answer. It adds about 470 tokens to the instructions of each chat.
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule", "subscribe"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule", "subscribe", "custom_visuals"
+  #   # "custom_visuals" lets agents draw a visual of their own, as a small page with scripts, where no
+  #   # kind of "visuals" fits. It needs `exhibits.origin.url`, the address that artifacts are shown
+  #   # on, and adds about 250 tokens to the instructions (340 without "visuals"). Limits: `visuals` at the
+  #   # end of this file.
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
   #   # (optional) Limits for the secrets that editors save for an agent ("secrets" capability).
   #   # Commands on connected computers use them without reading them.
@@ -3185,3 +3189,11 @@ endpoints:
 #   leaseSeconds: 60
 #   # Renew at least twice per lease, even when a longer interval is configured.
 #   heartbeatSeconds: 15
+
+# (optional) Limits of the visuals that agents draw themselves (the "custom_visuals" capability).
+# visuals:
+#   custom:
+#     maxCharacters: 24000   # Characters of one, with its title, at most 24000. A longer one is shown as text (default: 24000)
+#     maxPerAnswer: 2        # How many of one answer are drawn (default: 2)
+#     maxHeight: 800         # Pixels. A taller one scrolls inside (default: 800)
+#     silentMs: 3000         # Milliseconds without a sign of life, while it can be seen, after which one is closed (default: 3000)

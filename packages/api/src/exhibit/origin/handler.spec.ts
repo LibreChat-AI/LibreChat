@@ -53,7 +53,13 @@ function setup(
     tokens,
     reader,
     origin: origin.value,
-    scripts: { view: 'view();', shim: 'shim();', mark: 'mark();', check: 'check();' },
+    scripts: {
+      view: 'view();',
+      shim: 'shim();',
+      mark: 'mark();',
+      check: 'check();',
+      visual: 'visual();',
+    },
     /** Stands in for the query: one version of one artifact in one tenant exists. */
     loadVersion: jest.fn(async (asked: ServedGrant) =>
       asked.artifactId === grant.artifactId &&
@@ -459,6 +465,25 @@ describe('createOriginHandler', () => {
           expect((await request(app).get(path(file)).set('Host', HOST)).status).toBe(status);
         }
       }
+    });
+
+    it('shows the page around a visual to a frame of our site only', async () => {
+      const { app } = setup();
+      const ask = (headers: Record<string, string>) =>
+        request(app)
+          .get('/exhibit/visual')
+          .set({ Host: HOST, ...headers });
+      const page = await ask({ 'Sec-Fetch-Dest': 'iframe' });
+      expect(page.status).toBe(200);
+      expect(page.text).toMatch(/src="https:\/\/[^"]+\/exhibit\/visual-[a-f0-9]{16}\.js"/);
+      expect(page.text).toContain(`data-hosts="https://${APP_HOST}"`);
+      const policy = page.headers['content-security-policy'];
+      expect(policy).toContain("default-src 'none'");
+      expect(policy).toContain(`frame-ancestors https://${APP_HOST}`);
+      expect(policy).not.toContain('connect-src');
+      expect((await ask({ 'Sec-Fetch-Dest': 'document' })).status).toBe(404);
+      expect((await ask({ 'Sec-Fetch-Dest': 'empty' })).status).toBe(404);
+      expect((await ask({ 'Sec-Fetch-Dest': 'iframe', Host: APP_HOST })).status).toBe(404);
     });
 
     it('answers no other method', async () => {

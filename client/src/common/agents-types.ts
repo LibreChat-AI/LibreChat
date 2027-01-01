@@ -59,6 +59,7 @@ export type AgentForm = {
   allow_parameter_overrides?: boolean | null;
   allow_caller_instructions?: boolean | null;
   visuals?: boolean | null;
+  custom_visuals?: boolean | null;
   skills_scope?: SkillsScope;
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
