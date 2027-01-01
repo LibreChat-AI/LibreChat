@@ -128,6 +128,7 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
       </AccessNotice>
       {open && (
         <EventGrant
+          fromChat
           canConfirm={canConfirm}
           subscription={subscription}
           workspaces={workspaces}

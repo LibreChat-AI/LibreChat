@@ -314,11 +314,25 @@ export interface GrantChoice {
   reset: () => void;
 }
 
-/** The owner's choice from an offer: what is ticked now, starting from what the offer says. */
-export function useGrantChoice(data: RunGrantView | undefined, listed = false): GrantChoice {
+/** The offer with nothing to start from: neither the whole agent nor what a grant allowed once. */
+const untick = (data: RunGrantView): RunGrantView => ({
+  ...data,
+  allowed: {},
+  everything: false,
+  offer: data.offer && { ...data.offer, everything: undefined },
+  tools: { ...data.tools, allowed: [], kept: [] },
+});
+
+/** What is ticked now, starting from the offer. `unticked`: only from what is allowed right now. */
+export function useGrantChoice(
+  data: RunGrantView | undefined,
+  listed = false,
+  unticked = false,
+): GrantChoice {
+  const from = data && unticked && data.state !== 'active' ? untick(data) : data;
   /** Null until the owner changes a box, so a refetch cannot overwrite a choice in progress. */
   const [edited, setEdited] = useState<Edited | null>(null);
-  const choice = data ? currentChoice(data, edited, listed) : {};
+  const choice = from ? currentChoice(from, edited, listed) : {};
   /** Null until the owner changes an "ask me first" box, with the grant it was changed against. */
   const [editedAsking, setEditedAsking] = useState<{
     revision: string | null;
@@ -347,7 +361,7 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
   const [first, setFirst] = useState<{ revision: string | null; tools: string[] } | null>(null);
   if (data && (first == null || first.revision !== data.revision))
     setFirst({ revision: data.revision, tools: offeredOther });
-  const start = data ? initialOther(data, listed, first?.tools ?? offeredOther) : [];
+  const start = from ? initialOther(from, listed, first?.tools ?? offeredOther) : [];
   const other = (
     (editedOther?.revision === data?.revision ? editedOther?.tools : undefined) ?? start
   ).filter((tool) => offeredOther.includes(tool));
@@ -364,7 +378,7 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
   const everything =
     standing &&
     ((editedWhole?.revision === data?.revision ? editedWhole?.value : undefined) ??
-      (data ? startsWhole(data) : true));
+      (from ? startsWhole(from) : true));
   /** Null until the owner changes it, with the grant it was changed against. */
   const [editedKeeps, setEditedKeeps] = useState<{
     revision: string | null;
@@ -414,11 +428,11 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
       .filter(([, tools]) => tools.length > 0),
   );
   const pristine =
-    data != null &&
-    everything === (!listed && startsWhole(data)) &&
+    from != null &&
+    everything === (!listed && startsWhole(from)) &&
     keepsAsking &&
-    canonical(choice) === canonical(initialChoice(data, listed)) &&
-    canonical(asking) === canonical(data.asking) &&
+    canonical(choice) === canonical(initialChoice(from, listed)) &&
+    canonical(asking) === canonical(from.asking) &&
     canonical({ other }) === canonical({ other: start });
   return {
     choice,

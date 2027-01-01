@@ -151,3 +151,23 @@ it('asks for a whole server where its tools are only offered together', () => {
     'read_mcp_github',
   ]);
 });
+
+describe('a server whose name the keys of its tools cannot hold', () => {
+  const raw = 'read_mcp_My Server';
+
+  it('is found by the name its tools are called by', () => {
+    expect(offeredItems(['read_mcp_My_Server'], [raw])).toEqual([raw]);
+    expect(offeredItems(['read_mcp_My_Server'], ['sys__all__sys_mcp_My Server'])).toEqual([
+      'sys__all__sys_mcp_My Server',
+    ]);
+    expect(offeredItems(['read_mcp_a_mcp_b_c'], ['read_mcp_a_mcp_b c'], ['a_mcp_b c'])).toEqual([
+      'read_mcp_a_mcp_b c',
+    ]);
+    expect(offeredItems(['send_mcp_My_Server'], [raw])).toEqual(['send_mcp_My_Server']);
+  });
+
+  it('never stands for another one that has that name itself', () => {
+    const servers = ['My Server', 'My_Server'];
+    expect(offeredItems(['read_mcp_My_Server'], [raw], servers)).toEqual(['read_mcp_My_Server']);
+  });
+});

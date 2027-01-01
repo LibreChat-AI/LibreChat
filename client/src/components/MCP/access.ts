@@ -49,12 +49,11 @@ export function splitTools({ targets }: RunGrantView, items: readonly string[]):
   const rest = new Set(items);
   const allow: Choice['allow'] = {};
   for (const { resource, permittedTools } of targets) {
-    const { serverName } = resource;
     const offered = [...new Set(permittedTools.flatMap((by) => by.tools))];
-    const chosen = offered.filter((tool) => rest.delete(serverToolKey(serverName, tool)));
+    const chosen = offered.filter((tool) => rest.delete(serverToolKey(resource.serverName, tool)));
     // The whole server takes in each tool an agent names there, or that agent would go without.
     const names = chosen.includes(Constants.mcp_all) ? offered : chosen;
-    if (names.length > 0) allow[serverName] = names;
+    if (names.length > 0) allow[resource.serverName] = names;
   }
   return { allow, tools: [...rest] };
 }
@@ -102,7 +101,7 @@ export interface Asked {
 export function readAsked(view: RunGrantView | undefined, needs: readonly string[] = []): Asked {
   if (!view) return { held: [], missing: [], absent: [] };
   const offered = offeredTools(view);
-  const asked = offeredItems(needs, offered);
+  const asked = offeredItems(needs, offered, view.tools.servers);
   const held = heldTools(view);
   const has = new Set(held);
   const open = new Set(offered);

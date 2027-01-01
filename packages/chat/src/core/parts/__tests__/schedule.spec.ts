@@ -118,6 +118,10 @@ describe('what a card that asks for tools reads', () => {
     expect(end({ cron, from: '2099-03-01T00:00', max_runs: 1 })).toBe('2099-03-01T09:00');
     expect(end({ cron, max_runs: 9, until: '2099-01-05T00:00' })).toBe('2099-01-05T00:00');
     expect(end({ cron }, 90)).toBe('2099-04-01T00:00');
+    expect(end({ at: 'not-a-date' })).toBeUndefined();
+    expect(end({ cron, until: 'not-a-date' })).toBeUndefined();
+    expect(end({ cron, from: 'not-a-date', max_runs: 3 })).toBeUndefined();
+    expect(end({ in_minutes: 1e15 })).toBeUndefined();
     jest.useRealTimers();
   });
 });

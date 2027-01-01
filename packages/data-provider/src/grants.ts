@@ -99,27 +99,41 @@ const SHARED: Readonly<Record<string, readonly string[]>> = {
   read_file: [Tools.execute_code, AgentCapabilities.skills],
 };
 
+/** The key an agent has a server's tool by. */
+export const serverToolKey = (server: string, tool: string): string =>
+  `${tool}${Constants.mcp_delimiter}${server}`;
+
 /**
  * The tools an agent asks for, by the items of `offered`. All of an agent's skills become the
  * single ones on offer, and a tool that only comes with its whole server becomes that server's item.
- * What is not on offer stays as it was asked for.
+ * `servers` have their own names, which the keys an agent calls may spell in another way. What is
+ * not on offer stays as it was asked for.
  */
-export function offeredItems(asked: readonly string[], offered: readonly string[]): string[] {
+export function offeredItems(
+  asked: readonly string[],
+  offered: readonly string[],
+  servers: readonly string[] = offered.flatMap((item) => splitMCPToolKey(item)[1] ?? []),
+): string[] {
   const open = new Set(offered);
+  const read = createGrantItemReader(servers);
+  const spell = (item: string): string => {
+    const named = read(item);
+    if (!('server' in named)) return item;
+    return serverToolKey(named.server, 'tool' in named ? named.tool : Constants.mcp_all);
+  };
   const find = (item: string): string[] => {
     if (open.has(item)) return [item];
     if (item === AgentCapabilities.skills) return offered.filter((entry) => SKILL_ITEM.test(entry));
-    const whole = `${SERVER_PREFIX}${splitMCPToolKey(item)[1]}`;
-    return open.has(whole) ? [whole] : [];
+    const wanted = read(item);
+    if (!('server' in wanted)) return [];
+    const on = (key: string) => offered.filter((entry) => spell(entry) === key);
+    const single = on(spell(item));
+    return single.length > 0 ? single : on(serverToolKey(wanted.server, Constants.mcp_all));
   };
   const resolve = (tool: string): string[] =>
     (SHARED[tool] ?? [tool]).map(find).find((items) => items.length > 0) ?? [tool];
   return [...new Set(asked.flatMap(resolve))];
 }
-
-/** The key an agent has a server's tool by. */
-export const serverToolKey = (server: string, tool: string): string =>
-  `${tool}${Constants.mcp_delimiter}${server}`;
 
 /** Everything a choice allows, as one list: also the tools it holds by their declared server. */
 export const chosenItems = ({ allow, tools = [] }: Pick<ConfirmRunGrant, 'allow' | 'tools'>) => [

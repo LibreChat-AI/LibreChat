@@ -44,8 +44,9 @@ function Notice({ schedule }: { schedule: TSchedule }) {
   else if (view?.state === 'expired') says = 'com_ui_schedule_notice_expired';
   else if (lack != null) says = 'com_ui_schedule_notice_no_tools';
   return (
-    <div className="border-border-light bg-surface-secondary mt-2 w-fit max-w-full min-w-0 self-end rounded-xl border px-3 pb-2">
+    <>
       <AccessNotice
+        isBoxed
         says={says}
         hasFailed={confirm.isError}
         isBusy={confirm.isLoading || grant.isFetching}
@@ -79,6 +80,7 @@ function Notice({ schedule }: { schedule: TSchedule }) {
       />
       {open && (
         <Consent
+          fromChat
           id={id}
           name={name}
           canConfirm={canConfirm}
@@ -86,7 +88,7 @@ function Notice({ schedule }: { schedule: TSchedule }) {
           triggerRef={trigger}
         />
       )}
-    </div>
+    </>
   );
 }
 

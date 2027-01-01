@@ -124,16 +124,16 @@ export function readRepetition(
 /** More runs than this are not counted out to find the last: the schedule is taken to go on. */
 const COUNTED_RUNS = 1000;
 
-/** When the last run of a proposed schedule is, or nothing for one that goes on. */
+/** When the last run of a proposed schedule is. Nothing for one that goes on or cannot be read. */
 export function readScheduleEnd(
   { minutes, at, cron, from, until, maxRuns, days, timezone }: ScheduleRequest,
   zone: string,
 ): Date | undefined {
   const place = timezone ?? zone;
   const local = (time: string) => localInstant(time.replace(' ', 'T'), place) ?? new Date(time);
-  if (minutes != null) return new Date(Date.now() + minutes * 60_000);
-  if (at != null) return local(at);
   const ends = [
+    ...(minutes == null ? [] : [new Date(Date.now() + minutes * 60_000)]),
+    ...(at == null ? [] : [local(at)]),
     ...(until == null ? [] : [local(until)]),
     ...(days == null ? [] : [new Date(Date.now() + days * 86_400_000)]),
   ];

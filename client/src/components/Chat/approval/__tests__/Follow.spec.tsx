@@ -150,6 +150,25 @@ it('names each skill on offer where the agent asks for its skills', async () => 
   );
 });
 
+it('brings the list into view as it opens', async () => {
+  const scroll = jest.spyOn(Element.prototype, 'scrollIntoView');
+  show({ needs });
+  expect(scroll).not.toHaveBeenCalled();
+  await userEvent.click(button('com_ui_events_notice_choose'));
+  expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+  const [list] = scroll.mock.contexts;
+  expect(list).toContainElement(screen.getByRole('checkbox', { name: 'com_ui_web_search' }));
+  await userEvent.click(screen.getByRole('checkbox', { name: 'com_ui_web_search' }));
+  expect(scroll).toHaveBeenCalledTimes(1);
+});
+
+it('ticks nothing that was allowed once and has ended', async () => {
+  mockGrant.mockReturnValue({ ...held([READ], -1), state: 'expired' });
+  show({ subscription: 'sub_1' });
+  await userEvent.click(button('com_ui_events_notice_choose'));
+  for (const box of screen.getAllByRole('checkbox')) expect(box).not.toBeChecked();
+});
+
 it('guesses nothing when the agent names no tools', async () => {
   show();
   expect(answers()[0]).toBe('com_ui_follow_without');
@@ -359,6 +378,33 @@ describe('a new schedule', () => {
     expect(onDecide).toHaveBeenLastCalledWith(
       'approve',
       expect.objectContaining({ allow: { crm: ['lookup', 'send'] }, tools: ['web_search'] }),
+    );
+  });
+
+  it.each([
+    ['at', { at: 'not-a-date' }],
+    ['from', { cron: '0 9 * * *', maxRuns: 3, from: 'not-a-date' }],
+    ['until', { cron: '0 9 * * *', until: 'not-a-date' }],
+    ['a number of minutes past the calendar', { minutes: 1e15 }],
+  ])('still asks where it cannot read %s', (_name, time) => {
+    showSchedule({ needs, ...time });
+    expect(answers()[0]).toBe('com_ui_schedule_with:2');
+    expect(screen.getByText(/^com_ui_access_until:.*\d:\d\d/)).toBeInTheDocument();
+  });
+
+  it('finds a declared server by the name its tools are called by', async () => {
+    mockOffer.mockReturnValue(
+      view({
+        targets: [target('My Server', ['lookup', 'send'])],
+        tools: { offered: [], allowed: [], servers: ['My Server'] },
+      }),
+    );
+    showSchedule({ needs: { tools: ['lookup_mcp_My_Server'] } });
+    expect(screen.queryByText(/^com_ui_access_absent/)).toBeNull();
+    await userEvent.click(button('com_ui_schedule_with:1'));
+    expect(onDecide).toHaveBeenLastCalledWith(
+      'approve',
+      expect.objectContaining({ allow: { 'My Server': ['lookup'] }, tools: [] }),
     );
   });
 

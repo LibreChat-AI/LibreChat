@@ -7,6 +7,7 @@ import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { useChatContext } from '~/Providers/ChatContext';
 import ToolNames from '~/components/MCP/ToolNames';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 interface ChatRows {
   latestMessageId?: string | null;
@@ -33,6 +34,7 @@ export default function AccessNotice({
   continueText,
   onChoose,
   triggerRef,
+  isBoxed = false,
   children,
 }: {
   says: TranslationKeys;
@@ -53,6 +55,8 @@ export default function AccessNotice({
   continueText?: TranslationKeys;
   onChoose?: () => void;
   triggerRef: RefObject<HTMLButtonElement>;
+  /** Draws a box of its own, where no card around it has one. */
+  isBoxed?: boolean;
   children?: ReactNode;
 }) {
   const localize = useLocalize();
@@ -67,7 +71,12 @@ export default function AccessNotice({
   return (
     <div
       role="status"
-      className="border-border-light text-text-secondary mt-1 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs"
+      className={cn(
+        'border-border-light text-text-secondary flex flex-wrap items-center justify-between gap-2 text-xs',
+        isBoxed
+          ? 'bg-surface-secondary mt-2 w-fit max-w-full min-w-0 self-end rounded-xl border px-3 py-2'
+          : 'mt-1 border-t pt-2',
+      )}
     >
       <p className="min-w-0 flex-1 basis-48">{localize(says)}</p>
       {ask && (

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { readScheduleEnd } from '@librechat/chat';
 import { chosenItems } from 'librechat-data-provider';
@@ -125,8 +125,13 @@ export default function FollowChoice({
   const followed = useFollowedItems(subscription, !isNew);
   /** A choice is checked against the offer it was made from, so an older one is not shown. */
   const data = schedule && query.isFetching ? undefined : query.data;
-  const state = useGrantChoice(data, true);
+  const state = useGrantChoice(data, true, true);
   const [isPicking, setIsPicking] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  /** It opens under the answers, which fill a low window. */
+  useEffect(() => {
+    if (isPicking) list.current?.scrollIntoView({ block: 'nearest' });
+  }, [isPicking]);
   const [picks, setPicks] = useState<string[] | null>(null);
 
   const name = agent ?? localize('com_ui_agent');
@@ -149,7 +154,6 @@ export default function FollowChoice({
   const ticked = picks ?? answered ?? (isYes && access === 'none' ? [] : state.other);
 
   const picked = data && splitTools(data, ticked);
-  /** One item may stand for a whole server or all skills, and then nothing is counted. */
   const counted = (items: readonly string[], key: TranslationKeys): TranslationKeys =>
     schedule && data && hasGroup(items, data.tools) ? 'com_ui_schedule_with_these' : key;
   const blocked = schedule && data ? blockedServers(data) : [];
@@ -275,7 +279,7 @@ export default function FollowChoice({
         )}
       </div>
       {showsPicker && data != null && picked != null && (
-        <div className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+        <div ref={list} className="flex max-h-72 flex-col gap-2 overflow-y-auto">
           <GrantTools
             choosing
             data={data}

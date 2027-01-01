@@ -81,8 +81,15 @@ jest.mock('~/data-provider/Events', () => ({
 }));
 jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({
   __esModule: true,
-  default: ({ onOpenChange }: { onOpenChange: (open: boolean) => void }) => (
+  default: ({
+    fromChat,
+    onOpenChange,
+  }: {
+    fromChat?: boolean;
+    onOpenChange: (open: boolean) => void;
+  }) => (
     <div role="dialog">
+      {String(fromChat)}
       <button aria-label="close" onClick={() => onOpenChange(false)} />
     </div>
   ),
@@ -104,7 +111,7 @@ it('offers the tool choice in place, then to go on with the event', async () => 
   const view = show();
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_notice_no_tools');
   await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_notice_choose' }));
-  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  expect(screen.getByRole('dialog')).toHaveTextContent('true');
 
   mockState = 'active';
   await userEvent.click(screen.getByRole('button', { name: 'close' }));

@@ -42,7 +42,7 @@ jest.mock('~/data-provider/Schedules/consent', () => ({
 }));
 jest.mock('~/components/SidePanel/Schedules/Consent', () => ({
   __esModule: true,
-  default: () => <div role="dialog" />,
+  default: ({ fromChat }: { fromChat?: boolean }) => <div role="dialog">{String(fromChat)}</div>,
 }));
 
 const view = (overrides: object = {}) => ({
@@ -84,6 +84,9 @@ beforeEach(() => {
 
 it('allows what the agent asked for, then offers to go on', async () => {
   const shown = show();
+  /** Its box has one edge, with no line of the event card inside. */
+  expect(screen.getByRole('status')).toHaveClass('border');
+  expect(screen.getByRole('status')).not.toHaveClass('border-t');
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_schedule_notice_no_tools');
   expect(screen.getByText('com_ui_follow_why:To run it,Lia')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: allow }));
@@ -119,7 +122,7 @@ it('opens the whole list where the agent asked for nothing', async () => {
   show();
   expect(screen.queryByRole('button', { name: /notice_allow/ })).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_notice_choose' }));
-  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  expect(screen.getByRole('dialog')).toHaveTextContent('true');
 });
 
 it('offers the person to go on themselves after the last run', () => {

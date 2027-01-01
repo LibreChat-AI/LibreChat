@@ -4949,6 +4949,7 @@
   "com_ui_schedule_blocked": "Not available in scheduled runs: {{servers}}. The settings here do not allow it.",
   "com_ui_access_allow_these": "Allow these tools",
   "com_ui_schedule_not": "Don’t schedule",
+  "com_ui_schedule_access_boundary": "Choose which tools the runs of this schedule may use, for the time you set. Anything left unchecked is refused.",
   "com_ui_schedule_access_early": "This server allows no longer. Later runs have no tools until you allow them again.",
   "com_ui_access_deletes": "Can change, send and delete",
   "com_ui_access_writes": "Can change or send",

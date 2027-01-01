@@ -275,6 +275,10 @@ test.describe('tools for the runs of a schedule an agent makes', () => {
     for (const entry of await answers.all()) await expect(entry).toBeInViewport({ ratio: 1 });
     await expect(choice.locator('[aria-pressed="true"]')).toHaveCount(0);
     await expect(panel.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled();
+    await choice.getByRole('button', { name: 'Choose tools' }).click();
+    for (const box of await choice.getByRole('checkbox').all())
+      await expect(box).toBeInViewport({ ratio: 1 });
+    await expect(choice.getByRole('checkbox', { checked: true })).toHaveCount(0);
 
     await answer(page, 'Schedule with 2 tools');
     await expect(reply(page, 'create_schedule')).toContainText('"created"', { timeout: 30_000 });
@@ -300,7 +304,10 @@ test.describe('tools for the runs of a schedule an agent makes', () => {
     const notice = messagesView(page).getByRole('status').filter({ hasText: 'Choose tools' });
     await expect(notice).toContainText('The agent had no tools in this run', { timeout: 30_000 });
     await notice.getByRole('button', { name: 'Choose tools' }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
+    const dialog = page.getByRole('dialog', { name: 'Tool access' });
+    await expect(dialog).toContainText('No tools allowed');
+    await expect(dialog.getByRole('checkbox', { name: 'Run the whole agent' })).toBeVisible();
+    await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(0);
   });
 
   test('offers in the chat of a run the tools it asked for and lost @scenario:agent-schedule-allows-asked-tools-from-the-notice', async ({

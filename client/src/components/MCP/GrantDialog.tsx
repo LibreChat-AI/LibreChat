@@ -78,6 +78,7 @@ export default function GrantDialog({
   blocked = false,
   longest = false,
   listed = false,
+  unticked = false,
   source,
   copy,
   name,
@@ -96,6 +97,7 @@ export default function GrantDialog({
   longest?: boolean;
   /** The grant names its tools, so the whole agent is not offered. */
   listed?: boolean;
+  unticked?: boolean;
   source: GrantSource;
   copy: GrantCopy;
   name: string;
@@ -122,6 +124,7 @@ export default function GrantDialog({
               blocked={blocked}
               longest={longest}
               listed={listed}
+              unticked={unticked}
               source={source}
               copy={copy}
             />
@@ -139,6 +142,7 @@ function Grant({
   blocked,
   longest,
   listed,
+  unticked,
   source,
   copy,
 }: {
@@ -147,6 +151,7 @@ function Grant({
   blocked: boolean;
   longest: boolean;
   listed: boolean;
+  unticked: boolean;
   source: GrantSource;
   copy: GrantCopy;
 }) {
@@ -171,7 +176,7 @@ function Grant({
   const bare =
     data?.offer != null && !offered && !data.tools.unread?.length && !data.tools.unclear?.length;
   const shown = data?.state === 'missing' && bare ? 'unsupported' : data?.state;
-  const state = useGrantChoice(data, listed);
+  const state = useGrantChoice(data, listed, unticked);
   /** There is a grant to take back. */
   const held = Boolean(data?.revision) && data?.state !== 'revoked';
   /**

@@ -558,6 +558,19 @@ describe('create_schedule', () => {
       expect(reply).not.toHaveProperty('needs_permission');
     });
 
+    it('stores what is allowed on a server under its own name', async () => {
+      const userId = newUser();
+      const { create, stored } = await open({
+        userId,
+        limits,
+        job: decided(userId, { ...choice, allow: { 'My Server': ['lookup'] }, tools: [] }),
+        deps: { grant: async () => enrollment as never },
+      });
+      const asked = { tools: ['lookup_mcp_My_Server', 'send_mcp_My_Server'] };
+      await create({ in_minutes: 5, needs: asked }, { toolCallId: 'asked' });
+      expect((await stored())[0].needs).toEqual({ tools: ['lookup_mcp_My Server'] });
+    });
+
     it('remembers that the person wants none, and asks for none later', async () => {
       const { reply, grant, stored } = await make('none', { owner: 'self' });
       expect(grant).not.toHaveBeenCalled();
