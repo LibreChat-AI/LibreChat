@@ -1636,7 +1636,8 @@ endpoints:
   #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule", "subscribe", "custom_visuals"
   #   # "custom_visuals" lets agents draw a visual of their own, as a small page with scripts, where no
   #   # kind of "visuals" fits. It needs `exhibits.origin.url`, the address that artifacts are shown
-  #   # on, and adds about 200 tokens to the instructions. Limits: `visuals` at the end of this file.
+  #   # on, and adds about 250 tokens to the instructions (340 without "visuals"). Limits: `visuals` at the
+  #   # end of this file.
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
   #   # (optional) Limits for the secrets that editors save for an agent ("secrets" capability).
   #   # Commands on connected computers use them without reading them.

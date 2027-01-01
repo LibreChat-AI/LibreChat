@@ -7447,11 +7447,6 @@ export const protectedSearchPoolSchema = z
   })
   .strict();
 
-/**
- * Section for the standalone artifact library, separate from the `artifacts` agent
- * capability that renders artifacts written inside a message. Readers go through this
- * constant, so the key is spelled in one place.
- */
 /** Limits of the visuals that a model draws itself, for the `custom_visuals` capability. */
 export const customVisualsSchema = z
   .object({
@@ -7473,6 +7468,11 @@ export const visualsConfigSchema = z
 /** What the browser needs to draw them: their limits, and the page that they are drawn in. */
 export type TCustomVisuals = z.infer<typeof customVisualsSchema> & { url: string };
 
+/**
+ * Section for the standalone artifact library, separate from the `artifacts` agent
+ * capability that renders artifacts written inside a message. Readers go through this
+ * constant, so the key is spelled in one place.
+ */
 export const EXHIBITS_CONFIG_KEY = 'exhibits';
 
 const liveToolsSchema = z.object({ tools: z.array(z.string().min(1)) }).strict();
