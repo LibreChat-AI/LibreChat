@@ -131,8 +131,10 @@ test('has no origin, storage, cookies or access to the pages around it', async (
 for (const route of ROUTES) {
   test(`reaches no other server by ${route}`, async ({ page: tab }) => {
     listener.take();
-    await open(tab, [`<p>${route}</p><script>${leakScript(route, listener)}</script>`]);
-    await expect(tab.locator('.message-render iframe')).toHaveCount(1);
+    /** Where the browser refuses at once, the script fails and words take its place. */
+    const hasRun = tab.waitForEvent('console', (message) => message.text() === 'Runs');
+    await open(tab, [`<script>console.log('Runs'); ${leakScript(route, listener)}</script>`]);
+    await hasRun;
     await tab.waitForTimeout(SETTLE_MS);
     expect(listener.take()).toEqual([]);
     expect(tab.url()).toContain(server.url);
@@ -169,6 +171,7 @@ for (const [when, script] of Object.entries(LATE)) {
 }
 
 test('stays there when it fails after a part is drawn', async ({ page: tab }) => {
+  const label = `<svg viewBox="0 0 360 200"><text x="20" y="40">Gears</text></svg>`;
   const drawing = await open(tab, [
     `<svg viewBox="0 0 360 200"><circle r="40" cx="90" cy="90" /></svg><script>${LATE['in the next frame']}</script>`,
     `<canvas></canvas><script>document.querySelector('canvas').getContext('2d').fillRect(0, 0, 50, 50); ${LATE['in the next frame']}</script>`,
@@ -177,6 +180,12 @@ test('stays there when it fails after a part is drawn', async ({ page: tab }) =>
   await tab.waitForTimeout(SETTLE_MS);
   await expect(drawing.locator('circle')).toBeVisible();
   await expect(drawingIn(tab, 1).locator('canvas')).toBeVisible();
+
+  const text = await open(await tab.context().newPage(), [
+    `${label}<script>${LATE['in the next frame']}</script>`,
+  ]);
+  await tab.waitForTimeout(SETTLE_MS);
+  await expect(text.getByText('Gears')).toBeVisible();
 });
 
 test('stays there when a canvas of it cannot be read', async ({ page: tab }) => {
