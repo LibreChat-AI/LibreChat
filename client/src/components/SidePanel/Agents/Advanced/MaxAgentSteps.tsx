@@ -68,7 +68,7 @@ export default function MaxAgentSteps() {
         </Label>
         <InfoHoverCard
           side={ESide.Top}
-          text={localize('com_ui_agent_recursion_limit_info', { 0: limit })}
+          text={localize('com_ui_agent_recursion_limit_help', { count: limit })}
           label={
             page
               ? localize('com_ui_more_info_about', {

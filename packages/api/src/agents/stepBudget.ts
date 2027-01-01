@@ -5,7 +5,7 @@ import type { HookCallback } from '@librechat/agents';
  * Graph supersteps a single tool-calling round costs: the tool node that runs the
  * batch, plus the model node that consumes its results. Derived from the agent
  * graph topology (`agentNode -> toolNode -> agentNode`), the same relationship the
- * `com_ui_agent_recursion_limit_info` copy describes to admins and that
+ * `com_ui_agent_recursion_limit_help` copy describes to admins and that
  * `SUBAGENT_RECURSION_MULTIPLIER` encodes for child runs.
  */
 const STEPS_PER_TOOL_ROUND = 2;

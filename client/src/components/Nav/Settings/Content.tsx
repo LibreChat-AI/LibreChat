@@ -53,7 +53,7 @@ export default function Content({
         {results.length === 0 ? (
           <EmptyState
             icon={Search}
-            title={localize('com_ui_settings_no_results', { 0: query.trim() })}
+            title={localize('com_ui_settings_no_matches', { 0: query.trim() })}
           />
         ) : (
           <div className="text-text-primary text-sm">
