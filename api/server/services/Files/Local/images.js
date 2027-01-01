@@ -3,7 +3,7 @@ const path = require('path');
 const {
   stripCacheBust,
   toLocalUrlPath,
-  resolvePublicFile,
+  resolvePublicFileForRead,
   avatarFileName,
   prepareImageUpload,
   sniffImageMimeType,
@@ -91,7 +91,7 @@ async function prepareImagesLocal(req, file) {
   if (!fs.existsSync(userPath)) {
     fs.mkdirSync(userPath, { recursive: true });
   }
-  const filepath = await resolvePublicFile(appConfig.paths, stripCacheBust(file.filepath));
+  const filepath = await resolvePublicFileForRead(appConfig.paths, stripCacheBust(file.filepath));
 
   const promises = [];
   promises.push(updateFile({ file_id: file.file_id }));

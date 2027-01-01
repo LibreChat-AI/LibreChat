@@ -40,6 +40,29 @@ export function resolvePublicFile(paths: LocalStoragePaths, urlPath: string): Pr
     : resolveLocalFile(paths.publicPath, urlPath);
 }
 
+/**
+ * Like `resolvePublicFile`, for reading only. Images saved before #21426 on an install whose
+ * `imageOutput` is not `publicPath/images` still sit under `publicPath/images`, so a missing image
+ * is looked up there too.
+ *
+ * @deprecated TODO: remove the `publicPath/images` fallback in a later release, once such images
+ * have aged out. Deletion already ignores that directory.
+ */
+export async function resolvePublicFileForRead(
+  paths: LocalStoragePaths,
+  urlPath: string,
+): Promise<string> {
+  const filePath = await resolvePublicFile(paths, urlPath);
+  const image = getImageRelative(urlPath);
+  const legacyDir = path.join(paths.publicPath, 'images');
+  if (image === undefined || path.resolve(legacyDir) === path.resolve(getImageDir(paths))) {
+    return filePath;
+  }
+  if (await exists(filePath)) return filePath;
+  const legacy = await resolveLocalFile(legacyDir, image);
+  return isStrictlyWithin(legacyDir, legacy) && (await exists(legacy)) ? legacy : filePath;
+}
+
 function getSubfolderDir(paths: LocalStoragePaths, urlPath: string, subfolder: string): string {
   return getImageRelative(urlPath) !== undefined
     ? getImageDir(paths)

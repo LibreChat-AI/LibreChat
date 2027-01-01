@@ -89,6 +89,33 @@ describe('local images with imageOutput outside publicPath', () => {
     expect(encoded).toBe(png.toString('base64'));
   });
 
+  it('prepareImagesLocal still reads an image saved under publicPath before the fix', async () => {
+    const legacy = path.join(unservedImages(), userId, 'old.png');
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(legacy, png);
+
+    const [, encoded] = await prepareImagesLocal(req, {
+      file_id: 'file-old',
+      filepath: '/images/user-1/old.png',
+    });
+
+    expect(encoded).toBe(png.toString('base64'));
+  });
+
+  it('prepareImagesLocal prefers the served image over a stale copy under publicPath', async () => {
+    servedImage('both.png');
+    const stale = path.join(unservedImages(), userId, 'both.png');
+    fs.mkdirSync(path.dirname(stale), { recursive: true });
+    fs.writeFileSync(stale, 'stale');
+
+    const [, encoded] = await prepareImagesLocal(req, {
+      file_id: 'file-both',
+      filepath: '/images/user-1/both.png',
+    });
+
+    expect(encoded).toBe(png.toString('base64'));
+  });
+
   it('deleteLocalFile removes an image from where /images is served from', async () => {
     const stored = servedImage('e.png');
 
