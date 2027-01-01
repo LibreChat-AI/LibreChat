@@ -1,12 +1,14 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { isGone, waitFor, waitForExit } from './exit.helper';
 import { createReaper } from './reaper';
 
 let base: string;
 let children: ChildProcess[];
+let kill: jest.SpiedFunction<typeof process.kill>;
 
 function run(command: string): ChildProcess {
   const child = spawn('bash', ['-c', command], {
@@ -18,54 +20,9 @@ function run(command: string): ChildProcess {
   return child;
 }
 
-function isGone(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'EPERM') {
-      return false;
-    }
-    return true;
-  }
-  if (process.platform === 'win32') {
-    return false;
-  }
-  if (process.platform !== 'linux') {
-    try {
-      return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
-        .trim()
-        .startsWith('Z');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-        throw err;
-      }
-      return true;
-    }
-  }
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ESRCH') {
-      return true;
-    }
-    throw err;
-  }
-}
-
-async function waitFor(condition: () => boolean, label: string): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (!condition() && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  if (!condition()) {
-    throw new Error(`Timed out waiting for: ${label}`);
-  }
-}
-
 beforeEach(async () => {
   children = [];
+  kill = jest.spyOn(process, 'kill');
   base = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lc-reaper-'));
 });
 
@@ -94,7 +51,7 @@ posixDescribe('createReaper (POSIX process groups)', () => {
     await waitFor(() => typeof child.pid === 'number', 'child pid');
     const rootPid = child.pid as number;
     createReaper(child, 5_000).reap();
-    await waitFor(() => isGone(rootPid), `root process ${rootPid} to exit`);
+    await waitForExit(rootPid, 'root', kill);
     expect(isGone(rootPid)).toBe(true);
   });
 
@@ -110,7 +67,7 @@ posixDescribe('createReaper (POSIX process groups)', () => {
     createReaper(child, 200).reap();
     /** SIGTERM alone leaves the trap-protected root running. */
     expect(isGone(rootPid)).toBe(false);
-    await waitFor(() => isGone(rootPid), `stubborn process ${rootPid} to exit`);
+    await waitForExit(rootPid, 'stubborn', kill);
     expect(isGone(rootPid)).toBe(true);
   });
 
@@ -126,7 +83,7 @@ posixDescribe('createReaper (POSIX process groups)', () => {
     const workerPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
     expect(isGone(workerPid)).toBe(false);
     reaper.sweep();
-    await waitFor(() => isGone(workerPid), `worker process ${workerPid} to exit`);
+    await waitForExit(workerPid, 'worker', kill);
     expect(isGone(workerPid)).toBe(true);
   });
 });
