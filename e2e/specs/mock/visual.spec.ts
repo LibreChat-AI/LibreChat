@@ -15,10 +15,13 @@ const wheel = (page: Page) => {
   return { figure, drawing: figure.frameLocator('iframe').frameLocator('iframe') };
 };
 
+/** The browser draws it in a process of its own, and passes no clicks on to that in the first moment. */
 async function turn(page: Page): Promise<void> {
   const { drawing } = wheel(page);
-  await drawing.getByRole('button', { name: 'Turn' }).click();
-  await expect(drawing.locator('output')).toHaveText('1');
+  await expect(async () => {
+    await drawing.getByRole('button', { name: 'Turn' }).click();
+    await expect(drawing.locator('output')).not.toHaveText('0', { timeout: 500 });
+  }).toPass({ timeout: 15_000 });
 }
 
 test('a visual that the model draws works in the chat, after a reload and in a shared chat', async ({
