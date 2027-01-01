@@ -271,12 +271,11 @@ describe('Agent execution enrollment', () => {
     );
   });
 
-  it('waits for watch subscription before announcing the chat and bounds pause emission on hang', async () => {
+  it('waits for watch subscription before announcing the chat and skips the pause write without followers', async () => {
     const execution = await enrollAgentExecution(enrollmentParams('resp-watch-order'), {
       manager,
     });
     await execution.beginProviderExecution();
-    execution.live.limit({ pauseWriteMs: 40 });
 
     const watchReady = deferred<() => void>();
     jest.spyOn(manager, 'onWatched').mockReturnValueOnce(watchReady.promise);
@@ -295,11 +294,41 @@ describe('Agent execution enrollment', () => {
     expect((await manager.getJob(execution.runId))?.metadata.writesChat).toBe(true);
 
     expect(await execution.pauseForReview(action(execution.runId), async () => {})).toBe(true);
-    jest.spyOn(manager, 'emitChunk').mockReturnValueOnce(new Promise<void>(() => undefined));
-    const started = Date.now();
+    const published: string[] = [];
+    jest.spyOn(manager, 'emitChunk').mockImplementation(async (_, event) => {
+      if ('event' in event) published.push(String(event.event));
+    });
     await expect(execution.settle()).resolves.toEqual({});
-    expect(execution.isPaused).toBe(true);
-    expect(Date.now() - started).toBeLessThan(500);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(published).toEqual([]);
+  });
+
+  it('settles while the pause notification to an open page is still blocked', async () => {
+    const execution = await enrollAgentExecution(enrollmentParams('resp-watch-slow'), { manager });
+    await execution.beginProviderExecution();
+    execution.openAnswer();
+    await execution.announceChat('question-1');
+    const page = await manager.subscribe(execution.runId, () => undefined);
+    manager.follow(execution.runId, execution.createdAt);
+    expect(await execution.pauseForReview(action(execution.runId), async () => {})).toBe(true);
+    const writing = deferred<void>();
+    const gate = deferred<void>();
+    jest.spyOn(manager, 'emitChunk').mockImplementation(async (_, event) => {
+      if ('event' in event && event.event === 'on_pending_action') {
+        writing.resolve();
+        await gate.promise;
+      }
+    });
+    const settled = execution.settle();
+    await writing.promise;
+    try {
+      expect(
+        await Promise.race([settled, new Promise((resolve) => setImmediate(resolve, 'blocked'))]),
+      ).toEqual({});
+    } finally {
+      gate.resolve();
+      page?.unsubscribe();
+    }
   });
 
   it('gives back what it kept of the answer when a trailing write of a pause fails', async () => {

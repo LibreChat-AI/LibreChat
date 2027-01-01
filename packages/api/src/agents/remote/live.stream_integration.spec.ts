@@ -328,6 +328,102 @@ describe.each([
     await execution.settle();
   });
 
+  it.each(['failed write', 'old owner missed watch', 'owner gone after release'])(
+    'recovers a hidden pause without a live notification (%s)',
+    async (failure) => {
+      const { owner, reader } = setup();
+      const params = identity();
+      const execution = await start(owner, params);
+      const { runId } = execution;
+      const action = buildPendingAction(
+        { type: 'ask_user_question', question: { question: 'Continue?' } },
+        {
+          streamId: runId,
+          responseMessageId: runId,
+          conversationId: params.conversationId,
+          runId,
+          ttlMs: 60_000,
+        },
+      );
+      execution.live.write('on_message_delta', delta('Before. '));
+      expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+      if (failure === 'old owner missed watch')
+        jest.spyOn(reader, 'follow').mockImplementationOnce(() => {});
+      const page = await follow(reader, execution);
+      expect(page.pauses()).toEqual([]);
+      let beforeReturn: string[] | undefined;
+      if (failure === 'owner gone after release') {
+        // The writer makes no progress after the store commits. Prove recovery
+        // before letting it return, so even a successful later copy is redundant.
+        const finish = owner.approvals.finishPausePersistence.bind(owner.approvals);
+        jest
+          .spyOn(owner.approvals, 'finishPausePersistence')
+          .mockImplementationOnce(async (...args) => {
+            const released = await finish(...args);
+            await until(() => page.pauses().length > 0);
+            beforeReturn = page.pauses();
+            return released;
+          });
+      } else {
+        const emit = owner.emitChunk.bind(owner);
+        jest.spyOn(owner, 'emitChunk').mockImplementation(async (id, event, options) => {
+          if ('event' in event && event.event === 'on_pending_action') {
+            if (failure === 'failed write') throw new Error('publish failed');
+            // Older owners skipped the event if WATCH had not reached them.
+            return;
+          }
+          await emit(id, event, options);
+        });
+      }
+      await expect(execution.settle()).resolves.toEqual({});
+      if (failure === 'owner gone after release') expect(beforeReturn).toEqual([action.actionId]);
+      await until(() => page.pauses().length > 0);
+      expect(page.pauses()).toEqual([action.actionId]);
+      expect(page.text()).toBe('Before. ');
+      expect(page.frames[page.frames.length - 1]).toMatchObject({ event: 'on_pending_action' });
+    },
+  );
+
+  it('shows the pause after steps queued between subscription and the live job read', async () => {
+    const { owner, reader } = setup();
+    const params = identity();
+    const execution = await start(owner, params);
+    const { runId } = execution;
+    const action = buildPendingAction(
+      { type: 'ask_user_question', question: { question: 'Continue?' } },
+      {
+        streamId: runId,
+        responseMessageId: runId,
+        conversationId: params.conversationId,
+        runId,
+        ttlMs: 60_000,
+      },
+    );
+    execution.live.write('on_run_step', call);
+    expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+    const store = reader.getJobStore();
+    const claim = store.claimFirstSubscriber.bind(store);
+    const read = store.getJob.bind(store);
+    jest.spyOn(store, 'claimFirstSubscriber').mockImplementationOnce((...args) => {
+      const claimed = claim(...args);
+      jest.spyOn(store, 'getJob').mockImplementationOnce(async (id) => {
+        await claimed;
+        await execution.settle();
+        return read(id);
+      });
+      return claimed;
+    });
+    const page = await follow(reader, execution);
+    await until(() => page.pauses().length > 0);
+    expect(page.pauses()).toEqual([action.actionId]);
+    const events = page.frames.flatMap((frame) =>
+      'sync' in frame ? (frame as unknown as SubscribeWithResumeResult).pendingEvents : [frame],
+    );
+    const names = events.flatMap((frame) => ('event' in frame ? [frame.event] : []));
+    expect(names).toContain('on_run_step');
+    expect(names[names.length - 1]).toBe('on_pending_action');
+  });
+
   it('delivers the current pause once across watch-gap, persistence, pre-emit, late, and replaced attachments', async () => {
     const { owner, reader } = setup();
     const params = identity();

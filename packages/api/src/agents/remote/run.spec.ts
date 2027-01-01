@@ -72,6 +72,7 @@ function createStep(
         manager: {
           emitChunk: async () => {},
           setContentParts: () => {},
+          flushCoalescedStreamBuffers: async () => {},
           releaseContentParts: () => {},
         },
         runId: 'run-1',

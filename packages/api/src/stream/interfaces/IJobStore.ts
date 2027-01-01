@@ -2230,6 +2230,9 @@ export interface IEventTransport {
   /** Listen for all subscribers leaving */
   onAllSubscribersLeft(streamId: string, callback: () => void): void;
 
+  /** Wait for previously published frames to reach this subscriber. */
+  drainSubscription?(streamId: string): Promise<void>;
+
   /** The next sequence the stream will publish. Optional - only implemented in Redis transport. */
   readSequence?(streamId: string): Promise<number>;
 

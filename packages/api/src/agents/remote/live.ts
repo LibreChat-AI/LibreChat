@@ -43,7 +43,7 @@ export interface LiveBefore {
 
 export type LiveAnswerManager = Pick<
   GenerationJobManagerClass,
-  'emitChunk' | 'setContentParts' | 'releaseContentParts'
+  'emitChunk' | 'setContentParts' | 'releaseContentParts' | 'flushCoalescedStreamBuffers'
 >;
 
 /**
@@ -52,8 +52,6 @@ export type LiveAnswerManager = Pick<
  * a run that nobody follows writes nothing.
  */
 export interface LiveAnswer {
-  /** How long a pause waits for its stream write before giving up. */
-  readonly pauseWriteMs: number;
   /** Keeps events from now on. For a run that writes into a chat, before its model answers. */
   open(): void;
   /** Sets how much is kept. Without it the defaults hold. */
@@ -225,9 +223,6 @@ export function createLiveAnswer({
     pump();
   };
   return {
-    get pauseWriteMs() {
-      return limits.pauseWriteMs;
-    },
     open() {
       if (state === 'idle' && limits.maxRunChars > 0) state = 'keeping';
     },
@@ -280,7 +275,11 @@ export function createLiveAnswer({
     async flush() {
       release();
       try {
-        await withTimeout(pumping, limits.pauseWriteMs, 'The answer was not written in time');
+        // A trailing delta can still be in the Redis batch after emitChunk resolves.
+        const written = fold
+          ? pumping.then(() => manager.flushCoalescedStreamBuffers(runId))
+          : pumping;
+        await withTimeout(written, limits.pauseWriteMs, 'The answer was not written in time');
       } catch (error) {
         giveUp('The answer could not be written before the pause', error);
       }

@@ -756,22 +756,13 @@ export interface GenerationJobManagerOptions {
   cleanupOnComplete?: boolean;
 }
 
-/** Whether a paused job's pending approval may be shown to a subscriber. An API run flushes its
- *  live answer and persists its review behind `terminalPersistencePending`, then emits its pause
- *  event after releasing that barrier, so hiding the pause until then prevents premature or
- *  duplicate exposure before the review endpoint and pre-pause content are ready. */
-const isPendingActionVisible = (
-  job: SerializableJobData | null | undefined,
-): job is SerializableJobData & {
-  pendingAction: NonNullable<SerializableJobData['pendingAction']>;
-} =>
-  job?.status === 'requires_action' &&
-  job.pendingAction != null &&
+/** Chat-writing API runs flush their answer before the pause can be reviewed. */
+const visibleAction = (job: SerializableJobData) =>
+  job.status === 'requires_action' &&
   !isPendingActionStale(job) &&
-  !(
-    job.terminalPersistencePending === true &&
-    (job.writesChat === true || job.terminalPersistenceOwner === 'external')
-  );
+  !(job.writesChat && job.terminalPersistencePending)
+    ? toClientPendingAction(job.pendingAction)
+    : undefined;
 
 const pendingActionEventId = (event: t.ServerSentEvent): string | undefined => {
   if (!('event' in event) || event.event !== ApprovalEvents.ON_PENDING_ACTION) return undefined;
@@ -4752,7 +4743,7 @@ class GenerationJobManagerClass {
    * can all race on the same generation epoch.
    */
   /**
-   * Drain both delta coalescers ahead of a terminal status CAS. Coalesced
+   * Drain both delta coalescers before exposing a pause or a terminal status CAS. Coalesced
    * deltas still buffered for a stream must land under its live status:
    * flushed after the CAS they fence against the generation's own completion,
    * and the false receipts retire a healthy runtime and error-close its
@@ -4760,7 +4751,7 @@ class GenerationJobManagerClass {
    * can interrupt a live emitter (claim, abort, shutdown) must call this
    * before its CAS; no-op (two Map lookups) when coalescing is off or idle.
    */
-  private async flushCoalescedStreamBuffers(streamId: string): Promise<void> {
+  async flushCoalescedStreamBuffers(streamId: string): Promise<void> {
     await Promise.all([
       this.jobStore.flushPendingAppends?.(streamId),
       this.eventTransport.flushPendingChunks?.(streamId),
@@ -7709,13 +7700,17 @@ class GenerationJobManagerClass {
       );
 
       let suppressLiveCreated = false;
-      const coveredPendingActionIds = new Set<string>();
+      const shown = jobData?.writesChat ? new Set<string>() : undefined;
+      const duplicate = (event: t.ServerSentEvent): boolean => {
+        if (!shown) return false;
+        const id = pendingActionEventId(event);
+        if (id == null) return false;
+        if (shown.has(id)) return true;
+        shown.add(id);
+        return false;
+      };
       const forwardLiveChunk = (event: t.ServerSentEvent): void => {
         if (suppressLiveCreated && 'created' in event) {
-          return;
-        }
-        const pendingActionId = pendingActionEventId(event);
-        if (pendingActionId != null && coveredPendingActionIds.has(pendingActionId)) {
           return;
         }
         if (capturedEventSet.has(event) || snapshotCoveredEventSet.has(event)) {
@@ -7730,7 +7725,7 @@ class GenerationJobManagerClass {
             return;
           }
         }
-        onChunk(event);
+        if (!duplicate(event)) onChunk(event);
       };
       subscription = await this.attachSubscription(
         streamId,
@@ -7770,14 +7765,9 @@ class GenerationJobManagerClass {
         return cancelResumeSubscription();
       }
 
-      // Close the snapshot→subscribe race: getResumeState() snapshots BEFORE we attach the
-      // subscription, so a pause that becomes durable in that window is in neither
-      // resumeState.pendingAction nor (Redis mode) pendingEvents — and trackReplayEvent does
-      // not persist approval events — leaving the client attached to a paused job with no
-      // approval UI. Re-read the live job AFTER subscribing; if it is now requires_action and
-      // the snapshot didn't already carry the action, surface it as a pending event so the
-      // approval prompt renders. Idempotent: a pause landing AFTER attach is delivered live
-      // too, and the client's handler just sets the current action, so a duplicate is benign.
+      // If this read precedes the pause, its owner must already be able to see
+      // our lease, even if the watch message has not reached it yet.
+      if (shown) await runtime.subscriberStateWrite;
       const liveJob = await this.jobStore.getJob(streamId);
       if (options?.signal?.aborted || this.detachSubscriptionDuringShutdown(subscription)) {
         return cancelResumeSubscription();
@@ -7858,23 +7848,19 @@ class GenerationJobManagerClass {
           );
         }
       }
-      const livePending = isPendingActionVisible(liveJob)
-        ? toClientPendingAction(liveJob.pendingAction)
-        : undefined;
-      if (
-        resumeState?.pendingAction != null &&
-        livePending?.actionId !== resumeState.pendingAction.actionId
-      ) {
-        resumeState.pendingAction = undefined;
-      }
-      if (livePending != null && resumeState?.pendingAction?.actionId !== livePending.actionId) {
-        coveredPendingActionIds.add(livePending.actionId);
-        if (!pendingEvents.some((event) => pendingActionEventId(event) === livePending.actionId)) {
-          pendingEvents.push({
-            event: ApprovalEvents.ON_PENDING_ACTION,
-            data: livePending as unknown as Record<string, unknown>,
-          });
+      const livePending = visibleAction(liveJob);
+      if (shown) {
+        if (
+          resumeState?.pendingAction &&
+          resumeState.pendingAction.actionId !== livePending?.actionId
+        ) {
+          resumeState.pendingAction = undefined;
         }
+      } else if (!resumeState?.pendingAction && livePending) {
+        pendingEvents.push({
+          event: ApprovalEvents.ON_PENDING_ACTION,
+          data: { ...livePending },
+        });
       }
 
       // Same snapshot→subscribe race for steers: a steer accepted (and possibly
@@ -8078,26 +8064,66 @@ class GenerationJobManagerClass {
       // paused transport subscription and must remain there for activation rather than being
       // appended to a pending-events array the caller may already be serializing.
       removeCaptureHandler();
-      const snapshotActionId = resumeState?.pendingAction?.actionId;
-      const seenPendingActions = new Set<string>(
-        snapshotActionId != null ? [snapshotActionId] : [],
-      );
-      if (snapshotActionId != null) {
-        coveredPendingActionIds.add(snapshotActionId);
-      }
-      for (let i = pendingEvents.length - 1; i >= 0; i--) {
-        const id = pendingActionEventId(pendingEvents[i]);
-        if (id == null) continue;
-        if (seenPendingActions.has(id)) {
-          pendingEvents.splice(i, 1);
-          continue;
+      if (shown) {
+        if (resumeState?.pendingAction) shown.add(resumeState.pendingAction.actionId);
+        for (let i = pendingEvents.length - 1; i >= 0; i--) {
+          if (duplicate(pendingEvents[i])) pendingEvents.splice(i, 1);
         }
-        seenPendingActions.add(id);
-        coveredPendingActionIds.add(id);
       }
       const activate = subscription.activate;
       let activated = false;
       let closed = false;
+      // Only a page that met a pause missing from its snapshot needs recovery.
+      // Let queued steps and the real pause run first. A writer can disappear after
+      // releasing persistence, so the page also checks the bounded store barrier.
+      const recoverPause = async (seen: Set<string>): Promise<void> => {
+        if (
+          liveJob.status !== 'requires_action' ||
+          !liveJob.pendingAction ||
+          seen.has(liveJob.pendingAction.actionId)
+        )
+          return;
+        const detached = () =>
+          closed ||
+          options?.signal?.aborted ||
+          this.shuttingDown ||
+          !this.isCurrentRuntime(streamId, runtime);
+        if (detached()) return;
+        try {
+          const current = await this._approvals.waitForPausePersistence(
+            streamId,
+            runtime.createdAt,
+            detached,
+          );
+          if (detached() || current?.createdAt !== runtime.createdAt) return;
+          const action = visibleAction(current);
+          if (!action || seen.has(action.actionId)) return;
+          // The job read and Pub/Sub use different connections. A step published
+          // before persistence finished can still be on its way to this replica.
+          if (this.eventTransport.drainSubscription) {
+            await this.eventTransport.drainSubscription(streamId).catch((error) => {
+              logger.warn(
+                '[GenerationJobManager] Failed to drain a chat subscription',
+                getSafeErrorMetadata(error),
+              );
+            });
+            if (detached() || seen.has(action.actionId)) return;
+            const latest = await this.jobStore.getJob(streamId);
+            if (
+              latest?.createdAt !== runtime.createdAt ||
+              visibleAction(latest)?.actionId !== action.actionId
+            )
+              return;
+          }
+          if (!detached())
+            forwardLiveChunk({ event: ApprovalEvents.ON_PENDING_ACTION, data: { ...action } });
+        } catch (error) {
+          logger.warn(
+            '[GenerationJobManager] Failed to recover a chat pause',
+            getSafeErrorMetadata(error),
+          );
+        }
+      };
       const resumeSubscription: t.ResumeSubscription = {
         unsubscribe: () => {
           if (closed) {
@@ -8119,6 +8145,7 @@ class GenerationJobManagerClass {
           activated = true;
           removeCaptureHandler();
           activate();
+          if (shown) void recoverPause(shown);
           capturedPendingEvents.length = 0;
           capturedEventSet.clear();
           snapshotCoveredEventSet.clear();
@@ -11151,9 +11178,7 @@ class GenerationJobManagerClass {
       // Carry the live pending approval in the resume contract so a reloading /
       // cross-replica client can rebuild the prompt from resumeState. Client-safe
       // projection: projectContextKey, resumeContext, and requestFingerprint stay server-only.
-      pendingAction: isPendingActionVisible(verifiedJob)
-        ? toClientPendingAction(verifiedJob.pendingAction)
-        : undefined,
+      pendingAction: visibleAction(verifiedJob),
       pendingSteers: pendingSteers.length > 0 ? pendingSteers : undefined,
       // A claim can defer until enough context exists; the summary step marks its start.
       pendingCompaction:

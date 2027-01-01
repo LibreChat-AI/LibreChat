@@ -223,11 +223,11 @@ test('an open chat is told what a run asks its person, and of its end', { timeou
   const { run } = await until('the chat', active);
   const page = await follow(run);
   const action = await paused(page);
-  assert.deepEqual(pauses(page), [action], sent(page));
   await approve(response);
   wait.open();
   await remote.poll(response);
   await page.ended;
+  assert.deepEqual(pauses(page), [action], sent(page));
   assert.equal(at(page.frames.at(-1)?.data, 'final'), true, sent(page).slice(-1500));
   assert.equal((await messages(words)).length, 1);
 });
@@ -286,7 +286,9 @@ test('an open chat gets the answer around each approval', { timeout }, async () 
   }
   assert.deepEqual(pauses(pages[0]), [first, next]);
   assert.deepEqual(pauses(pages[1]), [first, next]);
-  assert.equal(pauses(pages[2]).filter((seen) => seen === next).length, 1);
+  // A queued decision can still be waiting for its worker when the third page opens.
+  const third = pauses(pages[2]);
+  assert.deepEqual(third, third[0] === first ? [first, next] : [next], sent(pages[2]));
 });
 
 test('an open chat is told that its owner stopped a waiting run', { timeout }, async () => {
@@ -295,12 +297,12 @@ test('an open chat is told that its owner stopped a waiting run', { timeout }, a
   const { run } = await until('the chat', active);
   const page = await follow(run);
   const action = await paused(page);
-  assert.deepEqual(pauses(page), [action], sent(page));
   await remote.poll(response, (body) => at(body, 'required_action') != null);
   const jobs = await harness.client.expect('/api/agents/chat/active', own());
   assert.deepEqual(at(jobs, 'stoppableRunIds'), [run]);
   await harness.client.expect(`/api/agents/responses/${response}/cancel`, { ...own(), body: {} });
   await page.ended;
+  assert.deepEqual(pauses(page), [action], sent(page));
   assert.equal(at(page.frames.at(-1)?.data, 'final'), true, sent(page).slice(-1500));
   assert.equal(at((await remote.poll(response)).body, 'status'), 'cancelled');
 });

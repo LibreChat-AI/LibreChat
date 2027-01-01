@@ -15,6 +15,7 @@ function setup(limits?: Partial<TLiveAnswerConfig>) {
   const events: Emitted[] = [];
   const manager: jest.Mocked<LiveAnswerManager> = {
     setContentParts: jest.fn(),
+    flushCoalescedStreamBuffers: jest.fn(),
     releaseContentParts: jest.fn(),
     emitChunk: jest.fn(async (_id, event) => {
       events.push(JSON.parse(JSON.stringify(event)) as Emitted);

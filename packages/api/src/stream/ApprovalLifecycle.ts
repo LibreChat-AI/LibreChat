@@ -277,8 +277,10 @@ export class ApprovalLifecycle {
   async waitForPausePersistence(
     streamId: string,
     expectedCreatedAt?: number,
+    detached?: () => boolean,
   ): Promise<Awaited<ReturnType<IJobStoreV2['getJob']>>> {
     for (;;) {
+      if (detached?.()) return null;
       const job = await this.store.getJob(streamId);
       if (
         !job ||

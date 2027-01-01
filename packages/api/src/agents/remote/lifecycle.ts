@@ -11,7 +11,6 @@ import { GenerationJobManager, GenerationAdmissionDeniedError } from '~/stream';
 import { toClientPendingAction } from '../hitl/policy';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunTicketId } from '../host/context';
-import { withTimeout } from '~/utils/promise';
 import { createLiveAnswer } from './live';
 
 const ACCOUNT_DELETION_ERROR = 'Account deletion is in progress';
@@ -650,21 +649,19 @@ export class AgentExecutionEnrollment {
     });
   }
 
-  /** As in web chat, the pages that follow the run learn what it waits for. */
+  /** A page claims its subscriber lease before checking for a pause. Its watch signal
+   * can still be in flight when this segment releases the pause and stops listening. */
   private async showPause(): Promise<void> {
-    if ((!this.watched && !this.stopWatching) || !this.pausedFor) return;
+    if ((!this.stopWatching && !this.goesOn) || !this.pausedFor) return;
     try {
-      await withTimeout(
-        this.manager.emitChunk(
-          this.runId,
-          {
-            event: ApprovalEvents.ON_PENDING_ACTION,
-            data: { ...toClientPendingAction(this.pausedFor) },
-          },
-          { expectedCreatedAt: this.createdAt, optional: true },
-        ),
-        this.live.pauseWriteMs,
-        'The pause could not be shown in time',
+      if (!(await this.manager.hasActiveSubscriber(this.runId, this.createdAt))) return;
+      await this.manager.emitChunk(
+        this.runId,
+        {
+          event: ApprovalEvents.ON_PENDING_ACTION,
+          data: { ...toClientPendingAction(this.pausedFor) },
+        },
+        { expectedCreatedAt: this.createdAt, optional: true },
       );
     } catch (error) {
       logger.warn(
@@ -727,7 +724,7 @@ export class AgentExecutionEnrollment {
           throw releaseError ?? new Error('Agent approval persistence could not be confirmed');
       }
       this.paused = true;
-      await this.showPause();
+      void this.showPause();
       return {};
     } catch (error) {
       try {
