@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { createLocalFileDeleter, saveLocalBuffer } from './local';
+import { createLocalFileDeleter, hasLocalFile, saveLocalBuffer } from './local';
 
 describe('local file deletion', () => {
   let root: string;
@@ -244,6 +244,19 @@ describe('local images outside publicPath', () => {
 
     expect(deleteRagFile).not.toHaveBeenCalled();
     expect(fs.existsSync(other)).toBe(true);
+  });
+
+  it('finds an image where /images is served from', async () => {
+    const served = path.join(paths.imageOutput, 'user-1', 'a.png');
+    fs.mkdirSync(path.dirname(served), { recursive: true });
+    fs.writeFileSync(served, 'png');
+    const req = { user: { id: 'user-1' }, config: { paths } };
+
+    await expect(hasLocalFile(req, { filepath: '/images/user-1/a.png?v=1' })).resolves.toBe(true);
+    await expect(hasLocalFile(req, { filepath: '/images/user-1/b.png' })).resolves.toBe(false);
+    await expect(hasLocalFile(req, { filepath: '/images/user-1/../user-2/a.png' })).resolves.toBe(
+      false,
+    );
   });
 });
 

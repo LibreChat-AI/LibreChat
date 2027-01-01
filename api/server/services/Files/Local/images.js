@@ -3,7 +3,7 @@ const path = require('path');
 const {
   stripCacheBust,
   toLocalUrlPath,
-  resolveLocalFile,
+  resolvePublicFile,
   avatarFileName,
   prepareImageUpload,
   sniffImageMimeType,
@@ -86,16 +86,12 @@ function encodeImage(imagePath) {
  */
 async function prepareImagesLocal(req, file) {
   const appConfig = req.config;
-  const { publicPath, imageOutput } = appConfig.paths;
-  const userPath = path.join(imageOutput, req.user.id);
+  const userPath = path.join(appConfig.paths.imageOutput, req.user.id);
 
   if (!fs.existsSync(userPath)) {
     fs.mkdirSync(userPath, { recursive: true });
   }
-  const cleanFilepath = stripCacheBust(file.filepath);
-  const filepath = cleanFilepath.startsWith('/images/')
-    ? await resolveLocalFile(imageOutput, cleanFilepath.slice('/images/'.length))
-    : await resolveLocalFile(publicPath, cleanFilepath);
+  const filepath = await resolvePublicFile(appConfig.paths, stripCacheBust(file.filepath));
 
   const promises = [];
   promises.push(updateFile({ file_id: file.file_id }));

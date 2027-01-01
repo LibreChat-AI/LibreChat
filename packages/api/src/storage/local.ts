@@ -18,6 +18,34 @@ function getImageDir(paths: LocalStoragePaths): string {
   return paths.imageOutput ?? path.join(paths.publicPath, 'images');
 }
 
+/** The directory a user's files under the public `basePath` are written to. */
+export function getPublicDir(paths: LocalStoragePaths, basePath: string, userId: string): string {
+  return basePath === 'images'
+    ? path.join(getImageDir(paths), userId)
+    : path.join(paths.publicPath, basePath, userId);
+}
+
+/** The part of an `/images/...` URL path below the image directory. Legacy records may use `\`. */
+function getImageRelative(urlPath: string): string | undefined {
+  const sep = urlPath.startsWith('/images/') && !urlPath.includes('\\') ? '/' : path.sep;
+  const [base, subfolder] = urlPath.split(sep, 2);
+  return !base && subfolder === 'images' ? urlPath.slice('/images/'.length) : undefined;
+}
+
+/** Resolves a recorded public URL path, such as `/images/<user>/<file>`, to the file on disk. */
+export function resolvePublicFile(paths: LocalStoragePaths, urlPath: string): Promise<string> {
+  const image = getImageRelative(urlPath);
+  return image !== undefined
+    ? resolveLocalFile(getImageDir(paths), image)
+    : resolveLocalFile(paths.publicPath, urlPath);
+}
+
+function getSubfolderDir(paths: LocalStoragePaths, urlPath: string, subfolder: string): string {
+  return getImageRelative(urlPath) !== undefined
+    ? getImageDir(paths)
+    : path.join(paths.publicPath, subfolder);
+}
+
 interface LocalFile {
   file_id: string;
   filepath: string;
@@ -60,7 +88,7 @@ export function createLocalFileDeleter({
   };
 
   return async (req: LocalDeleteRequest, file: LocalFile): Promise<void> => {
-    const { publicPath, uploads } = req.config.paths;
+    const { uploads } = req.config.paths;
     const ownerId = req.user.id;
     const ragParams = {
       userId: ownerId,
@@ -102,11 +130,8 @@ export function createLocalFileDeleter({
     if (!subfolder) {
       throw new Error('Invalid file path');
     }
-    const images = !base && subfolder === 'images';
-    const dir = images ? getImageDir(req.config.paths) : path.join(publicPath, subfolder);
-    const filePath = images
-      ? await resolveLocalFile(dir, cleanFilepath.slice('/images/'.length))
-      : await resolveLocalFile(publicPath, cleanFilepath);
+    const dir = getSubfolderDir(req.config.paths, cleanFilepath, subfolder);
+    const filePath = await resolvePublicFile(req.config.paths, cleanFilepath);
     if (!isStrictlyWithin(path.join(dir, ownerId), filePath)) {
       throw new Error('Invalid file path');
     }
@@ -150,8 +175,8 @@ export async function hasLocalFile(
     const sep = clean.startsWith('/images/') && !clean.includes('\\') ? '/' : path.sep;
     const [, subfolder] = clean.split(sep, 2);
     if (!subfolder) return false;
-    root = path.join(paths.publicPath, subfolder, ownerId);
-    filePath = await resolveLocalFile(paths.publicPath, clean);
+    root = path.join(getSubfolderDir(paths, clean, subfolder), ownerId);
+    filePath = await resolvePublicFile(paths, clean);
   }
   if (!isStrictlyWithin(root, filePath)) return false;
   try {

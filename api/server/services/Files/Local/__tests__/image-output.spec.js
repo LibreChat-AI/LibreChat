@@ -3,6 +3,7 @@ jest.mock('~/models', () => ({
   updateFile: jest.fn(async (doc) => doc),
   hasOtherImageReference: jest.fn().mockResolvedValue(false),
 }));
+/** `file-type` is ESM only and jest cannot load it, so the sniffed type is supplied. */
 jest.mock('~/server/utils', () => ({
   getBufferMetadata: async (buffer) => ({
     bytes: buffer.length,

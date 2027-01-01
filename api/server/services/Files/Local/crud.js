@@ -7,6 +7,7 @@ const {
   toLocalUrlPath,
   resolveLocalFile,
   writeLocalFile,
+  getPublicDir,
   prefixFileName,
   replaceFileExtension,
   saveLocalBuffer: saveBufferToLocalPath,
@@ -63,10 +64,7 @@ async function saveFileFromURL(
 
     const { bytes, type, dimensions, extension } = await getBufferMetadata(buffer);
 
-    const outputPath =
-      basePath === 'images'
-        ? path.join(paths.imageOutput, userId.toString())
-        : path.join(paths.publicPath, basePath, userId.toString());
+    const outputPath = getPublicDir(paths, basePath, userId.toString());
 
     // Replace or append the correct extension within the filesystem byte budget
     fileName = replaceFileExtension(fileName, extension);
