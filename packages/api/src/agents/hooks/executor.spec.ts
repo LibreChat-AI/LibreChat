@@ -620,6 +620,17 @@ describe('createCommandExecutor', () => {
   const posixDescribe = process.platform === 'win32' ? describe.skip : describe;
 
   if (process.platform === 'win32') {
+    /** On a fresh machine the first PowerShell takes about ten times as long as the next one. */
+    beforeAll(async () => {
+      const root = os.tmpdir();
+      const executor = createCommandExecutor({ pluginRoot: root, pluginData: root });
+      const commandWindows = `'{}' | ConvertFrom-Json | ConvertTo-Json -Compress`;
+      await executor.execute(
+        request({ type: 'command', command: 'exit 1', commandWindows }),
+        new AbortController().signal,
+      );
+    }, 60_000);
+
     test.each([
       ['pipeline input', 'param()', '$input'],
       ['raw stdin', '1,2 | & { [void]$input } # Read stdin directly', '[Console]::In.ReadToEnd()'],

@@ -73,7 +73,7 @@ async function captureTranscript(page: Page, settledText: string): Promise<Trans
       value
         .replace(/\b\d{1,2}:\d{2}(:\d{2})?\s*(AM|PM)?\b/gi, '')
         .replace(/(\d+|\ban?)\s+(second|minute|hour|day)s?\s+ago\b/gi, '')
-        .replace(/\bjust now\b/gi, '')
+        .replace(/\b(just )?now\b/gi, '')
         .replace(/\s+/g, ' ')
         .trim();
     const view = document.querySelector('[data-testid="messages-view"]');
