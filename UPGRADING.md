@@ -70,6 +70,7 @@ confirmed is still deleted after a week.
 
 Sign-in gives one answer when it fails: status 404 with "Incorrect email or
 password." Requests for a mail are answered the same way for every address.
+A stopping server finishes the mails it is sending, for up to ten seconds.
 
 ## Two-factor codes after outside sign-ins
 
