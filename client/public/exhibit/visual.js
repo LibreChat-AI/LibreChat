@@ -121,9 +121,10 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
         measure();
       }
     });
-    /** Later mistakes, as in the answer to a click, leave the drawing there. */
+    /** Only its own script, while that runs: an extension of the browser may fail here too. Later
+     *  mistakes, as in the answer to a click, leave the drawing there. */
     window.addEventListener('error', () => {
-      if (!isDrawn) {
+      if (!isDrawn && document.currentScript) {
         host.postMessage({ failed: true }, '*');
       }
     });

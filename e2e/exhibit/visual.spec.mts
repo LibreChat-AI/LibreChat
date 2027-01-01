@@ -146,6 +146,25 @@ test('is read as text when its script fails before anything is drawn', async ({ 
   await expect(tab.locator('body')).not.toContainText('missing');
 });
 
+test('is read as text when its script cannot be read at all', async ({ page: tab }) => {
+  await open(tab, ['<p>Gears</p><script>let let = 1 1</script>']);
+  await expect(words(tab)).toHaveCount(1);
+  await expect(tab.locator('.message-render iframe')).toHaveCount(0);
+});
+
+test('is drawn although something else in the browser fails next to it', async ({ page: tab }) => {
+  await tab.addInitScript(() => {
+    const fail = () => {
+      throw new Error('Not of the drawing');
+    };
+    if (location.href === 'about:srcdoc') {
+      document.addEventListener('readystatechange', fail, { once: true });
+    }
+  });
+  const drawing = await open(tab, ['<button>Turn</button>']);
+  await expect(drawing.getByRole('button', { name: 'Turn' })).toBeVisible();
+});
+
 test('goes on when it is busy for a while now and then', async ({ page: tab }) => {
   const drawing = await open(tab, [
     `<output>0</output><script>let rounds = 0; const work = () => {
