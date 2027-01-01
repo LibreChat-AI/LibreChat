@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo, useRef } from 'react';
 import { useRecoilValue } from 'recoil';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { OGDialog, OGDialogTitle, OGDialogContent } from '@librechat/client';
@@ -27,6 +27,11 @@ const VariableDialog: React.FC<VariableDialogProps> = ({ open, onClose, group, p
     }
   };
 
+  const typed = useRef(false);
+  const handleTypedChange = useCallback((value: boolean) => {
+    typed.current = value;
+  }, []);
+
   const mainText = promptText ?? group?.productionPrompt?.prompt ?? '';
   const hasVariables = useMemo(() => detectVariables(mainText), [mainText]);
   if (!group) {
@@ -39,9 +44,22 @@ const VariableDialog: React.FC<VariableDialogProps> = ({ open, onClose, group, p
 
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange}>
-      <OGDialogContent className="text-text-primary max-h-[90vh] max-w-full overflow-y-auto md:max-w-[60vw]">
+      <OGDialogContent
+        className="text-text-primary max-h-[90vh] max-w-full overflow-y-auto md:max-w-[60vw]"
+        /* A stray click must not drop typed text. Escape and the close button still close. */
+        onInteractOutside={(event) => {
+          if (typed.current) {
+            event.preventDefault();
+          }
+        }}
+      >
         <OGDialogTitle>{group.name}</OGDialogTitle>
-        <DialogForm group={group} onClose={onClose} promptText={promptText} />
+        <DialogForm
+          group={group}
+          onClose={onClose}
+          promptText={promptText}
+          onTypedChange={handleTypedChange}
+        />
       </OGDialogContent>
     </OGDialog>
   );
