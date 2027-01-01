@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
@@ -8,6 +7,7 @@ import {
   selectMockEndpoint,
   sendMessageAndWaitForCompletion,
 } from './helpers';
+import { expect, test } from './fixtures';
 
 /** What the model drew: a page in a frame of its own, inside our page on the artifact address. */
 const wheel = (page: Page) => {
