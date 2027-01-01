@@ -1,4 +1,5 @@
 import { randomUUID, randomBytes } from 'crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   logger,
   getTenantId,
@@ -80,6 +81,7 @@ import {
   SHUTDOWN_JOB_ERROR,
   APPROVAL_EXPIRED_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
+  PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
   STEER_QUEUE_MAX_DEPTH,
 } from './interfaces/IJobStore';
@@ -235,6 +237,8 @@ const EARLY_EVENT_BUFFER_MAX_BYTES = 8 * 1024 * 1024;
 const SLOW_ATTACHMENT_BOOTSTRAP_MS = 3_000;
 const SUBSCRIBER_LEASE_TTL_MS = 30_000;
 const SUBSCRIBER_LEASE_REFRESH_MS = 10_000;
+/** Waits before each read of a pause for a page that joined during or after it. */
+const PAUSE_READ_DELAYS_MS = [0, 100, 500];
 const EARLY_BUFFER_OVERFLOW_PERSISTENCE_TIMEOUT_MS = 3_000;
 const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
 type TokenIdempotencyClaim = IdempotencyClaimValue & {
@@ -1015,6 +1019,8 @@ interface RuntimeJobState {
   contentRegistered?: boolean;
   /** The latest review pause this replica published for this runtime. */
   localPausedActionId?: string;
+  /** Until when pages that cannot read this pause are made to connect again. */
+  pauseReconnect?: { actionId: string; until: number };
   /** Ordered, non-blocking durable subscriber lifecycle writes. */
   subscriberStateWrite?: Promise<unknown>;
   /** Whether this runtime's local subscriber group is represented durably. */
@@ -8069,56 +8075,73 @@ class GenerationJobManagerClass {
       const activate = subscription.activate;
       let activated = false;
       let closed = false;
+      const detached = (): boolean =>
+        closed ||
+        options?.signal?.aborted === true ||
+        this.shuttingDown ||
+        !this.isCurrentRuntime(streamId, runtime);
+      /** Throws when the store cannot be read. */
+      const sendStoredPause = async (seen: Set<string>): Promise<void> => {
+        const current = await this._approvals.waitForPausePersistence(
+          streamId,
+          runtime.createdAt,
+          detached,
+        );
+        if (detached() || current?.createdAt !== runtime.createdAt) return;
+        const action = visibleAction(current);
+        if (!action || seen.has(action.actionId)) return;
+        // The job read and Pub/Sub use different connections. A step published
+        // before persistence finished can still be on its way to this replica.
+        if (this.eventTransport.drainSubscription) {
+          await this.eventTransport.drainSubscription(streamId).catch((error) => {
+            logger.warn(
+              '[GenerationJobManager] Failed to drain a chat subscription',
+              getSafeErrorMetadata(error),
+            );
+          });
+          if (detached() || seen.has(action.actionId)) return;
+          const latest = await this.jobStore.getJob(streamId);
+          if (
+            latest?.createdAt !== runtime.createdAt ||
+            visibleAction(latest)?.actionId !== action.actionId
+          )
+            return;
+        }
+        if (!detached())
+          forwardLiveChunk({ event: ApprovalEvents.ON_PENDING_ACTION, data: { ...action } });
+      };
+      /** A page that connects again reads anew. It starts its count of attempts over at every
+       * snapshot, so the end of them is set here, for this pause on this replica. */
+      const reconnect = (actionId: string): void => {
+        if (!onError) return;
+        if (runtime.pauseReconnect?.actionId !== actionId) {
+          const until = Date.now() + PAUSE_PERSISTENCE_TIMEOUT_MS;
+          runtime.pauseReconnect = { actionId, until };
+        }
+        if (Date.now() >= runtime.pauseReconnect.until) return;
+        onError(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+        subscription?.unsubscribe();
+      };
       // Revalidate even a snapshot pause after activation, unless already delivered live.
       // Let queued steps and the real pause run first. A writer can disappear after
       // releasing persistence, so the page also checks the bounded store barrier.
       const recoverPause = async (seen: Set<string>): Promise<void> => {
-        if (
-          liveJob.status !== 'requires_action' ||
-          !liveJob.pendingAction ||
-          seen.has(liveJob.pendingAction.actionId)
-        )
-          return;
-        const detached = () =>
-          closed ||
-          options?.signal?.aborted ||
-          this.shuttingDown ||
-          !this.isCurrentRuntime(streamId, runtime);
-        if (detached()) return;
-        try {
-          const current = await this._approvals.waitForPausePersistence(
-            streamId,
-            runtime.createdAt,
-            detached,
-          );
-          if (detached() || current?.createdAt !== runtime.createdAt) return;
-          const action = visibleAction(current);
-          if (!action || seen.has(action.actionId)) return;
-          // The job read and Pub/Sub use different connections. A step published
-          // before persistence finished can still be on its way to this replica.
-          if (this.eventTransport.drainSubscription) {
-            await this.eventTransport.drainSubscription(streamId).catch((error) => {
-              logger.warn(
-                '[GenerationJobManager] Failed to drain a chat subscription',
-                getSafeErrorMetadata(error),
-              );
-            });
-            if (detached() || seen.has(action.actionId)) return;
-            const latest = await this.jobStore.getJob(streamId);
-            if (
-              latest?.createdAt !== runtime.createdAt ||
-              visibleAction(latest)?.actionId !== action.actionId
-            )
-              return;
+        const actionId = liveJob.pendingAction?.actionId;
+        if (liveJob.status !== 'requires_action' || actionId == null) return;
+        for (const wait of PAUSE_READ_DELAYS_MS) {
+          if (wait > 0) await delay(wait);
+          if (detached() || seen.has(actionId)) return;
+          try {
+            await sendStoredPause(seen);
+            return;
+          } catch (error) {
+            logger.warn(
+              '[GenerationJobManager] Failed to recover a chat pause',
+              getSafeErrorMetadata(error),
+            );
           }
-          if (!detached())
-            forwardLiveChunk({ event: ApprovalEvents.ON_PENDING_ACTION, data: { ...action } });
-        } catch (error) {
-          logger.warn(
-            '[GenerationJobManager] Failed to recover a chat pause',
-            getSafeErrorMetadata(error),
-          );
         }
+        if (!detached() && !seen.has(actionId)) reconnect(actionId);
       };
       const resumeSubscription: t.ResumeSubscription = {
         unsubscribe: () => {

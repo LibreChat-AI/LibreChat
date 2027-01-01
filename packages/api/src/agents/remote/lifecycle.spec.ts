@@ -335,6 +335,31 @@ describe('Agent execution enrollment', () => {
     expect(events).toEqual(['on_run_step']);
   });
 
+  it.each([
+    ['sends a pause when the lookup for a follower fails', 'lookup', 1, ['on_pending_action']],
+    ['reads a pause again after a failed read', 'read', 1, ['on_pending_action']],
+    ['does not send a pause that cannot be read twice', 'read', 2, []],
+  ])('%s', async (_name, failing, times, expected) => {
+    const execution = await enrollAgentExecution(enrollmentParams('resp-watch-read'), { manager });
+    await execution.beginProviderExecution();
+    execution.openAnswer();
+    await execution.announceChat('question-1');
+    const events: string[] = [];
+    const page = await manager.subscribe(execution.runId, (event) => {
+      if ('event' in event) events.push(String(event.event));
+    });
+    expect(await execution.pauseForReview(action(execution.runId), async () => {})).toBe(true);
+    const spy =
+      failing === 'lookup'
+        ? jest.spyOn(manager, 'hasActiveSubscriber')
+        : jest.spyOn(manager.approvals, 'peek');
+    for (let i = 0; i < times; i++) spy.mockRejectedValueOnce(new Error('read failed'));
+    await execution.settle();
+    await new Promise<void>((resolve) => setTimeout(resolve, 300));
+    page?.unsubscribe();
+    expect(events).toEqual(expected);
+  });
+
   it('settles while the pause notification to an open page is still blocked', async () => {
     const execution = await enrollAgentExecution(enrollmentParams('resp-watch-slow'), { manager });
     await execution.beginProviderExecution();

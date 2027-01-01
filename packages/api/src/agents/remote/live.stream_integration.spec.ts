@@ -4,13 +4,14 @@ import type { IEventTransport } from '~/stream/interfaces/IJobStore';
 import type { SubscribeWithResumeResult } from '~/types/stream';
 import type { ServerSentEvent } from '~/types';
 import { clearRedisTestPrefix, createRedisTestClient } from '~/stream/__tests__/helpers/redis';
+import { GenerationJobManagerClass, TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
+import { PAUSE_PERSISTENCE_TIMEOUT_MS } from '~/stream/interfaces/IJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { createStreamServices } from '~/stream/createStreamServices';
 import { attachReplayStream } from '~/stream/replay';
-import { GenerationJobManagerClass } from '~/stream';
 import { buildPendingAction } from '../hitl/policy';
 
 const prefix = `live-answer:${randomUUID()}:`;
@@ -541,6 +542,102 @@ describe.each([
     expect(replaced.pauses()).toEqual([second.actionId]);
     expect(replaced.text()).toContain('Between. ');
   });
+
+  /** A run about to wait at a question, with the server a page would read it from. */
+  const asking = async () => {
+    const { owner, reader } = setup();
+    const params = identity();
+    const execution = await start(owner, params);
+    const action = buildPendingAction(
+      { type: 'ask_user_question', question: { question: 'Continue?' } },
+      {
+        streamId: execution.runId,
+        responseMessageId: execution.runId,
+        conversationId: params.conversationId,
+        runId: execution.runId,
+        ttlMs: 60_000,
+      },
+    );
+    const pause = async () => {
+      expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+      await execution.settle();
+    };
+    return { owner, reader, execution, action, pause };
+  };
+
+  it('reads a waiting pause again after failed reads, for a page that joins', async () => {
+    const { reader, execution, action, pause } = await asking();
+    await pause();
+    jest
+      .spyOn(reader.approvals, 'waitForPausePersistence')
+      .mockRejectedValueOnce(new Error('read failed'));
+    if (isRedis) {
+      /** The read after the drain fails too. */
+      const drain = RedisEventTransport.prototype.drainSubscription;
+      jest
+        .spyOn(RedisEventTransport.prototype, 'drainSubscription')
+        .mockImplementationOnce(async function (this: RedisEventTransport, streamId) {
+          await drain.call(this, streamId);
+          jest
+            .spyOn(reader.getJobStore(), 'getJob')
+            .mockRejectedValueOnce(new Error('read failed'));
+        });
+    }
+    const page = await follow(reader, execution);
+    await until(() => page.pauses().length > 0);
+    expect(page.pauses()).toEqual([action.actionId]);
+    expect(page.error).toBeUndefined();
+  });
+
+  it('makes a page connect again while a pause cannot be read, and not without end', async () => {
+    const { reader, execution, action, pause } = await asking();
+    await pause();
+    const reads = jest
+      .spyOn(reader.approvals, 'waitForPausePersistence')
+      .mockRejectedValue(new Error('read failed'));
+    const page = await follow(reader, execution);
+    await until(() => page.error != null);
+    expect(page.error).toBe(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+    const later = Date.now() + PAUSE_PERSISTENCE_TIMEOUT_MS;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
+    const kept = await follow(reader, execution);
+    await wait(900);
+    expect(kept.error).toBeUndefined();
+    clock.mockRestore();
+    reads.mockRestore();
+    const again = await follow(reader, execution);
+    await until(() => again.pauses().length > 0);
+    expect(again.pauses()).toEqual([action.actionId]);
+  });
+
+  it('tells a page whose lease claim failed of a pause that follows', async () => {
+    const { reader, execution, action, pause } = await asking();
+    jest
+      .spyOn(reader.getJobStore(), 'claimFirstSubscriber')
+      .mockRejectedValueOnce(new Error('claim failed'));
+    const page = await follow(reader, execution);
+    await wait(50);
+    await pause();
+    await until(() => page.pauses().length > 0);
+    expect(page.pauses()).toEqual([action.actionId]);
+  });
+
+  it.each(['hasActiveSubscriber', 'peek'])(
+    'tells an open page of a pause when %s fails once',
+    async (read) => {
+      const { owner, reader, execution, action, pause } = await asking();
+      const page = await follow(reader, execution);
+      await wait(50);
+      const spy =
+        read === 'peek'
+          ? jest.spyOn(owner.approvals, 'peek')
+          : jest.spyOn(owner, 'hasActiveSubscriber');
+      spy.mockRejectedValueOnce(new Error('read failed'));
+      await pause();
+      await until(() => page.pauses().length > 0);
+      expect(page.pauses()).toEqual([action.actionId]);
+    },
+  );
 
   it('clears a followed pause when the request is answered, refused, stopped, or expired', async () => {
     const { owner, reader } = setup();

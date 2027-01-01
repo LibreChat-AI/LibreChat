@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { ApprovalEvents } from 'librechat-data-provider';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPauseOptions } from '~/stream/ApprovalLifecycle';
 import type { GenerationJobManagerClass } from '~/stream';
@@ -17,6 +18,8 @@ const ACCOUNT_DELETION_ERROR = 'Account deletion is in progress';
 const REMOTE_EXECUTION_ERROR = 'Remote agent execution failed';
 /** Interval between liveness touches while a remote execution is running (stale timeout is 20m). */
 const HEARTBEAT_INTERVAL_MS = 60_000;
+/** Wait before the one further read of a pause that is about to be shown. */
+const PAUSE_RETRY_MS = 100;
 
 export class AgentExecutionAdmissionError extends Error {
   readonly code: 'ACCOUNT_DELETION_IN_PROGRESS' | 'RUN_REPLACED' | 'RUN_ALREADY_ADMITTED';
@@ -650,13 +653,16 @@ export class AgentExecutionEnrollment {
   }
 
   /** A page claims its subscriber lease before checking for a pause. Its watch signal
-   * can still be in flight when this segment releases the pause and stops listening. */
+   * can still be in flight when this segment releases the pause and stops listening.
+   * A page shows an action once however often it is sent, so a follower that cannot be
+   * ruled out counts as one. */
   private async showPause(): Promise<void> {
     if ((!this.stopWatching && !this.goesOn) || !this.pausedFor) return;
     try {
-      if (!(await this.manager.hasActiveSubscriber(this.runId, this.createdAt))) return;
+      /** A page that follows can be without a lease, after a claim that failed. */
+      if (!this.watched && !(await this.hasFollower())) return;
       // Resuming keeps the generation timestamp, but retires this action.
-      const current = await this.manager.approvals.peek(this.runId);
+      const current = await this.readPause();
       if (current?.actionId !== this.pausedFor.actionId) return;
       await this.manager.emitChunk(
         this.runId,
@@ -671,6 +677,27 @@ export class AgentExecutionEnrollment {
         '[AgentExecutionEnrollment] Failed to tell an open chat that its run waits:',
         getSafeErrorMetadata(error),
       );
+    }
+  }
+
+  private hasFollower(): Promise<boolean> {
+    return this.manager.hasActiveSubscriber(this.runId, this.createdAt).catch((error) => {
+      logger.warn(
+        '[AgentExecutionEnrollment] Failed to look for an open chat:',
+        getSafeErrorMetadata(error),
+      );
+      return true;
+    });
+  }
+
+  /** Read once more after a failure. A pause that cannot be confirmed then is not sent: it may
+   * be over, and a page would go on waiting for it. */
+  private async readPause(): Promise<Agents.PendingAction | null> {
+    try {
+      return await this.manager.approvals.peek(this.runId);
+    } catch {
+      await delay(PAUSE_RETRY_MS);
+      return this.manager.approvals.peek(this.runId);
     }
   }
 
