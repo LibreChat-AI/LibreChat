@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An answer that is complete no longer says that it stopped before it finished when the page is loaded again in the moment it ends.
+
 ## 0.1.0-next.26
 
 - A reply can hold a small drawing: a fenced block of the language `visual` with one JSON object is drawn as a line, area or bar chart, a comparison, a flow, a timeline or a calculator, in the chat's own font and theme colors. The drawings load with the first one on the page. A block that cannot be drawn shows its words and values, and a copied reply holds them as text and a table. `readVisual`, `describeVisual`, `visualsToText` and `visualsToSpeech` are exported from `@librechat/chat`. The reader of the block is part of `librechat-data-provider` and needs a release of it after 0.8.533. A copy has the words beside the model's own, such as "estimate", in the reader's language; `visualWords` gives them to `visualsToText`.

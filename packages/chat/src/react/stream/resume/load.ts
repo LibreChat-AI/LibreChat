@@ -20,11 +20,11 @@ import { useResumeAnnouncements, ACTIVE_JOB_REARM_INTERVAL_MS } from './announce
 import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submission';
 import { attachRunApprovalAtom, pendingApprovalActionFamily } from '../../approval';
 import { detachedRunByConvoId, queuedMessagesByConvoId } from '../../steer/queue';
+import { hasDrawn, isReplyOutdated, settleFinishedRun } from './finished';
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
 import { siblingIdxFamily, siblingKey } from '../../thread';
 import { submissionStartFamily } from '../../generation';
 import { useOwedSuccessor } from './successor';
-import { settleFinishedRun } from './finished';
 import { useChatHost } from '../../chat/host';
 import { useSteerState } from '../steer';
 import { useStreamHost } from '../host';
@@ -368,7 +368,8 @@ export function useResumeOnLoad(
     /**
      * A run that began as the one before it ended can be found before this pane has that turn:
      * its stream was refused, or the history was read too early to hold the answer. The run
-     * names the message its question answers, so a history without it is read again first, once.
+     * names the message its question answers, so a history without it, or with only a part of it,
+     * is read again first, once.
      * That read may bring nothing, be retried or hang: the run is attached to when it is over,
      * and a heartbeat later at the latest. On `/c/new` no history query fills the pane, so there
      * is nothing to read there.
@@ -379,7 +380,9 @@ export function useResumeOnLoad(
       answered !== Constants.NO_PARENT &&
       gapRef.current !== run &&
       conversationId === routeConversationId &&
-      getMessages()?.some((message) => message.messageId === answered) !== true
+      getMessages()?.some(
+        ({ messageId, unfinished }) => messageId === answered && unfinished !== true,
+      ) !== true
     ) {
       gapRef.current = run;
       clearTimeout(gapTimerRef.current);
@@ -546,12 +549,21 @@ export function useResumeOnLoad(
     attachedGenerationCreatedAt,
   });
 
+  /** A part of a complete answer is not its end: the read that brings the rest is on its way. */
+  const terminal = streamStatus?.terminalOutcome;
+  const awaitsReply =
+    !!conversationId &&
+    isReplyOutdated(terminal, getMessages()) &&
+    (!messagesLoaded ||
+      !hasDrawn(cache, drawnRef.current.get(conversationId), conversationId, terminal?.createdAt));
+
   return (
     resumableEnabled &&
     Boolean(conversationId) &&
     conversationId !== Constants.NEW_CONVO &&
     !isSubmitting &&
     (attachedGenerationCreatedAt != null ||
+      awaitsReply ||
       (!hasActiveSubmissionForThisConvo &&
         processedConvoRef.current !== conversationId &&
         (isFetching ||

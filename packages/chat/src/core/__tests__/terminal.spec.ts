@@ -175,7 +175,8 @@ describe('handoffToReplacement', () => {
       isCreatedByUser: true,
     };
     const drawn: TMessage = { ...row, messageId: 'u-1_', parentMessageId: 'u-1', text: '' };
-    host.messages.set([before, asked, drawn]);
+    /** What the server had saved of the answer when the page was loaded again. */
+    host.messages.set([before, asked, { ...drawn, unfinished: true }]);
     const turn = { ...submission, userMessage: asked, initialResponse: drawn, ...fields };
     run.submission = turn;
     const sub = new ResumableSubscription(run, host, {
