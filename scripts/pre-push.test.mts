@@ -49,9 +49,9 @@ if (app === 'error') {
 }
 `;
 
-/** Hands the hook's own arguments to the real runner, narrowed to the checks that need no build. */
-const REPOSITORY_CHECKS = `import { spawnSync } from 'node:child_process';
-const only = ['--only', 'guard-specs,target-rules'];
+/** Hands the hook's own arguments to the real runner, narrowed to the guard list check. */
+const GUARD_CHECK = `import { spawnSync } from 'node:child_process';
+const only = ['--only', 'guard-specs'];
 const args = ['scripts/runner.mts', ...process.argv.slice(2), ...only];
 process.exitCode = spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1;
 `;
@@ -156,11 +156,11 @@ function withFixture(body: (fixture: Fixture) => void): () => void {
   };
 }
 
-/** Puts the real runner, workflows and repository checks in the fixture, with an empty guard list. */
-function addRepositoryChecks({ work, git }: Fixture): void {
+/** Puts the real runner, workflows and guard list check in the fixture, with an empty list. */
+function addGuardCheck({ work, git }: Fixture): void {
   cpSync(join(ROOT, 'scripts'), join(work, 'scripts'), { recursive: true });
   copyFileSync(join(ROOT, 'scripts/static-checks.mts'), join(work, 'scripts/runner.mts'));
-  writeFileSync(join(work, 'scripts/static-checks.mts'), REPOSITORY_CHECKS);
+  writeFileSync(join(work, 'scripts/static-checks.mts'), GUARD_CHECK);
   cpSync(join(ROOT, '.github/scripts'), join(work, '.github/scripts'), { recursive: true });
   cpSync(join(ROOT, '.github/workflows'), join(work, '.github/workflows'), { recursive: true });
   writeFileSync(join(work, '.github/guard-specs.json'), '{ "guards": {} }');
@@ -171,7 +171,7 @@ function addRepositoryChecks({ work, git }: Fixture): void {
   symlinkSync(join(ROOT, 'node_modules'), join(work, 'node_modules'), 'junction');
   writeFileSync(join(work, '.gitignore'), 'node_modules\n');
   git('add', '.');
-  git('commit', '-q', '-m', 'repository checks');
+  git('commit', '-q', '-m', 'guard check');
   git('push', '-q', '--no-verify', 'origin', 'HEAD:dev');
   git('fetch', '-q', 'origin');
 }
@@ -528,7 +528,7 @@ test(
 test(
   'a spec missing from the guard list stops the push and is named with the list',
   withFixture((fixture) => {
-    addRepositoryChecks(fixture);
+    addGuardCheck(fixture);
     fixture.commit('unrelated');
     const unrelated = fixture.push(['origin', 'feature']);
     assert.equal(unrelated.status, 0, unrelated.output);
@@ -552,20 +552,5 @@ test(
     const listed = fixture.push(['origin', 'feature']);
     assert.equal(listed.status, 0, listed.output);
     assert.match(listed.output, /✓ Guard spec list/);
-  }),
-);
-
-test(
-  'a workflow that breaks the trigger rules stops the push',
-  withFixture((fixture) => {
-    addRepositoryChecks(fixture);
-    const workflow = 'on: pull_request_target\njobs: {}\n';
-    writeFileSync(join(fixture.work, '.github/workflows/new.yml'), workflow);
-    fixture.git('add', '.');
-    fixture.git('commit', '-q', '-m', 'workflow');
-    const pushed = fixture.push(['origin', 'feature']);
-    assert.notEqual(pushed.status, 0, pushed.output);
-    assert.match(pushed.output, /✗ Workflow trigger rules/);
-    assert.match(pushed.output, /new\.yml/);
   }),
 );

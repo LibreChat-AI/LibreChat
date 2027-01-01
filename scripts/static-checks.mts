@@ -34,8 +34,8 @@
  *
  * Flags: --staged, --full, --fast, --only <ids>, --skip <ids>, --concurrency <n>,
  * --serial, --verbose, --list. Check ids: eslint, prettier, imports, eslint-config, json,
- * suppressions, css-colors, error-cards, casing, guard-specs, target-rules, circular-deps,
- * typecheck, config-tests, i18n, depcheck.
+ * suppressions, css-colors, error-cards, casing, guard-specs, circular-deps, typecheck,
+ * config-tests, i18n, depcheck.
  */
 
 import { fileURLToPath } from 'node:url';
@@ -189,8 +189,6 @@ const FILTERS = {
     '.github/workflows/backend-review.yml',
     '.github/workflows/frontend-review.yml',
   ],
-  /** CI runs this check in the Repository Safety workflow, which has no path filter. */
-  target_rules: ['.github/workflows/**', '.github/scripts/target-rules*.mjs'],
   // Mirrors the Backend Unit Tests workflow, which owns both of these jobs.
   circular_deps: [
     'api/**',
@@ -2089,11 +2087,10 @@ function checkCasing(context: CheckContext): CheckOutcome {
   };
 }
 
-// --------------------------------------------------------------- repository tests
+// --------------------------------------------------------------- guard spec list
 
-/** Runs a `node --test` file that reads the repository and needs no build. */
-async function runNodeTest(file: string): Promise<CheckOutcome> {
-  const args = ['--test', resolve(ROOT, file)];
+async function checkGuardSpecs(): Promise<CheckOutcome> {
+  const args = ['--test', resolve(ROOT, '.github/scripts/guard-specs.test.mjs')];
   const result = await runCommandAsync({ command: process.execPath, args }, []);
   return { ok: result.status === 0, output: result.output };
 }
@@ -2494,14 +2491,7 @@ const CHECKS: Check[] = [
     title: 'Guard spec list',
     tier: 'fast',
     group: 'guard_specs',
-    run: () => runNodeTest('.github/scripts/guard-specs.test.mjs'),
-  },
-  {
-    id: 'target-rules',
-    title: 'Workflow trigger rules',
-    tier: 'fast',
-    group: 'target_rules',
-    run: () => runNodeTest('.github/scripts/target-rules.test.mjs'),
+    run: checkGuardSpecs,
   },
   {
     id: 'circular-deps',
