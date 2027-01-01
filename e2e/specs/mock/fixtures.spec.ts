@@ -3,7 +3,6 @@ import tls from 'node:tls';
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { closeContext, expect, test, unroute } from './fixtures';
-import { EDITOR_HOST, editorFile } from '../../setup/monaco';
 import { unguardedRoutes } from '../../setup/routes';
 import { GIT_HOST_URL } from './git.helpers';
 
@@ -112,39 +111,7 @@ test.describe('route removal', () => {
   });
 });
 
-test.describe('code editor files', () => {
-  test('only the version the loader asks for is served', () => {
-    const loader = fs.readFileSync(
-      require.resolve('@monaco-editor/loader/lib/cjs/config/index.js'),
-      'utf8',
-    );
-    const [address] = /https:[^']+/.exec(loader) ?? [];
-    expect(address).toContain(`${EDITOR_HOST}/npm/monaco-editor@`);
-
-    expect(editorFile(`${address}/loader.js`)).toHaveProperty('path');
-    expect(editorFile(`${address}/missing.js`)).toHaveProperty(
-      'error',
-      expect.stringContaining('does not have'),
-    );
-    expect(editorFile(`${EDITOR_HOST}/npm/monaco-editor@0.0.1/min/vs/loader.js`)).toHaveProperty(
-      'error',
-      expect.stringContaining('loads monaco-editor 0.0.1'),
-    );
-    expect(editorFile(`${EDITOR_HOST}/npm/other@1.0.0/index.js`)).toHaveProperty(
-      'error',
-      expect.stringContaining('only the internet can answer'),
-    );
-  });
-
-  test('a request the fixture has no file for fails the test at once', async ({ page }) => {
-    test.fail();
-    await page.goto(`${EDITOR_HOST}/other.js`).catch(() => undefined);
-    /** Only the handler's error can end this: running into the timeout is no expected failure. */
-    await new Promise<never>(() => undefined);
-  });
-});
-
-test.describe('specs that need the fixtures', () => {
+test.describe('specs that fetch in a route handler', () => {
   test('every one of them uses the fixtures', () => {
     const { file, project } = test.info();
     /** This file spells the broken forms out in the test below. */
@@ -154,7 +121,7 @@ test.describe('specs that need the fixtures', () => {
     expect(unguarded).toEqual([]);
   });
 
-  test('a spec that does without them is named, also when only its helper needs them', () => {
+  test('a spec that does without them is named, also when only its helper fetches', () => {
     const dir = test.info().outputPath('specs');
     const own = "import { expect, test } from '@playwright/test';\n";
     const shared = "import { expect, test } from './fixtures';\n";
@@ -166,7 +133,6 @@ test.describe('specs that need the fixtures', () => {
       'indirect.spec.ts': `${own}import { answer } from './mocks';\n`,
       'unrouted.spec.ts': `${shared}${handler}await page.unroute('**');\n`,
       'closed.spec.ts': `${shared}${handler}const other = await browser.newContext();\nawait other.close();\n`,
-      'editor.spec.ts': `${own}await panel.getByRole('radio', { name: 'Code' }).click();\n`,
       'guarded.spec.ts': shared + handler,
       'plain.spec.ts': `${own}await page.unroute('**');\n`,
     };
@@ -178,7 +144,6 @@ test.describe('specs that need the fixtures', () => {
     expect(unguardedRoutes(dir).map((line) => line.split(' ')[0])).toEqual([
       'closed.spec.ts',
       'direct.spec.ts',
-      'editor.spec.ts',
       'indirect.spec.ts',
       'unrouted.spec.ts',
     ]);
@@ -195,6 +160,7 @@ const HARNESS_SERVERS = [
   `http://127.0.0.1:${port('E2E_RAG_API_PORT', '8791')}/health`,
   `http://127.0.0.1:${port('E2E_MCP_HTTP_PORT', '8765')}/`,
   `http://127.0.0.1:${port('E2E_MCP_OAUTH_PORT', '8767')}/`,
+  `https://127.0.0.1:${port('E2E_EDITOR_PORT', '8796')}/`,
   `${GIT_HOST_URL}/`,
 ];
 

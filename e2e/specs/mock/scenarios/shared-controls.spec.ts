@@ -1,4 +1,4 @@
-import { expect, test } from '../fixtures';
+import { expect, test } from '@playwright/test';
 import {
   NEW_CHAT_PATH,
   MOCK_ENDPOINTS,

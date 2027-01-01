@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, test } from '../fixtures';
+import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,

@@ -1,33 +1,27 @@
 import { randomUUID } from 'node:crypto';
+import { expect, test } from '@playwright/test';
 import {
   deleteConversations,
   deleteMessagesByConversation,
   seedConversations,
   seedMessages,
 } from '../db';
-import { EDITOR_HOST } from '../../../setup/monaco';
 import { getE2EUser } from '../../../setup/user';
-import { expect, test } from '../fixtures';
 import { messagesView } from '../helpers';
 
 const ROOT_PARENT = '00000000-0000-0000-0000-000000000000';
 const SOURCE = 'print("served from node_modules")';
 
-/** The browser itself cannot find the public address, whatever the machine's network allows. */
-test.use({
-  launchOptions: {
-    args: [`--host-resolver-rules=MAP ${new URL(EDITOR_HOST).hostname} ~NOTFOUND`],
-  },
-});
-
 test('the code editor appears while its public address is blocked @scenario:code-editor-opens-without-the-internet', async ({
-  browser,
   page,
 }) => {
-  const bare = await browser.newContext();
-  const outside = await bare.newPage();
-  await expect(outside.goto(EDITOR_HOST)).rejects.toThrow('ERR_NAME_NOT_RESOLVED');
-  await bare.close();
+  /** The public address has this file; only the local server refuses it. */
+  const other = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.55.0/package.json';
+  const refusal = await page.goto(other);
+  expect(refusal?.status()).toBe(404);
+  expect(await refusal?.text()).toMatch(
+    /^https:\/\/cdn\.jsdelivr\.net\/.+ is installed, not 0\.55\.0$/,
+  );
 
   const conversationId = randomUUID();
   const email = getE2EUser().email;

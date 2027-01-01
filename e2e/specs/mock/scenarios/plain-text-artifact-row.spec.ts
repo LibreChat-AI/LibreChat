@@ -20,6 +20,9 @@ const PLAIN_TEXT =
  *  serves the artifact's files from one inside the preview iframe. */
 test.use({ serviceWorkers: 'allow' });
 
+/** Drops the lane's `cdn.jsdelivr.net` mapping: the preview loads its Markdown renderer from there. */
+test.use({ launchOptions: {} });
+
 test.describe('plain text artifact row', () => {
   test(
     'announces a rendered preview for plain text artifacts ' +
