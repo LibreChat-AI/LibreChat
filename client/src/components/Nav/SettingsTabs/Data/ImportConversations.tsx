@@ -39,7 +39,7 @@ function useDescription(job?: ConversationImportJob | null) {
     case 'cancelled':
       return localize('com_ui_import_cancelled', { 0: job.imported });
     case 'completed':
-      return localize('com_ui_import_conversation_success', { 0: job.imported, 1: job.skipped });
+      return localize('com_ui_import_conversation_result', { 0: job.imported, 1: job.skipped });
     case 'failed':
       return (
         localize(errors[job.error ?? 'failed']) +
