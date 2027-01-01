@@ -352,7 +352,7 @@ describe.each([
       expect(await execution.pauseForReview(action, async () => {})).toBe(true);
       if (failure === 'old owner missed watch')
         jest.spyOn(reader, 'follow').mockImplementationOnce(() => {});
-      const page = await follow(reader, execution);
+      let page = await follow(reader, execution);
       expect(page.pauses()).toEqual([]);
       let beforeReturn: string[] | undefined;
       if (failure === 'owner gone after release') {
@@ -380,6 +380,12 @@ describe.each([
       }
       await expect(execution.settle()).resolves.toEqual({});
       if (failure === 'owner gone after release') expect(beforeReturn).toEqual([action.actionId]);
+      if (failure === 'failed write') {
+        /** The run cannot tell who missed it, so it has the pages read anew. */
+        await until(() => page.error != null);
+        expect(page.error).toBe(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+        page = await follow(reader, execution);
+      }
       await until(() => page.pauses().length > 0);
       expect(page.pauses()).toEqual([action.actionId]);
       expect(page.text()).toBe('Before. ');
@@ -636,6 +642,56 @@ describe.each([
       await pause();
       await until(() => page.pauses().length > 0);
       expect(page.pauses()).toEqual([action.actionId]);
+    },
+  );
+
+  /** A page that joined while the run went on has no read of its own left to make. */
+  it.each(['pause cannot be read', 'pause cannot be published', 'follow signal is late'])(
+    'makes an open page connect again when the %s',
+    async (failure) => {
+      const { owner, reader, execution, action, pause } = await asking();
+      if (failure === 'follow signal is late') {
+        /** Its lease claim is lost as well, so nothing tells the run of this page. */
+        jest.spyOn(reader, 'follow').mockImplementationOnce(() => {});
+        jest
+          .spyOn(reader.getJobStore(), 'claimFirstSubscriber')
+          .mockRejectedValueOnce(new Error('claim failed'));
+      }
+      const page = await follow(reader, execution);
+      await wait(50);
+      const faults: jest.SpyInstance[] = [];
+      if (failure === 'pause cannot be read') {
+        const transport: IEventTransport = isRedis
+          ? RedisEventTransport.prototype
+          : InMemoryEventTransport.prototype;
+        faults.push(
+          jest.spyOn(owner.approvals, 'peek').mockRejectedValue(new Error('read failed')),
+          /** Nor does the first signal go out. */
+          jest.spyOn(transport, 'emitError').mockImplementationOnce(() => {
+            throw new Error('publish failed');
+          }),
+        );
+      }
+      if (failure === 'pause cannot be published') {
+        const emit = owner.emitChunk.bind(owner);
+        faults.push(
+          jest.spyOn(owner, 'emitChunk').mockImplementation(async (id, event, options) => {
+            if ('event' in event && event.event === 'on_pending_action')
+              throw new Error('publish failed');
+            await emit(id, event, options);
+          }),
+        );
+      }
+      await pause();
+      await until(() => page.error != null);
+      expect(page.error).toBe(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+      expect(page.pauses()).toEqual([]);
+      /** Only the page's connection ends: the run waits as before. */
+      expect((await owner.getJob(execution.runId))?.abortController.signal.aborted).toBe(false);
+      faults.forEach((fault) => fault.mockRestore());
+      const again = await follow(reader, execution);
+      await until(() => again.pauses().length > 0);
+      expect(again.pauses()).toEqual([action.actionId]);
     },
   );
 

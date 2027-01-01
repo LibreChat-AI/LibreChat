@@ -6429,7 +6429,9 @@ class GenerationJobManagerClass {
           queueDone(event as t.ServerSentEvent, generationId);
         },
         onError: (error, generationId, conversation) => {
-          releaseSubscriberOnlyAbortSubscription(generationId);
+          /** A close that only has the page connect again leaves the generation as it is. */
+          if (error !== TERMINAL_PUBLICATION_RECONNECT_ERROR)
+            releaseSubscriberOnlyAbortSubscription(generationId);
           queueError(error, generationId, conversation);
         },
       },
@@ -8289,6 +8291,16 @@ class GenerationJobManagerClass {
   /** Whether a client is connected to this generation now, on any replica. */
   hasActiveSubscriber(streamId: string, expectedCreatedAt: number): Promise<boolean> {
     return this.jobStore.hasActiveSubscriber(streamId, expectedCreatedAt, Date.now());
+  }
+
+  /** Has the pages of this generation, on every replica, connect again and read it anew. Only
+   * their streams close: the run and its stored state stay as they are. */
+  async reconnectPages(streamId: string, expectedCreatedAt: number): Promise<void> {
+    await this.eventTransport.emitError(
+      streamId,
+      TERMINAL_PUBLICATION_RECONNECT_ERROR,
+      expectedCreatedAt,
+    );
   }
 
   /** Publish a durable non-streaming control event from any API replica.
