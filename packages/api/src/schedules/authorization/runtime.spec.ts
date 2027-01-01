@@ -1778,6 +1778,22 @@ describe('a schedule its owner never authorized', () => {
     failure: { reason: 'consent_missing', status: 'mcp_reauth_required', recovery: 'authorize' },
   };
 
+  it('has no tool at all where the person chose none, so no run fails for calling one', async () => {
+    const f = await unauthorized();
+    const keys = ['web_search', 'query_mcp_warehouse', 'skills'];
+    const narrow = async () =>
+      (await f.host.execution.resolve(f.identity, 'invoke'))?.narrow('root', keys);
+    expect(await narrow()).toEqual(keys);
+    f.snapshot.bare = true;
+    f.snapshot.required = true;
+    f.connect.mockClear();
+    expect(await narrow()).toEqual([]);
+    await expect(f.check()).resolves.toEqual([]);
+    expect(f.connect).not.toHaveBeenCalled();
+    Object.assign(f.consent, { enabled: false });
+    expect(await narrow()).toEqual(keys);
+  });
+
   it('keeps using MCP tools with no deadline, and until one that has not passed', async () => {
     const f = await unauthorized();
     await expect(f.call()).resolves.toBeUndefined();

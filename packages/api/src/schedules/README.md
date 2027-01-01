@@ -575,7 +575,10 @@ do, so ownership, permissions, limits and readiness are checked once and in one 
   integration, one limited to its own chats, and one limited to its grants get no such tool. Other
   API runs answer in the same request, so they cannot wait for a yes and get none either.
 - The question shows the agent, the whole prompt, when or how often it runs, and where the answer
-  goes. It offers no edited call, so a changed request is a new call that asks again.
+  goes. In LibreChat's own chat it also asks which tools the runs may use where `mcpConsent` is on,
+  and says that they may use all of them where it is off. An operator who turns `mcpConsent` off
+  later lifts every such choice: each schedule then runs with all its agent has. The question
+  offers no edited call, so a changed request is a new call that asks again.
 - A run that a schedule or an event started can only list, unless
   `endpoints.agents.schedule.unattended` is on.
 - `cancel_schedule` removes only what an agent made (`origin` is set).

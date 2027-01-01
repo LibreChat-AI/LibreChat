@@ -1,4 +1,4 @@
-import type { RunGrantView } from './types/runGrant';
+import type { ConfirmRunGrant, RunGrantView } from './types/runGrant';
 import { Constants, AgentCapabilities, splitMCPToolKey, buildServerNameAliases } from './config';
 import { MAX_RUN_GRANT_ITEM_LENGTH } from './types/runGrant';
 import { isActionTool, Tools } from './types/tools';
@@ -101,20 +101,33 @@ const SHARED: Readonly<Record<string, readonly string[]>> = {
 
 /**
  * The tools an agent asks for, by the items of `offered`. All of an agent's skills become the
- * single ones on offer. What is not on offer stays as it was asked for.
+ * single ones on offer, and a tool that only comes with its whole server becomes that server's item.
+ * What is not on offer stays as it was asked for.
  */
 export function offeredItems(asked: readonly string[], offered: readonly string[]): string[] {
   const open = new Set(offered);
   const find = (item: string): string[] => {
     if (open.has(item)) return [item];
-    return item === AgentCapabilities.skills
-      ? offered.filter((entry) => SKILL_ITEM.test(entry))
-      : [];
+    if (item === AgentCapabilities.skills) return offered.filter((entry) => SKILL_ITEM.test(entry));
+    const whole = `${SERVER_PREFIX}${splitMCPToolKey(item)[1]}`;
+    return open.has(whole) ? [whole] : [];
   };
   const resolve = (tool: string): string[] =>
     (SHARED[tool] ?? [tool]).map(find).find((items) => items.length > 0) ?? [tool];
   return [...new Set(asked.flatMap(resolve))];
 }
+
+/** The key an agent has a server's tool by. */
+export const serverToolKey = (server: string, tool: string): string =>
+  `${tool}${Constants.mcp_delimiter}${server}`;
+
+/** Everything a choice allows, as one list: also the tools it holds by their declared server. */
+export const chosenItems = ({ allow, tools = [] }: Pick<ConfirmRunGrant, 'allow' | 'tools'>) => [
+  ...tools,
+  ...Object.entries(allow).flatMap(([server, names]) =>
+    names.map((tool) => serverToolKey(server, tool)),
+  ),
+];
 
 /** Whether an item stands for others: every tool of a server, or all of an agent's skills. */
 export function isGrantGroup({ kind }: GrantItem): boolean {

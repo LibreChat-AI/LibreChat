@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createModels, createMethods } from '@librechat/data-schemas';
+import {
+  createModels,
+  createMethods,
+  createScheduleMCPConsentStorage,
+} from '@librechat/data-schemas';
 import {
   Permissions,
   ONCE_MAX_DAYS,
@@ -24,10 +28,12 @@ import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { applyTurnMemoryPolicy } from '~/agents/chat/policy';
+import { RunGrantError } from '~/agents/authority/service';
 import { withRunTicket } from '~/agents/host/context';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { DEFAULT_SCHEDULE_LIMITS } from './types';
 import { createScheduleWriter } from './write';
+import { toWireSchedule } from './handlers';
 
 jest.mock('~/agents/responses/worker', () => ({
   ...jest.requireActual('~/agents/responses/worker'),
@@ -80,6 +86,8 @@ interface Setup {
   delegatedIntegrations?: boolean;
   locals?: Record<string, string>;
   deps?: Partial<ScheduleWriteDeps>;
+  /** What the chat's job keeps of the person's decisions. */
+  job?: object;
   conversationId?: string;
   /** What the web process has, for a run that was handed over. */
   web?: {
@@ -152,8 +160,9 @@ async function open(setup: Setup = {}) {
     writer,
     methods,
     deleteSchedule,
+    jobs: { getJobStore: () => ({ getJob: async () => setup.job ?? null }) },
     clientUrl: 'https://chat.example.com/',
-  } as ScheduleToolDeps;
+  } as unknown as ScheduleToolDeps;
   const toolRegistry: LCToolRegistry = new Map();
   const { toolNames, toolDefinitions } = await registerScheduleTools({
     req,
@@ -494,6 +503,115 @@ describe('create_schedule', () => {
     const { needs_permission } = await create({ in_minutes: 5 });
     expect(needs_permission).toContain('link');
     expect((await stored())[0].mcpConsentRequired).toBe(true);
+  });
+
+  describe('with the tools the person chose on the card', () => {
+    const limits = { mcpConsent: { enabled: true, maxLifetimeHours: 168 } };
+    const needs = { tools: ['web_search', 'execute_code'], why: 'To look it up' };
+    const choice = {
+      offerDigest: 'd'.repeat(64),
+      expectedRevision: null,
+      lifetimeHours: 25,
+      allow: {},
+      tools: ['web_search'],
+    };
+    const decided = (userId: string, access?: unknown, decision = 'approve') => ({
+      userId,
+      resolvedToolApprovals: [{ toolCallId: 'asked', approval: { decision }, access }],
+    });
+    const enrollment = {
+      version: 1,
+      revision: 'r1',
+      scheduleRevision: 0,
+      consents: [],
+      tools: [{ agentId: AGENT, tools: ['web_search'] }],
+      grantedAtMs: 1,
+      absoluteExpiresAtMs: 2,
+      revokedAtMs: null,
+    };
+    const make = async (
+      access: unknown,
+      { on = true, owner = newUser(), decision = 'approve' } = {},
+    ) => {
+      const grant = jest.fn(async () => enrollment as never);
+      const userId = newUser();
+      const opened = await open({
+        userId,
+        job: decided(owner === 'self' ? userId : owner, access, decision),
+        ...(on && { limits }),
+        deps: { grant },
+      });
+      const reply = await opened.create({ in_minutes: 5, needs }, { toolCallId: 'asked' });
+      return { reply, grant, stored: await opened.stored() };
+    };
+
+    it('stores the access in the same write as the schedule', async () => {
+      const { reply, grant, stored } = await make(choice, { owner: 'self' });
+      const { expectedRevision: _none, ...authorization } = choice;
+      expect(grant).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: AGENT }),
+        authorization,
+        expect.anything(),
+      );
+      expect(stored).toMatchObject([{ mcpConsent: enrollment, configRevision: 0 }]);
+      expect(toWireSchedule(stored[0]).needs).toEqual({ ...needs, tools: ['web_search'] });
+      expect(reply).not.toHaveProperty('needs_permission');
+    });
+
+    it('remembers that the person wants none, and asks for none later', async () => {
+      const { reply, grant, stored } = await make('none', { owner: 'self' });
+      expect(grant).not.toHaveBeenCalled();
+      expect(stored).toMatchObject([{ toolless: true, mcpConsentRequired: true }]);
+      expect(stored[0].needs).toBeUndefined();
+      const identity = {
+        scheduleId: stored[0].id,
+        ownerId: String(stored[0].user),
+        tenantId: null,
+        agentId: AGENT,
+        invocationMode: 'delegated' as const,
+      };
+      expect(await createScheduleMCPConsentStorage(mongoose).readRunGrant(identity)).toMatchObject({
+        enrollment: null,
+        required: true,
+        bare: true,
+      });
+      expect(reply).not.toHaveProperty('needs_permission');
+    });
+
+    it.each(['none', choice])(
+      'makes no schedule where its runs would not be held to the choice: %j',
+      async (access) => {
+        const { reply, stored } = await make(access, { owner: 'self', on: false });
+        expect(reply.error?.code).toBe('consent_unavailable');
+        expect(stored).toEqual([]);
+      },
+    );
+
+    it("counts no one else's decision, and keeps what was asked for to offer later", async () => {
+      const { reply, grant, stored } = await make(choice);
+      expect(grant).not.toHaveBeenCalled();
+      expect(stored).toMatchObject([{ mcpConsentRequired: true, needs }]);
+      expect(stored[0].toolless).toBeUndefined();
+      expect(reply).toHaveProperty('needs_permission');
+    });
+
+    it('makes no schedule once the offer has changed', async () => {
+      const userId = newUser();
+      const { create, stored } = await open({
+        userId,
+        limits,
+        job: decided(userId, choice),
+        deps: {
+          grant: async () => {
+            throw new RunGrantError('consent_changed');
+          },
+        },
+      });
+      const reply = await create({ in_minutes: 5 }, { toolCallId: 'asked' });
+      expect(reply.error).toMatchObject({ code: 'consent_changed' });
+      expect(reply.error?.message).toContain('Nothing was scheduled');
+      expect(await stored()).toEqual([]);
+    });
   });
 
   it.each([

@@ -13,8 +13,11 @@ import {
 import type { ComponentType, KeyboardEvent, ReactNode } from 'react';
 import type { TranslationKeys } from '@librechat/client';
 import type { Agents } from 'librechat-data-provider';
-import type { ApprovalResumeHost, FollowChoiceProps } from '../../react/approval';
-import type { SubscribeRequest } from '../../core/parts/subscribe';
+import type {
+  AutomationRequest,
+  ApprovalResumeHost,
+  FollowChoiceProps,
+} from '../../react/approval';
 import {
   bindingHash,
   bindingsMatch,
@@ -24,9 +27,9 @@ import {
   resolveComposerKeyDown,
 } from '../../core/shortcuts';
 import { approvalDescriptionKey, boundApprovalLabel } from '../../core/parts/approval';
+import { asksForTools, useComposerPresentsApproval } from '../../react/approval';
 import { useOptionalChatSurface } from '../../react/subagents/surface';
 import { forceResize, insertTextAtCursor } from '../../core/textarea';
-import { useComposerPresentsApproval } from '../../react/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { approvalTextAtom } from '../../react/parts/unsent';
 import { ChatContext } from '../../react/chat/context';
@@ -95,8 +98,9 @@ export default function ToolApproval({
   resumeHost = null,
   agent,
   subscribe,
+  schedule,
   renderFollowChoice,
-}: {
+}: AutomationRequest & {
   approval: NonNullable<Agents.ToolCall['approval']>;
   toolCallId: string;
   args: string | Record<string, unknown> | undefined;
@@ -107,8 +111,7 @@ export default function ToolApproval({
   framed?: boolean;
   /** How this view resumes the run. A transport or an `ApprovalResumeHostProvider` above wins. */
   resumeHost?: ApprovalResumeHost | null;
-  /** What a `subscribe` call asks for, and the agent that asks. */
-  subscribe?: SubscribeRequest;
+  /** The agent that asks for a new automation. */
   agent?: string;
   /** See `MessagePartsHost.renderFollowChoice`. */
   renderFollowChoice?: (props: FollowChoiceProps) => ReactNode;
@@ -132,9 +135,7 @@ export default function ToolApproval({
   const conversationId = useContext(ChatContext)?.conversation?.conversationId;
   const composerPresents = useComposerPresentsApproval(conversationId, actionId);
   const deferToComposer = surface === 'thread' && composerPresents;
-  /** A server that names no agent offers no tool access with the yes. */
-  const follow = renderFollowChoice != null && subscribe?.agentId != null ? subscribe : undefined;
-  const isFollow = follow != null;
+  const isFollow = renderFollowChoice != null && asksForTools({ subscribe, schedule });
   const canAllowAlways = approval.allow_always === true && allowedDecisions.includes('approve');
   const {
     registerToolCall,
@@ -441,11 +442,12 @@ export default function ToolApproval({
             )}
           </p>
         )}
-        {follow != null &&
+        {isFollow &&
           renderFollowChoice?.({
             agent,
             access,
-            subscribe: follow,
+            subscribe,
+            schedule,
             disabled: locked,
             allowed: allowedDecisions,
             active: allowAlways ? null : active,

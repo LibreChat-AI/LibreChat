@@ -41,7 +41,7 @@ export default function ToolNames({
   const shown = whole || isOpen ? changing : changing.slice(0, SHOWN);
   const more = changing.length - shown.length;
   const names = (list: readonly string[]) =>
-    list.map((tool) => grantToolLabel(tool, tools, localize)).join(', ');
+    list.map((tool) => grantToolLabel(tool, tools, localize, true)).join(', ');
   return (
     <div className="text-xs wrap-anywhere *:me-4">
       {EFFECTS.map(([effect, label]) => {

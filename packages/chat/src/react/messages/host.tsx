@@ -64,6 +64,12 @@ export type EventNoticeSlotProps = EventSubscriptionSlotProps & {
   messageId: string;
 };
 
+/** What the notice under a scheduled turn renders from. */
+export type ScheduleNoticeSlotProps = Pick<EventNoticeSlotProps, 'messageId'> & {
+  /** The schedule the turn ran for. */
+  schedule: string;
+};
+
 /** The message a row hands a slot that draws one piece of it. */
 export type MessageSlotProps = {
   message: TMessage;
@@ -367,6 +373,8 @@ export interface MessagesHost {
   renderEventSubscription?: (props: EventSubscriptionSlotProps) => ReactNode;
   /** Renders what an event turn calls for, such as allowing the tools it ran without. */
   renderEventNotice?: (props: EventNoticeSlotProps) => ReactNode;
+  /** The same for a turn a schedule started. */
+  renderScheduleNotice?: (props: ScheduleNoticeSlotProps) => ReactNode;
   /** Renders the background activity (subagent runs) launched from a row. */
   renderActivity: (props: ActivitySlotProps) => ReactNode;
   /** The conversation's files by id, which hydrate the files of a thread row. */

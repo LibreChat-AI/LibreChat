@@ -1,13 +1,15 @@
 import { z } from 'zod';
 import {
+  createSchedulePayloadSchema,
   getScheduleMCPDisabledReason,
   isScheduleMCPAuthorizationFailure,
+  lateMs,
   projectScheduleMCPReceipt,
   readScheduleMCPOutcomes,
+  readScheduleReason,
   scheduleMCPOutcomeSchema,
-  createSchedulePayloadSchema,
+  scheduleReason,
   updateSchedulePayloadSchema,
-  lateMs,
 } from './schedules';
 import { localInstant, simplifyCron } from '../cadence';
 
@@ -187,4 +189,18 @@ it('calls a run late only past the delay any run may have', () => {
   const due = '2026-12-01T09:00:00.000Z';
   expect(lateMs(due, '2026-12-01T09:04:59.000Z')).toBe(0);
   expect(lateMs(due, '2026-12-01T12:00:00.000Z')).toBe(3 * 60 * 60_000);
+});
+
+describe('scheduleReason', () => {
+  it.each([
+    [undefined, {}],
+    [90, {}],
+    [1, { agentId: 'agent_a-1' }],
+    [undefined, { agentId: 'agent_1' }],
+    [7, { allTools: true }],
+  ])('is read back as it was written: %s %j', (days, access) => {
+    const agent = 'Id: x. Agent: $& helper';
+    const written = { agent, ...(days && { days }), ...access };
+    expect(readScheduleReason(scheduleReason(agent, days, access))).toEqual(written);
+  });
 });

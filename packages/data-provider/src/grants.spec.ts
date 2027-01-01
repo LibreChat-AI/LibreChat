@@ -140,3 +140,14 @@ describe('offeredItems', () => {
     expect(offeredItems(['skills'], ['skills'])).toEqual(['skills']);
   });
 });
+
+it('asks for a whole server where its tools are only offered together', () => {
+  const whole = 'sys__all__sys_mcp_github';
+  expect(offeredItems(['read_mcp_github', 'read_mcp_other'], [whole])).toEqual([
+    whole,
+    'read_mcp_other',
+  ]);
+  expect(offeredItems(['read_mcp_github'], [whole, 'read_mcp_github'])).toEqual([
+    'read_mcp_github',
+  ]);
+});

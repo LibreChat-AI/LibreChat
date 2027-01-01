@@ -366,6 +366,38 @@ describe('createAutomationReview', () => {
     }
   });
 
+  it('lets the card of a schedule ask for tools only where the run can, and grants none', () => {
+    const needs = { tools: ['bash_tool'], why: 'To run it' };
+    const review = (tools?: 'choose' | 'all') =>
+      createAutomationReview(
+        [CREATE_SCHEDULE],
+        () => ({ id: 'agent_1', name: 'Helper' }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        tools,
+      )?.(
+        { toolName: CREATE_SCHEDULE, toolInput: { in_minutes: 5, needs } } as never,
+        new AbortController().signal,
+      );
+    expect(review('choose')).toMatchObject({
+      decision: 'ask',
+      reason: scheduleReason('Helper', undefined, { agentId: 'agent_1' }),
+      updatedInput: { in_minutes: 5, needs: { ...needs, tools: ['execute_code'] } },
+    });
+    expect(review('all')).toMatchObject({
+      reason: scheduleReason('Helper', undefined, { allTools: true }),
+    });
+    /** Slack, Discord and the API. */
+    expect(review()).toEqual({
+      decision: 'ask',
+      allowedDecisions: ['approve', 'reject', 'respond'],
+      reason: scheduleReason('Helper'),
+    });
+  });
+
   it('says nothing about other tools', () => {
     expect(ask(CANCEL_SCHEDULE, 'agent_1')).toEqual({});
   });

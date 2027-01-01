@@ -40,6 +40,7 @@ import {
 } from '~/data-provider';
 import { useSelectedSender, useHideSelectedAuthor } from '~/components/Chat/Menus/Endpoints/shown';
 import EventSubscription from '~/components/Chat/Messages/Content/EventSubscription';
+import ScheduleNotice from '~/components/Chat/Messages/Content/ScheduleNotice';
 import EventNotice from '~/components/Chat/Messages/Content/EventNotice';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import EditMessage from '~/components/Chat/Messages/Content/EditMessage';
@@ -236,6 +237,7 @@ export const appMessagesHost: MessagesHost = {
   renderPrivateText: (props) => <PrivateText {...props} />,
   renderEventSubscription: (props) => <EventSubscription {...props} />,
   renderEventNotice: (props) => <EventNotice {...props} />,
+  renderScheduleNotice: (props) => <ScheduleNotice {...props} />,
   renderActivity: (props) => <EventSubagentActivityGroup {...props} />,
   useFileMap: useFileMapContext,
 };

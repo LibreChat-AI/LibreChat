@@ -25,6 +25,10 @@ jest.mock('~/data-provider/Events', () => ({
   useFollowedItems: () => ({ data: mockFollowed }),
 }));
 
+jest.mock('~/data-provider/Schedules/consent', () => ({
+  useScheduleMCPOffer: (id: string) => ({ data: id ? mockOffer() : undefined }),
+}));
+
 const HOUR = 3_600_000;
 const READ = 'issue_read_mcp_github';
 const view = (overrides: Partial<RunGrantView> = {}): RunGrantView => ({
@@ -58,7 +62,7 @@ const held = (allowed: string[], hours = 100): RunGrantView =>
 const needs = { tools: ['execute_code', READ], why: 'To fix findings' };
 
 const onDecide = jest.fn();
-function Card({ subscribe }: { subscribe: Partial<FollowChoiceProps['subscribe']> }) {
+function Card(asked: Pick<FollowChoiceProps, 'subscribe' | 'schedule'>) {
   const [choice, setChoice] = useState<Pick<FollowChoiceProps, 'active' | 'access'>>({
     active: null,
   });
@@ -66,10 +70,10 @@ function Card({ subscribe }: { subscribe: Partial<FollowChoiceProps['subscribe']
     <MemoryRouter>
       <FollowChoice
         {...choice}
+        {...asked}
         agent="Lia"
         disabled={false}
         allowed={['approve', 'reject', 'respond']}
-        subscribe={{ item: 'acme/widget#42', agentId: 'agent_1', days: 7, ...subscribe }}
         onDecide={(active, access) => {
           onDecide(active, access);
           setChoice({ active, access });
@@ -79,7 +83,15 @@ function Card({ subscribe }: { subscribe: Partial<FollowChoiceProps['subscribe']
   );
 }
 const show = (subscribe: Partial<FollowChoiceProps['subscribe']> = {}) =>
-  render(<Card subscribe={subscribe} />);
+  render(
+    <Card subscribe={{ item: 'acme/widget#42', agentId: 'agent_1', days: 7, ...subscribe }} />,
+  );
+const showSchedule = (schedule: Partial<FollowChoiceProps['schedule']> = {}) =>
+  render(
+    <Card
+      schedule={{ name: 'Check', prompt: 'Check', here: false, agentId: 'agent_1', ...schedule }}
+    />,
+  );
 const answers = () =>
   screen
     .getAllByRole('button')
@@ -261,4 +273,100 @@ it('can follow without tools while the list is still loading', async () => {
   expect(screen.queryByText(/com_ui_follow_with:/)).toBeNull();
   await userEvent.click(button('com_ui_follow_without'));
   expect(onDecide).toHaveBeenLastCalledWith('approve', 'none');
+});
+
+describe('a new schedule', () => {
+  const target = (serverName: string, tools: string[]): RunGrantView['targets'][number] => ({
+    resource: {
+      serverName,
+      url: 'https://crm.test/mcp',
+      configurationRevision: 'c1',
+      credentialMode: 'static',
+      issuer: null,
+      audience: null,
+      scopes: [],
+    },
+    permittedTools: [{ agentId: 'agent_1', tools }],
+    policyRevision: 'p1',
+  });
+
+  it('asks in its own words, chooses nothing, and lasts as long as the schedule', async () => {
+    showSchedule({ needs, minutes: 120 });
+    expect(answers()).toEqual([
+      'com_ui_schedule_with:2',
+      'com_ui_schedule_without',
+      'com_ui_schedule_not',
+      'com_ui_respond',
+    ]);
+    expect(screen.queryByRole('button', { pressed: true })).toBeNull();
+    expect(onDecide).not.toHaveBeenCalled();
+    expect(screen.getByText(/^com_ui_access_until/)).toBeInTheDocument();
+    expect(screen.queryByText(/^com_ui_follow_covers/)).toBeNull();
+    expect(screen.queryByText('com_ui_schedule_access_early')).toBeNull();
+    await userEvent.click(button('com_ui_schedule_with:2'));
+    expect(onDecide).toHaveBeenLastCalledWith(
+      'approve',
+      expect.objectContaining({ lifetimeHours: 26, tools: ['execute_code', READ] }),
+    );
+    await userEvent.click(button('com_ui_schedule_without'));
+    expect(onDecide).toHaveBeenLastCalledWith('approve', 'none');
+  });
+
+  it('guesses no tools, and says when the server ends the access before the last run', async () => {
+    showSchedule({ cron: '0 9 * * *' });
+    expect(answers()[0]).toBe('com_ui_schedule_without');
+    await userEvent.click(button('com_ui_events_notice_choose'));
+    expect(screen.getByText('com_ui_schedule_access_early')).toBeInTheDocument();
+    for (const box of screen.getAllByRole('checkbox')) expect(box).not.toBeChecked();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'com_ui_run_code' }));
+    expect(onDecide).toHaveBeenLastCalledWith(
+      'approve',
+      expect.objectContaining({ lifetimeHours: 168, tools: ['execute_code'] }),
+    );
+  });
+
+  it('names a whole server as such, and counts nothing', async () => {
+    const whole = 'sys__all__sys_mcp_github';
+    mockOffer.mockReturnValue(
+      view({ tools: { offered: [whole], allowed: [], servers: ['github'] } }),
+    );
+    showSchedule({ needs: { tools: [READ] } });
+    expect(screen.getByText('com_ui_events_server_later:github')).toBeInTheDocument();
+    await userEvent.click(button(/^com_ui_schedule_with_these/));
+    expect(onDecide).toHaveBeenLastCalledWith(
+      'approve',
+      expect.objectContaining({ tools: [whole] }),
+    );
+  });
+
+  it('allows the tools of a declared server under its name, and starts the list with them', async () => {
+    mockOffer.mockReturnValue(
+      view({
+        targets: [target('crm', ['lookup', 'send'])],
+        tools: { offered: ['web_search'], allowed: [], servers: ['crm'] },
+      }),
+    );
+    showSchedule({ needs: { tools: ['lookup_mcp_crm', 'web_search'] } });
+    await userEvent.click(button('com_ui_schedule_with:2'));
+    expect(onDecide).toHaveBeenLastCalledWith(
+      'approve',
+      expect.objectContaining({ allow: { crm: ['lookup'] }, tools: ['web_search'] }),
+    );
+    await userEvent.click(button('com_ui_events_notice_choose'));
+    expect(screen.getByRole('checkbox', { name: 'lookup' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'send' })).not.toBeChecked();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'send' }));
+    expect(onDecide).toHaveBeenLastCalledWith(
+      'approve',
+      expect.objectContaining({ allow: { crm: ['lookup', 'send'] }, tools: ['web_search'] }),
+    );
+  });
+
+  it('says which server nobody can allow here', () => {
+    mockOffer.mockReturnValue(
+      view({ tools: { ...view().tools, servers: ['github', 'warehouse'] } }),
+    );
+    showSchedule();
+    expect(screen.getByText('com_ui_schedule_blocked:warehouse')).toBeInTheDocument();
+  });
 });

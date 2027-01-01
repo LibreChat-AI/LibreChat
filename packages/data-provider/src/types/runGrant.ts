@@ -347,7 +347,8 @@ export type ConfirmRunGrant = z.infer<typeof confirmRunGrantSchema>;
 
 /**
  * What a person chose on the card of a chat that is to follow something: no tools for this item
- * whatever the trigger allows (`none`), what the trigger allows already (`keep`), or a grant.
+ * whatever the trigger allows (`none`), what the trigger allows already (`keep`), or a grant. On
+ * the card of a new schedule: no tools, or a grant.
  */
 export const followAccessSchema = z.union([z.enum(['none', 'keep']), confirmRunGrantSchema]);
 export type FollowAccess = z.infer<typeof followAccessSchema>;

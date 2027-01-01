@@ -486,8 +486,8 @@ export interface MessagePartsHost {
    */
   useApprovalResumeHost?: () => ApprovalResumeHost | null;
   /**
-   * Asks whether the chat follows something and with which tools, in place of the plain approval
-   * buttons. The tools on offer are the host's to read. Without it a yes changes no tool access.
+   * Asks whether the chat follows something, or has a schedule made, and with which tools, in
+   * place of the plain approval buttons. The tools on offer are the host's to read. Without it a yes changes no tool access.
    */
   renderFollowChoice?: (props: FollowChoiceProps) => ReactNode;
   /**

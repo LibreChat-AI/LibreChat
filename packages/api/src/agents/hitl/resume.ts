@@ -1,5 +1,5 @@
 import { GraphEvents } from '@librechat/agents';
-import { SUBSCRIBE, followAccessSchema } from 'librechat-data-provider';
+import { SUBSCRIBE, CREATE_SCHEDULE, followAccessSchema } from 'librechat-data-provider';
 import type {
   ToolApprovalDecision,
   ToolApprovalDecisionMap,
@@ -41,7 +41,7 @@ export function mapToolApprovalResolutions(
 export interface ResolvedToolApproval {
   toolCallId: string;
   approval: NonNullable<Agents.ToolCall['approval']>;
-  /** What the person lets the turns of an approved follow use. It stays on the job. */
+  /** What the person lets the later turns of an approved automation use. It stays on the job. */
   access?: FollowAccess;
 }
 
@@ -440,9 +440,9 @@ export function hasInvalidToolApprovalResolutions(
   resolutions: readonly Agents.ToolApprovalResolution[],
 ): boolean {
   const requestedIds = new Set(payload.action_requests.map((request) => request.tool_call_id));
-  const follows = new Set(
-    payload.action_requests.flatMap((request) =>
-      request.name === SUBSCRIBE ? [request.tool_call_id] : [],
+  const automations = new Map(
+    payload.action_requests.flatMap(({ name, tool_call_id: id }) =>
+      name === SUBSCRIBE || name === CREATE_SCHEDULE ? [[id, name]] : [],
     ),
   );
   const resolutionIds = new Set<string>();
@@ -456,7 +456,9 @@ export function hasInvalidToolApprovalResolutions(
     if (
       resolution.access !== undefined &&
       (resolution.decision !== 'approve' ||
-        !follows.has(resolution.tool_call_id) ||
+        !automations.has(resolution.tool_call_id) ||
+        // A new schedule has no access yet that it could keep.
+        (resolution.access === 'keep' && automations.get(resolution.tool_call_id) !== SUBSCRIBE) ||
         !followAccessSchema.safeParse(resolution.access).success)
     ) {
       return true;
