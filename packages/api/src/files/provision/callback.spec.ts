@@ -2423,6 +2423,44 @@ describe('oversized Code API file rejections (HTTP 413)', () => {
     );
   });
 
+  it('keeps the path of a large file that shares its name with another attachment', async () => {
+    const file = { filename: 'report.pdf', type: 'application/pdf' };
+    const large = makeFile({
+      ...file,
+      file_id: 'large',
+      bytes: 60 * 1024 * 1024,
+      createdAt: new Date(1_000),
+    });
+    const small = makeFile({ ...file, file_id: 'small', bytes: 10, createdAt: new Date(2_000) });
+    const paths = new Map<string, string | undefined>();
+    const ref = { kind: 'user', id: 'u1', storage_session_id: 'sess-1', file_id: 'remote-small' };
+    const h = buildHarness({
+      contexts: [['agent-a', { provisionState: state([large, small], []) }]],
+      codeImpl: jest.fn(async ({ file: { file_id }, sandboxFilename, onUploadStart }) => {
+        paths.set(file_id, sandboxFilename);
+        onUploadStart?.();
+        if (file_id === 'large') {
+          onUploadStart?.('rejected');
+          throw payloadTooLargeError();
+        }
+        return {
+          referenceSet: { codeEnvRefs: { default: ref } },
+          refUpdate: { file_id, routeKey: 'default', ref },
+          sandboxFilename,
+        };
+      }),
+    });
+
+    const first = await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    const second = await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+
+    expect(paths.get('small')).toBe('report.pdf');
+    expect(paths.get('large')).toMatch(/^report-\w+\.pdf$/);
+    for (const files of [first, second]) {
+      expect(getOversizedFiles(files)).toEqual([{ path: paths.get('large'), size: large.bytes }]);
+    }
+  });
+
   it('clears stale oversized entries once a re-queued file provisions successfully', async () => {
     const file = makeFile({
       file_id: 'resized-pdf',

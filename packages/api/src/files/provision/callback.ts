@@ -878,8 +878,9 @@ export function createProvisionFilesCallback({
       );
     }
     if (needsCode && provisionState.tooLargeCodeFiles?.length) {
-      notices.oversized = provisionState.tooLargeCodeFiles.map(({ filename, type, bytes }) => ({
-        path: resolveSandboxFilename(filename, type),
+      const { codeEnvDestinations, tooLargeCodeFiles } = provisionState;
+      notices.oversized = tooLargeCodeFiles.map(({ file_id, filename, type, bytes }) => ({
+        path: codeEnvDestinations?.get(file_id) ?? resolveSandboxFilename(filename, type),
         size: bytes,
       }));
     }
