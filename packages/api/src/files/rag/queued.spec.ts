@@ -37,9 +37,11 @@ const makeAgent = (overrides: Partial<FileSearchAgent> = {}): FileSearchAgent =>
 });
 
 describe('formatFileSearchContext', () => {
-  it('returns the empty note when no valid files are present', () => {
-    expect(formatFileSearchContext([], new Set())).toBe(EMPTY_FILE_SEARCH_CONTEXT);
-    expect(formatFileSearchContext([null, undefined], new Set())).toBe(EMPTY_FILE_SEARCH_CONTEXT);
+  it('discourages empty searches without denying attachments delivered outside file_search', () => {
+    const note = formatFileSearchContext([], new Set());
+    expect(note).toContain('Do not call file_search');
+    expect(note).not.toMatch(/no files are currently loaded|upload/i);
+    expect(formatFileSearchContext([null, undefined], new Set())).toBe(note);
   });
 
   it('formats agent-scoped files without the user-attachment suffix and skips leading nulls', () => {
