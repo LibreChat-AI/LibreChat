@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { UploadedFile } from './helpers';
 import {
@@ -13,6 +12,7 @@ import {
 } from './helpers';
 import { openBeside } from './scenarios/side-chat.helpers';
 import { openAgentBuilder } from './agents.helpers';
+import { expect, test } from './fixtures';
 
 const text = (name: string) => ({ name, mimeType: 'text/markdown', content: `# ${name}\n` });
 
