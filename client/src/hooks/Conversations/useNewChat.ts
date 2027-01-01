@@ -4,10 +4,10 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { filesFamily } from '@librechat/chat/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, fileConfig as defaultFileConfig } from 'librechat-data-provider';
-import type { FileSources, TFile } from 'librechat-data-provider';
+import type { TFile } from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
+import type { FilesDraft, PendingFileDeletion } from '~/utils';
 import type { ExtendedFile } from '~/common';
-import type { FilesDraft } from '~/utils';
 import {
   beginRetainedDeletionPass,
   claimFileDeletionRetries,
@@ -24,6 +24,7 @@ import {
   collectLiveAttachmentIds,
   endRetainedDeletionPass,
   getPendingDraftId,
+  groupFileDeletions,
   isFilesDraftOwnedByThisTab,
   isPastedTextFileMarked,
   isPasteSubmitted,
@@ -33,6 +34,7 @@ import {
   storePendingDiscardIds,
   subscribePendingDiscardIds,
   subscribeRetainedFileDeletions,
+  takeCanceledAgentUpload,
   takeRetainedFileDeletions,
 } from '~/utils';
 import { useGetFiles, useGetFileConfig, useDeleteFilesMutation } from '~/data-provider';
@@ -58,14 +60,7 @@ export type UseNewChatResult = {
   newConversation: ReturnType<typeof useNewConvo>['newConversation'];
 };
 
-type DeletableRecord = {
-  file_id: string;
-  embedded: boolean;
-  filepath: string;
-  source: FileSources;
-};
-
-const toDeletableRecord = (record: TFile): DeletableRecord | null => {
+const toDeletableRecord = (record: TFile): PendingFileDeletion | null => {
   if (record.filepath == null || record.filepath === '' || !record.source) {
     return null;
   }
@@ -78,7 +73,7 @@ const toDeletableRecord = (record: TFile): DeletableRecord | null => {
 };
 
 /** The live chip's own evidence of what it is, used when no draft record exists to read. */
-const toDeletableComposerFile = (file: ExtendedFile): DeletableRecord | null => {
+const toDeletableComposerFile = (file: ExtendedFile): PendingFileDeletion | null => {
   if (file.filepath == null || file.filepath === '' || file.source == null) {
     return null;
   }
@@ -265,7 +260,7 @@ export default function useNewChat({
           (id) => id != null && reattached.has(id),
         );
       };
-      const deletable: DeletableRecord[] = [];
+      const deletable: PendingFileDeletion[] = [];
       const stillPending: string[] = [];
       for (const fileId of pendingDiscardIds) {
         if (reattachedByIdentity(fileId) || consumedBySubmission(fileId)) {
@@ -278,7 +273,7 @@ export default function useNewChat({
         }
         const deletableRecord = toDeletableRecord(record);
         if (deletableRecord != null) {
-          deletable.push(deletableRecord);
+          deletable.push({ ...deletableRecord, agent: takeCanceledAgentUpload(fileId) });
         }
       }
       /** Deletions other flows retained after a failed request ride along: their payloads
@@ -300,15 +295,14 @@ export default function useNewChat({
       if (batch.length === 0) {
         return;
       }
-      try {
-        const result = await mutateAsyncSilently({ files: batch });
-        settleFileDeletionRetries(batch, new Set(failedFileIdsFrom(result)), retryLimit);
-      } catch {
-        settleFileDeletionRetries(
-          batch,
-          new Set(batch.map((record) => record.file_id)),
-          retryLimit,
-        );
+      for (const request of groupFileDeletions(batch)) {
+        const { files: sent } = request;
+        try {
+          const result = await mutateAsyncSilently(request);
+          settleFileDeletionRetries(sent, new Set(failedFileIdsFrom(result)), retryLimit);
+        } catch {
+          settleFileDeletionRetries(sent, new Set(sent.map((file) => file.file_id)), retryLimit);
+        }
       }
       scheduleRetainedFileDeletionRetry();
     };
@@ -351,7 +345,7 @@ export default function useNewChat({
     const pendingDraft = getFilesDraft(pendingId);
     const collectDiscardWork = (
       draft: FilesDraft,
-    ): { deletable: DeletableRecord[]; deferred: string[] } => {
+    ): { deletable: PendingFileDeletion[]; deferred: string[] } => {
       if (!isFilesDraftOwnedByThisTab(draft)) {
         return { deletable: [], deferred: [] };
       }
@@ -371,7 +365,7 @@ export default function useNewChat({
         }
       }
       const draftFileIds = new Set([...draft.fileIds, ...Object.keys(draft.pendingPastes)]);
-      const deletable: DeletableRecord[] = [];
+      const deletable: PendingFileDeletion[] = [];
       const deferred: string[] = [];
       for (const fileId of draftFileIds) {
         if (!ownedIds.has(fileId)) {
@@ -391,7 +385,7 @@ export default function useNewChat({
       const idleWork = collectDiscardWork(idleDraft);
       const pendingWork = collectDiscardWork(pendingDraft);
       const seen = new Set<string>();
-      const deletable: DeletableRecord[] = [];
+      const deletable: PendingFileDeletion[] = [];
       for (const record of [...idleWork.deletable, ...pendingWork.deletable]) {
         if (seen.has(record.file_id)) {
           continue;

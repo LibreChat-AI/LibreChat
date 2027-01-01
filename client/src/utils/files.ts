@@ -19,6 +19,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   TFile,
+  DeleteFilesBody,
   DeleteFilesResponse,
   EndpointFileConfig,
   FileConfig,
@@ -765,6 +766,10 @@ export const markPasteSubmitted = (...fileIds: (string | null | undefined)[]): v
 export const isPasteSubmitted = (fileId?: string | null): boolean =>
   fileId != null && fileId !== '' && readSubmittedPastes()[fileId] != null;
 
+/** The agent and the use a file was uploaded for. Named in a deletion, they take the link of the
+ * agent to the file away, also where the server may not delete the file itself. */
+export type AgentUpload = Pick<DeleteFilesBody, 'agent_id' | 'tool_resource'>;
+
 /** A file deletion whose request failed, kept with everything needed to retry it: the chip it
  * came from is already gone, so the payload cannot be rebuilt from the composer. */
 export type PendingFileDeletion = {
@@ -772,6 +777,19 @@ export type PendingFileDeletion = {
   embedded: boolean;
   filepath: string;
   source: FileSources;
+  agent?: AgentUpload;
+};
+
+/** One request for each agent, as a request names at most one. */
+export const groupFileDeletions = (records: PendingFileDeletion[]): DeleteFilesBody[] => {
+  const groups = new Map<string, DeleteFilesBody>();
+  for (const { agent, ...file } of records) {
+    const key = agent ? `${agent.agent_id} ${agent.tool_resource}` : '';
+    const group = groups.get(key) ?? { files: [], ...agent };
+    group.files.push(file);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
 };
 
 /** A resolved delete request is not proof the records are gone: the route answers 200 with
@@ -955,7 +973,7 @@ export const claimFileDeletionRetries = (
 
 /** Successful and exhausted records leave the queue; only retryable failures remain. */
 export const settleFileDeletionRetries = (
-  records: PendingFileDeletion[],
+  records: Pick<PendingFileDeletion, 'file_id'>[],
   failedIds: Set<string>,
   limit = defaultFileConfig.deletionRetryLimit,
 ): void => {
@@ -1069,6 +1087,33 @@ export const storePendingDiscardIds = (index: number, ids: string[]): void => {
   } catch {
     // Privacy-blocked storage cannot persist deferred discards across reloads.
   }
+};
+
+const CANCELED_AGENT_UPLOADS_KEY = 'librechat-canceled-agent-uploads';
+
+const readCanceledAgentUploads = (): Record<string, AgentUpload> => {
+  try {
+    return JSON.parse(sessionStorage.getItem(CANCELED_AGENT_UPLOADS_KEY) ?? '{}') ?? {};
+  } catch {
+    return {};
+  }
+};
+
+/** Kept beside the pending discard of the upload, whose record does not name the agent. */
+export const storeCanceledAgentUpload = (fileId: string, agent: AgentUpload): void => {
+  try {
+    const uploads = { ...readCanceledAgentUploads(), [fileId]: agent };
+    sessionStorage.setItem(CANCELED_AGENT_UPLOADS_KEY, JSON.stringify(uploads));
+  } catch {
+    // The discard itself cannot be stored then either.
+  }
+};
+
+/** Returns the agent and forgets it, as the record to delete names it from then on. */
+export const takeCanceledAgentUpload = (fileId: string): AgentUpload | undefined => {
+  const { [fileId]: agent, ...rest } = readCanceledAgentUploads();
+  if (agent) sessionStorage.setItem(CANCELED_AGENT_UPLOADS_KEY, JSON.stringify(rest));
+  return agent;
 };
 
 export type PasteAsFileContext = {

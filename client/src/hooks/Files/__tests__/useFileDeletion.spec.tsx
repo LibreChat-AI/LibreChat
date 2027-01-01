@@ -204,7 +204,7 @@ describe('useFileDeletion', () => {
       });
     });
 
-    expect(mockClearUploadRecovery).toHaveBeenCalledWith('pending-file');
+    expect(mockClearUploadRecovery).toHaveBeenCalledWith('pending-file', { canceled: true });
     expect(mockMutateAsync).not.toHaveBeenCalled();
   });
 

@@ -100,9 +100,9 @@ const useFileDeletion = ({
         attached = false,
       } = _file as t.TFile & { attached?: boolean };
 
-      clearUploadRecovery(file_id);
+      clearUploadRecovery(file_id, { canceled: true });
       if (temp_file_id) {
-        clearUploadRecovery(temp_file_id);
+        clearUploadRecovery(temp_file_id, { canceled: true });
       }
       removeTabAttachmentPresence([file_id, temp_file_id].filter(Boolean), index);
       const progress = _file['progress'] ?? 1;
@@ -162,9 +162,9 @@ const useFileDeletion = ({
           source = FileSources.local,
         } = _file;
 
-        clearUploadRecovery(file_id);
+        clearUploadRecovery(file_id, { canceled: true });
         if (temp_file_id) {
-          clearUploadRecovery(temp_file_id);
+          clearUploadRecovery(temp_file_id, { canceled: true });
         }
 
         batchFiles.push({
