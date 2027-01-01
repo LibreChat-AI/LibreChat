@@ -5,7 +5,6 @@ import { LockKeyhole, Plus } from 'lucide-react';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
 import { Button, EmptyState, useToastContext } from '@librechat/client';
 import {
-  agentParameterKey,
   MemoryScope,
   MemoryAccess,
   SystemRoles,
@@ -442,14 +441,11 @@ export function agentChanges(
     changes.skills_scope = payload.skills_scope;
     changes.skills_enabled = payload.skills_enabled;
   }
-  // Leave unsupported legacy values dormant on unrelated PATCHes. A changed selection
-  // or parameter must send the filtered set, as must an explicit administrator drop.
+  // Compare under the same aliases and limits. Leave inactive saved values alone
+  // on unrelated edits, but allow an explicit reset to clear them.
   if (
-    settings?.family === 'mistral' &&
+    settings &&
     'model_parameters' in changes &&
-    !Object.keys(stored.model_parameters ?? {}).some((key) =>
-      settings.drops.has(agentParameterKey(key, settings.family)),
-    ) &&
     isEqual(payload.model_parameters, pruneAgentModelParameters(stored.model_parameters, settings))
   ) {
     delete changes.model_parameters;
@@ -1216,7 +1212,9 @@ function AgentPanelBody({
         const changes = agentChanges(
           basePayload,
           isSavedAgentOption(data.agent, agent_id) ? data.agent : undefined,
-          composed.modelParameterSettings,
+          dirtyFields.model_parameters && Object.keys(data.model_parameters ?? {}).length === 0
+            ? undefined
+            : composed.modelParameterSettings,
         );
         if (
           data.avatar_action === 'upload' &&

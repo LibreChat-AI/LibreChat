@@ -1291,7 +1291,8 @@ export const agentParamSettings: Record<string, SettingsConfiguration | undefine
   return acc;
 }, {});
 
-agentParamSettings.mistral = [
+/** Only the agent builder uses this profile. It is not a chat defaultParamsEndpoint. */
+export const mistralAgentSettings: SettingsConfiguration = [
   librechat.maxContextTokens,
   bedrock.maxTokens,
   mistral.temperature,

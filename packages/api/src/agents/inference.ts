@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import {
   resolveAgentParameterProfile,
+  agentInferenceKeys,
   agentParameterKey,
   tConversationSchema,
   THINKING_BLOCK_BINDING,
 } from 'librechat-data-provider';
-import type { ParameterFamily, Agent, TEndpoint } from 'librechat-data-provider';
+import type { Agent, TEndpoint } from 'librechat-data-provider';
 import { sanitizeModelParameters } from './parameters';
 
 type InferenceIssue = {
@@ -64,16 +65,8 @@ export function retainAgentInferenceInput(
 type CustomDefinition = NonNullable<
   NonNullable<TEndpoint['customParams']>['paramDefinitions']
 >[number];
-type Fields = Readonly<Record<string, z.ZodTypeAny>>;
-
 const flat = tConversationSchema.shape;
 const tokens = z.number().finite().int().nonnegative();
-const probability = z.number().finite().min(0).max(1);
-const penalty = z.number().finite().min(-2).max(2);
-const region = z
-  .string()
-  .max(63)
-  .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)+-\d+$/);
 const legacyThinking = z
   .object({
     type: z.enum(['enabled', 'adaptive', 'disabled', 'between_tools']),
@@ -87,93 +80,6 @@ const legacyThinking = z
       .optional(),
   })
   .strict();
-const common: Fields = {
-  maxContextTokens: flat.maxContextTokens.pipe(z.number().finite().int().min(-1)),
-  fileTokenLimit: flat.fileTokenLimit.pipe(tokens),
-  resendFiles: flat.resendFiles,
-  imageDetail: flat.imageDetail,
-  promptPrefix: flat.promptPrefix,
-  disableStreaming: flat.disableStreaming,
-};
-const openai: Fields = {
-  ...common,
-  temperature: flat.temperature.pipe(z.number().finite().min(0).max(2)),
-  top_p: flat.top_p.pipe(probability),
-  frequency_penalty: flat.frequency_penalty.pipe(penalty),
-  presence_penalty: flat.presence_penalty.pipe(penalty),
-  max_tokens: flat.max_tokens.pipe(tokens),
-  stop: flat.stop,
-  reasoning_effort: flat.reasoning_effort,
-  reasoning_summary: flat.reasoning_summary,
-  reasoning_mode: flat.reasoning_mode,
-  reasoning_context: flat.reasoning_context,
-  verbosity: flat.verbosity,
-  useResponsesApi: flat.useResponsesApi,
-  web_search: flat.web_search,
-};
-const openrouter: Fields = {
-  ...openai,
-  promptCache: flat.promptCache,
-  promptCacheTtl: flat.promptCacheTtl,
-};
-const anthropic: Fields = {
-  ...common,
-  temperature: flat.temperature.pipe(probability),
-  topP: flat.topP.pipe(probability),
-  topK: flat.topK.pipe(tokens),
-  maxOutputTokens: flat.maxOutputTokens.pipe(tokens),
-  stop: flat.stop,
-  promptCache: flat.promptCache,
-  promptCacheTtl: flat.promptCacheTtl,
-  thinking: flat.thinking,
-  thinkingBudget: flat.thinkingBudget.pipe(tokens),
-  effort: flat.effort,
-  thinkingDisplay: flat.thinkingDisplay,
-  web_search: flat.web_search,
-};
-const google: Fields = {
-  ...common,
-  temperature: flat.temperature.pipe(z.number().finite().min(0).max(2)),
-  topP: flat.topP.pipe(probability),
-  topK: flat.topK.pipe(tokens),
-  maxOutputTokens: flat.maxOutputTokens.pipe(tokens),
-  stop: flat.stop,
-  thinking: flat.thinking,
-  thinkingBudget: flat.thinkingBudget.pipe(z.number().finite().int().min(-1)),
-  thinkingLevel: flat.thinkingLevel,
-  web_search: flat.web_search,
-  url_context: flat.url_context,
-};
-const bedrock: Fields = {
-  ...common,
-  region,
-  reasoning_effort: flat.reasoning_effort,
-  temperature: flat.temperature.pipe(probability),
-  topP: flat.topP.pipe(probability),
-  topK: flat.topK.pipe(tokens),
-  maxTokens: flat.maxTokens.pipe(tokens),
-  stop: flat.stop,
-  system: flat.system,
-  promptCache: flat.promptCache,
-  promptCacheTtl: flat.promptCacheTtl,
-};
-const bedrockAnthropic: Fields = {
-  ...bedrock,
-  thinking: flat.thinking,
-  thinkingBudget: flat.thinkingBudget.pipe(tokens),
-  effort: flat.effort,
-  thinkingDisplay: flat.thinkingDisplay,
-};
-const mistral: Fields = {
-  ...common,
-  temperature: flat.temperature.pipe(probability),
-  topP: flat.topP.pipe(probability),
-  maxTokens: flat.maxTokens.pipe(tokens),
-  stop: flat.stop,
-};
-
-const profiles: Record<ParameterFamily, Fields> = { openai, anthropic, google, bedrock, mistral };
-const builtinKeys = new Set(Object.values(profiles).flatMap((fields) => Object.keys(fields)));
 // Admin declarations describe flat wire extras, never clients or request identity.
 const conversationKeys = new Set(
   Object.keys(flat).map((key) => key.replace(/_/g, '').toLowerCase()),
@@ -380,7 +286,7 @@ function customSchema(
 
 /** Extra YAML controls must satisfy the same policy used to project their wire values. */
 export function isAgentInferenceExtension(definition: CustomDefinition): boolean {
-  if (!isCustomKey(definition.key) || builtinKeys.has(definition.key)) {
+  if (!isCustomKey(definition.key) || agentInferenceKeys.has(definition.key)) {
     return false;
   }
   const schema = customSchema(definition);
@@ -404,14 +310,11 @@ export function resolveAgentInferenceParameters({
   customParams?: TEndpoint['customParams'];
   availableRegions?: readonly string[];
 }): InferenceResult {
-  const { family, openRouter } = resolveAgentParameterProfile(provider, customParams);
-  let fields = profiles[family];
-  if (family === 'bedrock' && /anthropic|claude/i.test(model)) {
-    fields = bedrockAnthropic;
-  }
-  if (openRouter) {
-    fields = openrouter;
-  }
+  const { family, fields, isBedrockAnthropic } = resolveAgentParameterProfile(
+    provider,
+    customParams,
+    model,
+  );
   const definitions = new Map(
     (customParams?.paramDefinitions ?? []).map((definition) => [
       agentParameterKey(definition.key, family),
@@ -431,7 +334,7 @@ export function resolveAgentInferenceParameters({
     !Array.isArray(stored)
   ) {
     const preferences = stored as Record<string, unknown>;
-    if (fields === bedrockAnthropic) {
+    if (isBedrockAnthropic) {
       const thinking = legacyThinking.safeParse(preferences.thinking);
       if (source.thinking === undefined && thinking.success) {
         source.thinking = thinking.data;
@@ -447,7 +350,7 @@ export function resolveAgentInferenceParameters({
       }
     }
   }
-  if (family === 'anthropic' || (family === 'bedrock' && fields === bedrockAnthropic)) {
+  if (family === 'anthropic' || isBedrockAnthropic) {
     const thinking = legacyThinking.safeParse(source.thinking);
     if (thinking.success) {
       source.thinking = !['disabled', 'between_tools'].includes(thinking.data.type);
@@ -464,7 +367,7 @@ export function resolveAgentInferenceParameters({
     const builtin = Object.prototype.hasOwnProperty.call(fields, target);
     const definition = definitions.get(target);
     let schema = builtin ? fields[target] : undefined;
-    if (!builtin && !builtinKeys.has(target) && isCustomKey(key) && definition != null) {
+    if (!builtin && !agentInferenceKeys.has(target) && isCustomKey(key) && definition != null) {
       schema = customSchema(definition);
     }
     if (schema == null) {

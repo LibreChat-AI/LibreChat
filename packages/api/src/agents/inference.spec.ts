@@ -1,4 +1,4 @@
-import { agentParamSettings, SettingTypes } from 'librechat-data-provider';
+import { mistralAgentSettings, SettingTypes } from 'librechat-data-provider';
 import type { TEndpoint } from 'librechat-data-provider';
 import { resolveAgentInferenceParameters } from './inference';
 
@@ -266,7 +266,7 @@ describe('resolveAgentInferenceParameters', () => {
       disableStreaming: true,
       fileTokenLimit: 512,
     };
-    expect(new Set(agentParamSettings.mistral?.map(({ key }) => key))).toEqual(
+    expect(new Set(mistralAgentSettings.map(({ key }) => key))).toEqual(
       new Set(Object.keys(parameters)),
     );
     expect(resolve(parameters, 'Mistral')).toMatchObject({ parameters, issues: [] });

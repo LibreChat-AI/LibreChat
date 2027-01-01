@@ -416,32 +416,60 @@ describe('composeAgentUpdatePayload', () => {
     },
   );
 
-  it('leaves legacy Mistral settings untouched on a rename and filters them on a parameter edit', () => {
-    const form = createForm();
-    form.provider = 'Mistral';
-    form.model = 'mistral-large-latest';
-    form.agent = {
-      id: 'agent_123',
-      provider: form.provider,
-      model: form.model,
-      model_parameters: { ...form.model_parameters, useResponsesApi: true },
-    } as AgentForm['agent'];
-    const save = () => {
-      const { payload, modelParameterSettings } = composeAgentUpdatePayload(
-        form,
-        'agent_123',
-        { endpointsConfig: { Mistral: { order: 0, type: EModelEndpoint.custom } } },
-        { instructionsPromptChanged: false },
-      );
-      return agentChanges(payload, form.agent, modelParameterSettings);
-    };
-    form.name = 'Edited';
-    expect(save().model_parameters).toBeUndefined();
-    form.model_parameters.temperature = 0.6;
-    const edited = save().model_parameters;
-    expect(edited).toMatchObject({ temperature: 0.6, topP: 1 });
-    expect(edited).not.toHaveProperty('useResponsesApi');
-  });
+  it.each(['Mistral', 'Anthropic', 'Google', 'Proxy'])(
+    'leaves settings untouched on a rename and sends accepted aliases on a %s edit',
+    (provider) => {
+      const form = createForm();
+      form.provider = provider;
+      const saved = {
+        ...form.model_parameters,
+        max_tokens: 4000,
+        stop: ['END'],
+        imageDetail: 'high',
+      };
+      form.model_parameters = saved;
+      form.agent = {
+        value: form.id,
+        id: form.id,
+        name: form.name,
+        description: null,
+        created_at: 0,
+        avatar: null,
+        provider,
+        model: form.model,
+        model_parameters: { ...saved, useResponsesApi: true },
+      };
+      const config = {
+        order: 0,
+        type: EModelEndpoint.custom,
+        ...(provider === 'Proxy' && {
+          provider: EModelEndpoint.anthropic as const,
+          customParams: { defaultParamsEndpoint: 'openAI' },
+        }),
+      };
+      const save = () => {
+        const { payload, modelParameterSettings } = composeAgentUpdatePayload(
+          form,
+          form.id,
+          { endpointsConfig: { [provider]: config } },
+          { instructionsPromptChanged: false },
+        );
+        return agentChanges(payload, form.agent, modelParameterSettings);
+      };
+      form.name = 'Edited';
+      expect(save().model_parameters).toBeUndefined();
+      form.model_parameters.temperature = 0.6;
+      const edited = save().model_parameters;
+      expect(edited).toMatchObject({
+        temperature: 0.6,
+        topP: 1,
+        stop: ['END'],
+        imageDetail: 'high',
+        [provider === 'Mistral' ? 'maxTokens' : 'maxOutputTokens']: 4000,
+      });
+      expect(edited).not.toHaveProperty('useResponsesApi');
+    },
+  );
 
   it('prunes dropped model parameters during submission', () => {
     const form = createForm();

@@ -446,6 +446,57 @@ describe('Hydrogen saved Agent controls', () => {
   });
 });
 
+it('uses the custom columns for opaque models on a custom endpoint named Bedrock', () => {
+  const settings = resolveAgentParameterSettings({
+    provider: 'Bedrock',
+    model: 'gpt-5',
+    endpointsConfig: {
+      Bedrock: { order: 0, type: EModelEndpoint.custom, customParams: { paramDefinitions: [] } },
+    },
+    webSearchAllowed: true,
+  });
+  const saved = { ...defaults, temperature: 0.5, max_tokens: 512, top_p: 0.8 };
+  expect(settings.parameters.map(({ key }) => key)).toEqual(
+    agentParamSettings.custom?.map(({ key }) => key),
+  );
+  expect(pruneAgentModelParameters(saved, settings)).toMatchObject({
+    temperature: 0.5,
+    max_tokens: 512,
+    top_p: 0.8,
+  });
+});
+
+it('limits expanded overrides and carried values to the Mistral range', () => {
+  const settings = resolveAgentParameterSettings({
+    provider: 'Mistral',
+    model: 'opaque',
+    endpointsConfig: {
+      Mistral: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        customParams: {
+          paramDefinitions: [
+            {
+              key: 'temperature',
+              default: 0.3,
+              type: SettingTypes.Number,
+              range: { min: 0, max: 2, step: 0.01 },
+            },
+          ],
+        },
+      },
+    },
+    webSearchAllowed: true,
+  });
+  expect(settings.visibleParameters.find(({ key }) => key === 'temperature')).toMatchObject({
+    default: 0.3,
+    range: { min: 0, max: 1 },
+  });
+  for (const temperature of [1.5, '1.5']) {
+    expect(pruneAgentModelParameters({ ...defaults, temperature }, settings).temperature).toBe(1);
+  }
+});
+
 it('offers only accepted controls and preserves saved sampling settings on a Mistral endpoint', () => {
   const settings = resolveAgentParameterSettings({
     provider: 'Mistral',
