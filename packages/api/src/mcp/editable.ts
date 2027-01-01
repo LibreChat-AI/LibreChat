@@ -1,6 +1,5 @@
 import { ResourceType, PermissionBits } from 'librechat-data-provider';
 import { logger as defaultLogger, SystemCapabilities } from '@librechat/data-schemas';
-import type { AllMethods } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { HasCapabilityFn, CapabilityUser } from '~/middleware/capabilities';
 import type { ParsedServerConfig } from '~/mcp/types';
@@ -85,7 +84,7 @@ export function createEditableServers({
 
 /** Registry entries from configuration need not have a database record to change. */
 export function requireStoredMCPServer(
-  findServer: AllMethods['findMCPServerByServerName'],
+  findServer: (serverName: string) => Promise<object | null>,
 ): RequestHandler {
   return async (req: Request & { resourceAccess?: { customResourceId: string } }, res, next) => {
     const { serverName } = req.params;
