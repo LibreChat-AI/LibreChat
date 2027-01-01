@@ -17,6 +17,9 @@ describe('readFormula', () => {
     ['3 > 2', 1],
     ['3 <= 2', 0],
     ['if(1 == 2, 10, 20)', 20],
+    ['if(2 = 2, 10, 20)', 10],
+    ['if(1 = 2, 10, 20)', 20],
+    ['(1 = 1) + 1', 2],
     ['round(2.345, 2)', 2.35],
     ['min(4, 2, 8) + max(1, 3)', 5],
     ['floor(2.9) + ceil(2.1) + abs(-1) + sqrt(9)', 9],
@@ -46,6 +49,8 @@ describe('readFormula', () => {
     'min()',
     'min(1',
     'x = 2',
+    'x = x * 2',
+    'if(1 = = 1, 2, 3)',
     '1 < 2 < 3',
   ])('refuses %j', (text) => {
     expect(readFormula(text, ['x'])).toBeNull();
