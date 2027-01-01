@@ -814,11 +814,11 @@ export function createResponseExecutionRuntime(
   async function saveStopped(prepareTurn?: (response: Response) => Promise<string>): Promise<void> {
     if (!admission || !live || !enrolledExecution) return;
     const { pending, output, kept } = written(admission.record, live);
+    // A handoff can come before any output, and its outcome is only here until it is saved.
+    if (!output.length && !channelTasks()?.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
     if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
-    // A handoff can come before any output, and its outcome is only here until it is saved.
-    if (!output.length && !channelTasks()?.length) return;
     const response = {
       ...stoppedResponse(previous() ?? pending, output),
       ...kept,

@@ -2292,6 +2292,31 @@ describe('streamed preview of the answer so far', () => {
     expect(stops[1].body.get('chunks')).toBeNull();
   }, 20_000);
 
+  test.each(['refuses them', 'never answers'])(
+    'closes the stream at a pause although Slack %s to the task cards',
+    async (way) => {
+      const f = fixture();
+      pausesAfterHandoff(f);
+      let closed = false;
+      f.hooks.slack = async (method, body, signal) => {
+        if (method === 'chat.stopStream' && body.get('chunks')) {
+          if (way === 'refuses them') return json({ ok: false, error: 'msg_too_long' });
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        }
+        if (method === 'chat.stopStream') closed = !signal?.aborted;
+        return slackOK({
+          channel: 'C1',
+          ts: method === 'chat.startStream' ? '555.001' : '123.800',
+        });
+      };
+      await expect(f.execute()).rejects.toThrow();
+      expect(closed).toBe(true);
+    },
+    20_000,
+  );
+
   test.each([
     ['still streaming', undefined, 1],
     ['already closed', 'message_not_in_streaming_state', 2],

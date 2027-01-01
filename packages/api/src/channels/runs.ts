@@ -1529,9 +1529,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         now(),
         result.generationCreatedAt,
       );
+      /* The names are read first, so that the authority check of the view stays the last step. */
+      const tasks = run.plan ? undefined : await result.tasks?.();
       const view = await presentRun(channel, run);
       if (result.live && run.state === 'executing' && !run.plan) view.live = result.live;
-      if (result.tasks && !run.plan) view.tasks = await result.tasks();
+      if (tasks) view.tasks = tasks;
       res.json(view);
     }),
     plan: guarded(async (req, res, channel) => {

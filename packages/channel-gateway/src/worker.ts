@@ -1324,7 +1324,7 @@ export class ChannelWorker {
     });
     try {
       const session = { ...target, ...streamSession(run, bundle) };
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+      const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(2000)]);
       const team = run.admission.actor.teamId;
       const own = stream?.key === key ? stream : undefined;
       const paused = run.snapshot?.status === 'requires_action';
@@ -1341,17 +1341,17 @@ export class ChannelWorker {
           await this.slack.finalizeStream(
             bundle.credentials.botToken,
             { ...session, text: '', taskDisplayMode: closing?.taskDisplayMode, tasks },
-            deadline,
+            deadline(),
           );
           return;
         } catch (error) {
-          if (!(error instanceof SlackWriteError)) throw error;
-          if (chunkRejections.has(error.platform)) this.previews.refuseChunks(team, now);
-          // How another process started its stream is unknown, so it is still only stopped.
-          else if (own) throw error;
+          // The cards are extra: whatever kept them out, the stream is still stopped below.
+          if (error instanceof SlackWriteError && chunkRejections.has(error.platform))
+            this.previews.refuseChunks(team, now);
         }
       }
-      await this.slack.stopStream(bundle.credentials.botToken, session, deadline);
+      // Its own time limit: a slow card write must not keep the stop from being sent.
+      await this.slack.stopStream(bundle.credentials.botToken, session, deadline());
     } catch {
       this.log.warn('optional_preview_stop_unavailable');
     }
