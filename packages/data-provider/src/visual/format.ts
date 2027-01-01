@@ -142,6 +142,8 @@ export interface VisualReading {
   drawable: boolean;
   title?: string;
   summary?: string;
+  /** The page of a visual that the model draws itself. Only a host that isolates it may run it. */
+  html?: string;
 }
 
 type Fields = Record<string, unknown>;
@@ -434,19 +436,35 @@ function isDrawable(visual: Visual, whole: boolean): boolean {
   }
 }
 
+/** One that the model draws itself: its HTML stands below the JSON. */
+const CUSTOM_KIND = 'html';
+/** Of a block that is too long, only this much is read: enough for the JSON above a page. */
+const HEAD_LENGTH = 2_000;
+
+/** Whether a page breaks off within a tag, a script or a style. */
+const isCut = (html: string): boolean =>
+  /<[a-z/!]/i.test(html.slice(html.lastIndexOf('>') + 1)) ||
+  ['script', 'style'].some((name) => html.lastIndexOf(`<${name}`) > html.lastIndexOf(`</${name}`));
+
 const NOTHING: VisualReading = { visual: null, whole: false, drawable: false };
 
 /** Reads the text of a `visual` block, which may still be arriving. */
 export function readVisual(source: string): VisualReading {
-  if (source.length > VISUAL_LIMITS.source) {
-    return { ...NOTHING, whole: true };
-  }
-  const { value, closed } = readJson(source);
+  const isLong = source.length > VISUAL_LIMITS.source;
+  const { value, closed, rest } = readJson(isLong ? source.slice(0, HEAD_LENGTH) : source);
   if (!isFields(value)) {
-    return NOTHING;
+    return { ...NOTHING, whole: isLong };
   }
   const described = { title: textOf(value.title), summary: textOf(value.summary) };
   const known = (numberOf(value.v) ?? VISUAL_VERSION) <= VISUAL_VERSION;
+  const isCustom = known && value.kind === CUSTOM_KIND;
+  if (isLong) {
+    return { ...(isCustom && rest && described), ...NOTHING, whole: true };
+  }
+  if (isCustom) {
+    const html = rest.trimEnd();
+    return { ...described, ...NOTHING, html, whole: html !== '' && !isCut(html) };
+  }
   const visual = known ? visualOf(value, described) : null;
   return {
     ...described,

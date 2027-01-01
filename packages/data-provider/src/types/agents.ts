@@ -17,6 +17,7 @@ import type { ToolInputForm, ToolInputAnswer } from '../input';
 import type { DispatchedToolCall } from '../toolDispatch';
 import type { SummaryContentPart } from './content';
 import type { TSkillLearningStamp } from './skills';
+import type { FollowAccess } from './runGrant';
 import type { TImageEdit } from '../imageEdit';
 import type { ToolCause } from './usage';
 import type { TFile } from './files';
@@ -785,6 +786,8 @@ export namespace Agents {
     responseText?: string;
     reason?: string;
     scope?: DecisionScope;
+    /** With an approved `subscribe` or `create_schedule`: what the turns it leads to may use. */
+    access?: FollowAccess;
   }
 
   /** Wire format for an ask-user-question response. */
@@ -1306,6 +1309,8 @@ export type Agent = {
   /** Whether the agent is told how to draw small visuals in its answers, while the `visuals`
    *  capability is on. Unset counts as yes. */
   visuals?: boolean | null;
+  /** The same for visuals that it draws itself, with the `custom_visuals` capability. */
+  custom_visuals?: boolean | null;
   /** Per-agent opt-in for stateful code sessions (requires the app-level capability). */
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
@@ -1552,6 +1557,7 @@ export type AgentCreateParams = {
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
   | 'visuals'
+  | 'custom_visuals'
 >;
 
 export type AgentUpdateParams = {
@@ -1602,6 +1608,7 @@ export type AgentUpdateParams = {
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
   | 'visuals'
+  | 'custom_visuals'
 >;
 
 /**

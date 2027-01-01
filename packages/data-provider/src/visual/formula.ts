@@ -7,7 +7,7 @@ type Scope = Readonly<Record<string, number>>;
 export type Formula = (scope: Scope) => number;
 
 const TOKEN =
-  /\s*(?:(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)|([A-Za-z_]\w*)|(<=|>=|==|!=|\*\*|[-+*/%^(),<>]))/y;
+  /\s*(?:(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)|([A-Za-z_]\w*)|(<=|>=|==|!=|\*\*|[-+*/%^(),<>=]))/y;
 
 const round = (value: number, digits = 0): number => {
   const scale = 10 ** Math.min(Math.max(Math.trunc(digits), 0), 10);
@@ -36,6 +36,7 @@ const COMPARE: ReadonlyMap<string, (a: number, b: number) => boolean> = new Map(
   ['<=', (a: number, b: number) => a <= b],
   ['>=', (a: number, b: number) => a >= b],
   ['==', (a: number, b: number) => a === b],
+  ['=', (a: number, b: number) => a === b],
   ['!=', (a: number, b: number) => a !== b],
 ]);
 
@@ -95,6 +96,10 @@ class Parser {
     const compare = sign === undefined ? undefined : COMPARE.get(sign);
     if (!compare) {
       return left;
+    }
+    /** On its own, `x = 2` gives something a value, which is not what a comparison would show. */
+    if (sign === '=' && this.depth === 0) {
+      throw new Unreadable();
     }
     const right = this.sum();
     return (scope) => (compare(left(scope), right(scope)) ? 1 : 0);
@@ -187,9 +192,9 @@ class Parser {
 }
 
 /**
- * Reads a formula a model wrote: numbers, the ids of its inputs, `+ - * / % ^`, comparisons and a
- * fixed list of functions. It is worked out here and never run as code. `null` when it holds
- * anything else.
+ * Reads a formula a model wrote: numbers, the ids of its inputs, `+ - * / % ^`, comparisons (`=` as
+ * in a spreadsheet, or `==`) and a fixed list of functions. It is worked out here and never run as
+ * code. `null` when it holds anything else.
  */
 export function readFormula(text: string, names: readonly string[]): Formula | null {
   const tokens = text.length > MAX_FORMULA_LENGTH ? null : tokensOf(text);

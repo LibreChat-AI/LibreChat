@@ -222,6 +222,22 @@ describeWithPython('copying files out of a sandbox', () => {
   });
 });
 
+it('names a file that was too large for the sandbox, and not one that is only missing', async () => {
+  const names = ['/mnt/data/out/big.bin', './out/../out/big.bin', 'made.bin', 'big.bin'];
+  const files = names.map(() => ({ code: 'file_not_found' }));
+  onRun = (res) => res.json({ stdout: JSON.stringify({ parts: 0, files }) });
+  const oversized = [{ path: 'out/big.bin', size: 30_000_000 }, { path: '/mnt/data/made.bin' }];
+  expect(await copy(names, newBudget(), { oversized })).toEqual({
+    ok: false,
+    faults: [
+      { from: 'workspace', file: names[0], code: 'file_too_large', size: 30_000_000 },
+      { from: 'workspace', file: names[1], code: 'file_too_large', size: 30_000_000 },
+      { from: 'workspace', file: 'made.bin', code: 'file_too_large' },
+      { from: 'workspace', file: 'big.bin', code: 'file_not_found' },
+    ],
+  });
+});
+
 describe('a sandbox that does not answer as it should', () => {
   it.each([
     ['fails', (res: express.Response) => res.status(500).json({ message: 'secret detail' })],

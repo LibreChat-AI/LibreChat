@@ -43,6 +43,7 @@ import type { RetainedAnswerSource } from '../hitl/answers';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { UsageMeter, UsageRecord } from '../meter';
 import type { AgentRunPrincipal } from '../envelope';
+import type { RefusedCall } from '../hitl/refusals';
 import type { RatedCall } from '../rating/evidence';
 import type { RunLoop, RunOutcome } from '../loop';
 import type { UsageCharger } from '../charger';
@@ -69,6 +70,7 @@ import { hydrateMissingIndexTokenCounts } from '~/utils/tokenMap';
 import { createMcpServerNameResolver } from '../mcpIdentity';
 import { createToolTimingAdapter } from '../toolTiming';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getForegroundOptions } from './foreground';
 import { resolveRecursionLimit } from '../config';
 import { readChatTurnState } from '../chat/state';
 import { createUsageCharger } from '../charger';
@@ -344,6 +346,8 @@ export interface RemoteRun {
   readUsage: () => UsageRecord | undefined;
   /** What the run wrote and which calls it finished, if it was given buffers for its subagents. */
   readFinished: () => FinishedPart[];
+  /** The calls that did not run because of an approval or a rule, if there are any. */
+  readRefusals: () => RefusedCall[] | undefined;
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -591,6 +595,7 @@ export async function createRemoteRun(
     agent,
     principal: { userId, tenantId },
     execution,
+    executionContext,
     conversationId,
     requestBody,
     runtime,
@@ -671,9 +676,14 @@ export async function createRemoteRun(
     subagents && { subagents, resolveServer: createMcpServerNameResolver(agentToolContexts) },
     meter,
   );
+  /** A background response can wait for an approval. */
+  const foreground = executionContext.unattended
+    ? getForegroundOptions({ agents: runAgents, conversationId }, services)
+    : undefined;
   const graph: RunParams = {
     messages,
     ...options,
+    ...foreground,
     rater: rater && {
       ...rater,
       rate: async (call, show) => (answer.keeps(call) ? rater.rate(call, show) : undefined),
@@ -792,6 +802,10 @@ export async function createRemoteRun(
         stoppedAtToolLimit: ending.read() === 'step_limit',
       }),
     readFinished: () => (subagents ? collectFinished(answer.contentParts, subagents) : []),
+    readRefusals: () => {
+      const calls = foreground?.refusals.list();
+      return calls?.length ? calls : undefined;
+    },
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

@@ -10,8 +10,8 @@ import {
   stripServerNamePrefixes,
 } from 'librechat-data-provider';
 import type { JsonSchemaType, SubagentExecutionContext } from '@librechat/agents';
+import type { ToolEffect, ToolFilter } from 'librechat-data-provider';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { ToolFilter } from 'librechat-data-provider';
 import type { LCAvailableTools, LCFunctionTool, ParsedServerConfig } from './types';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import { canUseAppConnection, isToolAllowed, requiresEphemeralUserConnection } from './utils';
@@ -73,7 +73,13 @@ export function createMCPStructuredTool(
 
 /** `_meta` carries the MCP Apps `ui.visibility` used to hide app-only tools from the model. */
 export type MCPToolInput = Pick<Tool, 'name' | 'description'> &
-  Partial<Pick<Tool, 'inputSchema' | '_meta'>>;
+  Partial<Pick<Tool, 'inputSchema' | '_meta' | 'annotations'>>;
+
+/** Unsaid hints mean what the protocol says: a tool may change and delete things. */
+function effectOf({ annotations }: MCPToolInput): ToolEffect | undefined {
+  if (annotations?.readOnlyHint === true) return 'reads';
+  return annotations?.destructiveHint === false ? 'writes' : undefined;
+}
 
 export interface MCPToolCacheDeps {
   getCachedTools: (options?: {
@@ -182,6 +188,8 @@ export function formatMCPServerTools(
     if (keyToolName !== tool.name) {
       entry.serverToolName = tool.name;
     }
+    const effect = effectOf(tool);
+    if (effect) entry.effect = effect;
     serverTools[name] = entry;
   }
   return serverTools;

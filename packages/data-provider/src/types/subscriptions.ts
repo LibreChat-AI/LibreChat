@@ -29,13 +29,22 @@ export const followTermsSchema = z.object({
   bots: z.boolean(),
   checks: z.boolean().optional(),
   conditions: z.boolean().optional(),
+  /** The trigger lets no bots in; the yes lets them in for this item alone. */
+  botsAdded: z.boolean().optional(),
+  agentId: z.string().optional(),
+  /** The trigger the item would come under, where there is one already. */
+  subscription: z.string().optional(),
 });
 export type FollowTerms = z.infer<typeof followTermsSchema>;
 
 /** Keep the terms before the free-form name, so a name cannot supply or override them. */
 export function subscribeReason(agent: string, terms: FollowTerms): string {
   const conditions = terms.conditions ? ' Conditions apply.' : '';
-  return `Follow for ${terms.days} ${terms.days === 1 ? 'day' : 'days'}. Actors: ${terms.actors}. Bots: ${terms.bots ? 'yes' : 'no'}.${terms.checks ? ' Checks exempt.' : ''}${conditions} Agent: ${agent}`;
+  const added = terms.botsAdded ? ' Bots added.' : '';
+  const ids = [terms.agentId, terms.subscription].filter((id) => id != null);
+  const refs =
+    ids.length > 0 && ids.every((id) => /^[\w-]+$/.test(id)) ? ` Ids: ${ids.join(' ')}.` : '';
+  return `Follow for ${terms.days} ${terms.days === 1 ? 'day' : 'days'}. Actors: ${terms.actors}. Bots: ${terms.bots ? 'yes' : 'no'}.${terms.checks ? ' Checks exempt.' : ''}${conditions}${added}${refs} Agent: ${agent}`;
 }
 
 export function readSubscribeReason(
@@ -45,7 +54,7 @@ export function readSubscribeReason(
   if (text.startsWith(SUBSCRIBE_AGENT_LABEL))
     return { agent: text.slice(SUBSCRIBE_AGENT_LABEL.length) };
   const match =
-    /^Follow for (\d+) days?\. Actors: (write|linked|any)\. Bots: (yes|no)\.( Checks exempt\.)?( Conditions apply\.)? Agent: /.exec(
+    /^Follow for (\d+) days?\. Actors: (write|linked|any)\. Bots: (yes|no)\.( Checks exempt\.)?( Conditions apply\.)?( Bots added\.)?(?: Ids: ([\w-]+)(?: ([\w-]+))?\.)? Agent: /.exec(
       text,
     );
   if (!match) return;
@@ -55,9 +64,21 @@ export function readSubscribeReason(
     bots: match[3] === 'yes',
     ...(match[4] && { checks: true }),
     ...(match[5] && { conditions: true }),
+    ...(match[6] && { botsAdded: true }),
+    ...(match[7] && { agentId: match[7] }),
+    ...(match[8] && { subscription: match[8] }),
   });
   if (terms.success) return { agent: text.slice(match[0].length), terms: terms.data };
 }
+
+/** The tools an agent says it needs for an item's events, and why. Naming them allows nothing. */
+export const toolNeedsSchema = z
+  .object({
+    tools: z.array(z.string().trim().min(1).max(256)).min(1).max(50),
+    why: z.string().max(300).optional(),
+  })
+  .strict();
+export type ToolNeeds = z.infer<typeof toolNeedsSchema>;
 
 /** Longest instructions an agent may leave itself for the events of one item. */
 export const SUBSCRIBE_INSTRUCTIONS_MAX = 2000;

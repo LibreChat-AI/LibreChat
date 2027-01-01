@@ -24,6 +24,8 @@ export interface AutomationCall extends RunFacts {
   conversationId?: string;
   /** Recognises a call that a resumed run executes again. */
   key?: string;
+  /** The model's id of the call, which a person's decision about it is stored under. */
+  toolCallId?: string;
   limits: TAutomationLimits;
   /** Why this run may create nothing, when it may not. */
   noCreate?: { code: string; message: string };

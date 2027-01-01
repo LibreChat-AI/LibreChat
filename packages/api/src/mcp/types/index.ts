@@ -17,6 +17,7 @@ import type {
   Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import type {
+  ToolEffect,
   TFile,
   SearchResultData,
   UIResource,
@@ -69,6 +70,8 @@ export interface LCFunctionTool {
   /** Raw upstream tool name when the model-facing key stripped a redundant
    *  server-name prefix — tool calls must send THIS name to the server. */
   serverToolName?: string;
+  /** What the server says the tool does, for the lists people choose tools from. */
+  effect?: ToolEffect;
 }
 
 export type LCAvailableTools = Record<string, LCFunctionTool>;

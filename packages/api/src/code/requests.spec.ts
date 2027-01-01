@@ -1231,6 +1231,17 @@ describe('worker reasons', () => {
     });
   });
 
+  test.each([
+    ['The answer took too long to send. Try again, or ask for less at once.'],
+    ['The picture took too long to send. Read a smaller copy of it.'],
+  ])('tells the model what to do when the worker reports "%s"', async (reason) => {
+    await expect(
+      executeWorkspaceTool({ ...input, fetchImpl: failed('EXECUTION_ABORTED', reason) }),
+    ).rejects.toMatchObject({
+      message: `Workspace tool request rejected (upstreamStatus: 422) (upstreamCode: EXECUTION_ABORTED). ${reason}`,
+    });
+  });
+
   test('keeps a durable "does not exist" reason so a missing path is told apart', async () => {
     const error = await executeWorkspaceTool({
       ...input,

@@ -46,6 +46,15 @@ export function createAgentEventWatchModel(
       madeBy: { type: String, enum: ['agent'] },
       instructions: { type: String, maxlength: SUBSCRIBE_INSTRUCTIONS_MAX },
       events: { type: [String], default: undefined },
+      tools: Boolean,
+      bots: Boolean,
+      needs: {
+        type: new Schema(
+          { tools: { type: [String], required: true }, why: String },
+          { _id: false },
+        ),
+        default: undefined,
+      },
       held: { type: String, enum: watchHolds },
       expiresAt: { type: Date, required: true },
     },

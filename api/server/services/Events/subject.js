@@ -102,6 +102,7 @@ module.exports = createSubscriptionHost({
   // The tools of a whole server and the skills an agent uses, each to be allowed by itself.
   groups: {
     listTools: createServerToolLister({ ...readinessDeps, getCachedTools: getMCPServerTools }),
+    knownTools: getMCPServerTools,
     listSkills: createSkillLister({
       findAccessibleResources,
       findPluginSkillIds,

@@ -13,6 +13,11 @@ jest.mock('~/hooks', () => ({
   useGetAgentsConfig: () => ({ agentsConfig: { capabilities } }),
 }));
 
+let customVisuals: object | undefined;
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: { customVisuals } }),
+}));
+
 function setup(defaultValues: Partial<AgentForm> = {}) {
   const form: { current?: UseFormReturn<AgentForm> } = {};
   function Wrapper() {
@@ -31,6 +36,7 @@ function setup(defaultValues: Partial<AgentForm> = {}) {
 describe('Visuals', () => {
   beforeEach(() => {
     capabilities = [AgentCapabilities.visuals];
+    customVisuals = undefined;
   });
 
   it('is on for an agent without the setting, and changes nothing by that', () => {
@@ -51,5 +57,21 @@ describe('Visuals', () => {
     capabilities = [];
     setup({ visuals: false });
     expect(screen.queryByRole('switch')).toBeNull();
+  });
+
+  it('has a switch of its own for the visuals that the agent draws itself', async () => {
+    customVisuals = {};
+    const form = setup();
+    const own = screen.getByRole('switch', { name: 'com_ui_agent_custom_visuals' });
+    expect(own).toBeChecked();
+    await userEvent.click(own);
+    expect(form.current?.getValues('custom_visuals')).toBe(false);
+    expect(form.current?.getValues('visuals')).toBeUndefined();
+  });
+
+  it('does not show that one where the server has no address to draw on', () => {
+    capabilities = [AgentCapabilities.visuals, AgentCapabilities.custom_visuals];
+    setup();
+    expect(screen.getAllByRole('switch')).toHaveLength(1);
   });
 });

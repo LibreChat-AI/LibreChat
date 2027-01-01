@@ -5,6 +5,7 @@ import type { StoredContentPart, TAttachment } from 'librechat-data-provider';
 import type { PartRenderers } from '@librechat/chat/components';
 /** Registers the key dialog and recovery actions an error part draws through the host. */
 import '~/components/Messages/Content/Error/register';
+import { renderFollowChoice } from '~/components/Chat/approval/choice';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import { useChatApprovalHost } from './ApprovalContext';
 import { setAppApprovalHooks } from './Parts/slots';
@@ -14,6 +15,7 @@ import './toolCallSlots';
  *  move into this app's composer. */
 setAppApprovalHooks({
   useApprovalResumeHost: useChatApprovalHost,
+  renderFollowChoice,
   useAskAnswerMode,
 });
 

@@ -1,3 +1,5 @@
+import type { ToolNeeds } from './subscriptions';
+
 /**
  * A conversation following one pull request: the provider's events about it continue that
  * conversation instead of starting new ones, under the subscription that allowed it.
@@ -42,6 +44,12 @@ export interface Watch {
   instructions?: string;
   /** The only event types that reach the chat. Absent: every type about the item. */
   events?: string[];
+  /** `false`: its turns use no tools, whatever the trigger allows. */
+  tools?: boolean;
+  /** Events by bots reach the chat too, whether or not the trigger lets bots in. */
+  bots?: boolean;
+  /** The tools its agent asked for that the person has not turned down. */
+  needs?: ToolNeeds;
   /** Why the latest event did not reach the chat, until one does again. */
   held?: WatchHold;
   /** When it was made, as an ISO date. */

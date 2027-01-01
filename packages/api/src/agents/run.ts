@@ -98,6 +98,7 @@ import type { CodeExecutionContext } from '~/agents/execution';
 import type { SubagentCodeHostArgSpecs } from '~/code/targets';
 import type { SdkFileSession } from './remoteSdk/attachments';
 import type { PlanToolDefinition } from './turnContext/tools';
+import type { CallRefusals } from '~/agents/hitl/refusals';
 import type { SessionSpendFetch } from './sessions/budget';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
@@ -292,6 +293,7 @@ import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getReasoningReplayTarget } from './reasoningReplay';
+import { hasScheduleConsent } from '~/schedules/configured';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
@@ -305,6 +307,7 @@ import { canSkillLearningPause } from '~/skills/learning';
 import { getTeamConfigId } from '~/agents/lazySubagents';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
+import { resolveKeptPictures } from '~/agents/pictures';
 import { isSubscribeTool } from '~/agents/events/names';
 import { getProviderAddress } from '~/app/destinations';
 import { buildLangfuseConfig } from '~/langfuse/config';
@@ -423,17 +426,28 @@ export function getRunMCPToolAliases(run: object | null | undefined): readonly M
   return run == null ? [] : (runMCPToolAliases.get(run) ?? []);
 }
 
+/**
+ * Tools each run had from its start because `tool_search` found them before it. The SDK reports
+ * only what the run itself found.
+ */
+const runRestoredTools = new WeakMap<object, ReadonlySet<string>>();
+
 export interface RunDiscoverySnapshot {
   getDiscoveredTools?: () => string[];
   getRunMessages?: () => BaseMessage[] | undefined;
 }
 
-/** Reads canonical run discovery state, with best-effort history parsing for older releases. */
+/** Every tool of the run that `tool_search` found, in this run or before it. */
 export function getRunDiscoveredTools(run: RunDiscoverySnapshot): string[] {
+  return Array.from(new Set([...(runRestoredTools.get(run) ?? []), ...readRunDiscoveries(run)]));
+}
+
+/** Reads canonical run discovery state, with best-effort history parsing for older releases. */
+function readRunDiscoveries(run: RunDiscoverySnapshot): string[] {
   if (typeof run.getDiscoveredTools === 'function') {
     const discoveredTools = run.getDiscoveredTools();
     if (Array.isArray(discoveredTools)) {
-      return Array.from(new Set(discoveredTools));
+      return discoveredTools;
     }
   }
 
@@ -4167,9 +4181,11 @@ export async function createRun({
   hitlCapable = false,
   toolsAsk = false,
   approvalCard = false,
+  choosesTools = false,
   pauseGap,
   resolvedToolApprovalHooks,
   skillLearning,
+  refusals,
   toolApprovalStorage,
   previewFollow,
   reviewedToolApprovals,
@@ -4362,14 +4378,19 @@ export async function createRun({
    * Builder write tools that ask are offered only then, and only with `hitlCapable`.
    */
   approvalCard?: boolean;
+  /** Whether that card can ask which tools later runs may use: the chat's own, no channel's or API's. */
+  choosesTools?: boolean;
   /**
    * What a scheduled run that could pause is missing on this deployment, from
    * `resolveScheduledPause`. Such a run arrives with `hitlCapable` off and starts anyway:
-   * its ask-user tool is left out and a call that needs approval is refused. Only that
-   * caller sets it; every other caller without a resume path is still refused an agent
-   * whose code runs on an attached machine.
+   * its ask-user tool is left out and a call that needs approval is refused. `foreground`
+   * is the same for an API request whose caller waits for the answer. Only those callers
+   * set it; every other caller without a resume path is still refused an agent whose code
+   * runs on an attached machine.
    */
-  pauseGap?: ScheduledPauseGap;
+  pauseGap?: ScheduledPauseGap | 'foreground';
+  /** Words and lists the calls that are refused, for a run that cannot pause and reports them. */
+  refusals?: CallRefusals;
   /**
    * The run's approval hooks, from a caller that needed them to decide whether the run can
    * pause. Every other caller leaves them out and they are built here, so the hook factories
@@ -4665,6 +4686,7 @@ export async function createRun({
         reviewedToolApprovals.bindings?.[id],
       ]),
     );
+  const scheduleTools = hasScheduleConsent(appConfig) ? 'choose' : 'all';
   const automationReview = createAutomationReview(
     runApproval.asks,
     (id) => codeFileAgents.get(id ?? agents[0].id),
@@ -4673,6 +4695,7 @@ export async function createRun({
     conversationId ?? requestBody?.conversationId,
     followReplay,
     proposals,
+    choosesTools ? scheduleTools : undefined,
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
@@ -5114,15 +5137,27 @@ export async function createRun({
         toolRegistry = new Map(toolRegistry);
         toolRegistry.delete(ASK_USER_QUESTION_TOOL_NAME);
       }
-      if (hitlCapable && !isSubagent && !askToolAdminDisabled && planned?.defer_loading !== true) {
+      /**
+       * A run that cannot ask, such as one an event started, still sends the tool where the turn
+       * context fixes the tool list: without it, the provider's cache of the whole chat is lost.
+       */
+      const keepsBound = !hitlCapable && toolDispatch != null && planned != null;
+      const disabled =
+        planned?.disabled ?? (keepsBound ? { reason: 'unavailable' as const } : undefined);
+      if (
+        (hitlCapable || keepsBound) &&
+        !isSubagent &&
+        !askToolAdminDisabled &&
+        planned?.defer_loading !== true
+      ) {
         graphTools = [
           createAskUserQuestionTool(toolInputValidationErrors) as unknown as GenericTool,
         ];
-        if (planned?.disabled != null) {
+        if (disabled != null) {
           toolRegistry = new Map(toolRegistry ?? []);
           toolRegistry.set(ASK_USER_QUESTION_TOOL_NAME, {
             name: ASK_USER_QUESTION_TOOL_NAME,
-            disabled: planned.disabled,
+            disabled,
           } as PlanToolDefinition);
         }
       }
@@ -5192,6 +5227,7 @@ export async function createRun({
       maxContextTokens,
       useLegacyContent: agent.useLegacyContent ?? false,
       vision: agent.vision,
+      keepArtifacts: keptPictures,
       discoveredTools:
         !isSubagent && discoveredTools.size > 0 ? Array.from(discoveredTools) : undefined,
       summarizationEnabled:
@@ -5270,6 +5306,7 @@ export async function createRun({
   };
 
   const agentsEndpointConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
+  const keptPictures = resolveKeptPictures(agentsEndpointConfig);
   const attachedCodeEnvironmentAgentIds = collectAttachedCodeEnvironmentAgentIds(agents);
   const attachedCodeEnvironmentSettings = collectAttachedCodeEnvironmentPolicySettings(agents);
   const codeApprovalPolicies = collectAttachedCodeApprovalPolicies(agents);
@@ -5293,7 +5330,7 @@ export async function createRun({
           attachedCodeEnvironmentAgentIds,
           attachedCodeEnvironmentSettings,
           codeApprovalMode,
-          hitlCapable,
+          hitlCapable || refusals != null,
           liveCodeApprovalMode &&
             createLiveCodeApprovalMode({
               initial: codeApprovalMode,
@@ -5472,7 +5509,7 @@ export async function createRun({
       ASK_USER_QUESTION_TOOL_NAME,
     );
   const nativeEditFileAgentIds = collectNativeEditFileAgentIds(agents);
-  /** A run whose caller cannot be asked has no storage, wherever it executes. */
+  /** A run whose caller passes no storage has none, wherever it executes. */
   const approvalStorage =
     toolApprovalStorage && (getRunSecrets()?.approvals ?? toolApprovalStorage);
   const agentApprovalSession = createAgentToolApprovalSession({
@@ -5762,10 +5799,11 @@ export async function createRun({
     sessionId: requestBody?.conversationId,
     // `ask` needs the checkpointer + resume surface; without HITL wiring the
     // source tightens plugin `ask` decisions to `deny` rather than stranding
-    // the run on an un-resumable interrupt.
-    askDecisionSupported: hitl != null,
+    // the run on an un-resumable interrupt. With `refusals` they stay, for the SDK to block.
+    askDecisionSupported: hitl != null || refusals != null,
   });
   if (hooks) applyReadRulesToCopies(hooks, resolvedRunId, answerLimits);
+  if (hooks) refusals?.apply(hooks);
 
   /** A remote subagent asks through its own graph, which waits only in a run that can. */
   const childrenAsk =
@@ -5776,6 +5814,7 @@ export async function createRun({
       agentsEndpointConfig?.checkpointer,
       conversationId ?? requestBody?.conversationId,
       hooks?.hasHookFor('Stop', resolvedRunId) || hooks?.hasHookFor('StopFinalize', resolvedRunId),
+      keptPictures,
     );
     graphConfig.compileOptions = { ...graphConfig.compileOptions, checkpointer };
     a2aChildHost.canAsk = childrenAsk && checkpointer != null;
@@ -6059,6 +6098,7 @@ export async function createRun({
   }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
+  runRestoredTools.set(run, discoveredTools);
   registerA2APausedTasks(run, a2aChildPauses);
 
   if (compactionControl != null) {

@@ -44,9 +44,9 @@ export function getAppContentParts(): (props: ContentPartsSlotProps) => ReactNod
 }
 
 /** The host slots a reply's markdown elements fill with app components: the code block that can
- *  run, and the mermaid diagram. */
+ *  run, the mermaid diagram, and the visual that a model drew itself. */
 export type AppMarkdownSlots = Required<
-  Pick<MessagePartsHost, 'renderCodeBlock' | 'renderMermaid' | 'renderFileLink'>
+  Pick<MessagePartsHost, 'renderCodeBlock' | 'renderMermaid' | 'renderVisual' | 'renderFileLink'>
 >;
 
 let appMarkdownSlots: AppMarkdownSlots | null = null;
@@ -100,7 +100,7 @@ export function getAppErrorSlots(): AppErrorSlots | null {
 /** The hooks a paused tool call or question in a message resumes the run through and shares with
  *  the composer. */
 export type AppApprovalHooks = Required<
-  Pick<MessagePartsHost, 'useApprovalResumeHost' | 'useAskAnswerMode'>
+  Pick<MessagePartsHost, 'useApprovalResumeHost' | 'useAskAnswerMode' | 'renderFollowChoice'>
 >;
 
 let appApprovalHooks: AppApprovalHooks | null = null;

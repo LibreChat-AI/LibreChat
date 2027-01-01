@@ -1053,6 +1053,24 @@ describe('createWatchHandlers', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it('lets the turns of a followed item use tools again, for its own person alone', async () => {
+    const { id, expiresAt: _end, createdAt: _made, ...watch } = await stored();
+    await watches.add(
+      OWNER,
+      { ...watch, madeBy: 'agent', tools: false },
+      { max: 5, ttlMs: 60_000 },
+    );
+    expect(await watches.get(id, OWNER)).toMatchObject({ tools: false });
+    const handlers = createWatchHandlers({ watches, subscriptions: live });
+    const other = response();
+    await handlers.allow(request({ user: { id: OTHER }, params: { id } }), other.api as never);
+    expect(other.res).toMatchObject({ statusCode: 404, body: { code: 'watch_not_found' } });
+    const ok = response();
+    await handlers.allow(request({ params: { id } }), ok.api as never);
+    expect(ok.res).toMatchObject({ statusCode: 200, body: { id } });
+    expect(await watches.get(id, OWNER)).not.toHaveProperty('tools');
+  });
+
   it("lists the caller's watches on a conversation and refuses a missing conversation id", async () => {
     await stored();
     await stored(OTHER);

@@ -44,6 +44,7 @@ export type {
   MessagePartsFilePreviewProps,
   MarkdownCodeBlockProps,
   MarkdownMermaidProps,
+  MessagePartsVisualProps,
   MarkdownExtensions,
   MessagePartsUserTextPreferences,
   ExhibitPanel,
@@ -266,6 +267,7 @@ export type {
   MessageSlotProps,
   WakeupSlotProps,
   EventNoticeSlotProps,
+  ScheduleNoticeSlotProps,
   EventSubscriptionSlotProps,
   MessageBodySlotProps,
 } from './react/messages/host';

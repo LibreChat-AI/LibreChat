@@ -1533,7 +1533,9 @@ describe('useNewConvo reset cleanup', () => {
       }
       const next = renderHook(() => useNewConvo(), { wrapper: QueryWrapper });
       act(() => next.result.current.newConversation());
-      expect(clearUploadRecovery).toHaveBeenCalledWith('pending-search', mockSaveDrafts);
+      expect(clearUploadRecovery).toHaveBeenCalledWith('pending-search', {
+        retainFileSearch: mockSaveDrafts,
+      });
       expect(getDefaultStore().get(filesFamily(0)).size).toBe(0);
       next.unmount();
 
@@ -1615,7 +1617,9 @@ describe('useNewConvo reset cleanup', () => {
       beginFileSearchUpload('answer-upload', 'answer-origin');
       const next = renderHook(() => useNewConvo(2), { wrapper: QueryWrapper });
       act(() => next.result.current.newConversation());
-      expect(clearUploadRecovery).toHaveBeenCalledWith('answer-upload', mode === 'active');
+      expect(clearUploadRecovery).toHaveBeenCalledWith('answer-upload', {
+        retainFileSearch: mode === 'active',
+      });
       next.unmount();
       source.unmount();
       mockFileList = [

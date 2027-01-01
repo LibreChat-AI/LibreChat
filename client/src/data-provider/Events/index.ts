@@ -399,11 +399,21 @@ export function useEventWatches(conversationId?: string, enabled = true) {
 }
 
 /** What chats follow under one trigger, the latest first. */
-export function useFollowedItems(subscription: string) {
+export function useFollowedItems(subscription: string, enabled = true) {
   return useQuery<ListedWatch[]>(
     [QueryKeys.agentEventWatches, 'subscription', subscription],
     () => dataService.getAgentEventSubscriptionWatches(subscription).then((res) => res.watches),
-    { retry: false, refetchOnWindowFocus: true },
+    { enabled, retry: false, refetchOnWindowFocus: true },
+  );
+}
+
+/** Lets the turns of one followed item use what its trigger allows. */
+export function useAllowWatch() {
+  const queryClient = useQueryClient();
+  return useMutation(
+    [MutationKeys.allowAgentEventWatch],
+    (id: string) => dataService.allowAgentEventWatch(id),
+    { onSettled: () => queryClient.invalidateQueries([QueryKeys.agentEventWatches]) },
   );
 }
 

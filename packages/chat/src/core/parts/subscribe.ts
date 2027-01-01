@@ -1,6 +1,5 @@
-import { SUBSCRIBE, SUBSCRIBE_INSTRUCTIONS_MAX } from 'librechat-data-provider';
-
-import type { FollowTerms } from 'librechat-data-provider';
+import { SUBSCRIBE, toolNeedsSchema, SUBSCRIBE_INSTRUCTIONS_MAX } from 'librechat-data-provider';
+import type { FollowTerms, ToolNeeds } from 'librechat-data-provider';
 
 /** What a `subscribe` call asks for, read from its arguments. */
 export interface SubscribeRequest extends Partial<FollowTerms> {
@@ -8,14 +7,24 @@ export interface SubscribeRequest extends Partial<FollowTerms> {
   /** Only these event types. Absent: everything about the item. */
   events?: string[];
   instructions?: string;
+  /** The tools the agent asks for. Asking allows nothing. */
+  needs?: ToolNeeds;
 }
 
-const FIELDS = new Set(['item', 'events', 'instructions', 'days']);
+const FIELDS = new Set(['item', 'events', 'instructions', 'days', 'bots', 'needs']);
 const MAX_ITEM_CHARS = 500;
 const MAX_EVENTS = 20;
 
 const isPlain = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length <= max && /^[ -~]+$/.test(value);
+
+/** Reads what tools a call asks for, or nothing where a name holds more than it shows. */
+export function readNeeds(value: unknown): ToolNeeds | undefined {
+  const asked = toolNeedsSchema.safeParse(value);
+  return asked.success && asked.data.tools.every((tool) => isPlain(tool, 256))
+    ? asked.data
+    : undefined;
+}
 
 /**
  * Reads the call, or nothing where a person would be shown less than it holds: another tool of
@@ -37,7 +46,7 @@ export function readSubscribeRequest(
     )
       return undefined;
   }
-  const { item, events, instructions, days } = args;
+  const { item, events, instructions, days, bots, needs } = args;
   if (!isPlain(item, MAX_ITEM_CHARS)) return undefined;
   const request: SubscribeRequest = { item };
   if (events != null) {
@@ -56,6 +65,14 @@ export function readSubscribeRequest(
   if (days != null) {
     if (typeof days !== 'number') return undefined;
     request.days = days;
+  }
+  if (bots != null) {
+    if (typeof bots !== 'boolean') return undefined;
+    request.bots = bots;
+  }
+  if (needs != null) {
+    request.needs = readNeeds(needs);
+    if (!request.needs) return undefined;
   }
   return request;
 }

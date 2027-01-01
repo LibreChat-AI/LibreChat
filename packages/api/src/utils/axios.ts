@@ -12,6 +12,7 @@ import { isAddressCheckedAgent, assertProxyUrl, isSocksProxy, SOCKS_ADDRESS_CHEC
 import { isClientDisconnect, isPrefetchCancel } from './streams';
 import { getTunnelAgent, isExcludedAddress } from './proxy';
 import { getOutboundTimeout } from './timeouts';
+import { isOwnedAbortError } from './errors';
 
 /** The proxy axios would take from the environment, unless `NO_PROXY` covers the target for it. */
 function getStandardProxy(url: string): string | undefined {
@@ -92,10 +93,18 @@ const renderResponseData = (data: unknown): unknown => {
 export const logAxiosError = ({
   message,
   error,
+  signal,
 }: {
   message: string;
   error: AxiosError | Error | unknown;
+  /** The run's own signal: a request that it ended is not a failure. */
+  signal?: AbortSignal;
 }): string => {
+  if (isOwnedAbortError(error, signal)) {
+    const logMessage = `${message} Stopped`;
+    logger.debug(logMessage);
+    return logMessage;
+  }
   if (isClientDisconnect(error)) {
     const logMessage = `${message} Client disconnected`;
     logger.debug(logMessage);

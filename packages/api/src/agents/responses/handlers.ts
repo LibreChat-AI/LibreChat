@@ -163,6 +163,7 @@ export function buildResponse(
     error: null,
     tools: context.tools ?? [],
     ...(context.mcp != null && { mcp: context.mcp }),
+    ...(context.refusedCalls && { refused_calls: context.refusedCalls }),
     tool_choice: 'auto',
     truncation: 'disabled',
     parallel_tool_calls: true,

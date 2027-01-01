@@ -713,6 +713,7 @@ export async function runRemoteChat(
       );
       isSpent = run.isSpent;
       const ending = await completeOpenAIToolCalls(projection, run.execute);
+      context.refusedCalls = run.readRefusals();
       /** The protocol has no reason of its own for the steps of an agent. */
       const finish = ending === 'step_limit' ? 'length' : (ending ?? 'stop');
 

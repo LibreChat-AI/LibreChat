@@ -725,3 +725,37 @@ test('background responses: what the owner stops allowing is gone after an appro
   assert.match(system[1], /Be brief/);
   assert.doesNotMatch(system[1], /French|rhymes/);
 });
+
+const edits: Array<[string, (path: string) => Json]> = [
+  ['read_file', (path) => ({ path })],
+  ['create_file', (path) => ({ path, content: 'new', overwrite: true })],
+  ['edit_file', (path) => ({ path, old_text: 'old', new_text: 'new' })],
+];
+
+for (const [name, args] of edits) {
+  test(`Stop ends the read of ${name}`, { timeout: 60_000 }, async () => {
+    const current = begin();
+    const agent = await current.agent('main', { tools: ['execute_code'] });
+    const id = label();
+    /* The code service takes this long to answer. */
+    const path = `/mnt/data/${id}-E2E_TAKES:10000.md`;
+    current.script('main', { tools: [{ name, args: args(path) }] }, { text: ['Done'] });
+    const reads = async () => (await harness.code.runs()).filter(({ code }) => code.includes(id));
+    const until = async (ready: () => Promise<boolean>) => {
+      while (!(await ready())) await new Promise((resolve) => setTimeout(resolve, 25));
+    };
+
+    const started = await chat.start(chat.turn(agent, 'Go on'));
+    const stream = await chat.follow(started);
+    await until(async () => (await reads()).length > 0);
+    const begun = performance.now();
+    await chat.stop(started);
+    await until(async () => (await reads())[0].ended != null);
+
+    assert.equal((await reads())[0].ended, 'dropped');
+    assert.ok(performance.now() - begun < 5_000, 'the read ended before the service answered');
+    await stream.ended;
+    await harness.store.settled(() => chat.idle());
+    assert.equal((await reads()).length, 1, 'nothing was written after the stop');
+  });
+}

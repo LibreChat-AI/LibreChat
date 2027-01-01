@@ -298,6 +298,7 @@ export const appMessagePartsHost: MessagePartsHost = {
   useToolCallChrome: useAppToolCallChrome,
   renderCodeBlock: (props) => getAppMarkdownSlots()?.renderCodeBlock(props) ?? null,
   renderMermaid: (props) => getAppMarkdownSlots()?.renderMermaid(props) ?? null,
+  renderVisual: (props) => getAppMarkdownSlots()?.renderVisual(props) ?? props.describe(false),
   renderFileLink: (props) => getAppMarkdownSlots()?.renderFileLink(props) ?? null,
   useFileDownload: useAppFileDownload,
   useImageArea,
@@ -310,6 +311,7 @@ export const appMessagePartsHost: MessagePartsHost = {
   renderSetKeyDialog: (props) => getAppErrorSlots()?.renderSetKeyDialog(props) ?? null,
   renderErrorActions: (props) => getAppErrorSlots()?.renderErrorActions(props) ?? null,
   useApprovalResumeHost: () => getAppApprovalHooks().useApprovalResumeHost(),
+  renderFollowChoice: (props) => getAppApprovalHooks().renderFollowChoice(props),
   useAskAnswerMode: (conversationId) => getAppApprovalHooks().useAskAnswerMode(conversationId),
 };
 

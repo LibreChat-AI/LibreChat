@@ -346,6 +346,14 @@ export const confirmRunGrantSchema = consentChoice.strict().refine(allowsSomethi
 export type ConfirmRunGrant = z.infer<typeof confirmRunGrantSchema>;
 
 /**
+ * What a person chose on the card of a chat that is to follow something: no tools for this item
+ * whatever the trigger allows (`none`), what the trigger allows already (`keep`), or a grant. On
+ * the card of a new schedule: no tools, or a grant.
+ */
+export const followAccessSchema = z.union([z.enum(['none', 'keep']), confirmRunGrantSchema]);
+export type FollowAccess = z.infer<typeof followAccessSchema>;
+
+/**
  * The owner's choice for a schedule that is being created, made from the offer for its agent.
  * There is no stored grant yet, so no revision to expect.
  */
@@ -396,6 +404,9 @@ export interface RunGrantRenewal {
   expiresAtMs?: number;
 }
 
+/** What an MCP server says a tool does: it only reads, or it changes things but deletes nothing. */
+export type ToolEffect = 'reads' | 'writes';
+
 export const revokeRunGrantSchema = z.object({ expectedRevision: identifier }).strict();
 
 export interface RunGrantView {
@@ -434,6 +445,8 @@ export interface RunGrantView {
     unusedServers?: string[];
     /** The names of items that are not named by their own key, such as a single skill. */
     labels?: Record<string, string>;
+    /** What servers say of their own tools. It only words the list: a tool without one may do anything. */
+    effects?: Record<string, ToolEffect>;
     /**
      * Selections of a whole server or of all skills whose tools could not be listed. What the
      * stored grant allows of them stays on offer, and nothing is added.

@@ -145,7 +145,7 @@
             "item": {
               "call_id": "call_golden_101_1",
               "id": "<item:2>",
-              "output": "Blocked: Blocked by hook",
+              "output": "Blocked: guarded_mcp_plain needs approval, and this request cannot wait for one, so it did not run. Go on without it. The Responses API with `background: true` can wait for approval.",
               "status": "completed",
               "type": "function_call_output"
             },
@@ -159,7 +159,7 @@
             "item": {
               "call_id": "call_golden_101_1",
               "id": "<item:2>",
-              "output": "Blocked: Blocked by hook",
+              "output": "Blocked: guarded_mcp_plain needs approval, and this request cannot wait for one, so it did not run. Go on without it. The Responses API with `background: true` can wait for approval.",
               "status": "completed",
               "type": "function_call_output"
             },
@@ -313,7 +313,7 @@
                 {
                   "call_id": "call_golden_101_1",
                   "id": "<item:2>",
-                  "output": "Blocked: Blocked by hook",
+                  "output": "Blocked: guarded_mcp_plain needs approval, and this request cannot wait for one, so it did not run. Go on without it. The Responses API with `background: true` can wait for approval.",
                   "status": "completed",
                   "type": "function_call_output"
                 },
@@ -337,6 +337,13 @@
               "previous_response_id": null,
               "prompt_cache_key": null,
               "reasoning": null,
+              "refused_calls": [
+                {
+                  "call_id": "call_golden_101_1",
+                  "name": "guarded_mcp_plain",
+                  "reason": "approval_required"
+                }
+              ],
               "safety_identifier": null,
               "service_tier": "default",
               "status": "completed",
@@ -426,7 +433,7 @@
           ]
         },
         {
-          "content": "Blocked: Blocked by hook",
+          "content": "Blocked: guarded_mcp_plain needs approval, and this request cannot wait for one, so it did not run. Go on without it. The Responses API with `background: true` can wait for approval.",
           "name": "guarded_mcp_plain",
           "role": "tool",
           "tool_call_id": "call_golden_101_1"

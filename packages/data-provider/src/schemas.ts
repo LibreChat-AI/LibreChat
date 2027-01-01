@@ -523,6 +523,7 @@ export const defaultAgentFormValues = {
   allow_parameter_overrides: undefined as boolean | null | undefined,
   allow_caller_instructions: undefined as boolean | null | undefined,
   visuals: undefined as boolean | null | undefined,
+  custom_visuals: undefined as boolean | null | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
   plugins: undefined as AgentPlugin[] | undefined,
@@ -1106,6 +1107,8 @@ export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
 export const tTriggerDetailSchema = z.object({
   ...triggerItemFields,
   ...triggerDetailFields,
+  /** The item's own key, which a new name of its repository leaves as it is. */
+  key: z.string().optional(),
   /**
    * On a turn that answers several events at once: the others, oldest
    * first. The fields beside this one describe the event the turn's delivery carried. A client

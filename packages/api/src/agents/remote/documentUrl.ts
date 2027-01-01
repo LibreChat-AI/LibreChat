@@ -1,20 +1,32 @@
 import fetch from 'node-fetch';
 import type { ServerRequest } from '~/types';
 import { runGuardedEncode } from '~/files/encode/memoryGuard';
+import { DocumentServiceError } from '~/files/upload/errors';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { createSSRFSafeAgents } from '~/auth/agent';
-import { countPdfPages } from '~/files/validation';
+import { readPdfPages } from '~/files/validation';
 import { isBinaryBuffer } from '~/skills/binary';
 
 export class FileInputError extends Error {
   constructor(
     message: string,
     readonly status = 400,
-    readonly code: 'invalid_file_input' | 'file_storage_unavailable' = 'invalid_file_input',
+    readonly code:
+      | 'invalid_file_input'
+      | 'file_check_unavailable'
+      | 'file_storage_unavailable' = 'invalid_file_input',
   ) {
     super(message);
   }
 }
+
+/** The server could not look at a PDF, which says nothing about the file. */
+export const uncheckedPdf = (): FileInputError =>
+  new FileInputError(
+    'The PDF could not be checked right now. Try again.',
+    503,
+    'file_check_unavailable',
+  );
 
 /** Mirrors the Responses maximum combined file input size. Operator limits can lower it. */
 export const MAX_REMOTE_DOCUMENT_BYTES = 50 * 1024 * 1024;
@@ -126,11 +138,14 @@ export async function readRemoteDocument(
       httpsAgent.destroy();
     }
   });
-  if (
-    type === 'application/pdf' &&
-    !(await countPdfPages(buffer, req.config?.fileConfig?.pdfPageCount))
-  ) {
-    throw new FileInputError('Remote PDF is invalid.');
+  if (type === 'application/pdf') {
+    const limits = req.config?.fileConfig?.pdfPageCount;
+    const pages = await readPdfPages(buffer, limits).catch((error) => {
+      throw error instanceof DocumentServiceError ? uncheckedPdf() : error;
+    });
+    if (!pages) {
+      throw new FileInputError('Remote PDF is invalid.');
+    }
   }
   if (signal?.aborted) throw new FileInputError('Document request cancelled.');
   return { type, bytes: buffer.length, content: buffer.toString('base64') };

@@ -229,6 +229,7 @@ export const AppService = async (params?: {
     spreadsheetParsing: config.spreadsheetParsing,
     violationLog: config.violationLog,
     messages: config.messages,
+    visuals: config.visuals,
     concurrency: config.concurrency,
     mcpSettings,
     mcpAppSandbox,

@@ -10,6 +10,7 @@ import type {
   ScheduledMCPIdentity,
   ScheduleAuthorization,
   ScheduledMCPEnrollment,
+  ToolNeeds,
 } from 'librechat-data-provider';
 import type { ScheduleMethods, StoredCadence, ISchedule } from '@librechat/data-schemas';
 import type { ScheduleUserContext, ScheduleMCPPreflight, ScheduleLimits } from './types';
@@ -368,6 +369,9 @@ function matchesCreateIntent(
 /** The chat an agent makes a schedule from, and how many unfinished ones it may have there. */
 export interface ScheduleSource extends TScheduleOrigin {
   maxPerChat: number;
+  needs?: ToolNeeds;
+  /** The person chose no tools for its runs. */
+  toolless?: boolean;
 }
 
 export interface ScheduleWriter {
@@ -716,6 +720,10 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
     ) {
       return { ok: false, error: refuseConsent(new RunGrantError('consent_invalid')) };
     }
+    // What a person chose on a card is kept to, or nothing is made.
+    if (source && (source.toolless || authorization) && limits.mcpConsent?.enabled !== true) {
+      return { ok: false, error: refuseConsent(new RunGrantError('consent_unavailable')) };
+    }
     let consent: Pick<ISchedule, 'mcpConsent' | 'mcpConsentRequired'> = {};
     if (limits.mcpConsent?.enabled === true) {
       if (authorization == null || deps.grant == null) {
@@ -823,7 +831,11 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
           endsAt: bounds.endsAt,
           maxRuns: bounds.maxRuns,
           retryAt: heldUntil(bounds),
-          ...(source && { origin: { conversationId: source.conversationId } }),
+          ...(source && {
+            origin: { conversationId: source.conversationId },
+            ...(source.needs && { needs: source.needs }),
+            ...(source.toolless && { toolless: true }),
+          }),
           chatProjectId: project.value,
           id,
           user: user.id as never,

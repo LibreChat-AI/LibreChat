@@ -11,6 +11,7 @@ import {
   getShellHandlerIssue,
   getCommandShellIssue,
 } from './executor';
+import { isGone, waitFor, waitForExit } from './exit.helper';
 import { PluginHookFailure } from './guard';
 
 let pluginRoot: string;
@@ -616,51 +617,6 @@ describe('createCommandExecutor', () => {
     ).resolves.toEqual({});
   });
 
-  const isGone = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'EPERM') {
-        return false;
-      }
-      return true;
-    }
-    if (process.platform === 'win32') {
-      return false;
-    }
-    if (process.platform !== 'linux') {
-      try {
-        return childProcess
-          .execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
-          .trim()
-          .startsWith('Z');
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-          throw err;
-        }
-        return true;
-      }
-    }
-    try {
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-      return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code === 'ENOENT' || code === 'ESRCH') {
-        return true;
-      }
-      throw err;
-    }
-  };
-  const waitFor = async (condition: () => boolean, label: string): Promise<void> => {
-    const deadline = Date.now() + 5_000;
-    while (!condition() && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    if (!condition()) {
-      throw new Error(`Timed out waiting for: ${label}`);
-    }
-  };
   const posixDescribe = process.platform === 'win32' ? describe.skip : describe;
 
   if (process.platform === 'win32') {
@@ -747,6 +703,12 @@ exit 2`;
   }
 
   posixDescribe('POSIX process-group cleanup', () => {
+    let kill: jest.SpiedFunction<typeof process.kill>;
+
+    beforeEach(() => {
+      kill = jest.spyOn(process, 'kill');
+    });
+
     test('escalates to a group SIGKILL when a descendant survives SIGTERM past the wrapper', async () => {
       const pidFile = path.join(pluginData, 'survivor.pid');
       const controller = new AbortController();
@@ -776,7 +738,7 @@ exit 2`;
       /** The wrapper exits on SIGTERM while the trap-protected descendant survives. */
       await expect(pending).resolves.toEqual({});
       expect(isGone(survivorPid)).toBe(false);
-      await waitFor(() => isGone(survivorPid), `survivor process ${survivorPid} to exit`);
+      await waitForExit(survivorPid, 'survivor', kill);
       expect(isGone(survivorPid)).toBe(true);
     });
 
@@ -803,7 +765,7 @@ exit 2`;
       expect(output).toEqual({ reason: 'scheduled' });
       const holderPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
       expect(holderPid).toBeGreaterThan(0);
-      await waitFor(() => isGone(holderPid), `holder process ${holderPid} to exit`);
+      await waitForExit(holderPid, 'holder', kill);
       expect(isGone(holderPid)).toBe(true);
     });
 
@@ -830,7 +792,7 @@ exit 2`;
       await waitFor(() => fs.existsSync(pidFile), `pid file ${pidFile}`);
       const workerPid = Number((await fs.promises.readFile(pidFile, 'utf8')).trim());
       expect(workerPid).toBeGreaterThan(0);
-      await waitFor(() => isGone(workerPid), `worker process ${workerPid} to exit`);
+      await waitForExit(workerPid, 'worker', kill);
       expect(isGone(workerPid)).toBe(true);
     });
   });

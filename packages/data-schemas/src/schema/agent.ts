@@ -116,6 +116,9 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
     visuals: {
       type: Boolean,
     },
+    custom_visuals: {
+      type: Boolean,
+    },
     stateful_code_sessions: {
       type: Boolean,
     },

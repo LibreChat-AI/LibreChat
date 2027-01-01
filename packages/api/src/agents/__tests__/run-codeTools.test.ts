@@ -1010,8 +1010,11 @@ describe('an agent that reaches an attached machine after the run was built with
     });
   });
 
-  it('refuses it for a caller that cannot pause', async () => {
-    const run = await build(lateChild(), { hitlCapable: false });
+  it.each([
+    ['cannot pause', {}],
+    ['cannot pause and refuses single calls', { pauseGap: 'foreground' }],
+  ])('refuses it for a caller that %s', async (_name, options) => {
+    const run = await build(lateChild(), { hitlCapable: false, ...options });
 
     await expect(run.resolve()).rejects.toMatchObject({
       code: 'BYOM_TOOL_APPROVAL_UNSUPPORTED',

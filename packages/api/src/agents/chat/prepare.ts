@@ -59,6 +59,7 @@ import { createSubagentCodeRouting } from '~/code/targets';
 import { collectTurnSkills } from '~/agents/skillFiles';
 import { AgentNotFoundError } from '~/agents/errors';
 import { getMCPRequestContext } from '~/mcp/request';
+import { customVisualsOf } from '~/exhibit/visuals';
 import { joinSkillScopes } from '~/agents/plugins';
 import { findModelSpecByName } from '~/modelSpecs';
 import { resolveSender } from '~/agents/sender';
@@ -476,6 +477,9 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     build: buildAgentToolContext,
   };
 
+  /** Where others read the answer, as in Discord, it is shown as text, and the answer of a bound
+   *  thread goes to the agent it belongs to. */
+  const isRead = !hasOtherReaders(scope) && readEventBinding(scope) == null;
   const {
     access,
     agentConfigs,
@@ -494,9 +498,8 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       conversationId,
       agentChain: true,
       backgroundEndsWithRun: false,
-      /** Where others read the answer, as in Discord, it is shown as text, and the answer of a
-       *  bound thread goes to the agent it belongs to. */
-      drawsVisuals: !hasOtherReaders(scope) && readEventBinding(scope) == null,
+      drawsVisuals: isRead,
+      customVisuals: isRead ? customVisualsOf(appConfig) : undefined,
       user: { id: user.id, role: user.role },
     },
     {
@@ -531,6 +534,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     fileSearchAvailable,
     toolIntentsAvailable,
     visualsAvailable,
+    customVisuals,
     defaultActiveOnShare,
     ephemeralSkillsToggle,
     skillsCapabilityEnabled,
@@ -567,6 +571,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     backgroundToolsAvailable,
     toolIntentsAvailable,
     visualsAvailable,
+    customVisuals,
     statefulSessionsAvailable,
     memoryAvailable,
     signal,

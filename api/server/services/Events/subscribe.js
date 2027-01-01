@@ -4,7 +4,12 @@ const {
   createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
-const { createProviders, createTokenStore, createProxyAwareFetch } = require('@librechat/api');
+const {
+  createProviders,
+  createTokenStore,
+  createProxyAwareFetch,
+  GenerationJobManager,
+} = require('@librechat/api');
 const { events: integrations } = require('~/server/services/Integrations');
 const { getAppConfig } = require('~/server/services/Config/app');
 const { getConvo, findRolesByNames } = require('~/models');
@@ -37,6 +42,8 @@ module.exports = {
   }),
   usable: sharing.usable,
   changed: tokens.upkeep.changed,
+  grants: () => require('./subject').service,
+  jobs: GenerationJobManager,
   getConvo,
   findRolesByNames,
   clientUrl: process.env.DOMAIN_CLIENT,

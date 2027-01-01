@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { FileText, Image } from 'lucide-react';
 import { cn, useLocalize } from '@librechat/client';
+import { VIEWED_PICTURE_NOTE } from 'librechat-data-provider';
 import type { TAttachment, PartMetadata } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
@@ -76,7 +77,7 @@ export default function ReadFileCall({
   runStepStatus,
   initialProgress = 0.1,
   args,
-  output = '',
+  output: result = '',
   attachments,
   hideAttachments = false,
   onExpand,
@@ -93,6 +94,8 @@ export default function ReadFileCall({
   onExpand?: () => void;
 }): React.JSX.Element {
   const localize = useLocalize();
+  const isPicture = PICTURE_LINE.test(result);
+  const output = isPicture ? result.replace(`\n${VIEWED_PICTURE_NOTE}`, '') : result;
   const filePath = useMemo(
     () => parseJsonField(args, 'path') || parseJsonField(args, 'file_path'),
     [args],
@@ -115,7 +118,6 @@ export default function ReadFileCall({
 
   const highlighted = useLazyHighlight(showCode && hasOutput ? output : undefined, lang);
 
-  const isPicture = PICTURE_LINE.test(output);
   const Icon = isPicture ? Image : FileText;
   const finishedText =
     phase === 'cancelled'

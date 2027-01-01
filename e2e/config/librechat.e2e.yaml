@@ -318,6 +318,8 @@ endpoints:
       - ocr
       - run_in_background
       - stateful_code_sessions
+      - visuals
+      - custom_visuals
     # __E2E_CODE_BRIDGE_CONFIG__
     # Pull request lookups reach the fake GitHub Enterprise host
     # (e2e/setup/fake-git-host-server.js), and only for the repository the pull request

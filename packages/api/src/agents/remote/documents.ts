@@ -30,6 +30,7 @@ import {
   isAttachmentObjectNotFoundError,
 } from '~/files/encode/utils';
 import {
+  uncheckedPdf,
   FileInputError,
   MAX_REMOTE_DOCUMENT_BYTES,
   parseRemoteDocumentUrl,
@@ -44,6 +45,7 @@ import { DocumentPageLimitError, limitRequestPages } from '~/files/encode/pages'
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { runGuardedEncode } from '~/files/encode/memoryGuard';
 import { convertInputToMessages } from '../responses/service';
+import { DocumentServiceError } from '~/files/upload/errors';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveVision } from '~/endpoints/vision';
@@ -550,6 +552,7 @@ async function admitFiles(
     } catch (error) {
       if (host.signal?.aborted) throw new FileInputError('Document request cancelled.');
       if (isAttachmentObjectNotFoundError(error)) throw new FileInputError('File not found.', 404);
+      if (error instanceof DocumentServiceError) throw uncheckedPdf();
       if (error instanceof DocumentValidationError) {
         throw new FileInputError(
           'The document content or size is invalid for the configured provider.',
@@ -636,7 +639,8 @@ function leftOutReason(error: unknown, signal?: AbortSignal): string | undefined
   if (signal?.aborted) return;
   if (isAgentAttachmentLimitError(error))
     return 'The files exceed the configured attachment limit.';
-  if (error instanceof FileInputError && error.status < 500) return error.message;
+  if (!(error instanceof FileInputError)) return;
+  if (error.status < 500 || error.code === 'file_check_unavailable') return error.message;
 }
 
 /**

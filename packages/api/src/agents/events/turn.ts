@@ -7,6 +7,7 @@ import type {
 import type { IMessage } from '@librechat/data-schemas';
 import { excerpt, line, link } from './text';
 import { describe } from './providers';
+import { eventItem } from './item';
 
 /** What started a turn no person sent, as a client reads it or as its message is stored. */
 export type EventTrigger = TMessageTrigger | NonNullable<IMessage['trigger']>;
@@ -48,7 +49,7 @@ type Fields = Record<string, unknown>;
 
 /** What one event says beyond the item it is about. */
 type Subject = Pick<TTriggerDetail, 'repo' | 'number' | 'item' | 'kind'>;
-type Told = Omit<TTriggerDetail, keyof Subject | 'more'>;
+type Told = Omit<TTriggerDetail, keyof Subject | 'more' | 'key'>;
 
 function fields(value: unknown): Fields | undefined {
   return value != null && typeof value === 'object' && !Array.isArray(value)
@@ -175,7 +176,8 @@ export function toDetail(payload: unknown): TTriggerDetail | undefined {
   const rest = told(event, subject.repo != null ? PULL : ITEM_NAMES);
   if (rest == null) return;
   const more = others(event?.more, subject, event?.groupWindow === true);
-  return { ...subject, ...rest, ...(more.length > 0 && { more }) };
+  const key = eventItem(payload);
+  return { ...subject, ...rest, ...(key != null && { key }), ...(more.length > 0 && { more }) };
 }
 
 /**

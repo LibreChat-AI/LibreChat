@@ -14,6 +14,7 @@ import {
   OGDialogContent,
 } from '@librechat/client';
 import { createRoot } from 'react-dom/client';
+import { MessageContext } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ArtifactAddress } from '~/components/Exhibit/Viewer';
 import type { Slots } from '~/components/Exhibit/embed/slots';
@@ -33,6 +34,7 @@ import { initializeI18n } from '~/locales/i18n';
 import { ArtifactPreview } from '~/components/Artifacts/ArtifactPreview';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
 import UIResourceRenderer from '~/components/MCPUIResource/Renderer';
+import { CustomVisual } from '~/components/Visual';
 import { BUNDLER, FOCUSING, opened, states } from './states.mts';
 import { written } from './written.mts';
 import '@librechat/client/style.css';
@@ -158,6 +160,34 @@ function Viewed() {
         <UIResourceRenderer resource={resource} />
       </p>
     </MCPAppsPolicyProvider>
+  );
+}
+
+const message = { messageId: 'reply', conversationId: 'chat', isExpanded: false };
+
+const noSize = () => {};
+
+/** A message with visuals that a model has drawn. The test writes them into the address. */
+function Drawn() {
+  const [pages] = useState<string[]>(() => JSON.parse(decodeURIComponent(location.hash.slice(1))));
+  return (
+    <main className="bg-surface-primary text-text-primary min-h-dvh p-4">
+      <MessageContext.Provider value={message}>
+        <div className="message-render">
+          {pages.map((html, index) => (
+            <CustomVisual
+              key={index}
+              html={html}
+              title="Drawing"
+              size={html.length}
+              onSize={noSize}
+              describe={(hidden) => <p className={hidden ? 'sr-only' : ''}>What it shows.</p>}
+            />
+          ))}
+        </div>
+      </MessageContext.Provider>
+      <Input aria-label="Message" />
+    </main>
   );
 }
 
@@ -288,15 +318,14 @@ function App({ cases }: { cases: Case[] }) {
 const root = document.getElementById('root');
 if (root) {
   await initializeI18n();
+  document.documentElement.classList.toggle('dark', query.get('theme') === 'dark');
   const cases: Case[] = await (await fetch('/cases')).json();
   createRoot(root).render(
     <RecoilRoot>
       <QueryClientProvider client={new QueryClient()}>
         <Provider store={store}>
           <ToastProvider>
-            <LiveAnnouncer>
-              <App cases={cases} />
-            </LiveAnnouncer>
+            <LiveAnnouncer>{query.has('drawn') ? <Drawn /> : <App cases={cases} />}</LiveAnnouncer>
             <Toaster />
           </ToastProvider>
         </Provider>

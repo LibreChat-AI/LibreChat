@@ -623,7 +623,12 @@ function ToolFrame({ card, props }: { card: ReactNode; props: ToolRenderProps })
   return (
     <>
       {framed}
-      <HostedToolApproval approval={approval} toolCallId={toolCall.id ?? ''} args={toolCall.args} />
+      <HostedToolApproval
+        name={toolCall.name ?? ''}
+        approval={approval}
+        toolCallId={toolCall.id ?? ''}
+        args={toolCall.args}
+      />
     </>
   );
 }

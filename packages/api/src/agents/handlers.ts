@@ -74,6 +74,7 @@ import type { ToolExecutionIdentity } from '~/telemetry/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
+import type { OversizedFile } from '~/files/code/oversized';
 import type { AskingToolBatchRequest } from './hitl/input';
 import type { BackgroundToolResultState } from './harvest';
 import type { SandboxTextReader } from '~/files/code/text';
@@ -202,6 +203,11 @@ import {
   isContentFilterError,
 } from '~/middleware/contentFilter';
 import {
+  FilesUnavailableError,
+  getOversizedFiles,
+  getProvisionedFileNotice,
+} from '~/files/provision/callback';
+import {
   hasIntentArg,
   stripIntentArg,
   stripIntentLabelsFromToolDefinitions,
@@ -213,7 +219,6 @@ import {
   selectCodeEnvSkillFiles,
 } from '~/skills/codeEnv';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
-import { FilesUnavailableError, getProvisionedFileNotice } from '~/files/provision/callback';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { buildPictureResult, describePictureProblem, preparePicture } from '~/files/view';
 import { toInputRequired, createKeepAccess, getBackgroundAdvice } from '~/mcp/questions';
@@ -238,6 +243,7 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
+import { OversizedOutputs } from '~/files/code/oversized';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { getApprovalTtlMs } from '~/agents/checkpointer';
@@ -245,6 +251,7 @@ import { MCP_TOOL_NOT_SELECTED } from '~/mcp/selection';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
+import { resolveKeptPictures } from '~/agents/pictures';
 import { checkBackgroundTask } from './backgroundWait';
 import { isMcpImageToolName } from '~/files/watermark';
 import { resolvePictureLimits } from '~/code/picture';
@@ -2147,14 +2154,23 @@ async function handleSandboxImageRead(
     );
   }
   const limits = resolvePictureLimits(codeExecutionContext?.codeEnvironmentConfigSchema);
-  const picture = await preparePicture(buffer, limits.maxDimension, signal);
+  const keep = resolveKeptPictures(req?.config?.endpoints?.agents) != null;
+  const picture = await preparePicture(
+    buffer,
+    { longest: limits.maxDimension, preview: keep },
+    signal,
+  );
   if (!picture.ok) {
     return picture.error.code === 'not_a_picture'
       ? binaryHint()
       : errorResult(tc, describePictureProblem(filePath, picture.error.code));
   }
   onSuccess?.();
-  return { toolCallId: tc.id, status: 'success', ...buildPictureResult(filePath, picture.value) };
+  return {
+    toolCallId: tc.id,
+    status: 'success',
+    ...buildPictureResult(filePath, picture.value, keep),
+  };
 }
 
 /** The worker gave up on sending a picture, or its time ran out before it could say so. */
@@ -2182,18 +2198,23 @@ async function handleWorkspacePictureRead(
     return filtered;
   }
   const limits = resolvePictureLimits(codeExecutionContext.codeEnvironmentConfigSchema);
+  const keep = resolveKeptPictures(req?.config?.endpoints?.agents) != null;
   try {
     const bytes = await readWorkspacePicture({
       ...attachedWorkspaceMutationParams(codeExecutionContext, workspaceId, req, signal),
       file_path: filePath,
       max_bytes: limits.maxBytes,
     });
-    const picture = await preparePicture(bytes, limits.maxDimension, signal);
+    const picture = await preparePicture(
+      bytes,
+      { longest: limits.maxDimension, preview: keep },
+      signal,
+    );
     return picture.ok
       ? {
           toolCallId: tc.id,
           status: 'success',
-          ...buildPictureResult(displayPath, picture.value),
+          ...buildPictureResult(displayPath, picture.value, keep),
         }
       : errorResult(tc, describePictureProblem(displayPath, picture.error.code));
   } catch (error) {
@@ -2303,7 +2324,8 @@ async function handleSandboxFileFallback(
       files: ctx?.files,
       ...codeExecutionRequestParams(codeExecutionContext),
       ...(req ? { req } : {}),
-      ...(ranged ? { maxBytes: MAX_READABLE_BYTES, ...(signal ? { signal } : {}) } : {}),
+      ...(ranged ? { maxBytes: MAX_READABLE_BYTES } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (result != null && 'tooLarge' in result) {
       return errorResult(
@@ -2368,7 +2390,7 @@ async function handleSandboxFileFallback(
       content: numbered,
     };
   } catch (error) {
-    if (signal?.aborted === true && isAbortError(error)) throw error;
+    if (isOwnedAbortError(error, signal)) throw error;
     logger.warn('[handleReadFileCall] Sandbox fallback failed', getSafeErrorMetadata(error));
     const errorMessage = isMissingSandboxPathError(getThrownValueMessage(error))
       ? `"${filePath}" was not found in the code-execution sandbox. List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`
@@ -2870,6 +2892,7 @@ async function loadSandboxTextForAuthoring({
   req,
   sandboxContext,
   codeExecutionContext,
+  signal,
 }: {
   filePath: string;
   tc: ToolCallRequest;
@@ -2877,6 +2900,7 @@ async function loadSandboxTextForAuthoring({
   req?: ServerRequest;
   sandboxContext?: SandboxSessionContext;
   codeExecutionContext?: CodeExecutionContext;
+  signal?: AbortSignal;
 }): Promise<LoadedSandboxText> {
   const ext = lowercaseExtension(filePath);
   if (BINARY_EXTENSIONS_NEVER_READABLE.has(ext)) {
@@ -2897,6 +2921,7 @@ async function loadSandboxTextForAuthoring({
       files: ctx?.files,
       ...codeExecutionRequestParams(codeExecutionContext),
       ...(req ? { req } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (result != null && 'tooLarge' in result) {
       return {
@@ -2931,6 +2956,7 @@ async function loadSandboxTextForAuthoring({
       bytes: Buffer.byteLength(result.content, 'utf8'),
     };
   } catch (error) {
+    if (isOwnedAbortError(error, signal)) throw error;
     if (isSandboxMissingFileError(error)) {
       return { status: 'missing' };
     }
@@ -4639,6 +4665,7 @@ async function handleSandboxCreateFileCall({
     req,
     sandboxContext,
     codeExecutionContext,
+    signal,
   });
   if (current.status === 'error') {
     return errorResult(tc, current.message);
@@ -4709,6 +4736,7 @@ async function handleSandboxEditFileCall({
     req,
     sandboxContext,
     codeExecutionContext,
+    signal,
   });
   if (current.status === 'missing') {
     return errorResult(tc, `File not found: "${filePath}"`);
@@ -5887,6 +5915,7 @@ function toBackgroundToolFailure(toolName: string, message: string): string {
 function buildToolCallConfig(
   tc: ToolCallRequest,
   mergedConfigurable: Record<string, unknown>,
+  oversized: readonly OversizedFile[],
 ): Record<string, unknown> {
   const toolCallConfig: Record<string, unknown> = {
     id: tc.id,
@@ -5906,10 +5935,11 @@ function buildToolCallConfig(
     toolCallConfig._runtime_session_hint = tc.runtimeSessionHint;
   }
 
-  /** These only copy files out of the sandbox, so they need no more than its address. */
-  if (tc.codeSessionContext && ARTIFACT_WRITE_TOOL_NAMES.includes(tc.name)) {
-    toolCallConfig.session_id = tc.codeSessionContext.session_id;
-    toolCallConfig._injected_files = tc.codeSessionContext.files;
+  /** These only copy files out of the sandbox: they need its address and what it did not take. */
+  if (ARTIFACT_WRITE_TOOL_NAMES.includes(tc.name)) {
+    toolCallConfig.session_id = tc.codeSessionContext?.session_id;
+    toolCallConfig._injected_files = tc.codeSessionContext?.files;
+    toolCallConfig._oversized_files = oversized;
     return toolCallConfig;
   }
 
@@ -6112,6 +6142,7 @@ function getToolFailureFeedback(content: unknown): string {
 
 export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): EventHandler {
   const authoredSkills = new AuthoredSkillState();
+  const oversizedOutputs = new OversizedOutputs();
   const resumedSkillConfigurables = new Map<string, Record<string, unknown>>();
   const {
     scheduledMCPExecution,
@@ -6156,6 +6187,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
         data as ToolExecuteBatchRequest & { executionContext?: SubagentExecutionContext }
       ).executionContext;
       const authoredScope = authoredSkills.scope(agentId, executionContext);
+      /** Agents of one execution share its sandbox. */
+      const sandboxScope = authoredScope.executionId ?? '';
       const options: ToolExecuteOptions = {
         ...handlerOptions,
         onSkillAuthored: (binding) => authoredSkills.record(authoredScope, binding),
@@ -6323,6 +6356,14 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               runSignal?.aborted === true
                 ? undefined
                 : getProvisionedFileNotice(provisionedCodeFiles, tc.name);
+            const callConfigFor = (tc: ToolCallRequest): Record<string, unknown> =>
+              buildToolCallConfig(tc, mergedConfigurable, [
+                ...getOversizedFiles(provisionedCodeFiles),
+                /** A lasting sandbox keeps large files: one that is not there was removed. */
+                ...(getCodeExecutionContext(mergedConfigurable)?.executionProfile === 'stateful'
+                  ? []
+                  : oversizedOutputs.list(sandboxScope)),
+              ]);
             const withFileNotice = (
               tc: ToolCallRequest,
               result: ToolExecuteResult,
@@ -7234,7 +7275,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      *  code call still needs `session_id`/`_injected_files`/
                      *  `_runtime_session_hint` or it runs fileless on the
                      *  Code API's default runtime session. */
-                    toolCall: buildToolCallConfig(tc, mergedConfigurable),
+                    toolCall: callConfigFor(tc),
                     signal: backgroundAbortController.signal,
                     configurable: {
                       ...mergedConfigurable,
@@ -7403,6 +7444,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     );
                     if (isCodeCall) {
                       markCodeSandboxWarm();
+                      oversizedOutputs.record(sandboxScope, result.artifact);
                     }
                     const content =
                       isCodeCall && typeof result.content === 'string'
@@ -8426,7 +8468,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
 
                   let normalizedArgs: unknown = tc.args;
                   try {
-                    const toolCallConfig = buildToolCallConfig(tc, mergedConfigurable);
+                    const toolCallConfig = callConfigFor(tc);
 
                     if (
                       tc.name === Constants.BASH_PROGRAMMATIC_TOOL_CALLING ||
@@ -8657,6 +8699,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      * inspecting tool names. */
                     if (isCodeSessionAwareToolCall(tc.name, mergedConfigurable)) {
                       markCodeSandboxWarm();
+                      oversizedOutputs.record(sandboxScope, result.artifact);
                     }
 
                     // Code-execution tools emit per-call boilerplate

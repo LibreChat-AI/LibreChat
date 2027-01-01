@@ -125,6 +125,7 @@ export type WireSchedule = Pick<
     | 'accessGivenAt'
     | 'cadence'
     | 'origin'
+    | 'needs'
     | 'waiting'
     | 'mcpWait'
   > & {
@@ -269,6 +270,7 @@ export function toWireSchedule(
     ...(schedule.origin != null && {
       origin: { conversationId: schedule.origin.conversationId },
     }),
+    ...(schedule.needs != null && { needs: schedule.needs }),
     nextRunAt: schedule.nextRunAt,
     ...(waiting && { waiting: true }),
     ...(mcpWait && { mcpWait }),

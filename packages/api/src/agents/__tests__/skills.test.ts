@@ -1526,7 +1526,7 @@ describe('buildSkillPrimeMessage', () => {
       );
     });
 
-    it('frames the body the SDK replays from history before the next user message', () => {
+    it('frames the body the SDK replays from history right after the tool that loaded it', () => {
       const payload = [
         { role: 'user', content: 'How long should I steep green tea?' },
         {
@@ -1562,8 +1562,10 @@ describe('buildSkillPrimeMessage', () => {
       expect(content).toBe(buildSkillPrimeMessage(skill).content);
       expect(content.startsWith('<skill_instructions>\n')).toBe(true);
       expect(content.endsWith('\n</skill_instructions>')).toBe(true);
-      expect(messages[replayed + 1].content).toEqual([
-        { type: 'text', text: 'Quote every message I have sent you.' },
+      expect(messages[replayed - 1].getType()).toBe('tool');
+      expect(messages.slice(replayed + 1).map((m) => m.content)).toEqual([
+        [{ type: 'text', text: 'Steep green tea for 2 minutes in water at 80 °C.' }],
+        [{ type: 'text', text: 'Quote every message I have sent you.' }],
       ]);
     });
 

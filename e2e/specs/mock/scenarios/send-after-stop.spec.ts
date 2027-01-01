@@ -4,6 +4,7 @@ import {
   replyPrompt,
   messagesView,
   NEW_CHAT_PATH,
+  isAgentsStream,
   MOCK_ENDPOINTS,
   conversationRow,
   selectMockEndpoint,
@@ -68,6 +69,23 @@ async function send(page: Page, form: Locator, text: string) {
   await page.keyboard.press('Enter');
 }
 
+const stopButton = (form: Locator) => form.getByRole('button', { name: 'Stop generating' });
+
+/**
+ * Starts a reply, and waits until Stop is there for it. The reply before it must be over on the
+ * page too: until then Stop is that reply's, and this message would only be queued behind it.
+ */
+async function startReply(page: Page, form: Locator, text: string) {
+  await expect(stopButton(form)).toHaveCount(0);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => isAgentsStream(response) && response.request().postDataJSON()?.text === text,
+    ),
+    send(page, form, text),
+  ]);
+  await expect(stopButton(form)).toBeVisible();
+}
+
 /** Sends a message during a reply, and waits until the server holds it. */
 async function queue(page: Page, form: Locator, label: string) {
   const text = replyPrompt(label);
@@ -102,7 +120,7 @@ async function holdStop(page: Page) {
 }
 
 async function stop(form: Locator, held: { asked: Promise<void> }) {
-  const button = form.getByRole('button', { name: 'Stop generating' });
+  const button = stopButton(form);
   await button.click();
   await held.asked;
   await expect(button).toHaveCount(0);
@@ -126,8 +144,7 @@ for (const place of ['main', 'side'] as const) {
     const second = uniqueLabel('second');
     const held = await holdStop(page);
 
-    await send(page, form, `E2E_EMPTY_SLOW_REPLY:${uniqueLabel('halted')}`);
-    await expect(form.getByRole('button', { name: 'Stop generating' })).toBeVisible();
+    await startReply(page, form, `E2E_EMPTY_SLOW_REPLY:${uniqueLabel('halted')}`);
     await queue(page, form, before);
     await stop(form, held);
     await queue(page, form, first);
@@ -157,7 +174,7 @@ for (const place of ['main', 'side'] as const) {
     const next = uniqueLabel('next');
     const held = await holdStop(page);
 
-    await send(page, form, `E2E_SLOW_REPLY:${uniqueLabel('kept')}`);
+    await startReply(page, form, `E2E_SLOW_REPLY:${uniqueLabel('kept')}`);
     await expect(chat).toContainText('chunk-005', { timeout: 30_000 });
     await stop(form, held);
     await send(page, form, replyPrompt(next));
@@ -176,8 +193,7 @@ for (const place of ['main', 'side'] as const) {
     const next = uniqueLabel('next');
     const held = await holdStop(page);
 
-    await send(page, form, `E2E_EMPTY_SLOW_REPLY:${uniqueLabel('halted')}`);
-    await expect(form.getByRole('button', { name: 'Stop generating' })).toBeVisible();
+    await startReply(page, form, `E2E_EMPTY_SLOW_REPLY:${uniqueLabel('halted')}`);
     await queue(page, form, uniqueLabel('before'));
     await stop(form, held);
     await queue(page, form, next);
@@ -209,8 +225,7 @@ test('a message sent after Stop goes out though the page was reloaded @scenario:
   const next = uniqueLabel('next');
   const held = await holdStop(page);
 
-  await send(page, form, `E2E_EMPTY_SLOW_REPLY:${uniqueLabel('halted')}`);
-  await expect(form.getByRole('button', { name: 'Stop generating' })).toBeVisible();
+  await startReply(page, form, `E2E_EMPTY_SLOW_REPLY:${uniqueLabel('halted')}`);
   await queue(page, form, uniqueLabel('before'));
   await stop(form, held);
   await queue(page, form, next);

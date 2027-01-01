@@ -1,7 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- An answer that is complete no longer says that it stopped before it finished when the page is loaded again in the moment it ends.
+- Two queued messages that are answered quickly one after the other no longer leave the chat at "Generating a reply…". It stayed there for half a minute or longer, and a message sent from the queue waited with it.
+
 ## 0.1.0-next.26
 
+- A host that passes `renderVisual` in its message parts host draws visuals that the model wrote as a page of its own: a `visual` block of the kind `html`, with the page below the first line. That page is never part of the chat itself, so the host has to run it in a frame that reaches nothing. Without `renderVisual`, people read its title and its sentence.
 - A reply can hold a small drawing: a fenced block of the language `visual` with one JSON object is drawn as a line, area or bar chart, a comparison, a flow, a timeline or a calculator, in the chat's own font and theme colors. The drawings load with the first one on the page. A block that cannot be drawn shows its words and values, and a copied reply holds them as text and a table. `readVisual`, `describeVisual`, `visualsToText` and `visualsToSpeech` are exported from `@librechat/chat`. The reader of the block is part of `librechat-data-provider` and needs a release of it after 0.8.533. A copy has the words beside the model's own, such as "estimate", in the reader's language; `visualWords` gives them to `visualsToText`.
 - An answer stays in the chat when a queued message starts right after it. It could turn blank, or leave the chat with everything above it, when the queued message was answered.
 - A reply that a person stopped before its first word reads "Stopped" in a quiet line, also after a reload. It showed the red notice of a reply that broke off.
@@ -22,6 +28,7 @@
 - Disabled entries of a menu are dimmed in the default theme too.
 - The card of a question ends before the message jump list. It ran below the list.
 - In Safari, closing an artifact that was opened with the mouse leads back to its link. The focus was lost.
+- A turn that failed because the server could not check a PDF in time counts as a failure of a file, like the other file errors. It needs a LibreChat server that sends `file_check_unavailable`.
 
 ## 0.1.0-next.25
 

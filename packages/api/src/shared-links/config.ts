@@ -5,6 +5,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { GetAppConfigOptions } from '../app/service';
 import { withSafePolicyLinks } from '~/app/interface';
+import { customVisualsOf } from '~/exhibit/visuals';
 import { isEnabled } from '~/utils';
 
 type SharedLinkStartupEnv = NodeJS.ProcessEnv;
@@ -107,6 +108,11 @@ export function buildSharedLinkStartupPayload(
   }
   if (typeof env.CUSTOM_FOOTER === 'string') {
     payload.customFooter = env.CUSTOM_FOOTER;
+  }
+
+  const customVisuals = customVisualsOf(appConfig, env);
+  if (customVisuals) {
+    payload.customVisuals = customVisuals;
   }
 
   const {

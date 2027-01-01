@@ -80,6 +80,8 @@ export interface AppConfig {
   /** Violation log retention; unset keeps the server default */
   violationLog?: TCustomConfig['violationLog'];
   messages?: TCustomConfig['messages'];
+  /** Limits of the visuals in answers. */
+  visuals?: TCustomConfig['visuals'];
   /** Bounds on parallel per-request lookups; unset keys fall back to the server defaults */
   concurrency?: TCustomConfig['concurrency'];
   skillDeletion?: {

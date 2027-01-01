@@ -1,4 +1,9 @@
-const { canOpenProject, createScheduleFiles, createScheduleWriter } = require('@librechat/api');
+const {
+  canOpenProject,
+  createScheduleFiles,
+  createScheduleWriter,
+  GenerationJobManager,
+} = require('@librechat/api');
 const { getLimits, isUserDeleting, deleteScheduleForOwner } = require('./index');
 const { resolveAgentFireAccess } = require('./access');
 const methods = require('~/models');
@@ -33,6 +38,7 @@ const scheduleTools = {
   methods,
   writer: createScheduleWriter(scheduleWrites),
   deleteSchedule: deleteScheduleForOwner,
+  jobs: GenerationJobManager,
   clientUrl: process.env.DOMAIN_CLIENT,
 };
 

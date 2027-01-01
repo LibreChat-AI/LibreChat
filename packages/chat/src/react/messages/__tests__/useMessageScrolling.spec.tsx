@@ -34,6 +34,7 @@ jest.mock('../messageLayout', () => ({
 }));
 
 import useMessageScrolling from '../useMessageScrolling';
+import { announceLate } from '../late';
 import { reconcileMessageContentLayout } from '../messageLayout';
 import { heldActionsAtom } from '../../seats';
 import { setMoving } from '../../travel';
@@ -914,6 +915,45 @@ describe('useMessageScrolling resize reconciliation', () => {
 
     it('leaves a reader who turned following off where they are', () => {
       expect(arrive(800, [{ ...message, children: [answer] } as TMessage], false)).toBe(800);
+    });
+  });
+
+  describe('when a drawing takes its height long after the reply', () => {
+    function grow({ from = 800, isAnnounced = true, followResponse = true } = {}) {
+      renderScrolling({
+        contextOverrides: { isSubmitting: false, followResponse },
+        messagesTree: [message],
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+      Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+      scrollable.scrollTop = 800;
+      fireEvent.scroll(scrollable);
+      if (from !== 800) {
+        fireEvent.wheel(scrollable, { deltaY: -120 });
+        scrollable.scrollTop = from;
+        fireEvent.scroll(scrollable);
+      }
+      if (isAnnounced) {
+        announceLate();
+      }
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1400, configurable: true });
+      act(() => {
+        MockResizeObserver.last()?.trigger();
+      });
+      return scrollable.scrollTop;
+    }
+
+    it('keeps a reader at the end there', () => {
+      expect(grow()).toBe(1200);
+    });
+
+    it.each([
+      ['it was not announced', { isAnnounced: false }, 800],
+      ['they are further up', { from: 300 }, 300],
+      ['they turned following off', { followResponse: false }, 800],
+    ])('leaves the reader where they are when %s', (_, options, top) => {
+      expect(grow(options)).toBe(top);
     });
   });
 

@@ -77,7 +77,12 @@ const active: RunGrantView = {
   offer: { digest: 'offer-3', maxLifetimeHours: 168 },
 };
 
-function show({ current = subscription, canConfirm = true, workspaces = true } = {}) {
+function show({
+  current = subscription,
+  canConfirm = true,
+  workspaces = true,
+  fromChat = false,
+} = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -88,6 +93,7 @@ function show({ current = subscription, canConfirm = true, workspaces = true } =
         canConfirm={canConfirm}
         subscription={current}
         workspaces={workspaces}
+        fromChat={fromChat}
         name="Sync upstream"
         onOpenChange={jest.fn()}
         triggerRef={createRef<HTMLButtonElement>()}
@@ -305,6 +311,13 @@ it('ticks nothing for access to everything that its owner revoked', async () => 
     tools: { offered: ['web_search'], allowed: [], kept: [] },
   });
   show();
+  expect(await screen.findByRole('checkbox', { name: 'com_ui_web_search' })).not.toBeChecked();
+});
+
+it('ticks nothing for access that ended where it is opened from a chat', async () => {
+  const tools = { offered: ['web_search'], allowed: ['web_search'], kept: ['web_search'] };
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({ ...active, state: 'expired', tools });
+  show({ fromChat: true });
   expect(await screen.findByRole('checkbox', { name: 'com_ui_web_search' })).not.toBeChecked();
 });
 

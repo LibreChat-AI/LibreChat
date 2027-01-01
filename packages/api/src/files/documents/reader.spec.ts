@@ -360,7 +360,8 @@ describe('documents read by the extraction service', () => {
     answer = refuse(503, 'UNAVAILABLE');
     await expect(countPdfPages(pdf)).resolves.toBeNull();
     answer = accept('document.pdf-page-count', { pages: 7 });
-    await expect(countPdfPages(pdf)).resolves.toBe(7);
+    /** The next turn loads the file again. */
+    await expect(countPdfPages(Buffer.from(pdf))).resolves.toBe(7);
     await expect(countPdfPages(pdf)).resolves.toBe(7);
     expect(seen).toHaveLength(2);
 
@@ -377,7 +378,7 @@ describe('documents read by the extraction service', () => {
     answer = accept('document.pdf-page-count', { pages: 7 });
     await expect(countPdfPages(pdf)).resolves.toBeNull();
     late.mockRestore();
-    await expect(countPdfPages(pdf)).resolves.toBe(7);
+    await expect(countPdfPages(Buffer.from(pdf))).resolves.toBe(7);
   });
 
   it('keeps an attachment without its text and says why', async () => {

@@ -45,9 +45,35 @@ export type MissedRun = {
 };
 
 /**
+ * Whether the history holds only a part of an answer that the server calls complete. When a page is
+ * closed, the server saves what is written so far, and a page loaded again can read that just before
+ * the whole answer replaces it.
+ */
+export const isReplyOutdated = (
+  terminal: StreamStatusResponse['terminalOutcome'],
+  messages: TMessage[] | undefined,
+): boolean =>
+  terminal?.status === 'complete' &&
+  messages?.some(
+    ({ messageId, unfinished }) => messageId === terminal.responseMessageId && unfinished === true,
+  ) === true;
+
+/** Whether a history read that was asked for after the run ended has come back. */
+export const hasDrawn = (
+  cache: Pick<ChatMessageCache, 'messagesUpdatedAt'>,
+  read: MissedRun | undefined,
+  conversationId: string,
+  createdAt: number | undefined,
+): boolean =>
+  read != null &&
+  read.createdAt === createdAt &&
+  (cache.messagesUpdatedAt(conversationId) ?? 0) >= read.askedAt;
+
+/**
  * Draws a run this pane never attached to. A run the server starts by itself can begin and end
  * between two status reads, and its outcome is then the only trace of it here: it names the
  * reply, and a history without that reply predates the run, so reading it again shows the turn.
+ * So does a history with only a part of it.
  *
  * Expiry can also finish during the status read, after history already loaded the paused reply.
  * Ask again if the reply lacks its notice. Once that read lands it counts as drawn: a
@@ -65,7 +91,7 @@ function drawMissedRun(
 ): void {
   if (terminal?.status !== 'complete' && !terminal?.approvalExpired) return;
   const reply = messages?.find((message) => message.messageId === terminal.responseMessageId);
-  if (reply) {
+  if (reply && !isReplyOutdated(terminal, messages)) {
     if (!terminal.approvalExpired) return;
     const last = reply.content?.[reply.content.length - 1];
     if (last?.type === ContentTypes.ERROR && last.error === APPROVAL_EXPIRED_ERROR) return;
@@ -74,7 +100,7 @@ function drawMissedRun(
   const last = drawn.get(conversationId);
   const asked = last?.createdAt === terminal.createdAt ? last : undefined;
   if (asked != null) {
-    const landed = (cache.messagesUpdatedAt(conversationId) ?? 0) >= asked.askedAt;
+    const landed = hasDrawn(cache, asked, conversationId, terminal.createdAt);
     const waited = now - asked.askedAt >= REDRAW_MS * 2 ** (asked.tries - 1);
     if (landed || asked.tries >= REDRAW_LIMIT || !waited) {
       return;
@@ -173,7 +199,11 @@ export function settleFinishedRun({
   }
   const detachedRun = jotaiStore.get(detachedFamily);
   /** A run the pane left mid-stream reloads the history itself, below. */
-  if (detachedRun == null || terminal?.approvalExpired) {
+  if (
+    detachedRun == null ||
+    terminal?.approvalExpired ||
+    isReplyOutdated(terminal, getMessages())
+  ) {
     drawMissedRun(cache, drawn, conversationId, terminal, getMessages());
   }
   if (detachedRun == null) return;

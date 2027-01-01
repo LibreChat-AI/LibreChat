@@ -239,12 +239,13 @@ describe('event subscription editor invariants', () => {
       userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
     const sent = () => service.createAgentEventSubscription.mock.lastCall?.[0].authorization;
 
-    it('start ticked, and go along with the create without the ones unticked', async () => {
+    it('start unticked, and only the ones ticked go along with the create', async () => {
       service.getAgentEventSubscriptionOffer.mockResolvedValue(offer(['a_tool', 'b_tool']));
       service.createAgentEventSubscription.mockResolvedValue(subscription);
       const editor = renderEditor();
-      expect(await box('a_tool')).toBeChecked();
-      await userEvent.click(await box('b_tool'));
+      expect(await box('a_tool')).not.toBeChecked();
+      expect(await box('b_tool')).not.toBeChecked();
+      await userEvent.click(await box('a_tool'));
       await fill(editor);
       await submit(editor);
       expect(sent()).toEqual({
@@ -256,6 +257,20 @@ describe('event subscription editor invariants', () => {
       });
     });
 
+    it('take all that only read with one press, and say what the others can do', async () => {
+      const offered = offer(['drop_tool', 'read_tool']);
+      service.getAgentEventSubscriptionOffer.mockResolvedValue({
+        ...offered,
+        tools: { ...offered.tools, effects: { read_tool: 'reads' } },
+      });
+      renderEditor();
+      await box('read_tool');
+      expect(screen.getAllByText('com_ui_access_deletes')).toHaveLength(1);
+      await userEvent.click(screen.getByRole('button', { name: /^com_ui_access_only_reading/ }));
+      expect(await box('read_tool')).toBeChecked();
+      expect(await box('drop_tool')).not.toBeChecked();
+    });
+
     it('say that signing in renews them, for as long as any is ticked', async () => {
       const offered = offer(['a_tool']);
       service.getAgentEventSubscriptionOffer.mockResolvedValue({
@@ -263,17 +278,17 @@ describe('event subscription editor invariants', () => {
         offer: { ...offered.offer!, renewsFromHours: 168 },
       });
       renderEditor();
-      await box('a_tool');
+      await userEvent.click(await box('a_tool'));
       expect(screen.getByText('com_ui_schedule_consent_renews')).toBeInTheDocument();
       await userEvent.click(await box('a_tool'));
       expect(screen.queryByText('com_ui_schedule_consent_renews')).toBeNull();
     });
 
-    it('are none when every one is unticked', async () => {
+    it('are none when none is ticked', async () => {
       service.getAgentEventSubscriptionOffer.mockResolvedValue(offer(['a_tool']));
       service.createAgentEventSubscription.mockResolvedValue(subscription);
       const editor = renderEditor();
-      await userEvent.click(await box('a_tool'));
+      await box('a_tool');
       expect(screen.getByText('com_ui_events_grant_required')).toBeInTheDocument();
       await fill(editor);
       await submit(editor);
@@ -288,16 +303,16 @@ describe('event subscription editor invariants', () => {
       renderEditor();
       expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_grant_unavailable');
       await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-      expect(await box('a_tool')).toBeChecked();
+      expect(await box('a_tool')).toBeInTheDocument();
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
-    it('show one the agent gained while the untouched form was open unticked', async () => {
+    it('show one the agent gained while the form was open unticked', async () => {
       service.getAgentEventSubscriptionOffer
         .mockResolvedValueOnce(offer(['a_tool']))
         .mockResolvedValue(offer(['a_tool', 'new_tool'], 'offer-2'));
       renderEditor();
-      await box('a_tool');
+      await userEvent.click(await box('a_tool'));
       await act(() => queries.invalidateQueries([QueryKeys.agentEventSubscriptionOffer]));
       expect(await box('new_tool')).not.toBeChecked();
       expect(await box('a_tool')).toBeChecked();
@@ -314,7 +329,7 @@ describe('event subscription editor invariants', () => {
         }),
       );
       const editor = renderEditor();
-      await box('a_tool');
+      await userEvent.click(await box('a_tool'));
       await fill(editor);
       await submit(editor);
       expect(await box('new_tool')).not.toBeChecked();

@@ -74,6 +74,7 @@ let fileCodes: Set<string> | undefined;
 function hostFileCodes(): Set<string> {
   fileCodes ??= new Set<string>([
     'invalid_file_input',
+    'file_check_unavailable',
     'file_storage_unavailable',
     'ATTACHMENT_STORAGE_ERROR',
     'ATTACHMENT_OBJECT_NOT_FOUND',

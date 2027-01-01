@@ -2956,6 +2956,12 @@
               "null"
             ]
           },
+          "custom_visuals": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "memory_scope": {
             "type": "string",
             "enum": [
@@ -3535,6 +3541,12 @@
             ]
           },
           "visuals": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "custom_visuals": {
             "type": [
               "boolean",
               "null"
@@ -4160,6 +4172,12 @@
             ]
           },
           "visuals": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "custom_visuals": {
             "type": [
               "boolean",
               "null"

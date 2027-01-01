@@ -1,4 +1,5 @@
-import { FileSources, LocalStorageKeys } from 'librechat-data-provider';
+import { EToolResources, FileSources, LocalStorageKeys } from 'librechat-data-provider';
+import { groupFileDeletions } from '../files';
 
 const RETAINED_KEY = 'librechat-retained-file-deletions';
 
@@ -195,6 +196,32 @@ describe('retained file deletions', () => {
     const reloaded = await import('../files');
     expect(reloaded.isPastedTextFileMarked('paste-upload-id')).toBe(true);
     expect(reloaded.isPastedTextFileMarked('other-paste-id')).toBe(false);
+  });
+});
+
+describe('groupFileDeletions', () => {
+  it('asks once for each agent and once for all other files', () => {
+    const file = (id: string) => ({
+      file_id: id,
+      filepath: `/uploads/${id}`,
+      source: FileSources.local,
+      embedded: false,
+    });
+    const agent = { agent_id: 'agent_1', tool_resource: EToolResources.file_search };
+    const other = { ...agent, tool_resource: EToolResources.context };
+    expect(
+      groupFileDeletions([
+        file('a'),
+        { ...file('b'), agent },
+        file('c'),
+        { ...file('d'), agent: other },
+        { ...file('e'), agent },
+      ]),
+    ).toEqual([
+      { files: [file('a'), file('c')] },
+      { files: [file('b'), file('e')], ...agent },
+      { files: [file('d')], ...other },
+    ]);
   });
 });
 
