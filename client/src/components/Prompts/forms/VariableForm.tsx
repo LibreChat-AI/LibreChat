@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { MATH_REMARK } from '@librechat/chat/components';
 import { replaceSpecialVars } from 'librechat-data-provider';
@@ -69,12 +69,15 @@ export default function VariableForm({
   onClose,
   promptText,
   enterToSend,
+  onTypedChange,
 }: {
   group: TPromptGroup;
   onClose: () => void;
   /** Resolved prompt text; falls back to the production prompt when absent. */
   promptText?: string;
   enterToSend: boolean;
+  /** Told whether any field holds text, which closing would lose. */
+  onTypedChange?: (typed: boolean) => void;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -111,6 +114,11 @@ export default function VariableForm({
     control,
     name: 'fields',
   });
+
+  const typed = fieldValues.some(({ value }) => value !== '');
+  useEffect(() => {
+    onTypedChange?.(typed);
+  }, [typed, onTypedChange]);
 
   /* The preview renders the template with the entered values, so the plugins load for what it
      shows: math typed into a variable needs KaTeX even when the template has none. */
