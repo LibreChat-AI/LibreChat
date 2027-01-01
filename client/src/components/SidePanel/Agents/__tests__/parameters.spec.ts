@@ -445,3 +445,142 @@ describe('Hydrogen saved Agent controls', () => {
     expect(settings.visibleParameters.map((param) => param.key)).not.toContain('thinkingLevel');
   });
 });
+
+it('uses the custom columns for opaque models on a custom endpoint named Bedrock', () => {
+  const settings = resolveAgentParameterSettings({
+    provider: 'Bedrock',
+    model: 'gpt-5',
+    endpointsConfig: {
+      Bedrock: { order: 0, type: EModelEndpoint.custom, customParams: { paramDefinitions: [] } },
+    },
+    webSearchAllowed: true,
+  });
+  const saved = { ...defaults, temperature: 0.5, max_tokens: 512, top_p: 0.8 };
+  const keys = settings.visibleParameters.map(({ key }) => key);
+  expect(keys).toEqual(expect.arrayContaining(['temperature', 'max_tokens', 'top_p']));
+  expect(keys.filter((key) => !settings.parameterKeys.has(key))).toEqual([]);
+  expect(pruneAgentModelParameters(saved, settings)).toMatchObject({
+    temperature: 0.5,
+    max_tokens: 512,
+    top_p: 0.8,
+  });
+});
+
+it('omits the Google automatic budget on a Bedrock model that accepts only token counts', () => {
+  const settings = resolveAgentParameterSettings({
+    provider: 'Bedrock',
+    model: 'claude-sonnet-4-5',
+    endpointsConfig: {
+      Bedrock: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        customParams: { defaultParamsEndpoint: 'google' },
+      },
+    },
+    webSearchAllowed: true,
+  });
+  const budget = settings.visibleParameters.find(({ key }) => key === 'thinkingBudget');
+  expect(budget?.range?.min).toBe(0);
+});
+
+it('limits expanded overrides and carried values to the Mistral range', () => {
+  const settings = resolveAgentParameterSettings({
+    provider: 'Mistral',
+    model: 'opaque',
+    endpointsConfig: {
+      Mistral: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        customParams: {
+          paramDefinitions: [
+            {
+              key: 'temperature',
+              default: 0.3,
+              type: SettingTypes.Number,
+              range: { min: 0, max: 2, step: 0.01 },
+            },
+          ],
+        },
+      },
+    },
+    webSearchAllowed: true,
+  });
+  expect(settings.visibleParameters.find(({ key }) => key === 'temperature')).toMatchObject({
+    default: 0.3,
+    range: { min: 0, max: 1 },
+  });
+  for (const temperature of [1.5, '1.5']) {
+    expect(pruneAgentModelParameters({ ...defaults, temperature }, settings).temperature).toBe(1);
+  }
+});
+
+it('offers only accepted controls and preserves saved sampling settings on a Mistral endpoint', () => {
+  const settings = resolveAgentParameterSettings({
+    provider: 'Mistral',
+    model: 'mistral-large-latest',
+    endpointsConfig: { Mistral: { order: 0, type: EModelEndpoint.custom } },
+    webSearchAllowed: true,
+  });
+  const keys = settings.visibleParameters.map(({ key }) => key);
+  expect(keys).not.toContain('useResponsesApi');
+  expect(keys).toEqual(expect.arrayContaining(['temperature', 'topP', 'maxTokens', 'stop']));
+  expect(settings.visibleParameters.find(({ key }) => key === 'temperature')?.range?.max).toBe(1);
+  const saved = { ...defaults, top_p: 0.7, max_tokens: 512, useResponsesApi: true };
+  expect(pruneAgentModelParameters(saved, settings)).toMatchObject({ topP: 0.7, maxTokens: 512 });
+  expect(pruneAgentModelParameters(saved, settings)).not.toHaveProperty('useResponsesApi');
+});
+
+it.each<[string, string | undefined, string]>([
+  ['Mistral', undefined, 'maxTokens'],
+  ['MISTRAL-proxy', 'custom', 'maxTokens'],
+  ['MistralAI', 'openAI', 'maxTokens'],
+  ['Mistral', 'azureOpenAI', 'maxTokens'],
+  ['Mistral', 'unknown', 'maxTokens'],
+  ['Mistral', 'anthropic', 'thinkingBudget'],
+  ['Mistral', 'google', 'url_context'],
+  ['Mistral', 'vertexai', 'url_context'],
+  ['Mistral', 'bedrock', 'region'],
+  ['Mistral', 'openrouter', 'promptCache'],
+  ['Gateway', 'mistralai', 'maxTokens'],
+  ['Gateway', 'mistral', 'maxTokens'],
+  ['Gateway', 'custom', 'useResponsesApi'],
+  ['Anthropic', 'google', 'thinkingBudget'],
+  ['Google', 'anthropic', 'url_context'],
+])(
+  'resolves %s with %s settings for an opaque deployment',
+  (provider, defaultParamsEndpoint, key) => {
+    const settings = resolveAgentParameterSettings({
+      provider,
+      model: defaultParamsEndpoint === 'bedrock' ? 'amazon.nova-pro-v1:0' : 'deployment',
+      endpointsConfig: {
+        [provider]: {
+          order: 0,
+          type: EModelEndpoint.custom,
+          customParams: { defaultParamsEndpoint },
+        },
+      },
+      webSearchAllowed: true,
+    });
+    expect(settings.parameterKeys.has(key)).toBe(true);
+  },
+);
+
+it('waits for discovery before pruning a Mistral alias backed by a native provider', () => {
+  const target = { provider: 'Mistral', model: 'deployment', webSearchAllowed: true };
+  const saved = { ...defaults, thinkingBudget: 4096 };
+  expect(pruneAgentModelParameters(saved, resolveAgentParameterSettings(target))).toBe(saved);
+  const settings = resolveAgentParameterSettings({
+    ...target,
+    endpointsConfig: {
+      Mistral: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        provider: EModelEndpoint.anthropic,
+        customParams: { defaultParamsEndpoint: 'google' },
+      },
+    },
+  });
+  expect(settings.parameterKeys.has('effort')).toBe(true);
+  expect(settings.parameterKeys.has('url_context')).toBe(false);
+  expect(pruneAgentModelParameters(saved, settings)).toBe(saved);
+});

@@ -171,6 +171,7 @@ export * from './codeSetup';
 
 export * from './agents/references';
 export * from './agents/callers';
+export * from './agents/parameters';
 export * from './agents/version';
 
 export * from './compactionHistory';

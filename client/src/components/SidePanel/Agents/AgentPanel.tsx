@@ -21,9 +21,9 @@ import {
 } from 'librechat-data-provider';
 import type { Agent, AgentUpdateParams } from 'librechat-data-provider';
 import type { FieldNamesMarkedBoolean } from 'react-hook-form';
+import type { AgentParameterConfig, ResolvedAgentParameterSettings } from './parameters';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { TranslationKeys } from '~/hooks/useLocalize';
-import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
@@ -319,6 +319,10 @@ export function composeAgentUpdatePayload(
   }
 
   return {
+    parameterDraft: modelParameterSettings && {
+      settings: modelParameterSettings,
+      values: currentModelParameters,
+    },
     payload: {
       name,
       artifacts,
@@ -421,7 +425,11 @@ export function computeInstructionsPromptChanged(
 
 /** PATCH only edits. A form reset fills defaults that older records never stored.
  * Sending a whole form also undoes unrelated edits made in another tab. */
-function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdateParams {
+export function agentChanges(
+  payload: AgentUpdateParams,
+  stored?: Agent,
+  draft?: { settings: ResolvedAgentParameterSettings; values: AgentForm['model_parameters'] },
+): AgentUpdateParams {
   if (!stored) return payload;
   const changes = { ...payload };
   for (const key of Object.keys(payload) as Array<keyof AgentUpdateParams & keyof Agent>) {
@@ -435,6 +443,18 @@ function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdatePa
   if (legacyPicks || skills.some((key) => key in changes)) {
     changes.skills_scope = payload.skills_scope;
     changes.skills_enabled = payload.skills_enabled;
+  }
+  // Compare accepted keys and aliases before applying limits. A user can edit
+  // an out-of-range value to the exact limit already displayed by the slider.
+  if (
+    draft &&
+    'model_parameters' in changes &&
+    isEqual(
+      pruneAgentModelParameters(draft.values, draft.settings, 'compare'),
+      pruneAgentModelParameters(stored.model_parameters, draft.settings, 'compare'),
+    )
+  ) {
+    delete changes.model_parameters;
   }
   // A second tab may have changed the other parts of this selection.
   if ('provider' in changes || 'model' in changes || 'model_parameters' in changes) {
@@ -1198,6 +1218,9 @@ function AgentPanelBody({
         const changes = agentChanges(
           basePayload,
           isSavedAgentOption(data.agent, agent_id) ? data.agent : undefined,
+          dirtyFields.model_parameters && Object.keys(data.model_parameters ?? {}).length === 0
+            ? undefined
+            : composed.parameterDraft,
         );
         if (
           data.avatar_action === 'upload' &&

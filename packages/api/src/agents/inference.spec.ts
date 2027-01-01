@@ -1,4 +1,4 @@
-import { SettingTypes } from 'librechat-data-provider';
+import { mistralAgentSettings, SettingTypes } from 'librechat-data-provider';
 import type { TEndpoint } from 'librechat-data-provider';
 import { resolveAgentInferenceParameters } from './inference';
 
@@ -252,6 +252,24 @@ describe('resolveAgentInferenceParameters', () => {
       customParameters: {},
       issues: [],
     });
+  });
+
+  it('accepts every Mistral builder control', () => {
+    const parameters = {
+      temperature: 1,
+      topP: 0.9,
+      maxTokens: 1024,
+      stop: ['END'],
+      maxContextTokens: 4096,
+      resendFiles: false,
+      imageDetail: 'high',
+      disableStreaming: true,
+      fileTokenLimit: 512,
+    };
+    expect(new Set(mistralAgentSettings.map(({ key }) => key))).toEqual(
+      new Set(Object.keys(parameters)),
+    );
+    expect(resolve(parameters, 'Mistral')).toMatchObject({ parameters, issues: [] });
   });
 
   it('keeps mistral parameters when defaultParamsEndpoint is unset, custom, or openAI', () => {
