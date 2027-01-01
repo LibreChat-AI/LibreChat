@@ -655,11 +655,14 @@ export class AgentExecutionEnrollment {
     if ((!this.stopWatching && !this.goesOn) || !this.pausedFor) return;
     try {
       if (!(await this.manager.hasActiveSubscriber(this.runId, this.createdAt))) return;
+      // Resuming keeps the generation timestamp, but retires this action.
+      const current = await this.manager.approvals.peek(this.runId);
+      if (current?.actionId !== this.pausedFor.actionId) return;
       await this.manager.emitChunk(
         this.runId,
         {
           event: ApprovalEvents.ON_PENDING_ACTION,
-          data: { ...toClientPendingAction(this.pausedFor) },
+          data: { ...toClientPendingAction(current) },
         },
         { expectedCreatedAt: this.createdAt, optional: true },
       );

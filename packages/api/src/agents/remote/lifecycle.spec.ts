@@ -303,6 +303,38 @@ describe('Agent execution enrollment', () => {
     expect(published).toEqual([]);
   });
 
+  it('drops a pause when the subscriber lookup finishes after resume', async () => {
+    const execution = await enrollAgentExecution(enrollmentParams('resp-watch-resume'), {
+      manager,
+    });
+    const { runId, createdAt } = execution;
+    await execution.beginProviderExecution();
+    execution.openAnswer();
+    await execution.announceChat('question-1');
+    const events: string[] = [];
+    const page = await manager.subscribe(runId, (event) => {
+      if ('event' in event) events.push(String(event.event));
+    });
+    const pending = action(runId);
+    expect(await execution.pauseForReview(pending, async () => {})).toBe(true);
+    const lookup = deferred<boolean>();
+    jest.spyOn(manager, 'hasActiveSubscriber').mockReturnValueOnce(lookup.promise);
+    await execution.settle();
+    expect(
+      await manager.approvals.resolve(
+        runId,
+        pending.actionId,
+        { providerExecutionId: 'resumed-provider', providerDrained: true },
+        createdAt,
+      ),
+    ).toBe(true);
+    await manager.emitChunk(runId, { event: 'on_run_step', data: { id: 'next' } });
+    lookup.resolve(true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    page?.unsubscribe();
+    expect(events).toEqual(['on_run_step']);
+  });
+
   it('settles while the pause notification to an open page is still blocked', async () => {
     const execution = await enrollAgentExecution(enrollmentParams('resp-watch-slow'), { manager });
     await execution.beginProviderExecution();

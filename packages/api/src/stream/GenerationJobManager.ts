@@ -7701,11 +7701,11 @@ class GenerationJobManagerClass {
 
       let suppressLiveCreated = false;
       const shown = jobData?.writesChat ? new Set<string>() : undefined;
-      const duplicate = (event: t.ServerSentEvent): boolean => {
+      const skipPause = (event: t.ServerSentEvent, deferred?: string): boolean => {
         if (!shown) return false;
         const id = pendingActionEventId(event);
         if (id == null) return false;
-        if (shown.has(id)) return true;
+        if (id === deferred || shown.has(id)) return true;
         shown.add(id);
         return false;
       };
@@ -7725,7 +7725,7 @@ class GenerationJobManagerClass {
             return;
           }
         }
-        if (!duplicate(event)) onChunk(event);
+        if (!skipPause(event)) onChunk(event);
       };
       subscription = await this.attachSubscription(
         streamId,
@@ -7850,12 +7850,8 @@ class GenerationJobManagerClass {
       }
       const livePending = visibleAction(liveJob);
       if (shown) {
-        if (
-          resumeState?.pendingAction &&
-          resumeState.pendingAction.actionId !== livePending?.actionId
-        ) {
-          resumeState.pendingAction = undefined;
-        }
+        // Sync precedes activation. A queued step would clear a pause shown in sync.
+        if (resumeState?.pendingAction) resumeState.pendingAction = undefined;
       } else if (!resumeState?.pendingAction && livePending) {
         pendingEvents.push({
           event: ApprovalEvents.ON_PENDING_ACTION,
@@ -8065,15 +8061,15 @@ class GenerationJobManagerClass {
       // appended to a pending-events array the caller may already be serializing.
       removeCaptureHandler();
       if (shown) {
-        if (resumeState?.pendingAction) shown.add(resumeState.pendingAction.actionId);
+        // A live copy captured in the sync batch must wait for the same reason.
         for (let i = pendingEvents.length - 1; i >= 0; i--) {
-          if (duplicate(pendingEvents[i])) pendingEvents.splice(i, 1);
+          if (skipPause(pendingEvents[i], livePending?.actionId)) pendingEvents.splice(i, 1);
         }
       }
       const activate = subscription.activate;
       let activated = false;
       let closed = false;
-      // Only a page that met a pause missing from its snapshot needs recovery.
+      // Revalidate even a snapshot pause after activation, unless already delivered live.
       // Let queued steps and the real pause run first. A writer can disappear after
       // releasing persistence, so the page also checks the bounded store barrier.
       const recoverPause = async (seen: Set<string>): Promise<void> => {

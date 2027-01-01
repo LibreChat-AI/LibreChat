@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { RedisTestClient } from '~/stream/__tests__/helpers/redis';
+import type { IEventTransport } from '~/stream/interfaces/IJobStore';
 import type { SubscribeWithResumeResult } from '~/types/stream';
 import type { ServerSentEvent } from '~/types';
 import { clearRedisTestPrefix, createRedisTestClient } from '~/stream/__tests__/helpers/redis';
+import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
@@ -384,45 +386,66 @@ describe.each([
     },
   );
 
-  it('shows the pause after steps queued between subscription and the live job read', async () => {
-    const { owner, reader } = setup();
-    const params = identity();
-    const execution = await start(owner, params);
-    const { runId } = execution;
-    const action = buildPendingAction(
-      { type: 'ask_user_question', question: { question: 'Continue?' } },
-      {
-        streamId: runId,
-        responseMessageId: runId,
-        conversationId: params.conversationId,
-        runId,
-        ttlMs: 60_000,
-      },
-    );
-    execution.live.write('on_run_step', call);
-    expect(await execution.pauseForReview(action, async () => {})).toBe(true);
-    const store = reader.getJobStore();
-    const claim = store.claimFirstSubscriber.bind(store);
-    const read = store.getJob.bind(store);
-    jest.spyOn(store, 'claimFirstSubscriber').mockImplementationOnce((...args) => {
-      const claimed = claim(...args);
-      jest.spyOn(store, 'getJob').mockImplementationOnce(async (id) => {
-        await claimed;
+  it.each([false, true])(
+    'shows the pause after steps queued before activation (snapshot has pause: %s)',
+    async (inSnapshot) => {
+      const { owner, reader } = setup();
+      const params = identity();
+      const execution = await start(owner, params);
+      const { runId } = execution;
+      const action = buildPendingAction(
+        { type: 'ask_user_question', question: { question: 'Continue?' } },
+        {
+          streamId: runId,
+          responseMessageId: runId,
+          conversationId: params.conversationId,
+          runId,
+          ttlMs: 60_000,
+        },
+      );
+      execution.live.write('on_run_step', call);
+      expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+      if (inSnapshot) {
         await execution.settle();
-        return read(id);
-      });
-      return claimed;
-    });
-    const page = await follow(reader, execution);
-    await until(() => page.pauses().length > 0);
-    expect(page.pauses()).toEqual([action.actionId]);
-    const events = page.frames.flatMap((frame) =>
-      'sync' in frame ? (frame as unknown as SubscribeWithResumeResult).pendingEvents : [frame],
-    );
-    const names = events.flatMap((frame) => ('event' in frame ? [frame.event] : []));
-    expect(names).toContain('on_run_step');
-    expect(names[names.length - 1]).toBe('on_pending_action');
-  });
+        expect((await reader.getResumeState(runId))?.pendingAction?.actionId).toBe(action.actionId);
+        // A pre-pause step reaches the subscription after the snapshot, before activation.
+        const transport: IEventTransport = isRedis
+          ? RedisEventTransport.prototype
+          : InMemoryEventTransport.prototype;
+        const subscribe = transport.subscribe;
+        jest.spyOn(transport, 'subscribe').mockImplementationOnce(function (
+          this: IEventTransport,
+          ...args
+        ) {
+          const subscription = subscribe.apply(this, args);
+          args[1].onChunk({ event: 'on_run_step', data: call }, execution.createdAt);
+          return subscription;
+        });
+      } else {
+        const store = reader.getJobStore();
+        const claim = store.claimFirstSubscriber.bind(store);
+        const read = store.getJob.bind(store);
+        jest.spyOn(store, 'claimFirstSubscriber').mockImplementationOnce((...args) => {
+          const claimed = claim(...args);
+          jest.spyOn(store, 'getJob').mockImplementationOnce(async (id) => {
+            await claimed;
+            await execution.settle();
+            return read(id);
+          });
+          return claimed;
+        });
+      }
+      const page = await follow(reader, execution);
+      await until(() => page.pauses().length > 0);
+      expect(page.pauses()).toEqual([action.actionId]);
+      const events = page.frames.flatMap((frame) =>
+        'sync' in frame ? (frame as unknown as SubscribeWithResumeResult).pendingEvents : [frame],
+      );
+      const names = events.flatMap((frame) => ('event' in frame ? [frame.event] : []));
+      expect(names).toContain('on_run_step');
+      expect(names[names.length - 1]).toBe('on_pending_action');
+    },
+  );
 
   it('delivers the current pause once across watch-gap, persistence, pre-emit, late, and replaced attachments', async () => {
     const { owner, reader } = setup();
@@ -542,6 +565,7 @@ describe.each([
       expect(await execution.pauseForReview(action, async () => {})).toBe(true);
       await execution.settle();
       const page = await follow(reader, execution);
+      await until(() => page.pauses().length > 0);
       expect(page.pauses()).toEqual([action.actionId]);
       return { params, execution, action, page };
     };
