@@ -276,6 +276,7 @@ describe('createChannelInboundFileService', () => {
       unchecked,
     );
     expect(passed.status).toBe('ingested');
+    expect(late).toHaveBeenCalledTimes(1);
     late.mockRestore();
 
     const azureChat = makeDeps({

@@ -60,6 +60,8 @@ export interface PdfImageLimitFile {
 
 export interface PDFValidationResult {
   pageCount?: number;
+  /** Nobody could count the pages now, so a caller need not try again at once. */
+  isUncounted?: boolean;
   imagePageLimitExceeded?: boolean;
   isValid: boolean;
   error?: string;
@@ -192,20 +194,28 @@ export async function readPdfPages(
   return pending;
 }
 
-/** Like `readPdfPages`, for a caller that goes on without the count: `null` whenever it is unknown. */
-export async function countPdfPages(
+/** Like `readPdfPages`, and `undefined` when nobody could look at the PDF. */
+async function tryPdfPages(
   pdfBuffer: Buffer,
   parser?: PdfPageCountConfig,
-): Promise<number | null> {
+): Promise<number | null | undefined> {
   try {
     return await readPdfPages(pdfBuffer, parser);
   } catch (error) {
     if (error instanceof DocumentServiceError) {
       logger.warn('Nobody could count the PDF pages, leaving the page limit to the provider');
-      return null;
+      return undefined;
     }
     throw error;
   }
+}
+
+/** Like `readPdfPages`, for a caller that goes on without the count: `null` whenever it is unknown. */
+export async function countPdfPages(
+  pdfBuffer: Buffer,
+  parser?: PdfPageCountConfig,
+): Promise<number | null> {
+  return (await tryPdfPages(pdfBuffer, parser)) ?? null;
 }
 
 async function parsePdfPageCount(
@@ -277,7 +287,10 @@ async function validateAnthropicPdf(
     }
 
     const pageLimit = getAnthropicPdfPageLimit(model);
-    const pageCount = await countPdfPages(pdfBuffer, parser);
+    const pageCount = await tryPdfPages(pdfBuffer, parser);
+    if (pageCount === undefined) {
+      return { isValid: true, isUncounted: true };
+    }
     if (pageCount != null && pageCount > pageLimit) {
       return {
         isValid: false,

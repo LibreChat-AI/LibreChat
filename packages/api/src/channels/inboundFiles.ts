@@ -658,7 +658,8 @@ export function createChannelInboundFileService(
             isSizeValidationError(validation.error) ? 'too_large' : 'invalid_content',
           );
         }
-        if (!validation.pageCount && !(await isReadable(buffer, appConfig))) {
+        const isSettled = validation.pageCount || validation.isUncounted;
+        if (!isSettled && !(await isReadable(buffer, appConfig))) {
           return skipResult(ref, filename, 'invalid_content');
         }
         const stored = await storeOwnedFile({
