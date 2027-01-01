@@ -9101,6 +9101,20 @@ describe('ask_user_question run wiring', () => {
     expect((agent.toolRegistry as Map<string, unknown>).has('other_tool')).toBe(true);
   });
 
+  it('keeps the tool listed but unavailable for a non-HITL caller with a fixed tool list', async () => {
+    const config = await runAndGetConfig(
+      makeAgent({ toolDispatch: true, toolDefinitions: [{ name: ASK }, { name: 'other_tool' }] }),
+      { hitlCapable: false },
+    );
+    expect(getCheckpointer(config)).toBeUndefined();
+    const agent = firstAgent(config);
+    expect((agent.graphTools as Array<{ name: string }>).map((t) => t.name)).toEqual([ASK]);
+    expect((agent.toolRegistry as Map<string, unknown>).get(ASK)).toEqual({
+      name: ASK,
+      disabled: { reason: 'unavailable' },
+    });
+  });
+
   it('does not mutate the caller-owned toolRegistry when stripping (clone-before-mutate)', async () => {
     const sharedRegistry = new Map([[ASK, { name: ASK }]]);
     await runAndGetConfig(makeAgent({ toolRegistry: sharedRegistry }), { hitlCapable: false });

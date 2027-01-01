@@ -5131,15 +5131,27 @@ export async function createRun({
         toolRegistry = new Map(toolRegistry);
         toolRegistry.delete(ASK_USER_QUESTION_TOOL_NAME);
       }
-      if (hitlCapable && !isSubagent && !askToolAdminDisabled && planned?.defer_loading !== true) {
+      /**
+       * A run that cannot ask, such as one an event started, still sends the tool where the turn
+       * context fixes the tool list: without it, the provider's cache of the whole chat is lost.
+       */
+      const keepsBound = !hitlCapable && toolDispatch != null && planned != null;
+      const disabled =
+        planned?.disabled ?? (keepsBound ? { reason: 'unavailable' as const } : undefined);
+      if (
+        (hitlCapable || keepsBound) &&
+        !isSubagent &&
+        !askToolAdminDisabled &&
+        planned?.defer_loading !== true
+      ) {
         graphTools = [
           createAskUserQuestionTool(toolInputValidationErrors) as unknown as GenericTool,
         ];
-        if (planned?.disabled != null) {
+        if (disabled != null) {
           toolRegistry = new Map(toolRegistry ?? []);
           toolRegistry.set(ASK_USER_QUESTION_TOOL_NAME, {
             name: ASK_USER_QUESTION_TOOL_NAME,
-            disabled: planned.disabled,
+            disabled,
           } as PlanToolDefinition);
         }
       }

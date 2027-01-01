@@ -3,7 +3,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
-const { randomUUID } = require('node:crypto');
+const { createHmac, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { MongoClient, ObjectId } = require('mongodb');
 const { MongoMemoryServer } = require('mongodb-memory-server');
@@ -38,6 +38,7 @@ endpoints:
   agents:
     capabilities: [deferred_tools, ask_user_question, tools, artifacts]
     promptCache: { stableContext: true }
+    events: { enabled: true }
   custom:
     - name: Claude
       provider: anthropic
@@ -45,6 +46,8 @@ endpoints:
       baseURL: http://127.0.0.1:${provider}
       models: { default: [claude-opus-5-6] }
       titleConvo: false
+interface:
+  agentEvents: { use: true, create: true }
 `;
 
 /** One model answer as Anthropic streams it: a signed thought, then a text or a tool call. */
@@ -217,6 +220,7 @@ describe('prompt prefix of a chat with Claude', () => {
         DOMAIN_CLIENT: 'http://127.0.0.1',
         ALLOW_SOCIAL_LOGIN: 'false',
         USE_REDIS: 'false',
+        SCHEDULES_SINGLE_PROCESS: 'true',
         MEILI_NO_SYNC: 'true',
       },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -283,6 +287,40 @@ describe('prompt prefix of a chat with Claude', () => {
     await decide(chat, [{ call: ['call_tool', fact] }, { text: 'Noted' }]);
     expect(JSON.stringify(requests.at(-1).messages)).toContain('noted: Water is wet');
     await send(chat, 'And now?', [{ text: 'Still noted' }]);
+    expect(requests).toHaveLength(5);
+    expect(findRewrites()).toEqual([]);
+  });
+
+  it('keeps what was sent when an event continues a chat and the person goes on', async () => {
+    const events = '/api/agents/events';
+    const { source, secret: key } = await api('POST', `${events}/setup/sources`, { name: 'CI' });
+    const subscription = { agentId: agent, connection: source.id, group: { by: 'single' } };
+    const { id } = await api('POST', `${events}/subscriptions`, {
+      ...subscription,
+      events: ['webhook.received'],
+      prompt: 'Say what changed.',
+    });
+    const grant = `${events}/subscriptions/${id}/grant`;
+    const { offer, revision, tools } = await api('GET', grant);
+    const access = { offerDigest: offer.digest, expectedRevision: revision, tools: tools.offered };
+    await api('POST', grant, { ...access, allow: {}, lifetimeHours: 1 });
+    const chat = {};
+    const deliver = async (text) => {
+      script = [{ text }];
+      const [name, time] = [randomUUID(), `${Math.floor(Date.now() / 1000)}`];
+      const mac = createHmac('sha256', Buffer.from(key.slice('whsec_'.length), 'base64'));
+      const signature = `v1,${mac.update(`${name}.${time}.{}`).digest('base64')}`;
+      const signed = { 'webhook-id': name, 'webhook-timestamp': time };
+      Object.assign(headers, signed, { 'webhook-signature': signature });
+      await api('POST', new URL(source.url).pathname, {});
+      await until(() => script.length === 0);
+      chat.id ??= (await api('GET', '/api/convos')).conversations[0].conversationId;
+      await settle(chat);
+    };
+    await deliver('Event one');
+    await send(chat, 'Look', [{ call: [recall, {}] }, { text: 'Looked' }]);
+    await deliver('Event two');
+    await send(chat, 'And now?', [{ text: 'Fine' }]);
     expect(requests).toHaveLength(5);
     expect(findRewrites()).toEqual([]);
   });
