@@ -1059,6 +1059,7 @@ export async function runRemoteResponse(
         isSpent = answer.isSpent;
         (aggregator ?? tracker).readUsage = answer.readUsage;
         const ending = await execute();
+        context.refusedCalls = answer.readRefusals();
         return {
           run,
           ending,

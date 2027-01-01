@@ -85,8 +85,10 @@ export function createWays(harness: Harness) {
   /** The answer is the run's end, so nothing is known of it before. */
   const answered = (route: 'completions' | 'responses'): Way => ({
     waits: false,
-    start: async (agent, words = WORDS) => {
-      const reply = remote.post(route, ask(route, agent, words)).then((done) => {
+    places: true,
+    start: async (agent, words = WORDS, folder) => {
+      const body = ask(route, agent, words, placed(folder));
+      const reply = remote.post(route, body).then((done) => {
         assert.equal(done.status, 200, JSON.stringify(done.body));
       });
       /* It may fail before anybody waits for it. */

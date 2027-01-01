@@ -384,6 +384,7 @@ export function buildNonStreamingResponse(
     ],
     usage,
     ...(context.mcp != null && { mcp: context.mcp }),
+    ...(context.refusedCalls && { refused_calls: context.refusedCalls }),
   };
 }
 

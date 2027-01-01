@@ -98,6 +98,7 @@ import type { CodeExecutionContext } from '~/agents/execution';
 import type { SubagentCodeHostArgSpecs } from '~/code/targets';
 import type { SdkFileSession } from './remoteSdk/attachments';
 import type { PlanToolDefinition } from './turnContext/tools';
+import type { CallRefusals } from '~/agents/hitl/refusals';
 import type { SessionSpendFetch } from './sessions/budget';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
@@ -4171,6 +4172,7 @@ export async function createRun({
   pauseGap,
   resolvedToolApprovalHooks,
   skillLearning,
+  refusals,
   toolApprovalStorage,
   previewFollow,
   reviewedToolApprovals,
@@ -4366,11 +4368,14 @@ export async function createRun({
   /**
    * What a scheduled run that could pause is missing on this deployment, from
    * `resolveScheduledPause`. Such a run arrives with `hitlCapable` off and starts anyway:
-   * its ask-user tool is left out and a call that needs approval is refused. Only that
-   * caller sets it; every other caller without a resume path is still refused an agent
-   * whose code runs on an attached machine.
+   * its ask-user tool is left out and a call that needs approval is refused. `foreground`
+   * is the same for an API request whose caller waits for the answer. Only those callers
+   * set it; every other caller without a resume path is still refused an agent whose code
+   * runs on an attached machine.
    */
-  pauseGap?: ScheduledPauseGap;
+  pauseGap?: ScheduledPauseGap | 'foreground';
+  /** Words and lists the calls that are refused, for a run that cannot pause and reports them. */
+  refusals?: CallRefusals;
   /**
    * The run's approval hooks, from a caller that needed them to decide whether the run can
    * pause. Every other caller leaves them out and they are built here, so the hook factories
@@ -5296,7 +5301,7 @@ export async function createRun({
           attachedCodeEnvironmentAgentIds,
           attachedCodeEnvironmentSettings,
           codeApprovalMode,
-          hitlCapable,
+          hitlCapable || refusals != null,
           liveCodeApprovalMode &&
             createLiveCodeApprovalMode({
               initial: codeApprovalMode,
@@ -5475,7 +5480,7 @@ export async function createRun({
       ASK_USER_QUESTION_TOOL_NAME,
     );
   const nativeEditFileAgentIds = collectNativeEditFileAgentIds(agents);
-  /** A run whose caller cannot be asked has no storage, wherever it executes. */
+  /** A run whose caller passes no storage has none, wherever it executes. */
   const approvalStorage =
     toolApprovalStorage && (getRunSecrets()?.approvals ?? toolApprovalStorage);
   const agentApprovalSession = createAgentToolApprovalSession({
@@ -5765,10 +5770,11 @@ export async function createRun({
     sessionId: requestBody?.conversationId,
     // `ask` needs the checkpointer + resume surface; without HITL wiring the
     // source tightens plugin `ask` decisions to `deny` rather than stranding
-    // the run on an un-resumable interrupt.
-    askDecisionSupported: hitl != null,
+    // the run on an un-resumable interrupt. With `refusals` they stay, for the SDK to block.
+    askDecisionSupported: hitl != null || refusals != null,
   });
   if (hooks) applyReadRulesToCopies(hooks, resolvedRunId, answerLimits);
+  if (hooks) refusals?.apply(hooks);
 
   /** A remote subagent asks through its own graph, which waits only in a run that can. */
   const childrenAsk =

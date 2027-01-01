@@ -1816,6 +1816,8 @@ endpoints:
   #             # reserve. Smaller allowances give a busy worker less time to accept
   #             # the call.
   #             # minCommandAdmissionMs: 10000
+  #           # An API request cannot wait for an answer to `ask`, so that call is refused and the
+  #           # run goes on. A background response (`background: true`) can wait.
   #           permissions:
   #             fileWrite:
   #               allowed: [allow, ask, deny]

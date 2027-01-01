@@ -929,6 +929,7 @@ export function sendFinalChunk(
   writeSSE(writer, {
     ...finalChunk,
     ...(gainedMCP(tracker.namedMCP, context.mcp) && { mcp: context.mcp }),
+    ...(context.refusedCalls && { refused_calls: context.refusedCalls }),
   });
 
   // Send [DONE] marker

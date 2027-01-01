@@ -17,6 +17,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import type { PluginHookExecutionRequest } from '~/agents/hooks/runtime';
+import type { CallRefusals } from './hitl/refusals';
 import {
   assertToolApprovalTransportEpoch,
   bindToolApproval,
@@ -32,6 +33,7 @@ import { setPluginHookSource } from '~/agents/hooks/source';
 import { markMCPToolResultError } from '~/mcp/status';
 import { createToolExecuteHandler } from './handlers';
 import { createMCPStructuredTool } from '~/mcp/tools';
+import { createCallRefusals } from './hitl/refusals';
 import { createTurnUsage } from '~/insights/record';
 import * as codeRules from '~/agents/hitl/code';
 import { createRun } from './run';
@@ -170,6 +172,7 @@ interface Turn {
   approved?: (agentId: string) => boolean;
   /** Whether the run can put a question to a person. */
   hitlCapable?: boolean;
+  refusals?: CallRefusals;
   call?: typeof callDirectly | typeof runCode;
   turnUsage?: ReturnType<typeof createTurnUsage>;
   innerHandler?: (input: unknown) => Promise<unknown>;
@@ -181,6 +184,7 @@ async function playTurn({
   inSubagent = false,
   parallel = false,
   hitlCapable = false,
+  refusals,
   call: first = runCode,
   mode,
   approved = (id) => id === (inSubagent ? CHILD : AGENT),
@@ -264,6 +268,7 @@ async function playTurn({
     signal: new AbortController().signal,
     streaming: false,
     hitlCapable,
+    refusals,
     appConfig: agents ? { ...base, endpoints: { ...base.endpoints, agents } } : base,
     customHandlers: { [GraphEvents.ON_TOOL_EXECUTE]: handler },
     agents: [
@@ -695,6 +700,37 @@ describe('a tool called from code', () => {
       unregister();
     }
   });
+
+  it.each([
+    ['the code of the agent', {}, 'inner-1'],
+    ['the code of a subagent', { inSubagent: true }, 'inner-1'],
+    ['a subagent', { inSubagent: true, call: callDirectly }, callDirectly.id],
+  ])('is refused and listed where nobody can be asked, called by %s', async (_, turn, id) => {
+    const refusals = createCallRefusals({ canWaitInBackground: true });
+    const toolApproval = { enabled: true, mode: 'bypass', ask: [INNER] };
+
+    const { removed, asked, read } = await playTurn({ ...turn, toolApproval, refusals });
+
+    expect({ removed, asked }).toEqual({ removed: [], asked: false });
+    expect(refusals.list()).toEqual([{ call_id: id, name: INNER, reason: 'approval_required' }]);
+    const told = [...answers.map(({ error_message }) => error_message), ...read].join();
+    expect(told).toContain(`${INNER} needs approval, and this request cannot wait for one`);
+  });
+
+  it.each(['fails', 'asks'] as const)(
+    'is listed as one to approve when the guard of a plugin %s',
+    async (problem) => {
+      if (problem === 'fails') breakGuard('fails', 'ask');
+      else judgeNotes(() => ({ decision: 'ask', reason: 'Sure?' }));
+      const refusals = createCallRefusals({ canWaitInBackground: true });
+      const toolApproval = { enabled: true, mode: 'bypass' };
+
+      const { removed } = await playTurn({ toolApproval, refusals, call: callDirectly });
+
+      expect(removed).toEqual([]);
+      expect(refusals.list()).toMatchObject([{ name: INNER, reason: 'approval_required' }]);
+    },
+  );
 
   describe.each(['fails', 'runs out of time'] as const)(
     'when the guard of a plugin %s',

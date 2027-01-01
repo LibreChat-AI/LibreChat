@@ -49,6 +49,13 @@
             "id": "<completion:1>",
             "model": "<agent main>",
             "object": "chat.completion.chunk",
+            "refused_calls": [
+              {
+                "call_id": "call_golden_101_1",
+                "name": "guarded_mcp_plain",
+                "reason": "approval_required"
+              }
+            ],
             "usage": {
               "completion_tokens": 203,
               "primary": {
@@ -113,7 +120,7 @@
           ]
         },
         {
-          "content": "Blocked: Blocked by hook",
+          "content": "Blocked: guarded_mcp_plain needs approval, and this request cannot wait for one, so it did not run. Go on without it. The Responses API with `background: true` can wait for approval.",
           "name": "guarded_mcp_plain",
           "role": "tool",
           "tool_call_id": "call_golden_101_1"
