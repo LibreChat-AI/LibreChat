@@ -1237,6 +1237,9 @@ jobs:
       - name: Check mock server readiness configuration
         run: node --test e2e/readiness.test.mjs
 
+      - name: Check the code editor fixture server
+        run: node --test e2e/editor-server.test.mjs
+
       - name: Check that leftover test databases are removed
         run: node --test e2e/mongo.test.mjs
 

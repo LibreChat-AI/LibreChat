@@ -574,6 +574,23 @@ function ensureGitHostCertificate() {
   );
 }
 
+/**
+ * Sends the browser's requests for `cdn.jsdelivr.net` to the local editor server. Switches, not a
+ * route: with interception on, the undocked artifact window never gets its style sheet.
+ */
+function editorHostArgs(): string[] {
+  const address = `127.0.0.1:${EDITOR_PORT}`;
+  const { publicKey } = new crypto.X509Certificate(fs.readFileSync(gitHostCertPath));
+  const key = publicKey.export({ type: 'spki', format: 'der' });
+  return [
+    `--host-resolver-rules=MAP cdn.jsdelivr.net ${address}`,
+    /** Artifact previews are public pages, which Chromium keeps from calling a local address. */
+    `--ip-address-space-overrides=${address}=public`,
+    /** `ignoreHTTPSErrors` leaves out the service worker that serves a static preview. */
+    `--ignore-certificate-errors-spki-list=${crypto.createHash('sha256').update(key).digest('base64')}`,
+  ];
+}
+
 function neutralizeCredentialEnv(env: NodeJS.ProcessEnv, keep: Set<string>) {
   for (const key of Object.keys(env)) {
     if (!keep.has(key) && SECRET_KEY_PATTERN.test(key)) {
@@ -674,11 +691,8 @@ export default defineConfig({
       use: {
         ...devices['Desktop Chrome'],
         ...(chromiumChannel ? { channel: chromiumChannel } : {}),
-        /** A browser switch, not a route: with interception on, the undocked artifact window
-         *  never gets its style sheet. A spec with `launchOptions` of its own goes without. */
-        launchOptions: {
-          args: [`--host-resolver-rules=MAP cdn.jsdelivr.net 127.0.0.1:${EDITOR_PORT}`],
-        },
+        /** A spec with `launchOptions` of its own goes without. */
+        launchOptions: { args: editorHostArgs() },
       },
     },
     path.resolve(__dirname, 'specs/mock'),
@@ -783,7 +797,7 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
-      // The code editor's files, for the browser's requests to cdn.jsdelivr.net.
+      // Answers the browser's requests to cdn.jsdelivr.net: the editor's files, the rest passed on.
       command: `node ${editorServerPath}`,
       cwd: rootPath,
       env: {
