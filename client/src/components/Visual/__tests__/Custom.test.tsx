@@ -78,25 +78,25 @@ async function open(frame = frames()[0], origin = 'https://artifacts.example.com
 }
 
 const onSize = jest.fn();
-const show = (count = 1, size = 100) =>
-  render(
-    <MessageContext.Provider
-      value={{ messageId: 'reply', conversationId: 'chat', isExpanded: false }}
-    >
-      <div className="message-render">
-        {Array.from({ length: count }, (_, index) => (
-          <Custom
-            key={index}
-            html={HTML}
-            title="Gears"
-            size={size}
-            onSize={onSize}
-            describe={(hidden) => <p>{hidden ? 'beside' : 'instead'}</p>}
-          />
-        ))}
-      </div>
-    </MessageContext.Provider>,
-  );
+const page = (count = 1, size = 100, title = 'Gears') => (
+  <MessageContext.Provider
+    value={{ messageId: 'reply', conversationId: 'chat', isExpanded: false }}
+  >
+    <div className="message-render">
+      {Array.from({ length: count }, (_, index) => (
+        <Custom
+          key={index}
+          html={HTML}
+          title={title}
+          size={size}
+          onSize={onSize}
+          describe={(hidden) => <p>{hidden ? 'beside' : 'instead'}</p>}
+        />
+      ))}
+    </div>
+  </MessageContext.Provider>
+);
+const show = (count?: number, size?: number) => render(page(count, size));
 const isInWords = () => frames().length === 0 && screen.queryAllByText('instead').length > 0;
 const button = () => screen.queryByRole('button', { name: 'com_ui_visual_show' });
 
@@ -158,6 +158,23 @@ describe('a visual that the model has drawn itself', () => {
       link.disconnect();
       frame.remove();
     });
+  });
+
+  it('is drawn again under another title, and stays while its limits are read anew', async () => {
+    const view = show();
+    const { say, live } = await open();
+    live();
+    say('visual/height', 240);
+    const first = frames()[0];
+    settings = { ...usual, maxHeight: 400, silentMs: 5_000 };
+    view.rerender(page());
+    await wait(20_000);
+    expect(frames()).toEqual([first]);
+
+    view.rerender(page(1, 100, 'Wheels'));
+    expect(frames()[0]).not.toBe(first);
+    const { message } = await open();
+    expect(message.params).toMatchObject({ title: 'Wheels' });
   });
 
   it('is given to nobody else', async () => {
@@ -299,8 +316,29 @@ describe('the focus', () => {
   });
 
   it.each([
+    ['somebody writes', 'a'],
+    ['somebody leaves it with the Tab key', 'Tab'],
+  ])('is not let in by a pointer that rests on it while %s', async (_, key) => {
+    await take();
+    fireEvent.pointerEnter(frames()[0]);
+    await wait(1_000);
+    fireEvent.keyDown(document.body, { key });
+    await wait(600);
+    fireEvent.keyDown(document.body, { key: 'b' });
+    move();
+    expect(screen.getByLabelText('message')).toHaveFocus();
+    expect(isInWords()).toBe(true);
+  });
+
+  it.each([
     ['the Tab key', () => fireEvent.keyDown(document.body, { key: 'Tab' })],
-    ['the pointer', () => fireEvent.pointerEnter(frames()[0])],
+    [
+      'the pointer',
+      () => {
+        jest.advanceTimersByTime(20);
+        fireEvent.pointerEnter(frames()[0]);
+      },
+    ],
   ])('may go into the visual with %s', async (_, come) => {
     await take();
     fireEvent.keyDown(document.body, { key: 'a' });

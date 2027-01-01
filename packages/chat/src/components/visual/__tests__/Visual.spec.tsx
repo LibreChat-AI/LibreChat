@@ -332,6 +332,7 @@ describe('a visual that the model draws itself', () => {
     ['the host has no place for it', `${head}\n${page}`, { slot: false }],
     ['the reply was cut off in it', `${head}\n<svg></svg><script>run(`, {}],
     ['there is no page below it', head, {}],
+    ['it is far too long', `${head}\n${page}<script>run()${' '.repeat(24_000)}</script>`, {}],
     ['it is not part of a reply', `${head}\n${page}`, { Text: MarkdownLite }],
   ])('is read as a sentence where %s', (_, source, options) => {
     reply(source, options);

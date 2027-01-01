@@ -35,7 +35,8 @@ function Drawing({
 }: Pick<MessagePartsVisualProps, 'html' | 'title' | 'onSize' | 'describe'> & {
   settings: TCustomVisuals;
 }) {
-  const { url, maxHeight, silentMs, maxPerAnswer } = settings;
+  /** Its frame is connected once, so it keeps the limits that it started with. */
+  const [{ url, maxHeight, silentMs, maxPerAnswer }] = useState(settings);
   const localize = useLocalize();
   const { conversationId, messageId } = useMessageContext();
   const box = useRef<HTMLDivElement>(null);
@@ -164,5 +165,6 @@ export default function Custom({ size, describe, ...visual }: MessagePartsVisual
   if (!settings || size > settings.maxCharacters) {
     return <>{describe(false)}</>;
   }
-  return <Drawing key={visual.html} {...visual} describe={describe} settings={settings} />;
+  const key = `${visual.title}\n${visual.html}`;
+  return <Drawing key={key} {...visual} describe={describe} settings={settings} />;
 }

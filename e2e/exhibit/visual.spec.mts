@@ -65,6 +65,15 @@ test('runs its scripts as one, with their handlers and names that a browser keep
   await expect(drawing.locator('output')).toHaveText('Turns: 2');
 });
 
+test('has its handlers before its scripts run', async ({ page: tab }) => {
+  const drawing = await open(tab, [
+    `<button onclick="count()">Turn</button><output></output>
+     <script>let turns = 0; const count = () => { document.querySelector('output').textContent = ++turns; };</script>
+     <script>document.querySelector('button').click();</script>`,
+  ]);
+  await expect(drawing.locator('output')).toHaveText('1');
+});
+
 test('runs where the browser has no hash function, as on plain http', async ({ page: tab }) => {
   await tab.addInitScript(() => Object.defineProperty(crypto, 'subtle', { value: undefined }));
   const drawing = await open(tab, [

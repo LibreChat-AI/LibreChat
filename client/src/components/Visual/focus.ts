@@ -12,30 +12,31 @@ export function guardFocus(frame: HTMLIFrameElement, onTaken: () => void): () =>
   let last = document.activeElement;
   let tabbedAt = -Infinity;
   let typedAt = -Infinity;
-  let isOver = false;
+  let enteredAt = -Infinity;
 
   const noteFocus = ({ target }: FocusEvent) => {
     if (target instanceof HTMLElement && target !== frame) {
       last = target;
     }
   };
-  const noteKey = ({ key, timeStamp }: KeyboardEvent) => {
+  const noteKey = ({ key }: KeyboardEvent) => {
     if (key === 'Tab') {
-      tabbedAt = timeStamp;
+      tabbedAt = performance.now();
     } else {
-      typedAt = timeStamp;
+      typedAt = performance.now();
     }
   };
   const enter = () => {
-    isOver = true;
+    enteredAt = performance.now();
   };
   const leave = () => {
-    isOver = false;
+    enteredAt = -Infinity;
   };
   const isWanted = (): boolean => {
     const now = performance.now();
     return (
-      isOver ||
+      /** A pointer that came before the last key only rests there. */
+      enteredAt > Math.max(tabbedAt, typedAt) ||
       now - tabbedAt < TAB_MS ||
       (now - typedAt > TYPING_MS && (navigator.userActivation?.isActive ?? true))
     );

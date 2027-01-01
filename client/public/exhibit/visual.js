@@ -251,7 +251,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
     page.querySelectorAll('[autofocus]').forEach((element) => element.removeAttribute('autofocus'));
     const handlers = takeHandlers(page);
     const scripts = [...page.querySelectorAll('script')].filter(({ type }) => !DATA.test(type));
-    const code = [...scripts.map(({ textContent }) => textContent), ...handlers].join('\n;');
+    const code = [...handlers, ...scripts.map(({ textContent }) => textContent)].join('\n;');
     scripts.forEach((script) => script.remove());
 
     const add = (parent, text) => {
