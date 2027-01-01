@@ -49,11 +49,16 @@ test('automatic OpenID asks after sign-in until the account accepts @scenario:op
       await expect(page).toHaveURL(/\/c\/new/);
       return (await terms).json();
     };
+    const waitForLogout = async () => {
+      await expect(page.getByLabel('Email')).toBeVisible();
+      // The form appears before the logout response clears the OpenID redirect guard.
+      await page.waitForFunction(() => localStorage.getItem('logoutPending') === null);
+    };
 
     expect(await signIn()).toMatchObject({ termsAccepted: false });
     await expect(modal.getByText('Read these terms.')).toBeVisible();
     await modal.getByRole('button', { name: 'I do not accept' }).click();
-    await expect(page.getByLabel('Email')).toBeVisible();
+    await waitForLogout();
     expect(await account()).toMatchObject({ termsAccepted: false });
 
     expect(await signIn()).toMatchObject({ termsAccepted: false });
@@ -63,7 +68,7 @@ test('automatic OpenID asks after sign-in until the account accepts @scenario:op
 
     await page.getByTestId('nav-user').click();
     await page.getByRole('menuitem', { name: 'Log out' }).click();
-    await expect(page.getByLabel('Email')).toBeVisible();
+    await waitForLogout();
 
     expect(await signIn()).toMatchObject({ termsAccepted: true });
     await expect(page.getByTestId('nav-user')).toBeVisible();
