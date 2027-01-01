@@ -1383,22 +1383,49 @@ describe('turnContext tool groups integration (#19022)', () => {
       },
     );
 
-    it('ends a paused run whose messages tell of it once it is hidden', async () => {
-      const { start, pin } = await begin();
-      const resume = (from: typeof readers) =>
-        prepareResumedTurnContext({
-          req: request({ resolvedConversation: { contextAnchor: start } }),
+    describe('and a run that was paused since', () => {
+      const failures = [
+        ['access', { getAccessibleServers: failing }],
+        ['hidden servers', { getHiddenServers: failing }],
+      ] as const;
+      const resume = async (from: Partial<typeof readers>, pinned = {}, stored = true) => {
+        const { start, pin } = await begin();
+        return prepareResumedTurnContext({
+          req: request({ resolvedConversation: { contextAnchor: stored ? start : null } }),
           agent: { id: 'ephemeral', instructions: 'Base.', toolDefinitions: [alpha] } as never,
           conversationId: 'c1',
-          pin,
+          pin: { ...pin, ...pinned },
           db: {},
-          readers: from,
+          readers: { ...readers, ...from },
         });
-      await expect(resume(readers)).resolves.toBeDefined();
-      await expect(resume({ ...readers, getAccessibleServers: failing })).resolves.toBeDefined();
-      await expect(
-        resume({ ...readers, getHiddenServers: async () => new Set(['beta']) }),
-      ).rejects.toThrow('revoked while this run was paused');
+      };
+
+      it('goes on while the person may use it, and ends once it is hidden', async () => {
+        await expect(resume({})).resolves.toBeDefined();
+        await expect(resume({ getHiddenServers: async () => new Set(['beta']) })).rejects.toThrow(
+          'revoked while this run was paused',
+        );
+      });
+
+      it.each(failures)(
+        'ends with a request to try again when %s cannot be read',
+        async (_, from) => {
+          const refusal = { code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE', status: 503 };
+          await expect(resume(from)).rejects.toMatchObject(refusal);
+          await expect(resume(from, {}, false)).rejects.toMatchObject(refusal);
+        },
+      );
+
+      it.each(failures)(
+        'goes on without it in its messages when %s cannot be read',
+        async (_, from) => {
+          const own = { key: 'tool:agent:calculator', value: JSON.stringify({ tools: [] }) };
+          const off = { key: 'tool:mcp:beta', value: null };
+          for (const toolUpdates of [undefined, [own, off]]) {
+            await expect(resume(from, { toolUpdates })).resolves.toBeDefined();
+          }
+        },
+      );
     });
   });
 

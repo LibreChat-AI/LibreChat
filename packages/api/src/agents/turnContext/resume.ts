@@ -13,9 +13,10 @@ import type { TurnContextMessage } from './anchor';
 import type { TurnContextPin } from './pin';
 import type { ToolPlan } from './tools';
 import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
+import { findHiddenGroups, isMcpKey, isToolGroupKey, planTools } from './tools';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
 import { hydrateMissingMCPAccess, sampleToolGroups } from './prepare';
-import { findHiddenGroups, isToolGroupKey, planTools } from './tools';
+import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '../errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ContextPartKeys } from '../systemParts';
 import { getMessageFilterPii } from '../policy';
@@ -204,10 +205,6 @@ async function readPinnedContext({
     );
     throw error;
   }
-  if (anchor == null) {
-    logger.warn('[turnContext] The paused turn context anchor is gone; the prompt stays live');
-    return undefined;
-  }
   const entries = readEntries(anchor);
   const withheld = new Set(pin.withheld);
   if (
@@ -232,6 +229,16 @@ async function readPinnedContext({
   /** As with memory: the checkpointed messages cannot be changed any more. */
   if (groups && findHiddenGroups(updates, groups).length > 0) {
     throw new Error('Access to an MCP server was revoked while this run was paused');
+  }
+  if (!groups && updates.some(({ key, value }) => value != null && isMcpKey(key))) {
+    throw Object.assign(
+      new Error('Access to the MCP servers of this run could not be checked. Try again.'),
+      { code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE, status: 503 },
+    );
+  }
+  if (anchor == null) {
+    logger.warn('[turnContext] The paused turn context anchor is gone; the prompt stays live');
+    return undefined;
   }
   const dispatch = pin.dispatch === true;
   const hasAnchoredGroups = entries.some(({ key }) => isToolGroupKey(key));

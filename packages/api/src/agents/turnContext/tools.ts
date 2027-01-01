@@ -41,7 +41,7 @@ export const isToolGroupKey = (key: string): boolean => key.startsWith(TOOL_GROU
 
 const groupKey = (kind: string, name: string) => `${TOOL_GROUP_PREFIX}${kind}:${name}`;
 const isBuiltinKey = (key: string) => key.startsWith(groupKey(GroupKinds.builtin, ''));
-const isMcpKey = (key: string) => key.startsWith(groupKey(GroupKinds.mcp, ''));
+export const isMcpKey = (key: string): boolean => key.startsWith(groupKey(GroupKinds.mcp, ''));
 const builtinName = (key: string) => key.slice(groupKey(GroupKinds.builtin, '').length);
 
 /** The schema part of a tool definition that reaches the provider. */
