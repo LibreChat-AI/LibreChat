@@ -1,42 +1,98 @@
 import fs from 'fs';
 import path from 'path';
+import ts from 'typescript';
 
-/**
- * What makes a spec file unsafe to run while another worker runs a different one. Each worker
- * signs in as its own user (`e2e/setup/user.ts`), so a spec that only touches its user's data,
- * a tenant of its own or a throwaway account runs beside any other. These do not:
- */
-const RULES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
-  {
-    pattern: /from '(node:)?child_process'|lint\.helpers'/,
-    reason:
-      'spawns tooling (ESLint, tsc, Jest, package builds, CLIs, nested Playwright) that shares ' +
-      '`packages/*/dist` and scratch trees with other tooling specs, and competes with a browser ' +
-      "worker for the runner's CPUs",
-  },
-  {
-    pattern: /\bsetRuntime(Filters|MessageFilterPii|AssistantProtection|Events)\b/,
-    reason: "rewrites the server's base config and reloads it for every user",
-  },
-  {
-    pattern: /\/api\/admin\/config\/(role|group)\//,
-    reason: 'overrides config for a whole role or group, which other workers belong to',
-  },
-  {
-    pattern:
-      /\/__(e2e|debug)\/|\/__(requests|reset|sample|hooks)\b|\b(getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning)\b/,
-    reason:
-      "sets, resets or reads a fake harness server's process-wide state (label, code, RAG, " +
-      'git host, Flux, MCP app): its behavior and request logs serve every worker',
-  },
-  {
-    pattern: /\bstartManagementOidc\(\)/,
-    reason:
-      'starts the management OIDC fixture (`e2e/setup/agent-management.ts`) on its one fixed ' +
-      'port and acts as its one user and tenant, which the other management specs create, ' +
-      'read and delete',
-  },
-];
+// Tooling specs share package builds and scratch trees.
+const tooling = /['"]((node:)?child_process|([^'"\n]*\/)?lint\.helpers)['"]/;
+// These helpers rewrite the server's base config or access process-wide fake server state.
+const runtime = /\bsetRuntime(Filters|MessageFilterPii|AssistantProtection|Events)\b/;
+const harness =
+  /\b(getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning)\b/;
+// A role or group override and a fake server's behavior and logs affect every worker.
+const endpoint =
+  /\/api\/admin\/config\/(role|group)\/|\/__(e2e|debug)\/|\/__(requests|reset|sample|hooks)\b/;
+// The management fixture uses one fixed port, user and tenant.
+const management = /\bstartManagementOidc\b/;
+
+const candidates = [tooling, runtime, harness, endpoint, management];
+
+function isEndpoint(node: ts.Expression, paths: ReadonlySet<string>): boolean {
+  if (ts.isIdentifier(node)) {
+    return paths.has(node.text);
+  }
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
+    return isEndpoint(node.expression, paths);
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return isEndpoint(node.left, paths) || isEndpoint(node.right, paths);
+  }
+  if (ts.isConditionalExpression(node)) {
+    return isEndpoint(node.whenTrue, paths) || isEndpoint(node.whenFalse, paths);
+  }
+  if (ts.isTemplateExpression(node)) {
+    return (
+      endpoint.test(node.head.text) ||
+      node.templateSpans.some((span) => endpoint.test(span.literal.text))
+    );
+  }
+  return ts.isStringLiteralLike(node) && endpoint.test(node.text);
+}
+
+function usesSharedState(file: string, source: string): boolean {
+  // Most specs contain no candidates. Only parse the ones that might be serial.
+  if (!candidates.some((rule) => rule.test(source))) {
+    return false;
+  }
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+
+  function visit(node: ts.Node, paths: Set<string>): true | undefined {
+    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
+      return;
+    }
+    if (ts.isImportDeclaration(node)) {
+      if (node.importClause?.isTypeOnly) {
+        return;
+      }
+      if (tooling.test(node.moduleSpecifier.getText(tree))) {
+        return true;
+      }
+    }
+    if (ts.isImportSpecifier(node) && node.isTypeOnly) {
+      return;
+    }
+    if (ts.isIdentifier(node) && (runtime.test(node.text) || harness.test(node.text))) {
+      return true;
+    }
+    // Keep URL aliases local to the test that declares them.
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      if (node.initializer && isEndpoint(node.initializer, paths)) {
+        paths.add(node.name.text);
+      } else {
+        paths.delete(node.name.text);
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const name = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name
+        : node.expression;
+      if (ts.isIdentifier(name) && management.test(name.text)) {
+        return true;
+      }
+      const [url] = node.arguments;
+      if (
+        url &&
+        ts.isIdentifier(name) &&
+        /^(get|head|post|put|patch|delete|fetch)$/.test(name.text) &&
+        isEndpoint(url, paths)
+      ) {
+        return true;
+      }
+    }
+    const scope = ts.isBlock(node) ? new Set(paths) : paths;
+    return ts.forEachChild(node, (child) => visit(child, scope));
+  }
+  return visit(tree, new Set()) === true;
+}
 
 /**
  * Specs that are unsafe or timing-sensitive alongside another Chromium worker even though they
@@ -75,7 +131,7 @@ export function serialSpecs(testDir: string): string[] {
       return true;
     }
     const source = fs.readFileSync(file, 'utf8');
-    return RULES.some(({ pattern }) => pattern.test(source));
+    return usesSharedState(file, source);
   });
 }
 
