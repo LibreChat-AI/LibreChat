@@ -2318,7 +2318,8 @@ async function handleSandboxFileFallback(
       files: ctx?.files,
       ...codeExecutionRequestParams(codeExecutionContext),
       ...(req ? { req } : {}),
-      ...(ranged ? { maxBytes: MAX_READABLE_BYTES, ...(signal ? { signal } : {}) } : {}),
+      ...(ranged ? { maxBytes: MAX_READABLE_BYTES } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (result != null && 'tooLarge' in result) {
       return errorResult(
@@ -2383,7 +2384,7 @@ async function handleSandboxFileFallback(
       content: numbered,
     };
   } catch (error) {
-    if (signal?.aborted === true && isAbortError(error)) throw error;
+    if (isOwnedAbortError(error, signal)) throw error;
     logger.warn('[handleReadFileCall] Sandbox fallback failed', getSafeErrorMetadata(error));
     const errorMessage = isMissingSandboxPathError(getThrownValueMessage(error))
       ? `"${filePath}" was not found in the code-execution sandbox. List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`
@@ -2885,6 +2886,7 @@ async function loadSandboxTextForAuthoring({
   req,
   sandboxContext,
   codeExecutionContext,
+  signal,
 }: {
   filePath: string;
   tc: ToolCallRequest;
@@ -2892,6 +2894,7 @@ async function loadSandboxTextForAuthoring({
   req?: ServerRequest;
   sandboxContext?: SandboxSessionContext;
   codeExecutionContext?: CodeExecutionContext;
+  signal?: AbortSignal;
 }): Promise<LoadedSandboxText> {
   const ext = lowercaseExtension(filePath);
   if (BINARY_EXTENSIONS_NEVER_READABLE.has(ext)) {
@@ -2912,6 +2915,7 @@ async function loadSandboxTextForAuthoring({
       files: ctx?.files,
       ...codeExecutionRequestParams(codeExecutionContext),
       ...(req ? { req } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (result != null && 'tooLarge' in result) {
       return {
@@ -2946,6 +2950,7 @@ async function loadSandboxTextForAuthoring({
       bytes: Buffer.byteLength(result.content, 'utf8'),
     };
   } catch (error) {
+    if (isOwnedAbortError(error, signal)) throw error;
     if (isSandboxMissingFileError(error)) {
       return { status: 'missing' };
     }
@@ -4654,6 +4659,7 @@ async function handleSandboxCreateFileCall({
     req,
     sandboxContext,
     codeExecutionContext,
+    signal,
   });
   if (current.status === 'error') {
     return errorResult(tc, current.message);
@@ -4724,6 +4730,7 @@ async function handleSandboxEditFileCall({
     req,
     sandboxContext,
     codeExecutionContext,
+    signal,
   });
   if (current.status === 'missing') {
     return errorResult(tc, `File not found: "${filePath}"`);

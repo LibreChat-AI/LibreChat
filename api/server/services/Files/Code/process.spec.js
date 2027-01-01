@@ -2631,6 +2631,21 @@ describe('Code Process', () => {
         expect(result).toEqual({ content: 'partial' });
       });
 
+      it('ends the request with the signal of the run', async () => {
+        const { logAxiosError } = require('@librechat/api');
+        const { signal } = new AbortController();
+        const stopped = Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' });
+        mockAxios.mockRejectedValueOnce(stopped);
+
+        await expect(readSandboxFile({ file_path: '/mnt/data/x.txt', signal })).rejects.toBe(
+          stopped,
+        );
+        expect(mockAxios).toHaveBeenCalledWith(expect.objectContaining({ signal }));
+        expect(logAxiosError).toHaveBeenCalledWith(
+          expect.objectContaining({ error: stopped, signal }),
+        );
+      });
+
       it('rethrows axios transport errors after logging via logAxiosError', async () => {
         const { logAxiosError } = require('@librechat/api');
         const transportError = Object.assign(new Error('connect ECONNREFUSED'), {

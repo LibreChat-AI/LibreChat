@@ -8376,6 +8376,103 @@ describe('createToolExecuteHandler', () => {
       });
     }
 
+    describe('a run that is stopped while it reads a file', () => {
+      const path = '/mnt/data/notes.md';
+      const calls: Array<[string, Record<string, unknown>]> = [
+        [Constants.READ_FILE, { path }],
+        ['create_file', { path, content: 'new', overwrite: true }],
+        ['edit_file', { path, old_text: 'old', new_text: 'new' }],
+      ];
+      /** Ends only with its signal, like a request to a sandbox that does not answer. */
+      const slow = () =>
+        jest.fn(
+          ({ signal }: SandboxIoParams & { signal?: AbortSignal }) =>
+            new Promise<never>((_resolve, reject) => {
+              signal?.addEventListener('abort', () =>
+                reject(Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' })),
+              );
+            }),
+        );
+      const stop = async (
+        readSandboxFile: ReturnType<typeof slow>,
+        controller: AbortController,
+        results: Promise<ToolExecuteResult[]>,
+      ) => {
+        while (!readSandboxFile.mock.calls.length) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+        controller.abort();
+        return results;
+      };
+      let warn: jest.SpyInstance;
+      let error: jest.SpyInstance;
+
+      beforeEach(() => {
+        warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+        error = jest.spyOn(logger, 'error').mockReturnValue(logger);
+      });
+
+      afterEach(() => {
+        warn.mockRestore();
+        error.mockRestore();
+      });
+
+      it.each(calls)(
+        'ends the read of %s, writes nothing and logs no failure',
+        async (name, args) => {
+          const controller = new AbortController();
+          const readSandboxFile = slow();
+          const writeSandboxFile = jest.fn();
+          const handler = makeSandboxAuthoringHandler({
+            readSandboxFile,
+            writeSandboxFile,
+            runSignal: controller.signal,
+          });
+
+          const [result] = await stop(
+            readSandboxFile,
+            controller,
+            invokeHandler(handler, [{ id: 'call-1', name, args }]),
+          );
+
+          expect(result.status).toBe('error');
+          expect(result.errorMessage).not.toMatch(/Error reading|could not be read/);
+          expect(writeSandboxFile).not.toHaveBeenCalled();
+          expect(warn).not.toHaveBeenCalled();
+          expect(error).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(calls)(
+        'ends the read of %s in a subagent with its own signal',
+        async (name, args) => {
+          const controller = new AbortController();
+          const readSandboxFile = slow();
+          const writeSandboxFile = jest.fn();
+          const handler = makeSandboxAuthoringHandler({
+            readSandboxFile,
+            writeSandboxFile,
+            runSignal: new AbortController().signal,
+            foregroundRunId: 'parent-run',
+          });
+          const results = new Promise<ToolExecuteResult[]>((resolve, reject) => {
+            handler.handle('on_tool_execute', {
+              toolCalls: [{ id: 'call-1', name, args }],
+              metadata: { run_id: 'child-run' },
+              signal: controller.signal,
+              resolve,
+              reject,
+            } as ToolExecuteBatchRequest);
+          });
+
+          const [result] = await stop(readSandboxFile, controller, results);
+
+          expect(result.status).toBe('error');
+          expect(writeSandboxFile).not.toHaveBeenCalled();
+        },
+      );
+    });
+
     it('hands refs provisioned by a read_file batch to that sandbox read', async () => {
       const fresh = {
         id: 'fresh-1',
