@@ -22,7 +22,12 @@ import {
   listedFiles,
   partition,
 } from './playwright-shards.mjs';
-import { serialProjects } from '../../e2e/setup/serial.ts';
+import {
+  importsEventsHelpers,
+  serialProjects,
+  serialSpecs,
+  startsManagementOidc,
+} from '../../e2e/setup/serial.ts';
 import { specs as toolingSpecs } from '../../e2e/setup/tooling.ts';
 
 const script = fileURLToPath(new URL('./playwright-shards.mjs', import.meta.url));
@@ -324,6 +329,54 @@ test('a shard with files still fails when its tests fail, and an empty discovery
   assert.notEqual(empty.status, 0, empty.output);
   assert.match(empty.output, /static discovery found no spec files/);
   assert.deepEqual(empty.runs, []);
+});
+
+test('serial discovery distinguishes shared helpers and requests from fixture text', (t) => {
+  const dir = scratch(t);
+  const files = {
+    'comments.spec.ts': '// getRagEmbedded\n/* startManagementOidc() */',
+    'fixture.spec.ts': `const fixture = "import { getRagEmbedded } from './helpers'";`,
+    'template.spec.ts': 'const example = `test(${name}, () => setRuntimeEvents())`;',
+    'description.spec.ts': `const example = 'request.post("/__e2e/reset")';`,
+    'unrelated.spec.ts':
+      "const url = '/api'; function demo() { const url = '/__reset'; } request.get(url);",
+    'regex.spec.ts': 'const pattern = /resetProvisioning/;',
+    'type.spec.ts': "import type { getRagEmbedded } from './helpers';",
+    'import.spec.ts': "import { getRagEmbedded } from './helpers';",
+    'reference.spec.ts': 'const reset = resetProvisioning;',
+    'call.spec.ts': 'const label = `count: ${getRagEmbedded().length}`;',
+    'path.spec.ts': "const path = '/api/admin/config/role/USER'; await request.put(path);",
+    'request.spec.ts': 'await request.get(`${server}/__debug/embedded`);',
+    'nested.spec.ts': "const route = '/__reset'; await request.post(`${server}${route}`);",
+    'later.spec.ts': "const reset = () => request.post(url); const url = '/__reset';",
+    'assigned.spec.ts': "let url = '/api'; url = '/__reset'; await request.post(url);",
+    'required.spec.ts': "const { execFileSync } = require('node:child_process');",
+  };
+  /** `unrelated` is here on purpose: a shared address counts wherever the file keeps it. */
+  const serial = [
+    ...['assigned', 'call', 'import', 'later', 'nested', 'path', 'reference'],
+    ...['request', 'required', 'unrelated'],
+  ];
+  for (const [file, source] of Object.entries(files)) {
+    writeFileSync(join(dir, file), source);
+  }
+  assert.deepEqual(
+    serialSpecs(dir).sort(),
+    serial.map((name) => join(dir, `${name}.spec.ts`)),
+  );
+});
+
+test('the helper users workers.spec.ts expects are real calls and imports', () => {
+  for (const text of [
+    "// startManagementOidc()\n/* import { x } from './events.helpers'; */",
+    `const example = "startManagementOidc(); import { x } from './events.helpers'";`,
+    "import type { Stage } from '../events.helpers';",
+  ]) {
+    assert.equal(startsManagementOidc(text), false, text);
+    assert.equal(importsEventsHelpers(text), false, text);
+  }
+  assert.equal(startsManagementOidc('const oidc = await startManagementOidc();'), true);
+  assert.equal(importsEventsHelpers("import { fireEvent } from '../events.helpers';"), true);
 });
 
 test('static discovery matches serialProjects() and playwright.config.redis.ts 1:1', async () => {

@@ -143,13 +143,15 @@ export async function discoverFiles({
   const testDir = resolve(dir);
   const serialPath = resolve(serialModule ?? join(testDir, '../../setup/serial.ts'));
   const toolingPath = resolve(toolingModule ?? join(testDir, '../../setup/tooling.ts'));
-  const [{ serialSpecs }, { specs: toolingSpecs }] = await Promise.all([
-    import(pathToFileURL(serialPath).href),
+  const [serial, { specs: toolingSpecs }] = await Promise.all([
+    project === 'all' ? null : import(pathToFileURL(serialPath).href),
     import(pathToFileURL(toolingPath).href),
   ]);
 
   const toolingSet = new Set(toolingSpecs.map((file) => toPosix(file)));
-  const serialSet = new Set(serialSpecs(testDir).map((file) => toPosix(relative(testDir, file))));
+  const serialSet = new Set(
+    serial?.serialSpecs(testDir).map((file) => toPosix(relative(testDir, file))),
+  );
   const matchers = config ? configTestMatch(resolve(config)) : null;
 
   const isSerialProject = project.endsWith('-serial');
