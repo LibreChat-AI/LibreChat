@@ -152,6 +152,43 @@ test('is read as text when its script cannot be read at all', async ({ page: tab
   await expect(tab.locator('.message-render iframe')).toHaveCount(0);
 });
 
+const LATE = {
+  'when the page is ready': "document.addEventListener('DOMContentLoaded', () => missing());",
+  'in the next frame': 'requestAnimationFrame(() => missing());',
+  'in a promise': '(async () => { await 0; missing(); })();',
+};
+for (const [when, script] of Object.entries(LATE)) {
+  for (const place of ['<canvas></canvas>', '<svg viewBox="0 0 360 200"></svg>']) {
+    test(`is read as text when it fails ${when} and leaves an empty ${place.slice(1, 4)}`, async ({
+      page: tab,
+    }) => {
+      await open(tab, [`${place}<script>${script}</script>`]);
+      await expect(words(tab)).toHaveText('What it shows.');
+    });
+  }
+}
+
+test('stays there when it fails after a part is drawn', async ({ page: tab }) => {
+  const drawing = await open(tab, [
+    `<svg viewBox="0 0 360 200"><circle r="40" cx="90" cy="90" /></svg><script>${LATE['in the next frame']}</script>`,
+    `<canvas></canvas><script>document.querySelector('canvas').getContext('2d').fillRect(0, 0, 50, 50); ${LATE['in the next frame']}</script>`,
+  ]);
+  await expect(drawing.locator('circle')).toBeVisible();
+  await tab.waitForTimeout(SETTLE_MS);
+  await expect(drawing.locator('circle')).toBeVisible();
+  await expect(drawingIn(tab, 1).locator('canvas')).toBeVisible();
+});
+
+test('stays there when a canvas of it cannot be read', async ({ page: tab }) => {
+  const drawing = await open(tab, [
+    `<canvas></canvas><script>HTMLCanvasElement.prototype.toDataURL = () => missing(); ${LATE['in the next frame']}</script>`,
+  ]);
+  await expect(drawing.locator('canvas')).toBeVisible();
+  await tab.waitForTimeout(3 * SETTLE_MS);
+  await expect(drawing.locator('canvas')).toBeVisible();
+  await expect(tab.getByRole('button', { name: 'Show' })).toHaveCount(0);
+});
+
 test('is drawn although something else in the browser fails next to it', async ({ page: tab }) => {
   await tab.addInitScript(() => {
     const fail = () => {

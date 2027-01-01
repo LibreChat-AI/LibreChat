@@ -37,6 +37,8 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
     const LEAST_TEXT = 12;
     /** Changes within a second after which a page that grows with its frame stays as it is. */
     const MAX_CHANGES = 12;
+    const SEEN =
+      'input,button,select,textarea,meter,progress,img,svg :is(path,rect,circle,ellipse,line,polyline,polygon,use,image)';
     const host = window.parent;
     const { getComputedStyle, performance } = window;
     const root = document.documentElement;
@@ -46,6 +48,29 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
     let changedAt = 0;
     let isDrawn = false;
     let hasFont = false;
+    let hasMistake = false;
+
+    const isBlank = (canvas) => {
+      const other = document.createElement('canvas');
+      other.width = canvas.width;
+      other.height = canvas.height;
+      try {
+        return canvas.toDataURL() === other.toDataURL();
+      } catch {
+        /** Only one that a picture was drawn on refuses to be read. */
+        return false;
+      }
+    };
+    const isColored = (element) => {
+      const { backgroundColor, backgroundImage } = getComputedStyle(element);
+      return backgroundColor !== 'rgba(0, 0, 0, 0)' || backgroundImage !== 'none';
+    };
+    /** No words, control, shape, picture or colored box: a place for a drawing that never came. */
+    const isEmpty = () =>
+      !document.body.innerText.trim() &&
+      !document.querySelector(SEEN) &&
+      [...document.querySelectorAll('canvas')].every(isBlank) &&
+      ![...document.querySelectorAll('body *:not(canvas, svg, svg *, :has(*))')].some(isColored);
 
     /** Nothing here takes the focus until the person has come here themselves. */
     const wait = (type, name) => {
@@ -102,7 +127,9 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
         return;
       }
       if (data.ping) {
-        host.postMessage({ pong: true }, '*');
+        const isLost = hasMistake && !navigator.userActivation?.hasBeenActive && isEmpty();
+        hasMistake = false;
+        host.postMessage(isLost ? { failed: true } : { pong: true }, '*');
         return;
       }
       maxHeight = data.maxHeight;
@@ -121,12 +148,18 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
         measure();
       }
     });
-    /** Only its own script, while that runs: an extension of the browser may fail here too. Later
-     *  mistakes, as in the answer to a click, leave the drawing there. */
+    /**
+     * Its own script, while that runs, has failed. Any other mistake may be of an extension of the
+     * browser, or come from a click: it counts only where there is nothing to see.
+     */
     window.addEventListener('error', () => {
       if (!isDrawn && document.currentScript) {
         host.postMessage({ failed: true }, '*');
       }
+      hasMistake = true;
+    });
+    window.addEventListener('unhandledrejection', () => {
+      hasMistake = true;
     });
     window.addEventListener('DOMContentLoaded', () => {
       new ResizeObserver(measure).observe(document.body);
