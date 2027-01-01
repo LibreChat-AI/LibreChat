@@ -11,7 +11,10 @@ import {
   readRemoteDocument,
 } from './documentUrl';
 import { validateResponseRequest } from '../responses/service';
+import { DocumentServiceError } from '~/files/upload/errors';
+import { createValidPdf } from '~/files/encode/pdf.fixture';
 import { resolveRemoteInputFiles } from './documents';
+import * as parser from '~/files/pdf-process';
 
 jest.mock('node-fetch', () => {
   const actual = jest.requireActual('node-fetch');
@@ -113,6 +116,22 @@ it.each([
   expect(error.status).toBeGreaterThanOrEqual(400);
   expect(error.message).not.toContain('keep-private');
   expect(transport).toHaveBeenCalledTimes(1);
+});
+
+it('says that a PDF could not be checked in time instead of calling it invalid', async () => {
+  const pdf = createValidPdf(5);
+  const spy = jest
+    .spyOn(parser, 'parsePdfInProcess')
+    .mockRejectedValueOnce(new DocumentServiceError('BUSY'));
+  const read = () => {
+    transport.mockResolvedValueOnce(
+      textResponse(Buffer.from(pdf), { 'content-type': 'application/pdf' }),
+    );
+    return readRemoteDocument(new URL(url), req, pdf.length, () => true);
+  };
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'file_check_unavailable' });
+  await expect(read()).resolves.toMatchObject({ type: 'application/pdf', bytes: pdf.length });
+  spy.mockRestore();
 });
 
 it('rejects streamed byte overruns, including responses without Content-Length', async () => {

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import type { PdfPageCountLimits } from 'librechat-data-provider';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { runGuardedEncode } from './encode/memoryGuard';
+import { DocumentServiceError } from './upload/errors';
 import { childEnv } from '~/utils/childEnv';
 
 // Page counting is validation only. Keep its CPU and V8 heap off the request
@@ -13,6 +14,11 @@ const limit = createConcurrencyLimiter(1);
 const MAX_OUTPUT_BYTES = 16;
 const MEMORY_CHECK_MS = 25;
 
+/**
+ * @returns The page count, or `null` when the PDF cannot be read within its memory.
+ * @throws {DocumentServiceError} when the time ran out or the process did not start, neither of which
+ * says anything about the PDF.
+ */
 export function parsePdfInProcess(
   input: Buffer,
   { timeoutMs, maxMemoryMiB }: PdfPageCountLimits,
@@ -21,7 +27,7 @@ export function parsePdfInProcess(
     runGuardedEncode(
       input.length,
       () =>
-        new Promise<number | null>((resolve) => {
+        new Promise<number | null>((resolve, reject) => {
           const path = join(
             __dirname,
             __filename.endsWith('.ts') ? 'pdf-parser.cts' : 'files/pdf-parser.cjs',
@@ -38,13 +44,15 @@ export function parsePdfInProcess(
           let output = '';
           let stopped = false;
           let closed = false;
+          let failure: DocumentServiceError | undefined;
           let monitor: ReturnType<typeof setTimeout> | undefined;
-          const stop = () => {
+          const stop = (reason?: DocumentServiceError) => {
             if (stopped || closed) return;
             stopped = true;
+            failure = reason;
             if (child.pid != null) child.kill('SIGKILL');
           };
-          const timer = setTimeout(stop, timeoutMs);
+          const timer = setTimeout(() => stop(new DocumentServiceError('BUSY')), timeoutMs);
           const checkMemory = async () => {
             if (stopped || closed) return;
             // On Linux, also check RSS so decoded streams and native allocations
@@ -61,8 +69,8 @@ export function parsePdfInProcess(
           if (process.platform === 'linux' && child.pid != null) {
             monitor = setTimeout(() => void checkMemory(), MEMORY_CHECK_MS);
           }
-          child.stdin.on('error', stop);
-          child.stdout.on('error', stop);
+          child.stdin.on('error', () => stop());
+          child.stdout.on('error', () => stop());
           child.stdout.setEncoding('utf8');
           child.stdout.on('data', (chunk: string) => {
             if (stopped) return;
@@ -71,11 +79,15 @@ export function parsePdfInProcess(
               stop();
             }
           });
-          child.once('error', stop);
+          child.once('error', () => stop(new DocumentServiceError('UNAVAILABLE')));
           child.once('close', (code) => {
             closed = true;
             clearTimeout(timer);
             clearTimeout(monitor);
+            if (failure) {
+              reject(failure);
+              return;
+            }
             const pages = Number(output);
             resolve(
               !stopped && code === 0 && /^\d+$/.test(output) && Number.isSafeInteger(pages)

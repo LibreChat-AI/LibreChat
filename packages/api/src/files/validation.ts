@@ -150,14 +150,21 @@ function cachePdfPageCount(key: string, count: number | null): void {
 }
 
 /**
+ * Loaded PDFs that nobody could count. A turn checks the same buffer for each of its agents, and
+ * that must not take the time of a failed count again. The next turn loads the file anew.
+ */
+const uncountedPdfs = new WeakMap<Buffer, DocumentServiceError>();
+
+/**
  * Counts a PDF's pages by parsing it, so pages superseded by incremental
  * updates are not counted twice. History attachments are re-validated on every
  * turn, so counts are cached (LRU, keyed by content digest), concurrent
  * requests for the same content share one parse, and parsing runs under the
  * shared encode limiter.
  * @returns The page count, or `null` if the PDF cannot be parsed.
+ * @throws {DocumentServiceError} when nobody could look at it, so nothing is known about the PDF.
  */
-export async function countPdfPages(
+export async function readPdfPages(
   pdfBuffer: Buffer,
   parser?: PdfPageCountConfig,
 ): Promise<number | null> {
@@ -171,29 +178,49 @@ export async function countPdfPages(
     return cached;
   }
 
-  const existing = inFlightPdfPageCounts.get(key);
-  if (existing) {
-    return existing;
+  const failure = uncountedPdfs.get(pdfBuffer);
+  if (failure) {
+    throw failure;
   }
 
-  const pending = (async () => {
-    try {
-      const count = await parsePdfPageCount(pdfBuffer, limits);
-      cachePdfPageCount(key, count);
-      return count;
-    } catch (error) {
-      /* Nothing was learned about this PDF, so the next turn asks again. */
-      if (error instanceof DocumentServiceError) {
-        return null;
+  let pending = inFlightPdfPageCounts.get(key);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const count = await parsePdfPageCount(pdfBuffer, limits);
+        cachePdfPageCount(key, count);
+        return count;
+      } finally {
+        inFlightPdfPageCounts.delete(key);
       }
-      throw error;
-    } finally {
-      inFlightPdfPageCounts.delete(key);
-    }
-  })();
+    })();
+    inFlightPdfPageCounts.set(key, pending);
+  }
 
-  inFlightPdfPageCounts.set(key, pending);
-  return pending;
+  try {
+    return await pending;
+  } catch (error) {
+    if (error instanceof DocumentServiceError) {
+      uncountedPdfs.set(pdfBuffer, error);
+    }
+    throw error;
+  }
+}
+
+/** Like `readPdfPages`, for a caller that goes on without the count: `null` whenever it is unknown. */
+export async function countPdfPages(
+  pdfBuffer: Buffer,
+  parser?: PdfPageCountConfig,
+): Promise<number | null> {
+  try {
+    return await readPdfPages(pdfBuffer, parser);
+  } catch (error) {
+    if (error instanceof DocumentServiceError) {
+      logger.warn('Nobody could count the PDF pages, leaving the page limit to the provider');
+      return null;
+    }
+    throw error;
+  }
 }
 
 async function parsePdfPageCount(

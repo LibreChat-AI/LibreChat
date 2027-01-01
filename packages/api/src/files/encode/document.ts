@@ -29,7 +29,7 @@ import type { TurnCaller } from '~/agents/scope';
 import {
   pdfPages,
   pdfImageLimit,
-  countPdfPages,
+  readPdfPages,
   validatePdf,
   validateBedrockDocument,
   getBedrockDocumentLimit,
@@ -1052,7 +1052,7 @@ export async function encodeAndFormatDocuments(
         : undefined;
     let pages: number | undefined;
     if (strictBuffer && mimeType === 'application/pdf') {
-      const count = await countPdfPages(strictBuffer, pdfPageCount);
+      const count = await readPdfPages(strictBuffer, pdfPageCount);
       if (!count) throw new DocumentValidationError('Invalid PDF content.');
       pages = count;
     }
