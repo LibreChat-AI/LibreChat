@@ -117,6 +117,8 @@ export default function useChatOptions({
     config.canRenameRunningChat ||
     (!isGenerating && (current?.titleSetByUser === true || hasRealTitle(title)));
 
+  /** Until the first reply of a new chat ends, the route still reads `new` for the chat it shows. */
+  const openId = routeConversationId === Constants.NEW_CONVO ? conversationId : routeConversationId;
   const renameRef = useRef<HTMLButtonElement>(null);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const infoRef = useRef<HTMLButtonElement>(null);
@@ -126,7 +128,7 @@ export default function useChatOptions({
     conversationId !== Constants.NEW_CONVO &&
     conversationId !== Constants.PENDING_CONVO &&
     conversationId !== Constants.SEARCH &&
-    conversationId === routeConversationId;
+    conversationId === openId;
   /** ChatView stays mounted across a route change, so a dialog is tied to the chat it was opened
    *  for rather than to whichever chat is open when it renders. */
   const [openDialog, setOpenDialog] = useState<{ kind: DialogKind; id: string } | null>(null);
@@ -137,10 +139,15 @@ export default function useChatOptions({
   const scopeRef = useRef(`${conversationId}|${routeConversationId}|${readOnly}`);
   useEffect(() => {
     const scope = `${conversationId}|${routeConversationId}|${readOnly}`;
-    if (scopeRef.current === scope) {
+    const last = scopeRef.current;
+    scopeRef.current = scope;
+    /** A new chat whose route takes its own id is still the same chat. */
+    const named =
+      routeConversationId === conversationId &&
+      last === `${conversationId}|${Constants.NEW_CONVO}|${readOnly}`;
+    if (last === scope || named) {
       return;
     }
-    scopeRef.current = scope;
     setOpenDialog(null);
     closeMenuRef.current();
   }, [conversationId, routeConversationId, readOnly]);
@@ -148,7 +155,7 @@ export default function useChatOptions({
     (!readOnly || kind === 'info') &&
     openDialog?.kind === kind &&
     openDialog.id === conversationId &&
-    (routeConversationId == null || routeConversationId === conversationId);
+    (openId == null || openId === conversationId);
   const showRename = isDialogOpen('rename');
   const showDelete = isDialogOpen('delete');
   const showInfo = canShowInfo && isDialogOpen('info');

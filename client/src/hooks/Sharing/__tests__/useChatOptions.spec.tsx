@@ -4,11 +4,12 @@ import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Constants, QueryKeys, interfaceSchema } from 'librechat-data-provider';
-import { render, screen, renderHook, act, within } from '@testing-library/react';
+import { render, screen, renderHook, act, within, fireEvent } from '@testing-library/react';
 import type { RecoilValue } from 'recoil';
 import type { ReactNode } from 'react';
 import type { MenuItemProps } from '~/common';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import ExportAndShareMenu from '~/components/Chat/ExportAndShareMenu';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { clockFormatAtom } from '~/store/clockFormat';
 import useChatOptions from '../useChatOptions';
@@ -876,6 +877,42 @@ describe('useChatOptions', () => {
 
     expect(mockCloseMenu).toHaveBeenCalled();
     expect(screen.queryByTestId('rename-dialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps the menu open when the first reply ends and the route takes the id of its chat', async () => {
+    const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+    mockState.route = Constants.NEW_CONVO;
+    const { rerender } = render(<ExportAndShareMenu isSharedButtonEnabled={true} />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'Chat options' }));
+    const share = await screen.findByRole('menuitem', { name: 'share' });
+    const info = screen.getByRole('menuitem', { name: 'Conversation info' });
+
+    mockState.route = 'convo-1';
+    rerender(<ExportAndShareMenu isSharedButtonEnabled={true} />);
+    await settle();
+
+    expect(share).toBeVisible();
+    expect(info).toBeVisible();
+
+    mockState.route = Constants.NEW_CONVO;
+    rerender(<ExportAndShareMenu isSharedButtonEnabled={true} />);
+    await settle();
+
+    expect(share).not.toBeInTheDocument();
+  });
+
+  it('opens a dialog during the first reply and keeps it when the reply ends', () => {
+    mockState.route = Constants.NEW_CONVO;
+    const { result, rerender } = setup();
+
+    act(() => find(result.current.items, 'Delete').onClick?.({} as never));
+    const { rerender: rerenderDialogs } = render(<>{result.current.dialogs}</>);
+    expect(screen.getByTestId('delete-dialog')).toBeInTheDocument();
+
+    mockState.route = 'convo-1';
+    rerender();
+    rerenderDialogs(<>{result.current.dialogs}</>);
+    expect(screen.getByTestId('delete-dialog')).toBeInTheDocument();
   });
 
   it('does not let a delete that settles later close the menu of the chat opened since', () => {
