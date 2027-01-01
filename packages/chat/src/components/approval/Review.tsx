@@ -5,6 +5,8 @@ import { ChevronDown, ShieldQuestion, TriangleAlert } from 'lucide-react';
 import { ChevronDown as ChevronDownNode, ChevronUp as ChevronUpNode } from 'lucide';
 import type { RefObject, ReactNode, ReactElement, MemoExoticComponent } from 'react';
 import type { Agents } from 'librechat-data-provider';
+import type { ApprovalPreview } from '../../core/parts/approval';
+import type { MessagePartsHost } from '../../react/host';
 import type { ApprovalReviewCopy } from './Card';
 import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../react/approval';
 import { buildApprovalPreviews } from '../../core/parts/approval';
@@ -22,6 +24,10 @@ export type ApprovalRequestRenderProps = {
   approval: NonNullable<Agents.ToolCall['approval']>;
   toolCallId: string;
   args: Agents.ToolApprovalRequest['arguments'];
+  /** What a `subscribe` call asks for, and the agent that asks. */
+  subscribe?: ApprovalPreview['subscribe'];
+  agent?: string;
+  renderFollowChoice?: MessagePartsHost['renderFollowChoice'];
 };
 
 function usePendingToolApproval(conversationId: string) {
@@ -43,6 +49,8 @@ export type PendingToolApprovalPanelProps = {
   /** The host's decision controls for one paused call. The panel draws the call's title,
    *  description and preview above them. */
   renderRequest: (props: ApprovalRequestRenderProps) => ReactNode;
+  /** Passed on to the controls. The card then leaves out what the question already says. */
+  renderFollowChoice?: MessagePartsHost['renderFollowChoice'];
   /** Host-drawn collapse control. Omitted, the package draws a quiet icon button. */
   renderCollapse?: (props: { onClick: () => void; label: string }) => ReactElement;
 };
@@ -54,6 +62,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
   triggerRef,
   localize,
   renderRequest,
+  renderFollowChoice,
   renderCollapse,
 }: PendingToolApprovalPanelProps) {
   const pendingAction = usePendingToolApproval(conversationId);
@@ -191,6 +200,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
               toolCallId={request.tool_call_id}
               toolName={request.name}
               preview={preview}
+              asksTools={renderFollowChoice != null && preview.subscribe?.agentId != null}
               localize={localize}
               index={batch ? index : undefined}
             >
@@ -206,6 +216,9 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
                   },
                   toolCallId: request.tool_call_id,
                   args: request.arguments,
+                  subscribe: preview.subscribe,
+                  agent: preview.agent,
+                  renderFollowChoice,
                 })
               ) : (
                 <p className="text-text-warning flex items-center gap-1.5 text-xs" role="alert">

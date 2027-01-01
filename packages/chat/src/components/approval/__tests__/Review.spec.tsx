@@ -596,6 +596,7 @@ describe('reviewing a subscription', () => {
   const review = async (
     args: Record<string, unknown>,
     description = `${SUBSCRIBE_AGENT_LABEL}Release helper`,
+    renderFollowChoice?: () => null,
   ) => {
     const action: Agents.PendingAction = {
       ...pendingAction,
@@ -627,6 +628,7 @@ describe('reviewing a subscription', () => {
             conversationId="conversation-1"
             localize={(key, values) => (values ? `${key} ${Object.values(values).join('|')}` : key)}
             renderRequest={renderRequest}
+            renderFollowChoice={renderFollowChoice}
           />
         </ApprovalProvider>
       </JotaiProvider>,
@@ -642,6 +644,34 @@ describe('reviewing a subscription', () => {
     expect(events).toHaveTextContent('com_ui_approval_subscribe_checks');
     expect(from).toHaveTextContent('com_ui_approval_subscribe_people_write');
     expect(until).toHaveTextContent('com_ui_approval_subscribe_days 2');
+  });
+
+  test('says that the yes lets bots in, where the trigger has them out', async () => {
+    const [, , from] = await review(
+      { bots: true },
+      subscribeReason('Helper', { days: 2, actors: 'write', bots: true, botsAdded: true }),
+    );
+    expect(from).toHaveTextContent('com_ui_approval_subscribe_write');
+    expect(from).toHaveTextContent('com_ui_approval_subscribe_bots_added');
+  });
+
+  test('says only what the question does not, and folds the instructions', async () => {
+    const terms = await review(
+      { instructions: 'Tell me why' },
+      subscribeReason('Helper', { days: 2, actors: 'write', bots: false, agentId: 'agent_1' }),
+      () => null,
+    );
+    expect(terms.map((term) => term.textContent)).toEqual([
+      'com_ui_approval_subscribe_events_all',
+      'com_ui_approval_subscribe_people_write',
+      'com_ui_approval_subscribe_days 2',
+    ]);
+    const name = 'com_ui_approval_subscribe_instructions';
+    expect(screen.queryByRole('region', { name })).toBeNull();
+    const fold = screen.getByRole('button', { name });
+    expect(fold).toHaveTextContent('Tell me why');
+    fireEvent.click(fold);
+    expect(screen.getByRole('region', { name })).toHaveTextContent('Tell me why');
   });
 
   test('names an unrestricted audience, except for checks without a sender', async () => {

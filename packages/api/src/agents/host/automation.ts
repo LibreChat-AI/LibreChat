@@ -16,6 +16,7 @@ const automationCall: z.ZodType<AutomationCall> = z.object({
   agentId: text,
   conversationId: text.optional(),
   key: text.optional(),
+  toolCallId: text.optional(),
   limits: z.object({
     maxPerChat: limit,
     minIntervalMinutes: limit,

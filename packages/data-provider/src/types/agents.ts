@@ -17,6 +17,7 @@ import type { ToolInputForm, ToolInputAnswer } from '../input';
 import type { DispatchedToolCall } from '../toolDispatch';
 import type { SummaryContentPart } from './content';
 import type { TSkillLearningStamp } from './skills';
+import type { FollowAccess } from './runGrant';
 import type { TImageEdit } from '../imageEdit';
 import type { ToolCause } from './usage';
 import type { TFile } from './files';
@@ -785,6 +786,8 @@ export namespace Agents {
     responseText?: string;
     reason?: string;
     scope?: DecisionScope;
+    /** With an approved `subscribe`: what the turns it leads to may use. */
+    access?: FollowAccess;
   }
 
   /** Wire format for an ask-user-question response. */

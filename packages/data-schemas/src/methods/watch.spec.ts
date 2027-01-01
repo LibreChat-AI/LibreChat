@@ -377,6 +377,28 @@ describe('reads and removal', () => {
     expect(await as(TENANT_A, async () => watches.list(owner, 'convo_1', after))).toEqual([]);
   });
 
+  it('keeps what its person chose for the item until they choose again', async () => {
+    const needs = { tools: ['web_search'], why: 'To look it up' };
+    const add = async (overrides: Partial<WatchDraft>) => {
+      const result = await as(TENANT_A, () =>
+        watches.add(owner, draft({ madeBy: 'agent', ...overrides }), bounds()),
+      );
+      if (!result.ok) throw new Error('expected the add to succeed');
+      return result.value;
+    };
+    expect(await add({ tools: false, bots: true, needs })).toMatchObject({
+      tools: false,
+      bots: true,
+      needs,
+    });
+    expect(await add({})).toMatchObject({ tools: false, bots: true, needs });
+    const again = await add({ tools: true, bots: false, needs: null });
+    for (const field of ['tools', 'bots', 'needs']) expect(again).not.toHaveProperty(field);
+    const { id } = await add({ tools: false });
+    expect(await as(TENANT_A, () => watches.allow(id, other, NOW))).toBeNull();
+    expect(await as(TENANT_A, () => watches.allow(id, owner, NOW))).not.toHaveProperty('tools');
+  });
+
   it("gets, removes and drops only the owner's watch", async () => {
     const result = await added();
     if (!result.ok) throw new Error('expected the add to succeed');

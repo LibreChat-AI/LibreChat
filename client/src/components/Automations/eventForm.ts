@@ -553,7 +553,7 @@ export function useEventForm({
     [shape.filters, filters],
   );
 
-  /** What a new trigger's runs may use, all of the agent's tools unless the owner unticks some. */
+  /** What a new trigger's runs may use, none of the agent's tools until the owner ticks some. */
   const offer = useEventOffer(agentId, isNew);
   const tools = useGrantChoice(offer.data, true);
   const resetTools = tools.reset;

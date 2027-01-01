@@ -252,6 +252,8 @@ const messageSchema: Schema<IMessage> = new Schema(
             sha: String,
             branch: String,
             labels: { type: [String], default: undefined },
+            /** The item's own key, which a renamed repository keeps. */
+            key: String,
             /** Members about another item carry its identity; others inherit the root's. */
             more: {
               type: [

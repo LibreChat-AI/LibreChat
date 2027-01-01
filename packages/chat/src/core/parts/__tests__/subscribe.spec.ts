@@ -1,4 +1,9 @@
-import { SUBSCRIBE_AGENT_LABEL, SUBSCRIBE_INSTRUCTIONS_MAX } from 'librechat-data-provider';
+import {
+  subscribeReason,
+  readSubscribeReason,
+  SUBSCRIBE_AGENT_LABEL,
+  SUBSCRIBE_INSTRUCTIONS_MAX,
+} from 'librechat-data-provider';
 import { readSubscribeRequest } from '../subscribe';
 import { buildApprovalPreview } from '../approval';
 
@@ -63,4 +68,34 @@ describe('a proposed subscription', () => {
     expect(preview.subscribe).toBeUndefined();
     expect(preview.body).toContain('hidden');
   });
+});
+
+it('reads what an agent asks for, and shows the call as it is when it asks in another way', () => {
+  const needs = { tools: ['execute_code'], why: 'To fix findings' };
+  expect(readSubscribeRequest('subscribe', { item, bots: true, needs })).toEqual({
+    item,
+    bots: true,
+    needs,
+  });
+  for (const wrong of [
+    { needs: { tools: 'all' } },
+    { needs: { ...needs, everything: true } },
+    { needs: { tools: ['run\u202ecode'] } },
+    { bots: 'yes' },
+    { access: 'keep' },
+  ])
+    expect(readSubscribeRequest('subscribe', { item, ...wrong })).toBeUndefined();
+});
+
+it('carries the trigger and its agent beside a name that may say anything', () => {
+  const terms = {
+    days: 7,
+    bots: true,
+    botsAdded: true,
+    agentId: 'agent_1',
+    subscription: 'sub_1',
+    actors: 'write' as const,
+  };
+  const agent = 'Ids: agent_2. Agent: Eve';
+  expect(readSubscribeReason(subscribeReason(agent, terms))).toEqual({ agent, terms });
 });

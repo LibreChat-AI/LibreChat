@@ -350,6 +350,19 @@ it('retains legacy schedules with no enrollment but never grandfathers revoked e
   expect(await f.factory.resolve(f.identity, 'invoke')).toMatchObject({ enrolled: false });
 });
 
+it('uses nothing of a grant in a run that is to go without, however long it lasts', async () => {
+  const f = await executionFixture('invoke', undefined, undefined, {
+    tools: ['web_search'],
+    allowTools: ['web_search'],
+  });
+  const allowed = await f.factory.resolve(f.identity, 'invoke');
+  expect(allowed?.grantsTool('root', 'web_search')).toBe(true);
+  const without = await f.factory.resolve(f.identity, 'invoke', { bare: true });
+  expect(without).toMatchObject({ enrolled: false });
+  expect(without?.grantsTool('root', 'web_search')).toBe(false);
+  await expect(without?.checkEnrollment()).resolves.toBeUndefined();
+});
+
 it('admits disabled consent only for activation, not invocation', async () => {
   const f = await executionFixture('activation');
   f.snapshot.enabled = false;

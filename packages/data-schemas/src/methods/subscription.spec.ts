@@ -6,7 +6,7 @@ import {
   SUBSCRIPTION_WINDOW_MAX_MS,
   SUBSCRIPTION_PROMPT_MAX_LENGTH,
 } from 'librechat-data-provider';
-import type { Subscription } from 'librechat-data-provider';
+import type { RunGrant, Subscription, SubscriptionIdentity } from 'librechat-data-provider';
 import type { QueryFilter, Model } from 'mongoose';
 import type { SubscriptionDraft, SubscriptionPatch, Subscriptions } from './subscription';
 import type { SubscriptionRecord } from '~/models/subscription';
@@ -994,6 +994,30 @@ describe('adopt', () => {
     const next = await adopted({ connection: 'conn_2' });
     expect(next.id).not.toBe(all[0].id);
     expect(await stored()).toHaveLength(2);
+  });
+
+  it('stores a grant with the one it makes, and never with one that was there', async () => {
+    const access = (revision: string): RunGrant<SubscriptionIdentity> => ({
+      version: 1,
+      revision,
+      consents: [],
+      scheduleRevision: 0,
+      grantedAtMs: 1,
+      absoluteExpiresAtMs: 2,
+      tools: [{ agentId: 'agent_1', tools: ['web_search'] }],
+    });
+    const made = (revision: string) =>
+      as(TENANT_A, () =>
+        subscriptions.adopt(
+          owner,
+          draft({ watch: true, group: { by: 'item', only: true } }),
+          5,
+          access(revision),
+        ),
+      );
+    await made('first');
+    await made('second');
+    expect(await stored()).toMatchObject([{ grant: { revision: 'first' } }]);
   });
 
   it('leaves the subscriptions a person made alone, and takes one of their places', async () => {

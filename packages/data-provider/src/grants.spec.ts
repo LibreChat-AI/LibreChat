@@ -2,6 +2,7 @@ import {
   skillItem,
   mcpToolItem,
   isGrantGroup,
+  offeredItems,
   isUnclearGrantItem,
   createGrantItemReader,
 } from './grants';
@@ -117,5 +118,25 @@ describe('what an entry means where a grant names each tool', () => {
       expect(mcpToolItem(server, tool)).not.toContain('_mcp_');
     expect(mcpToolItem('s', 'x'.repeat(250))).toHaveLength(256);
     expect(mcpToolItem('s', 'x'.repeat(251))).toBeUndefined();
+  });
+});
+
+describe('offeredItems', () => {
+  const skills = ['a', 'b'].map((id) => skillItem(id.repeat(24)));
+
+  it('asks for the single skills on offer where an agent asks for its skills', () => {
+    const offered = ['web_search', ...skills];
+    expect(offeredItems(['skills', 'web_search'], offered)).toEqual([...skills, 'web_search']);
+    expect(offeredItems(['read_file'], offered)).toEqual(skills);
+    expect(offeredItems(['read_file'], ['execute_code', ...skills])).toEqual(['execute_code']);
+  });
+
+  it('leaves what is not on offer, or is offered as a whole, as it was asked for', () => {
+    expect(offeredItems(['skills', 'read_file', 'gone'], [])).toEqual([
+      'skills',
+      'read_file',
+      'gone',
+    ]);
+    expect(offeredItems(['skills'], ['skills'])).toEqual(['skills']);
   });
 });

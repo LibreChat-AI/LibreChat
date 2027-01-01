@@ -21,6 +21,9 @@ describe('subscribe tool wiring', () => {
     expect(deps.usable).toEqual(expect.any(Function));
     expect(deps.changed).toEqual(expect.any(Function));
     expect(deps.getConvo).toEqual(expect.any(Function));
+    for (const method of ['grant', 'view', 'confirm'])
+      expect(deps.grants()[method]).toEqual(expect.any(Function));
+    expect(deps.jobs.getJobStore).toEqual(expect.any(Function));
   });
 
   it('shows nobody anything while events are off', async () => {

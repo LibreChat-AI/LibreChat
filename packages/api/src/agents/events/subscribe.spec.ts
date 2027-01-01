@@ -206,6 +206,10 @@ async function open(setup: Setup = {}) {
     usable: async () => true,
     changed: async () => undefined,
     getConvo: async () => ({}),
+    grants: () => {
+      throw new Error('No access was chosen');
+    },
+    jobs: { getJobStore: () => null },
     clientUrl: 'https://chat.example.com/',
     ...setup.deps,
   };
@@ -379,6 +383,7 @@ describe('subscribe in a run that was handed over', () => {
       agentId: AGENT,
       conversationId: CHAT,
       key: expect.any(String),
+      toolCallId: 'call-1',
       limits: {},
       isShared: false,
       inChannel: false,
@@ -446,7 +451,7 @@ describe('subscribe', () => {
     expect(outcome.link).toBe(
       `https://chat.example.com/workspace/automations/activity?subscription=${trigger.id}`,
     );
-    expect(outcome.in_those_turns).toMatch(/no tools/);
+    expect(outcome.in_those_turns).toMatch(/only the tools the person allowed/);
     expect(watch).toMatchObject({
       user: userId,
       conversationId: CHAT,

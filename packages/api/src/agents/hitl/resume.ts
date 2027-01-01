@@ -1,4 +1,5 @@
 import { GraphEvents } from '@librechat/agents';
+import { SUBSCRIBE, followAccessSchema } from 'librechat-data-provider';
 import type {
   ToolApprovalDecision,
   ToolApprovalDecisionMap,
@@ -7,11 +8,12 @@ import type {
   EventHandler,
   RunStep,
 } from '@librechat/agents';
-import type { Agents, TMessageContentParts } from 'librechat-data-provider';
+import type { Agents, FollowAccess, TMessageContentParts } from 'librechat-data-provider';
 import type { ResolvedToolInput, ToolInputResumeValue } from './input';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { attachToolInputs, resolveToolInputResume } from './input';
 import { isToolApprovalPayloadValid } from './policy';
+import { readTurnKind } from '~/agents/chat/origin';
 
 /**
  * Translate the host-facing approval wire format into the SDK's resume value.
@@ -39,6 +41,8 @@ export function mapToolApprovalResolutions(
 export interface ResolvedToolApproval {
   toolCallId: string;
   approval: NonNullable<Agents.ToolCall['approval']>;
+  /** What the person lets the turns of an approved follow use. It stays on the job. */
+  access?: FollowAccess;
 }
 
 /** Add an accepted batch to the job's records. A call decided again keeps its latest decision. */
@@ -59,6 +63,7 @@ export function appendResolvedToolApprovals(
       }
       records.set(toolCallId, {
         toolCallId,
+        ...(resolution.access != null && { access: resolution.access }),
         approval: {
           actionId: action.actionId,
           allowed_decisions: configs.get(toolCallId)?.allowed_decisions ?? [],
@@ -94,8 +99,9 @@ export function parseResolvedToolApprovals(
       return undefined;
     }
     /** JSON leaves out an empty description, and the message is saved with the key either way. */
-    return records.map(({ toolCallId, approval }) => ({
+    return records.map(({ toolCallId, approval, access }) => ({
       toolCallId,
+      ...(access != null && { access }),
       approval: { ...approval, description: approval.description },
     }));
   } catch {
@@ -434,12 +440,25 @@ export function hasInvalidToolApprovalResolutions(
   resolutions: readonly Agents.ToolApprovalResolution[],
 ): boolean {
   const requestedIds = new Set(payload.action_requests.map((request) => request.tool_call_id));
+  const follows = new Set(
+    payload.action_requests.flatMap((request) =>
+      request.name === SUBSCRIBE ? [request.tool_call_id] : [],
+    ),
+  );
   const resolutionIds = new Set<string>();
   for (const resolution of resolutions) {
     if (typeof resolution?.tool_call_id !== 'string') {
       return true;
     }
     if (resolution.reason !== undefined && typeof resolution.reason !== 'string') {
+      return true;
+    }
+    if (
+      resolution.access !== undefined &&
+      (resolution.decision !== 'approve' ||
+        !follows.has(resolution.tool_call_id) ||
+        !followAccessSchema.safeParse(resolution.access).success)
+    ) {
       return true;
     }
     if (resolutionIds.has(resolution.tool_call_id) || !requestedIds.has(resolution.tool_call_id)) {
@@ -575,17 +594,23 @@ export type ResumeResult =
       invalid?: string[];
     };
 
-/** Checks the answer to a pause and translates it to the value the SDK resumes with. */
+/**
+ * Checks the answer to a pause and translates it to the value the SDK resumes with. Tool access
+ * is taken only from `req` of a signed-in person, never from one the server's trigger host sent.
+ */
 export function resolveResumeValue(
   { payload }: { payload?: Agents.HumanInterruptPayload },
   body: ResumeBody,
+  req?: object,
 ): ResumeResult {
   switch (payload?.type) {
-    case 'tool_approval':
-      return resolveToolApprovalResume(
-        payload,
-        Array.isArray(body.decisions) ? body.decisions : [],
-      );
+    case 'tool_approval': {
+      const decisions = Array.isArray(body.decisions) ? body.decisions : [];
+      if (readTurnKind(req) !== 'user' && decisions.some((entry) => entry?.access !== undefined)) {
+        return { status: 403, error: 'Only the signed-in person may choose tool access' };
+      }
+      return resolveToolApprovalResume(payload, decisions);
+    }
     case 'ask_user_question':
       return resolveAskUserQuestionResume(payload, body);
     case 'tool_input':

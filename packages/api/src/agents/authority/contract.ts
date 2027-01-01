@@ -6,6 +6,7 @@ import type {
   ScheduledMCPIdentity,
   RunGrantResource,
   RunGrantToolSelection,
+  ToolEffect,
 } from 'librechat-data-provider';
 export type {
   RunGrantCredentialMode,
@@ -118,6 +119,8 @@ export interface RunGrantGroups {
   unclear: string[];
   /** The name of each skill on offer, by its item. */
   labels: Record<string, string>;
+  /** What the servers say of the tools on offer, by item. */
+  effects?: Record<string, ToolEffect>;
   /**
    * Names more skills by their items: ones a stored grant holds that are not on offer now. The
    * ones on offer come with them, as one of these may share its name with one of those.

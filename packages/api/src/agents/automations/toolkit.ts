@@ -307,7 +307,8 @@ export function createAutomationTools<D, L extends TAutomationLimits>({
           return spec.create(async (args, runtime) => {
             const context = { userId, agentId, name, input: args };
             const { key, origin, signal } = readRuntime(runtime, context);
-            const call = { ...run, key, conversationId: origin.conversationId };
+            const { conversationId, toolCallId } = origin;
+            const call = { ...run, key, toolCallId, conversationId };
             /** What these tools need of the person's sign-ins stays in the web process. */
             const secrets = getRunSecrets();
             if (secrets) return secrets.automate({ ...call, tool: name, args }, signal);

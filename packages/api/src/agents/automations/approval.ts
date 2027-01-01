@@ -6,6 +6,7 @@ import {
   AgentCapabilities,
   followTermsSchema,
   subscribeReason,
+  toolNeedsSchema,
 } from 'librechat-data-provider';
 import type {
   Agent,
@@ -36,6 +37,7 @@ import { DEFAULT_HOOK_TIMEOUT_MS, HOOK_TIMEOUT_GRACE_MS } from '~/agents/hitl/ho
 import { getToolApprovalExecutionScope } from '~/tools/approval';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { heldTools, removeHeldTools } from '~/agents/holders';
+import { grantNeeds } from '~/agents/authority/markers';
 import { resolveScheduleToolLimits } from './settings';
 import { withTimeout } from '~/utils/promise';
 
@@ -192,11 +194,13 @@ async function reviewFollow(
       if (resuming) {
         return { decision: 'deny' as const, reason: 'This follow was not reviewed. Ask again.' };
       }
+      const needs = toolNeedsSchema.safeParse(input.args.needs);
       // Preserve the approved upper bound even if an operator raises the limit during the pause.
       return {
         ...ask(subscribeReason(agent, terms.data)),
         updatedInput: {
           ...input.args,
+          ...(needs.success && { needs: grantNeeds(needs.data) }),
           days: terms.data.days,
           ...(reply && 'approvalKey' in reply && { approvalKey: reply.approvalKey }),
         },

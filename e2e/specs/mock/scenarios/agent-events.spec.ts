@@ -109,10 +109,9 @@ test.describe('agent events', () => {
     await page.keyboard.press('Escape');
 
     await editor.getByLabel('Instructions').fill('Say what changed on this pull request.');
-    /** Every tool the agent has starts allowed. Left out here, to allow it in the dialog below. */
+    /** No tool starts allowed. Left so here, to allow one in the dialog below. */
     const tool = 'remember_fact on e2e-memory';
-    await expect(editor.getByRole('checkbox', { name: tool })).toBeChecked();
-    await editor.getByRole('checkbox', { name: tool }).uncheck();
+    await expect(editor.getByRole('checkbox', { name: tool })).not.toBeChecked();
     await editor.getByRole('button', { name: 'Create' }).click();
     await expect(editor).toBeHidden();
 
@@ -154,7 +153,8 @@ test.describe('agent events', () => {
     /** Allow: the agent's tool by name, in the tool access dialog. The warning clears. */
     await editor.getByRole('button', { name: 'Tool access' }).first().click();
     const access = page.getByRole('dialog', { name: 'Tool access' });
-    await expect(access.getByRole('checkbox', { name: tool })).toBeChecked();
+    await expect(access.getByRole('checkbox', { name: tool })).not.toBeChecked();
+    await access.getByRole('checkbox', { name: tool }).check();
     await access.getByRole('button', { name: 'Confirm authorization' }).click();
     await expect(access.getByText('Tool access recorded.')).toBeVisible();
     await access.getByRole('button', { name: 'Cancel', exact: true }).click();
