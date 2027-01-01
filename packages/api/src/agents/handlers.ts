@@ -74,6 +74,7 @@ import type { ToolExecutionIdentity } from '~/telemetry/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
+import type { OversizedFile } from '~/files/code/oversized';
 import type { AskingToolBatchRequest } from './hitl/input';
 import type { BackgroundToolResultState } from './harvest';
 import type { SandboxTextReader } from '~/files/code/text';
@@ -202,6 +203,11 @@ import {
   isContentFilterError,
 } from '~/middleware/contentFilter';
 import {
+  FilesUnavailableError,
+  getOversizedFiles,
+  getProvisionedFileNotice,
+} from '~/files/provision/callback';
+import {
   hasIntentArg,
   stripIntentArg,
   stripIntentLabelsFromToolDefinitions,
@@ -213,7 +219,6 @@ import {
   selectCodeEnvSkillFiles,
 } from '~/skills/codeEnv';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
-import { FilesUnavailableError, getProvisionedFileNotice } from '~/files/provision/callback';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { buildPictureResult, describePictureProblem, preparePicture } from '~/files/view';
 import { toInputRequired, createKeepAccess, getBackgroundAdvice } from '~/mcp/questions';
@@ -238,6 +243,7 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
+import { OversizedOutputs } from '~/files/code/oversized';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { getApprovalTtlMs } from '~/agents/checkpointer';
@@ -5909,6 +5915,7 @@ function toBackgroundToolFailure(toolName: string, message: string): string {
 function buildToolCallConfig(
   tc: ToolCallRequest,
   mergedConfigurable: Record<string, unknown>,
+  oversized: readonly OversizedFile[],
 ): Record<string, unknown> {
   const toolCallConfig: Record<string, unknown> = {
     id: tc.id,
@@ -5928,10 +5935,11 @@ function buildToolCallConfig(
     toolCallConfig._runtime_session_hint = tc.runtimeSessionHint;
   }
 
-  /** These only copy files out of the sandbox, so they need no more than its address. */
-  if (tc.codeSessionContext && ARTIFACT_WRITE_TOOL_NAMES.includes(tc.name)) {
-    toolCallConfig.session_id = tc.codeSessionContext.session_id;
-    toolCallConfig._injected_files = tc.codeSessionContext.files;
+  /** These only copy files out of the sandbox: they need its address and what it did not take. */
+  if (ARTIFACT_WRITE_TOOL_NAMES.includes(tc.name)) {
+    toolCallConfig.session_id = tc.codeSessionContext?.session_id;
+    toolCallConfig._injected_files = tc.codeSessionContext?.files;
+    toolCallConfig._oversized_files = oversized;
     return toolCallConfig;
   }
 
@@ -6134,6 +6142,7 @@ function getToolFailureFeedback(content: unknown): string {
 
 export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): EventHandler {
   const authoredSkills = new AuthoredSkillState();
+  const oversizedOutputs = new OversizedOutputs();
   const resumedSkillConfigurables = new Map<string, Record<string, unknown>>();
   const {
     scheduledMCPExecution,
@@ -6178,6 +6187,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
         data as ToolExecuteBatchRequest & { executionContext?: SubagentExecutionContext }
       ).executionContext;
       const authoredScope = authoredSkills.scope(agentId, executionContext);
+      /** Agents of one execution share its sandbox. */
+      const sandboxScope = authoredScope.executionId ?? '';
       const options: ToolExecuteOptions = {
         ...handlerOptions,
         onSkillAuthored: (binding) => authoredSkills.record(authoredScope, binding),
@@ -6345,6 +6356,14 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               runSignal?.aborted === true
                 ? undefined
                 : getProvisionedFileNotice(provisionedCodeFiles, tc.name);
+            const callConfigFor = (tc: ToolCallRequest): Record<string, unknown> =>
+              buildToolCallConfig(tc, mergedConfigurable, [
+                ...getOversizedFiles(provisionedCodeFiles),
+                /** A lasting sandbox keeps large files: one that is not there was removed. */
+                ...(getCodeExecutionContext(mergedConfigurable)?.executionProfile === 'stateful'
+                  ? []
+                  : oversizedOutputs.list(sandboxScope)),
+              ]);
             const withFileNotice = (
               tc: ToolCallRequest,
               result: ToolExecuteResult,
@@ -7256,7 +7275,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      *  code call still needs `session_id`/`_injected_files`/
                      *  `_runtime_session_hint` or it runs fileless on the
                      *  Code API's default runtime session. */
-                    toolCall: buildToolCallConfig(tc, mergedConfigurable),
+                    toolCall: callConfigFor(tc),
                     signal: backgroundAbortController.signal,
                     configurable: {
                       ...mergedConfigurable,
@@ -7425,6 +7444,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     );
                     if (isCodeCall) {
                       markCodeSandboxWarm();
+                      oversizedOutputs.record(sandboxScope, result.artifact);
                     }
                     const content =
                       isCodeCall && typeof result.content === 'string'
@@ -8448,7 +8468,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
 
                   let normalizedArgs: unknown = tc.args;
                   try {
-                    const toolCallConfig = buildToolCallConfig(tc, mergedConfigurable);
+                    const toolCallConfig = callConfigFor(tc);
 
                     if (
                       tc.name === Constants.BASH_PROGRAMMATIC_TOOL_CALLING ||
@@ -8679,6 +8699,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      * inspecting tool names. */
                     if (isCodeSessionAwareToolCall(tc.name, mergedConfigurable)) {
                       markCodeSandboxWarm();
+                      oversizedOutputs.record(sandboxScope, result.artifact);
                     }
 
                     // Code-execution tools emit per-call boilerplate

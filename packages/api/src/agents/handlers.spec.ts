@@ -8557,6 +8557,55 @@ describe('createToolExecuteHandler', () => {
         expect(seen).toEqual([{ id: 'plain', files: undefined }]);
       });
 
+      it.each([
+        ['default', { size: 1 }, ['/mnt/data/out/big.bin']],
+        ['default', { size: 1, max_files: 1 }, []],
+        ['stateful', { size: 1 }, []],
+      ])('in a %s sandbox, knows what code left out for %p', async (profile, reasons, paths) => {
+        let given: unknown;
+        const skipped = ['out/big.bin', 'other.txt'].slice(0, Object.keys(reasons).length);
+        const code = {
+          name: Constants.EXECUTE_CODE,
+          invoke: jest.fn(async () => ({
+            content: 'done',
+            artifact: {
+              session_id: 'run',
+              artifact_truncation: {
+                code: 'artifact_truncated',
+                reasons,
+                skipped,
+                skipped_count: skipped.length,
+              },
+            },
+          })),
+        };
+        const artifact = {
+          name: 'create_artifact',
+          invoke: jest.fn(async (_args: unknown, config: { toolCall: Record<string, unknown> }) => {
+            given = config.toolCall._oversized_files;
+            return { content: '{"saved":false}' };
+          }),
+        };
+        const handler = createToolExecuteHandler({
+          loadTools: jest.fn(async () => ({
+            loadedTools: [code, artifact] as never,
+            configurable: {
+              req,
+              codeEnvAvailable: true,
+              codeExecutionContext: {
+                baseUrl: 'http://code',
+                executionProfile: profile,
+                codeSessionKey: 'code',
+                statefulSessions: profile === 'stateful',
+              },
+            },
+          })),
+        });
+        await invokeHandler(handler, [{ id: 'code', name: Constants.EXECUTE_CODE, args: {} }]);
+        await invokeHandler(handler, [copy('copy')]);
+        expect(given).toEqual(paths.map((path) => ({ path })));
+      });
+
       it('refuses only the call that copies when the files could not be prepared', async () => {
         const provisionFiles = jest.fn(async () => {
           throw new Error('the sandbox is away');

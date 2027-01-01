@@ -1,11 +1,18 @@
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { Tools, ErrorTypes, EToolResources, mergeCodeEnvRef } from 'librechat-data-provider';
+import {
+  Tools,
+  ErrorTypes,
+  EToolResources,
+  mergeCodeEnvRef,
+  resolveSandboxFilename,
+} from 'librechat-data-provider';
 import type { CodeEnvFile, SubagentExecutionContext } from '@librechat/agents';
 import type { TFile } from 'librechat-data-provider';
 import type { CodeEnvRefUpdate, ProvisionService, ProvisionedCodeFile } from './service';
 import type { ProvisionToolContext } from '../code/queued';
 import type { FileProvisionStorage } from '../operations';
+import type { OversizedFile } from '../code/oversized';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { UploadBatchMember } from './batch';
 import type { ServerRequest } from '~/types';
@@ -225,6 +232,8 @@ const FILE_NOTICES = Symbol('fileNotices');
 interface FileNotices {
   code?: string;
   search?: string;
+  /** Every file that the sandbox does not take, also when that was already said. */
+  oversized?: OversizedFile[];
 }
 
 function attachFileNotices(files: CodeEnvFile[], notices: FileNotices): void {
@@ -235,21 +244,25 @@ function attachFileNotices(files: CodeEnvFile[], notices: FileNotices): void {
   });
 }
 
+const readFileNotices = (files: unknown): FileNotices | undefined =>
+  Array.isArray(files) ? (files as { [FILE_NOTICES]?: FileNotices })[FILE_NOTICES] : undefined;
+
 /**
  * Reads the model-facing notice a `provisionFiles` result carries for `toolName`: files the Code
  * API rejected with HTTP 413, or files the RAG API turned down.
  */
 export function getProvisionedFileNotice(files: unknown, toolName: string): string | undefined {
-  if (!Array.isArray(files)) {
-    return undefined;
-  }
-  const notices = (files as { [FILE_NOTICES]?: FileNotices })[FILE_NOTICES];
+  const notices = readFileNotices(files);
   const notes = [
     isCodeFileToolName(toolName) ? notices?.code : undefined,
     readsVectorFiles(toolName) ? notices?.search : undefined,
   ].filter(Boolean);
   return notes.length > 0 ? notes.join('\n\n') : undefined;
 }
+
+/** The files of this agent that are not in the sandbox because of their size. */
+export const getOversizedFiles = (files: unknown): OversizedFile[] =>
+  readFileNotices(files)?.oversized ?? [];
 
 /** Programmatic tool calling orchestrates nested tools whose names never reach the
  *  provisioning callback, so a file_search reachable only through it would otherwise run
@@ -864,9 +877,16 @@ export function createProvisionFilesCallback({
         provisionState.agentScopedFileIds,
       );
     }
+    if (needsCode && provisionState.tooLargeCodeFiles?.length) {
+      const { codeEnvDestinations, tooLargeCodeFiles } = provisionState;
+      notices.oversized = tooLargeCodeFiles.map(({ file_id, filename, type, bytes }) => ({
+        path: codeEnvDestinations?.get(file_id) ?? resolveSandboxFilename(filename, type),
+        size: bytes,
+      }));
+    }
     const unavailable = codeFailed || searchFailures.length > 0;
     const files = unavailable && runnable.length === 0 ? [] : provisionedCodeFiles;
-    if (notices.code || notices.search) {
+    if (notices.code || notices.search || notices.oversized) {
       attachFileNotices(files, notices);
     }
     if (unavailable) {

@@ -400,11 +400,13 @@ function readWorkspace(
 ): WorkspaceAccess {
   const toolCall = isRecord(runtime) ? runtime.toolCall : undefined;
   const files = isRecord(toolCall) ? toolCall._injected_files : undefined;
+  const oversized = isRecord(toolCall) ? toolCall._oversized_files : undefined;
   return {
     baseUrl,
     executionProfile,
     sessionId: textOf(toolCall, 'session_id'),
     files: Array.isArray(files) ? files : undefined,
+    oversized: Array.isArray(oversized) ? oversized : undefined,
     runtimeSessionHint: textOf(toolCall, '_runtime_session_hint') ?? runtimeSessionHint,
   };
 }

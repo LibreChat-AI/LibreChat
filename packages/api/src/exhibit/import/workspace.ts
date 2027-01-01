@@ -18,6 +18,7 @@ import {
 } from '~/utils/code';
 import { buildCodeEnvIdentityParams } from '~/files/code/identity';
 import { codeExecutionHeaders } from '~/agents/execution';
+import { findOversized } from '~/files/code/oversized';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { baseName, toContent } from './bytes';
 
@@ -175,12 +176,19 @@ export function createWorkspaceReader({ request, getAuthHeaders, logger }: Works
       if (!('code' in file)) {
         return [];
       }
+      const { name } = wanted[index];
+      const tooLarge =
+        file.code === 'file_not_found' ? findOversized(access.oversized, name) : undefined;
+      if (tooLarge) {
+        const { size } = tooLarge;
+        return [{ from: 'workspace', file: name, code: 'file_too_large', ...(size && { size }) }];
+      }
       const limits = { file_too_large: budget.fileSize, version_too_large: budget.versionSize };
       const limit =
         file.code === 'file_too_large' || file.code === 'version_too_large'
           ? limits[file.code]
           : undefined;
-      return [{ from: 'workspace', file: wanted[index].name, ...file, ...(limit && { limit }) }];
+      return [{ from: 'workspace', file: name, ...file, ...(limit && { limit }) }];
     });
     if (faults.length > 0) {
       return { ok: false, faults };
