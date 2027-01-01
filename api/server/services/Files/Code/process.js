@@ -914,6 +914,7 @@ const primeFiles = async (options) => {
  * @param {string} [params.session_id] - Sandbox session id from the seeded context.
  * @param {Array<{id: string, name: string, session_id?: string}>} [params.files] - File refs to mount.
  * @param {ServerRequest} [params.req] - Current authenticated request, used to mint Code API auth.
+ * @param {AbortSignal} [params.signal] - Ends the read when the run is stopped.
  * @returns {Promise<{content: string} | null>}
  */
 async function readSandboxFile({
@@ -925,6 +926,7 @@ async function readSandboxFile({
   executionProfile,
   bridgeWorkerId,
   req,
+  signal,
 }) {
   const baseURL = codeApiBaseUrl ?? getCodeBaseURL();
   if (!baseURL) {
@@ -964,11 +966,13 @@ async function readSandboxFile({
       httpAgent: codeServerHttpAgent,
       httpsAgent: codeServerHttpsAgent,
       timeout: 15000,
+      signal,
     });
   } catch (error) {
     logAxiosError({
       message: `Error reading sandbox file "${file_path}"`,
       error,
+      signal,
     });
     throw error;
   }
@@ -1477,6 +1481,7 @@ async function execSandboxImageChunk({
     logAxiosError({
       message: `Error reading sandbox image "${file_path}"`,
       error,
+      signal,
     });
     throw error;
   }
