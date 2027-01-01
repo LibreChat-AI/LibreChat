@@ -6,6 +6,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   ScheduledMCPIdentity,
+  ScheduledMCPEnrollment,
   RunGrantResource,
   RunGrantTarget,
   RunGrantToolSelection,
@@ -74,7 +75,7 @@ export interface ScheduledMCPBearerHost {
     identity: ScheduledMCPIdentity,
     stage: 'activation' | 'invoke' | 'resume',
     signal?: AbortSignal,
-    options?: { manual?: boolean },
+    options?: { manual?: boolean; pending?: ScheduledMCPEnrollment },
   ) => ScheduledBearerScope;
 }
 interface BearerInput {
@@ -151,6 +152,7 @@ export function createScheduledMCPBearerHost(deps: {
   return {
     bind(identity, stage, ownerSignal, options) {
       const manual = options?.manual === true;
+      const pendingGrant = stage === 'activation' ? options?.pending : undefined;
       const mintStage = stage === 'activation' ? 'activation' : 'mint';
       const captured = Object.freeze(scheduledMCPIdentitySchema.parse(identity));
       const cached = new Map<string, { token: string; expiresAtMs: number }>();
@@ -171,7 +173,10 @@ export function createScheduledMCPBearerHost(deps: {
         signal?: AbortSignal,
       ): Promise<RunGrantToolSelection[]> => {
         const lookup = await awaitOboOperation(
-          deps.authority.lookupConsent(captured, target.resource, { signal }),
+          deps.authority.lookupConsent(captured, target.resource, {
+            signal,
+            pending: pendingGrant,
+          }),
           signal,
         );
         // With no grant for the server, authorizing the whole selection reports why.
@@ -209,7 +214,7 @@ export function createScheduledMCPBearerHost(deps: {
                 stage: phase,
                 ...(manual && { manual: true }),
               },
-              { signal },
+              { signal, pending: pendingGrant },
             )
             .then((result) => {
               signal?.throwIfAborted();
@@ -396,6 +401,7 @@ export function attachScheduledMCPBearer(
   signal?: AbortSignal,
   options?: {
     manual?: boolean;
+    pending?: ScheduledMCPEnrollment;
     onFailure?: BearerFailureRecorder;
     /** The user the request authenticated, or the owner a readiness check loaded. */
     principal?: ExecutionPrincipal;
@@ -410,7 +416,15 @@ export function attachScheduledMCPBearer(
   scopes.set(
     context,
     host
-      ? host.bind(identity, stage, signal, options && { manual: options.manual })
+      ? host.bind(
+          identity,
+          stage,
+          signal,
+          options && {
+            manual: options.manual,
+            ...(stage === 'activation' && options.pending && { pending: options.pending }),
+          },
+        )
       : {
           identity: Object.freeze({ ...identity }),
           async resolve(input) {
