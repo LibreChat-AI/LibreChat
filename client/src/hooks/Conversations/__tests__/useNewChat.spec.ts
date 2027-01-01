@@ -1,9 +1,10 @@
 import { getDefaultStore } from 'jotai';
 import { filesFamily } from '@librechat/chat/react';
 import { renderHook, act } from '@testing-library/react';
+import type * as DataProvider from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
+import type { AgentUpload, FilesDraft, PendingFileDeletion } from '~/utils';
 import type { ExtendedFile } from '~/common';
-import type { FilesDraft } from '~/utils';
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
@@ -52,6 +53,7 @@ const mockState = {
   retainedPassInFlight: false,
   fileConfig: { deletionRetryLimit: 5 } as { deletionRetryLimit: number } | undefined,
   persistedPendingDiscardIds: [] as string[],
+  canceledAgentUploads: {} as Record<string, AgentUpload>,
   retainedListener: null as (() => void) | null,
   pendingDiscardListener: null as (() => void) | null,
   fileList: undefined as
@@ -117,6 +119,14 @@ jest.mock('~/utils', () => ({
     };
   },
   takeRetainedFileDeletions: () => mockState.retainedDeletions,
+  getCanceledAgentUpload: (fileId: string) => mockState.canceledAgentUploads[fileId],
+  groupFileDeletions: (records: PendingFileDeletion[]) =>
+    [records.filter(({ agent }) => !agent), ...records.filter(({ agent }) => agent).map((r) => [r])]
+      .filter((group) => group.length > 0)
+      .map((group) => ({
+        files: group.map(({ agent: _agent, ...file }) => file),
+        ...group[0].agent,
+      })),
   claimFileDeletionRetries: (records: typeof mockState.retainedDeletions) => {
     const unique = Array.from(new Map(records.map((record) => [record.file_id, record])).values());
     mockState.retainedDeletions = unique;
@@ -258,6 +268,7 @@ describe('useNewChat', () => {
     mockState.fileList = undefined;
     mockState.retainedDeletions = [];
     mockState.persistedPendingDiscardIds = [];
+    mockState.canceledAgentUploads = {};
     mockState.retainedListener = null;
     mockState.pendingDiscardListener = null;
     mockState.markedPasteIds = [];
@@ -990,6 +1001,34 @@ describe('useNewChat', () => {
         },
       ],
     });
+  });
+
+  it('names the agent when it removes a canceled upload of an agent', async () => {
+    const { EToolResources } = jest.requireActual<typeof DataProvider>('librechat-data-provider');
+    const agent = { agent_id: 'agent_1', tool_resource: EToolResources.file_search };
+    const record = (id: string) => ({
+      file_id: `server-${id}`,
+      temp_file_id: id,
+      filepath: `/uploads/${id}.txt`,
+      source: 'local',
+      embedded: true,
+    });
+    mockState.persistedPendingDiscardIds = ['for-agent', 'for-chat'];
+    mockState.canceledAgentUploads = { 'for-agent': agent };
+    mockState.fileList = [record('for-agent'), record('for-chat')];
+    await act(async () => {
+      renderHook(() => useNewChat());
+    });
+
+    const sent = (id: string) => ({
+      file_id: `server-${id}`,
+      filepath: `/uploads/${id}.txt`,
+      source: 'local',
+      embedded: true,
+    });
+    expect(mockDeleteFiles).toHaveBeenCalledTimes(2);
+    expect(mockDeleteFiles).toHaveBeenCalledWith({ files: [sent('for-agent')], ...agent });
+    expect(mockDeleteFiles).toHaveBeenCalledWith({ files: [sent('for-chat')] });
   });
 
   it('keeps earlier deferred deletions when a second reset defers more', async () => {

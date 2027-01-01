@@ -473,9 +473,9 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           const retainFileSearch = [fileId, file.file_id, file.temp_file_id].some(
             (id) => id != null && retainedUploadIds.has(id),
           );
-          clearUploadRecovery(fileId, retainFileSearch);
+          clearUploadRecovery(fileId, { retainFileSearch });
           if (file.temp_file_id && file.temp_file_id !== fileId) {
-            clearUploadRecovery(file.temp_file_id, retainFileSearch);
+            clearUploadRecovery(file.temp_file_id, { retainFileSearch });
           }
 
           /** A generated paste is this composer's own upload and goes with it, even when that

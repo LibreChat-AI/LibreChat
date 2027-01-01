@@ -1347,6 +1347,30 @@ export const addPastedTextDraftFile = ({ id, fileId }: { id: string; fileId: str
   });
 };
 
+/** Takes a file whose upload was canceled out of every saved draft, where its id would otherwise
+ * pass for a file that is still attached. Only the page that sent the upload knows the id. */
+export const removeDraftFile = (fileId: string): void => {
+  const other = (id: string) => id !== fileId;
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(LocalStorageKeys.FILES_DRAFT)) continue;
+      const id = key.slice(LocalStorageKeys.FILES_DRAFT.length);
+      const draft = getFilesDraft(id);
+      const fileIds = draft.fileIds.filter(other);
+      const pastedTextIds = draft.pastedTextIds?.filter(other);
+      if (
+        fileIds.length === draft.fileIds.length &&
+        pastedTextIds?.length === draft.pastedTextIds?.length
+      ) {
+        continue;
+      }
+      setFilesDraft(id, { ...draft, fileIds, pastedTextIds });
+    }
+  } catch {
+    // Storage that cannot be read holds no draft either.
+  }
+};
+
 export const setFilesDraft = (id: string, draft: FilesDraft): void => {
   const key = `${LocalStorageKeys.FILES_DRAFT}${id}`;
   const pendingPasteEntries = Object.entries(draft.pendingPastes);

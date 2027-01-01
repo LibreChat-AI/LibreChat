@@ -14,13 +14,14 @@ import {
   EToolResources,
   mergeFileConfig,
   isEphemeralAgentId,
+  isAgentToolResourceKey,
   resolveTurnLLMDeliveryPath,
   resolveFileTokenLimit,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { TError, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { TConversation, TurnDeliveryFile } from 'librechat-data-provider';
-import type { FileErrorReporter, SkippedUpload, UploadPartition } from '~/utils';
+import type { AgentUpload, FileErrorReporter, SkippedUpload, UploadPartition } from '~/utils';
 import type { ExtendedFile, FileSetter } from '~/common';
 import type { FileSearchUploadContext } from './search';
 import {
@@ -34,6 +35,7 @@ import {
   retainFileDeletion,
   loadPendingDiscardIds,
   storePendingDiscardIds,
+  storeCanceledAgentUpload,
   validateFileDuplicates,
 } from '~/utils';
 import {
@@ -45,12 +47,12 @@ import {
 } from './search';
 import { useGetFileConfig, useUploadFileMutation } from '~/data-provider';
 import useAgentUploadTarget from '~/hooks/Agents/useAgentUploadTarget';
+import { captureComposerDraft, removeDraftFile } from '~/utils/drafts';
 import useLocalize, { TranslationKeys } from '~/hooks/useLocalize';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useDelayedUploadToast } from './useDelayedUploadToast';
 import { useChatContext } from '~/Providers/ChatContext';
 import { importWithRecovery } from '~/lib/assets/lazy';
-import { captureComposerDraft } from '~/utils/drafts';
 import { ephemeralAgentByConvoId } from '~/store';
 import useClientResize from './useClientResize';
 import useUpdateFiles from './useUpdateFiles';
@@ -149,6 +151,15 @@ const uploadErrorCallbacks = new Map<string, UploadRecovery>();
 const canceledUploadBodies = new WeakSet<FormData>();
 const uploadSignals = new WeakMap<FormData, AbortSignal>();
 
+/** The agent an upload is linked to, which an attachment of a chat with an agent is not. */
+const agentUploadOf = (body: FormData): AgentUpload | undefined => {
+  const agent_id = body.get('agent_id');
+  const tool_resource = body.get('tool_resource');
+  if (typeof agent_id !== 'string' || body.has('message_file')) return undefined;
+  if (!isAgentToolResourceKey(tool_resource)) return undefined;
+  return { agent_id, tool_resource };
+};
+
 const dismissUploadWarning = (recovery: UploadRecovery): void => {
   recovery.dismissWarning?.();
   recovery.dismissWarning = undefined;
@@ -188,7 +199,12 @@ const failUploadRecovery = (fileId: string, body?: FormData): UploadRecovery | u
   return takeUploadRecovery(fileId, body);
 };
 
-export const clearUploadRecovery = (fileId: string, retainFileSearch = false) => {
+/** `canceled` says that the person gave the file up, so what the server still makes of it is
+ * deleted. Without it only a generated paste is, which nothing but its composer refers to. */
+export const clearUploadRecovery = (
+  fileId: string,
+  { retainFileSearch = false, canceled = false } = {},
+) => {
   const recovery = uploadErrorCallbacks.get(fileId);
   const onAbort = recovery?.onAbort;
   if (retainFileSearch && recovery?.fileSearch && recovery.status !== 'canceled') {
@@ -200,8 +216,11 @@ export const clearUploadRecovery = (fileId: string, retainFileSearch = false) =>
     uploadErrorCallbacks.delete(fileId);
     if (recovery) {
       recovery.status = 'canceled';
-      if (recovery.body && recovery.pastedText != null) {
+      if (recovery.body && (canceled || recovery.pastedText != null)) {
         canceledUploadBodies.add(recovery.body);
+        const agent = agentUploadOf(recovery.body);
+        if (agent) storeCanceledAgentUpload(fileId, agent);
+        if (canceled) removeDraftFile(fileId);
         const index = recovery.composerIndex ?? 0;
         storePendingDiscardIds(index, [...new Set([...loadPendingDiscardIds(index), fileId])]);
       }
@@ -512,6 +531,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
               filepath: data.filepath,
               embedded: data.embedded ?? false,
               source: data.source ?? FileSources.local,
+              agent: agentUploadOf(body),
             });
           }
           return;
@@ -1390,11 +1410,11 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
 
   const abortUpload = (fileId?: string) => {
     if (fileId) {
-      clearUploadRecovery(fileId);
+      clearUploadRecovery(fileId, { canceled: true });
       return;
     }
     for (const uploadId of Array.from(uploadErrorCallbacks.keys())) {
-      clearUploadRecovery(uploadId);
+      clearUploadRecovery(uploadId, { canceled: true });
     }
   };
 

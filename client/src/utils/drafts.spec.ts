@@ -21,7 +21,9 @@ import {
   isNewConversationDraftId,
   isTabLive,
   publishTabAttachmentIds,
+  collectDraftedAttachmentIds,
   collectLiveAttachmentIds,
+  removeDraftFile,
   removeTabAttachmentPresence,
   migrateFilesDraft,
   migrateTextDraft,
@@ -282,6 +284,18 @@ describe('clearComposerDrafts', () => {
 
     expect(getDraft(`${Constants.NEW_CONVO}:1`)).toBe('unsent new chat');
     expect(getDraft('convo-side')).toBe('');
+  });
+});
+
+describe('removeDraftFile', () => {
+  it('takes a canceled upload out of every draft and leaves the rest', () => {
+    setFilesDraft('one', { fileIds: ['canceled', 'kept'], pendingPastes: {} });
+    setFilesDraft('two', { fileIds: [], pastedTextIds: ['canceled'], pendingPastes: {} });
+    setFilesDraft('three', { fileIds: ['other'], pendingPastes: {} });
+    removeDraftFile('canceled');
+    expect(getFilesDraft('one').fileIds).toEqual(['kept']);
+    expect(getFilesDraft('three').fileIds).toEqual(['other']);
+    expect(collectDraftedAttachmentIds()).toEqual(new Set(['kept', 'other']));
   });
 });
 

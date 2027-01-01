@@ -242,6 +242,7 @@ jest.mock('~/utils', () => {
     retainFileDeletion: jest.fn(),
     loadPendingDiscardIds: jest.fn(() => []),
     storePendingDiscardIds: jest.fn(),
+    storeCanceledAgentUpload: jest.fn(),
   };
 });
 
@@ -466,6 +467,71 @@ describe('useFileHandling', () => {
     expect(jest.requireMock('~/utils').storePendingDiscardIds).toHaveBeenCalledWith(0, [
       'aborted-paste',
     ]);
+  });
+
+  describe('an ordinary file whose upload is under way', () => {
+    const upload = async () => {
+      const { default: useFileHandling, clearUploadRecovery } = await import('../useFileHandling');
+      const { result } = renderHook(() => useFileHandling());
+      await act(async () =>
+        result.current.handleFiles([new File(['text'], 'notes.txt', { type: 'text/plain' })]),
+      );
+      const body = mockMutate.mock.calls[0][0] as FormData;
+      const answer = () =>
+        act(() =>
+          mockUploadOptions.onSuccess?.(
+            {
+              temp_file_id: fileId,
+              file_id: 'stored',
+              filepath: '/uploads/stored.txt',
+              type: 'text/plain',
+              filename: 'notes.txt',
+              source: 'local',
+              embedded: false,
+            },
+            body,
+          ),
+        );
+      const fileId = body.get('file_id') as string;
+      return { result, fileId, body, answer, clearUploadRecovery };
+    };
+    const utils = () => jest.requireMock('~/utils');
+
+    it('is marked for deletion when the person cancels it', async () => {
+      const { result, fileId, answer } = await upload();
+      act(() => result.current.abortUpload(fileId));
+      expect(utils().storePendingDiscardIds).toHaveBeenCalledWith(0, [fileId]);
+      answer();
+      expect(utils().retainFileDeletion).toHaveBeenCalledWith(
+        expect.objectContaining({ file_id: 'stored', filepath: '/uploads/stored.txt' }),
+      );
+    });
+
+    it('is remembered with its agent when it was for one', async () => {
+      const { default: useFileHandling } = await import('../useFileHandling');
+      const agent = { agent_id: 'agent_1', tool_resource: EToolResources.file_search };
+      const { result } = renderHook(() => useFileHandling({ additionalMetadata: agent }));
+      await act(async () =>
+        result.current.handleFiles([new File(['text'], 'notes.txt', { type: 'text/plain' })]),
+      );
+      const fileId = (mockMutate.mock.calls[0][0] as FormData).get('file_id') as string;
+      act(() => result.current.abortUpload(fileId));
+      expect(utils().storeCanceledAgentUpload).toHaveBeenCalledWith(fileId, agent);
+    });
+
+    it('is kept when the composer only leaves it', async () => {
+      const { fileId, answer, clearUploadRecovery } = await upload();
+      act(() => clearUploadRecovery(fileId));
+      answer();
+      expect(utils().storePendingDiscardIds).not.toHaveBeenCalled();
+      expect(utils().retainFileDeletion).not.toHaveBeenCalled();
+    });
+
+    it('is kept when the connection is lost', async () => {
+      const { body } = await upload();
+      act(() => mockUploadOptions.onError?.(new Error('Network Error'), body));
+      expect(utils().storePendingDiscardIds).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps an edited source local when its original request fails', async () => {
@@ -2233,7 +2299,7 @@ describe('useFileHandling', () => {
         act(() => result.current.tray.abortUpload(canceledId));
         expect(hasInFlightUpload(canceledId)).toBe(false);
         expect(result.current.files.has(canceledId)).toBe(false);
-        act(() => clearUploadRecovery(canceledId, true));
+        act(() => clearUploadRecovery(canceledId, { retainFileSearch: true }));
         await act(async () => {
           release();
           await pending;
@@ -2548,7 +2614,7 @@ describe('useFileHandling', () => {
         });
       });
       const body = mockMutate.mock.calls[0][0] as FormData;
-      act(() => clearUploadRecovery(body.get('file_id') as string, true));
+      act(() => clearUploadRecovery(body.get('file_id') as string, { retainFileSearch: true }));
       expect(onAbort).toHaveBeenCalledTimes(1);
       act(() => succeed(body));
       expect(mockEphemeralAgent.file_search).toBe(true);
