@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { expect, test } from '@playwright/test';
 import { getE2EUser, storageStatePath } from '../../setup/user';
-import { serialSpecs } from '../../setup/serial';
+import { importsEventsHelpers, serialSpecs, startsManagementOidc } from '../../setup/serial';
 import { withMongo } from './db';
 
 /**
@@ -45,9 +45,7 @@ test.describe('serial specs', () => {
       .readdirSync(dir, { recursive: true, encoding: 'utf8' })
       .filter((file) => file.endsWith('.spec.ts'))
       .map((file) => path.join(dir, file))
-      .filter(
-        (file) => file !== self && /\bstartManagementOidc\b/.test(fs.readFileSync(file, 'utf8')),
-      );
+      .filter((file) => file !== self && startsManagementOidc(fs.readFileSync(file, 'utf8')));
 
     expect(users.length).toBeGreaterThan(1);
     expect(users.filter((file) => !serial.has(file))).toEqual([]);
@@ -64,7 +62,7 @@ test.describe('serial specs', () => {
       .readdirSync(dir, { recursive: true, encoding: 'utf8' })
       .filter((file) => file.endsWith('.spec.ts'))
       .map((file) => path.join(dir, file))
-      .filter((file) => file !== self && /\/events\.helpers'/.test(fs.readFileSync(file, 'utf8')));
+      .filter((file) => file !== self && importsEventsHelpers(fs.readFileSync(file, 'utf8')));
 
     expect(users.length).toBeGreaterThan(1);
     expect(users.filter((file) => !serial.has(file))).toEqual([]);

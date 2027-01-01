@@ -2,97 +2,69 @@ import fs from 'fs';
 import path from 'path';
 import ts from 'typescript';
 
-// Tooling specs share package builds and scratch trees.
-const tooling = /['"]((node:)?child_process|([^'"\n]*\/)?lint\.helpers)['"]/;
-// These helpers rewrite the server's base config or access process-wide fake server state.
-const runtime = /\bsetRuntime(Filters|MessageFilterPii|AssistantProtection|Events)\b/;
-const harness =
-  /\b(getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning)\b/;
+// Helpers that rewrite the server's base config, reach a fake server's process-wide state, or
+// start the management fixture (one fixed port, user and tenant).
+const helpers =
+  /\b(setRuntime(Filters|MessageFilterPii|AssistantProtection|Events)|getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning|startManagementOidc)\b/;
 // A role or group override and a fake server's behavior and logs affect every worker.
 const endpoint =
   /\/api\/admin\/config\/(role|group)\/|\/__(e2e|debug)\/|\/__(requests|reset|sample|hooks)\b/;
-// The management fixture uses one fixed port, user and tenant.
-const management = /\bstartManagementOidc\b/;
+// An address by itself, not one quoted or described in a longer text. It counts wherever the file
+// keeps it: a variable, property or argument can carry it to a request.
+const address = new RegExp(`^[^\\s'"]*(?:${endpoint.source})`);
+// Tooling specs share package builds and scratch trees.
+const tooling = /^((node:)?child_process|([^\s'"]*\/)?lint\.helpers)$/;
 
-const candidates = [tooling, runtime, harness, endpoint, management];
+const candidates = [helpers, endpoint, /child_process|lint\.helpers/];
 
-function isEndpoint(node: ts.Expression, paths: ReadonlySet<string>): boolean {
-  if (ts.isIdentifier(node)) {
-    return paths.has(node.text);
-  }
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
-    return isEndpoint(node.expression, paths);
-  }
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    return isEndpoint(node.left, paths) || isEndpoint(node.right, paths);
-  }
-  if (ts.isConditionalExpression(node)) {
-    return isEndpoint(node.whenTrue, paths) || isEndpoint(node.whenFalse, paths);
-  }
-  if (ts.isTemplateExpression(node)) {
-    return (
-      endpoint.test(node.head.text) ||
-      node.templateSpans.some((span) => endpoint.test(span.literal.text))
-    );
-  }
-  return ts.isStringLiteralLike(node) && endpoint.test(node.text);
+/** Whether any runtime syntax of a spec matches. Comments and types never do. */
+function inCode(source: string, matches: (node: ts.Node) => boolean): boolean {
+  const visit = (node: ts.Node): boolean | undefined => {
+    if (
+      ts.isTypeNode(node) ||
+      ts.isInterfaceDeclaration(node) ||
+      ts.isTypeAliasDeclaration(node) ||
+      (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly) ||
+      (ts.isImportSpecifier(node) && node.isTypeOnly)
+    ) {
+      return;
+    }
+    return matches(node) || ts.forEachChild(node, visit);
+  };
+  return visit(ts.createSourceFile('spec.ts', source, ts.ScriptTarget.Latest)) === true;
 }
 
-function usesSharedState(file: string, source: string): boolean {
+function usesSharedState(source: string): boolean {
   // Most specs contain no candidates. Only parse the ones that might be serial.
-  if (!candidates.some((rule) => rule.test(source))) {
-    return false;
-  }
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
-
-  function visit(node: ts.Node, paths: Set<string>): true | undefined {
-    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
-      return;
-    }
-    if (ts.isImportDeclaration(node)) {
-      if (node.importClause?.isTypeOnly) {
-        return;
+  return (
+    candidates.some((rule) => rule.test(source)) &&
+    inCode(source, (node) => {
+      if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) {
+        return address.test(node.text) || tooling.test(node.text);
       }
-      if (tooling.test(node.moduleSpecifier.getText(tree))) {
-        return true;
-      }
-    }
-    if (ts.isImportSpecifier(node) && node.isTypeOnly) {
-      return;
-    }
-    if (ts.isIdentifier(node) && (runtime.test(node.text) || harness.test(node.text))) {
-      return true;
-    }
-    // Keep URL aliases local to the test that declares them.
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      if (node.initializer && isEndpoint(node.initializer, paths)) {
-        paths.add(node.name.text);
-      } else {
-        paths.delete(node.name.text);
-      }
-    }
-    if (ts.isCallExpression(node)) {
-      const name = ts.isPropertyAccessExpression(node.expression)
-        ? node.expression.name
-        : node.expression;
-      if (ts.isIdentifier(name) && management.test(name.text)) {
-        return true;
-      }
-      const [url] = node.arguments;
-      if (
-        url &&
-        ts.isIdentifier(name) &&
-        /^(get|head|post|put|patch|delete|fetch)$/.test(name.text) &&
-        isEndpoint(url, paths)
-      ) {
-        return true;
-      }
-    }
-    const scope = ts.isBlock(node) ? new Set(paths) : paths;
-    return ts.forEachChild(node, (child) => visit(child, scope));
-  }
-  return visit(tree, new Set()) === true;
+      return ts.isIdentifier(node) && helpers.test(node.text);
+    })
+  );
 }
+
+/** For `workers.spec.ts`, which holds the serial list to the specs that really use these. */
+export const startsManagementOidc = (source: string): boolean =>
+  inCode(
+    source,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'startManagementOidc',
+  );
+
+export const importsEventsHelpers = (source: string): boolean =>
+  inCode(
+    source,
+    (node) =>
+      ts.isImportDeclaration(node) &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      node.moduleSpecifier.text.endsWith('/events.helpers'),
+  );
 
 /**
  * Specs that are unsafe or timing-sensitive alongside another Chromium worker even though they
@@ -131,7 +103,7 @@ export function serialSpecs(testDir: string): string[] {
       return true;
     }
     const source = fs.readFileSync(file, 'utf8');
-    return usesSharedState(file, source);
+    return usesSharedState(source);
   });
 }
 
