@@ -156,13 +156,13 @@ async function open(setup: Setup = {}) {
     await methods.eraseScheduleIfDrained(id);
     return 'deleted' as const;
   });
-  const deps = {
+  const deps: ScheduleToolDeps = {
     writer,
     methods,
     deleteSchedule,
-    jobs: { getJobStore: () => ({ getJob: async () => setup.job ?? null }) },
+    jobs: { getJobStore: () => ({ getJob: async () => (setup.job ?? null) as never }) },
     clientUrl: 'https://chat.example.com/',
-  } as unknown as ScheduleToolDeps;
+  };
   const toolRegistry: LCToolRegistry = new Map();
   const { toolNames, toolDefinitions } = await registerScheduleTools({
     req,
