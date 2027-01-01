@@ -12,6 +12,7 @@ const { mkdtemp, mkdir, rm, writeFile } = require('node:fs/promises');
 const secret = 'prompt-prefix-test-secret';
 const owner = new ObjectId();
 const notes = 'Look a fact up before you answer.';
+const remoteNotes = 'Ping before you answer.';
 const NO_PARENT = '00000000-0000-0000-0000-000000000000';
 const [recall, remember] = ['recall_fact', 'remember_fact'].map((name) => `${name}_mcp_facts`);
 
@@ -34,8 +35,14 @@ const serverScript = `
   require(entry);
 `;
 
-const config = (provider) => `version: 1.3.19
+const config = (provider, remote) => `version: 1.3.19
+mcpSettings:
+  allowedAddresses: ['127.0.0.1:${remote}']
 mcpServers:
+  remote:
+    type: streamable-http
+    url: http://127.0.0.1:${remote}/mcp
+    serverInstructions: ${remoteNotes}
   facts:
     type: stdio
     command: node
@@ -109,6 +116,7 @@ describe('prompt prefix of a chat with Claude', () => {
   let root;
   let mongo;
   let db;
+  let remote;
   let server;
   let exit;
   let base;
@@ -199,10 +207,19 @@ describe('prompt prefix of a chat with Claude', () => {
     root = await mkdtemp(join(tmpdir(), 'prompt-prefix-'));
     provider.listen(0, '127.0.0.1');
     await once(provider, 'listening');
+    const free = createServer().listen(0, '127.0.0.1');
+    await once(free, 'listening');
+    const { port: remotePort } = free.address();
+    free.close();
+    remote = spawn(process.execPath, [require.resolve('../../e2e/setup/fake-mcp-http-server.js')], {
+      env: { ...process.env, E2E_MCP_HTTP_PORT: `${remotePort}` },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    await once(remote.stdout, 'data');
     await mkdir(join(root, 'logs'));
     await Promise.all([
       writeFile(join(root, 'index.html'), '<html><head></head><body></body></html>'),
-      writeFile(join(root, 'librechat.yaml'), config(provider.address().port)),
+      writeFile(join(root, 'librechat.yaml'), config(provider.address().port, remotePort)),
     ]);
     mongo = await MongoMemoryServer.create({
       instance: { args: process.platform === 'win32' ? [] : ['--nounixsocket'] },
@@ -271,6 +288,7 @@ describe('prompt prefix of a chat with Claude', () => {
   });
 
   afterAll(async () => {
+    remote?.kill('SIGKILL');
     server?.kill('SIGKILL');
     await exit;
     provider.closeAllConnections();
@@ -347,7 +365,7 @@ describe('prompt prefix of a chat with Claude', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
         body: JSON.stringify({
-          model: agent,
+          model: chat.agent ?? agent,
           input: text,
           store: true,
           previous_response_id: chat.parent,
@@ -391,6 +409,32 @@ describe('prompt prefix of a chat with Claude', () => {
       expect(requests).toHaveLength(3);
       const [before, , after] = requests.map(readPrefix);
       expect(after.blocks.slice(0, before.marked)).toEqual(before.blocks.slice(0, before.marked));
+    });
+
+    it('says nothing more of a server once it is hidden from the person', async () => {
+      const made = await api('POST', '/api/agents', {
+        name: 'Later',
+        provider: 'Claude',
+        model: 'claude-opus-5-6',
+        instructions: 'Answer.',
+        tools: [recall],
+      });
+      const chat = { agent: made.id };
+      await ask(chat, 'First', 'One');
+      await api('PATCH', `/api/agents/${made.id}`, { tools: [recall, 'http_ping_mcp_remote'] });
+      await ask(chat, 'Second', 'Two');
+      expect(JSON.stringify(requests[1].messages)).toContain(remoteNotes);
+      const fields = '/api/admin/config/role/ADMIN/fields';
+      const fieldPath = 'mcpServers.remote';
+      await api('POST', `${fields}/tombstone`, { fieldPath });
+      await ask(chat, 'Third', 'Three');
+      await ask(chat, 'Fourth', 'Four');
+      await api('DELETE', `${fields}?fieldPath=${fieldPath}`);
+      expect(requests).toHaveLength(4);
+      for (const request of requests.slice(2)) {
+        expect(JSON.stringify(request)).not.toMatch(/http_ping|Ping before|`remote`/);
+      }
+      expect(findRewrites().map(({ request }) => request)).toEqual([2]);
     });
 
     it('gives a chat that began without the notes of a server its full start next time', async () => {

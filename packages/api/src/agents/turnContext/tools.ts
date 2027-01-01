@@ -313,6 +313,18 @@ export function hasMissingAnchoredMCPGroup(
   return false;
 }
 
+/** Keys of the MCP groups in `told` that come from a server the acting user may not use. */
+export function findHiddenGroups(
+  told: readonly IContextEntry[],
+  toolGroups: LiveToolGroups,
+): string[] {
+  const isHidden = ({ key, value }: IContextEntry) =>
+    value != null &&
+    isMcpKey(key) &&
+    isInaccessibleMCPGroup(key, toolGroups, anchoredServerNames(readGroupValue(value)));
+  return told.filter(isHidden).map(({ key }) => key);
+}
+
 /**
  * Samples the agent's tool groups. The initial order is the order a new anchor
  * binds them in: built-in capabilities in a fixed order, MCP servers by name,

@@ -15,8 +15,8 @@ import type { ToolPlan } from './tools';
 import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
 import { hydrateMissingMCPAccess, sampleToolGroups } from './prepare';
+import { findHiddenGroups, isToolGroupKey, planTools } from './tools';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isToolGroupKey, planTools } from './tools';
 import { ContextPartKeys } from '../systemParts';
 import { getMessageFilterPii } from '../policy';
 
@@ -221,8 +221,18 @@ async function readPinnedContext({
     }
   }
   const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);
-  const groups = await toolGroupsPromise;
-  await hydrateMissingMCPAccess(entries, groups, resolveMCPConfig, readers, req.user);
+  const updates = readEntries(pin.toolUpdates);
+  const groups = await hydrateMissingMCPAccess(
+    [...entries, ...updates],
+    await toolGroupsPromise,
+    resolveMCPConfig,
+    readers,
+    req.user,
+  );
+  /** As with memory: the checkpointed messages cannot be changed any more. */
+  if (groups && findHiddenGroups(updates, groups).length > 0) {
+    throw new Error('Access to an MCP server was revoked while this run was paused');
+  }
   const dispatch = pin.dispatch === true;
   const hasAnchoredGroups = entries.some(({ key }) => isToolGroupKey(key));
   const tools =

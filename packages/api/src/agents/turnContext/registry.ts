@@ -4,10 +4,10 @@ import type { IContextEntry } from '@librechat/data-schemas';
 import type { MemoryAccess } from 'librechat-data-provider';
 import type { LiveToolGroups, ToolPlanAgent } from './tools';
 import type { ContextAgent } from '../systemParts';
+import { TOOL_GROUP_PREFIX, findHiddenGroups, renderToolGroupUpdate } from './tools';
 import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
 import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
-import { TOOL_GROUP_PREFIX, renderToolGroupUpdate } from './tools';
 import { generateArtifactsPrompt, visualsPrompt } from '~/prompts';
 import { formatMemoryContext, getMemoryAccess } from '../memory';
 import { ContextPartKeys } from '../systemParts';
@@ -377,13 +377,22 @@ export function renderAnchorText(key: string, value: string, agent: TurnContextA
   return source.renderAnchor?.(key, value, agent) ?? '';
 }
 
-/** Keys of `withhold` sources that are off now: their text reaches the model nowhere. */
+/**
+ * Keys of `told` whose text reaches the model nowhere: `withhold` sources that are off now, and
+ * the tools of hidden servers. Groups that could not be read may be hidden, so none is told.
+ */
 export function getWithheldKeys(
   live: ReadonlyMap<string, string>,
-  known: Iterable<string>,
+  told: readonly ContextEntry[],
+  toolGroups: LiveToolGroups | undefined,
 ): Set<string> {
-  const withheld = new Set<string>();
-  const candidates = [...SOURCES.map(({ key }) => key), ...known];
+  const keys = told.map(({ key }) => key);
+  const withheld = new Set(
+    toolGroups
+      ? findHiddenGroups(told, toolGroups)
+      : keys.filter((key) => key.startsWith(TOOL_GROUP_PREFIX)),
+  );
+  const candidates = [...SOURCES.map(({ key }) => key), ...keys];
   for (const key of candidates) {
     if (findContextSource(key)?.whenOff === 'withhold' && !live.has(key)) {
       withheld.add(key);

@@ -59,6 +59,8 @@ export interface TurnPlan {
    * deferred tools are reached through the dispatcher, so `tools` stays fixed.
    */
   dispatch: boolean;
+  /** The changes of tool groups that `lines` has rendered. */
+  toolUpdates: ContextEntry[];
   /** The tools this turn binds, once the history pass rendered; undefined leaves them as loaded. */
   planTools: () => ToolPlan | undefined;
 }
@@ -179,6 +181,14 @@ function statesOldMemory(
   }
   return retractsMemory(diffMemory(known, live));
 }
+
+/** What the model is told in a segment: its anchor and the changes stored since. */
+export const readTold = (
+  anchor: readonly ContextEntry[] | null | undefined,
+  messages: readonly TurnContextMessage[],
+  { eventsFrom }: Segment,
+): ContextEntry[] =>
+  [anchor, ...messages.slice(eventsFrom).map((row) => row.contextUpdates)].flatMap(readEntries);
 
 const hasToolGroups = (entries: readonly ContextEntry[] | null | undefined) =>
   entries?.some(({ key }) => isToolGroupKey(key)) === true;
@@ -368,13 +378,8 @@ export function planTurnContext({
   }
   const retainedKnown = new Map<string, string>(known);
   let windowStart = Math.max(segment.visibleFrom, retainedFrom ?? segment.visibleFrom);
-  const withheld = getWithheldKeys(live, known.keys());
-  if (snapshot.toolGroups == null) {
-    /** Unread, not switched off: this turn says and stores nothing about them. */
-    for (const entries of [anchor, ...messages.map(({ contextUpdates }) => contextUpdates)]) {
-      entries?.forEach(({ key }) => isToolGroupKey(key) && withheld.add(key));
-    }
-  }
+  const told = readTold(anchor, messages, segment);
+  const withheld = getWithheldKeys(live, told, snapshot.toolGroups);
   const rendered = renderAnchor(anchor, withheld, snapshot.agent);
   const anchoredToolNames = collectAnchoredToolNames(anchor);
   const anchoredKeys = new Set(anchor.map(({ key }) => key));
@@ -409,6 +414,7 @@ export function planTurnContext({
     ragTexts: fold.ragTexts,
     hasMemoryUpdates: false,
     dispatch: hasToolGroups(anchor),
+    toolUpdates: [],
     planTools: () => {
       cachedToolPlan ??= {
         plan:
@@ -543,6 +549,7 @@ export function planTurnContext({
           lines.push(line);
           if (isToolGroupKey(entry.key)) {
             plan.dispatch = true;
+            plan.toolUpdates.push(entry);
           }
         }
       }

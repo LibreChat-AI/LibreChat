@@ -1291,6 +1291,117 @@ describe('turnContext tool groups integration (#19022)', () => {
     },
   );
 
+  describe('a server that was added in the middle of a chat', () => {
+    const [alpha, beta] = ['alpha', 'beta'].map((name) => mcpDef('find', name));
+    const [u1, a1, u2] = history();
+    const readers = {
+      getServerInstructions: async () => ({ alpha: 'Alpha rules.', beta: 'Beta rules.' }),
+      getHiddenServers: async () => new Set<string>(),
+      getAccessibleServers: async () => new Set(['alpha', 'beta']),
+    };
+    const failing = async () => Promise.reject(new Error('registry timed out'));
+    const turn = async (
+      messages: ReturnType<typeof history>,
+      contextAnchor: ContextEntry[] | null,
+      tools: ReturnType<typeof mcpDef>[],
+      from: typeof readers,
+      opts = {},
+    ) => {
+      const agent = {
+        id: 'ephemeral',
+        provider: 'anthropic',
+        instructions: 'Base.',
+        toolDefinitions: tools,
+        toolRegistry: new Map(tools.map((tool) => [tool.name, tool])),
+      };
+      const context = await prepareTurnContext({
+        req: request({ resolvedConversation: { contextAnchor } }),
+        agent: agent as never,
+        messages,
+        opts,
+        memories: Promise.resolve(undefined),
+        readers: from,
+        conversationId: 'c1',
+        db: {},
+      });
+      const told = renderAll(context, messages);
+      applyTurnContextToAgents(context);
+      return { agent, context, told, stored: context?.plan.currentEntries };
+    };
+    /** A chat that starts with alpha and gets beta with its second message. */
+    const begin = async () => {
+      jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+      const first = await turn([u1], null, [alpha], readers);
+      const start = first.context!.pending!.anchor as ContextEntry[];
+      const second = await turn([u1, a1, u2], start, [alpha, beta], readers);
+      expect(second.told[2]).toContain('Beta rules.');
+      const sent = { ...u2, contextUpdates: second.stored };
+      const later = [u1, a1, sent, { ...a1, messageId: 'a2' }, { ...u2, messageId: 'u3' }];
+      return { start, later, second, pin: JSON.parse(JSON.stringify(second.context?.pin)) };
+    };
+
+    it.each([
+      ['hidden', { getHiddenServers: async () => new Set(['beta']) }],
+      ['revoked', { getAccessibleServers: async () => new Set(['alpha']) }],
+    ])('is no longer told of once it is %s, until the person gets it back', async (_, change) => {
+      const { start, later, second } = await begin();
+      const without = { ...readers, ...change };
+      for (const opts of [{}, { isRegenerate: true }]) {
+        const gone = await turn(later, start, [alpha], without, opts);
+        expect(gone.told.filter(Boolean)).toEqual([]);
+        expect(gone.stored).toEqual([]);
+        expect(gone.context?.pending).toBeUndefined();
+        expect(gone.agent.instructions).toContain('Alpha rules.');
+        expect(JSON.stringify(gone.agent)).not.toContain('beta');
+      }
+      const back = await turn(later, start, [alpha, beta], readers);
+      expect(back.told).toEqual([undefined, undefined, second.told[2], undefined, undefined]);
+    });
+
+    it('is still told of when the person only switched it off', async () => {
+      const { start, later, second } = await begin();
+      const off = await turn(later, start, [alpha], readers);
+      expect(off.told[2]).toBe(second.told[2]);
+      expect(off.told[4]).toBe(
+        'Tools of MCP server `beta` were switched off; calls to them will fail.',
+      );
+    });
+
+    it.each([
+      ['started with', [] as ReturnType<typeof mcpDef>[]],
+      ['got later', [alpha]],
+    ])(
+      'does not count as allowed when access to one the chat %s cannot be read',
+      async (_, loaded) => {
+        const { start, later } = await begin();
+        const from = { ...readers, getAccessibleServers: failing };
+        const unread = await turn(later, start, loaded, from);
+        expect(unread.agent).toMatchObject({ instructions: 'Base.', toolDefinitions: loaded });
+        expect(unread.told.filter(Boolean)).toEqual([]);
+        expect(unread.stored).toEqual([]);
+        expect(unread.context?.pending).toBeUndefined();
+      },
+    );
+
+    it('ends a paused run whose messages tell of it once it is hidden', async () => {
+      const { start, pin } = await begin();
+      const resume = (from: typeof readers) =>
+        prepareResumedTurnContext({
+          req: request({ resolvedConversation: { contextAnchor: start } }),
+          agent: { id: 'ephemeral', instructions: 'Base.', toolDefinitions: [alpha] } as never,
+          conversationId: 'c1',
+          pin,
+          db: {},
+          readers: from,
+        });
+      await expect(resume(readers)).resolves.toBeDefined();
+      await expect(resume({ ...readers, getAccessibleServers: failing })).resolves.toBeDefined();
+      await expect(
+        resume({ ...readers, getHiddenServers: async () => new Set(['beta']) }),
+      ).rejects.toThrow('revoked while this run was paused');
+    });
+  });
+
   it('previews current-turn message-scoped RAG context only once in previewLines', async () => {
     const m1 = { messageId: 'u1', isCreatedByUser: true, text: 'summarize file' };
     const ctx = await prepareTurnContext({

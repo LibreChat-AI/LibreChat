@@ -25,8 +25,8 @@ import {
   TOOL_GROUP_PREFIX,
 } from './tools';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
+import { findSegment, planTurnContext, readTold } from './ledger';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
-import { findSegment, planTurnContext } from './ledger';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
@@ -207,32 +207,35 @@ export async function sampleToolGroups(
  * MCP server is missing from live groups and not already in `hidden`. Distinguishes a
  * user-switched-off server (stays bound as disabled) from a removed or ACL-revoked server
  * (re-anchors and drops schemas/instructions) with zero extra reads on steady-state turns.
+ * Returns the groups, or nothing when the read fails: unknown access is not access.
  */
 export async function hydrateMissingMCPAccess(
-  anchor: readonly ContextEntry[] | null | undefined,
+  told: readonly ContextEntry[],
   toolGroups: LiveToolGroups | undefined,
   resolveMCPConfig: ResolveMCPConfig | undefined,
   { mcpRegistry, getMCPRegistry, getAccessibleServers }: ToolGroupReaders,
   user?: MCPLookupUser | null,
-): Promise<void> {
-  if (toolGroups == null || toolGroups.accessible != null || anchor == null) {
-    return;
+): Promise<LiveToolGroups | undefined> {
+  if (!toolGroups || toolGroups.accessible || !hasMissingAnchoredMCPGroup(told, toolGroups)) {
+    return toolGroups;
   }
-  if (!hasMissingAnchoredMCPGroup(anchor, toolGroups)) {
-    return;
+  let accessible: ReadonlySet<string> | undefined;
+  try {
+    const configServers = await resolveMCPConfig?.();
+    accessible = await (getAccessibleServers != null
+      ? getAccessibleServers(user, configServers)
+      : getAccessibleMCPServerNames(mcpRegistry ?? getMCPRegistry?.(), user, configServers));
+  } catch (error) {
+    logger.error('[turnContext] Failed to read MCP server access', getSafeErrorMetadata(error));
+    return undefined;
   }
-  const configServers = await resolveMCPConfig?.();
-  const resolvedRegistry = resolveOptional(mcpRegistry, getMCPRegistry);
-  const accessible =
-    getAccessibleServers != null
-      ? await getAccessibleServers(user, configServers)
-      : await getAccessibleMCPServerNames(resolvedRegistry, user, configServers);
   if (accessible != null) {
     toolGroups.accessibleRaw = new Set(accessible);
     toolGroups.accessible = new Set(
       [...accessible].map((name) => `${MCP_GROUP_PREFIX}${normalizeServerName(name)}`),
     );
   }
+  return toolGroups;
 }
 
 interface TurnContextParams {
@@ -358,7 +361,7 @@ async function planTurn({
   maxContextTokens,
   db,
 }: TurnContextParams & { agent: RunAgent }): Promise<TurnContext | undefined> {
-  const [conversationAnchor, memories, toolGroups] = await Promise.all([
+  const [conversationAnchor, memories, sampled] = await Promise.all([
     readConversationAnchor({ req, conversationId, db }).catch((error: unknown) => {
       logger.error('[turnContext] Failed to read the context anchor', getSafeErrorMetadata(error));
       throw error;
@@ -417,7 +420,14 @@ async function planTurn({
   const segment = findSegment(resolvedMessages);
   const storedAnchor =
     segment.carrier >= 0 ? resolvedMessages[segment.carrier].contextAnchor : conversationAnchor;
-  await hydrateMissingMCPAccess(storedAnchor, toolGroups, resolveMCPConfig, readers, req.user);
+  const told = readTold(storedAnchor, resolvedMessages, segment);
+  const toolGroups = await hydrateMissingMCPAccess(
+    told,
+    sampled,
+    resolveMCPConfig,
+    readers,
+    req.user,
+  );
 
   const currentIndex = plansCurrent ? index : undefined;
   const plan = planTurnContext({
@@ -493,6 +503,9 @@ async function planTurn({
         if (plan.hasMemoryUpdates) {
           pin.hasMemoryUpdates = true;
           pin.memoryUpdates = [...plan.memoryUpdateTexts];
+        }
+        if (plan.toolUpdates.length > 0) {
+          pin.toolUpdates = plan.toolUpdates;
         }
         const entries = i === currentIndex ? plan.currentEntries : undefined;
         if (sends && entries != null && current?.messageId) {
