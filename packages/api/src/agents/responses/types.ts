@@ -20,6 +20,7 @@ import type { IAgentEventActorContextMeta, StoredResponseRecord } from '@librech
 import type { ProcessedToolCall, SummaryContentBlock } from '@librechat/agents';
 import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { SubagentBuffer } from '../aggregation';
+import type { RefusedCall } from '../hitl/refusals';
 import type { UsageRecord } from '../meter';
 
 export type ResponseResumeAdmissionResult =
@@ -611,6 +612,11 @@ export interface Response {
    * run went without them (each `skipped`); on a failed one, why it was refused.
    */
   mcp?: ScheduleMCPOutcome[];
+  /**
+   * LibreChat extension: tool calls that did not run, because nobody could approve them or a rule
+   * forbids them. Only for a request that is not a background response.
+   */
+  refused_calls?: RefusedCall[];
   /** LibreChat extension, on a failed channel run only: why it failed, for the gateway to word. */
   reason?: ChannelRunFailureCode;
   /** Response ID */
@@ -960,6 +966,8 @@ export interface ResponseContext {
   tools?: FunctionTool[];
   /** MCP servers the run went without, or was refused for, once its tools have loaded. */
   mcp?: ScheduleMCPOutcome[];
+  /** The calls the run refused, known once it has ended. */
+  refusedCalls?: RefusedCall[];
   /** The model parameters the run uses, once its agent is set up. */
   settings?: ResponseSettings;
 }

@@ -403,6 +403,18 @@ it('returns the MCP servers the run went without as they were answered', async (
   expect(read.body).toEqual(answered);
 });
 
+it('returns the calls the run refused as they were answered', async () => {
+  const answered: ChatCompletionResponse = {
+    ...response,
+    refused_calls: [{ call_id: 'call_1', name: 'bash_tool', reason: 'approval_required' }],
+  };
+  await scope(() => saveStoredChatCompletion(req, conversation, input, answered, writer()));
+  const read = await app()
+    .get('/' + id)
+    .expect(200);
+  expect(read.body).toEqual(answered);
+});
+
 it('rejects broken message chains, missing conversations and expired rows immediately', async () => {
   await scope(() => saveStoredChatCompletion(req, conversation, input, response, writer()));
   const original = (

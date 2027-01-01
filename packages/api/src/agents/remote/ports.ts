@@ -287,6 +287,8 @@ export interface RemoteAgentServices
   /** The proxy that model calls go through. */
   readonly proxy?: string;
   readonly sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
+  /** What the person allowed for later calls of a tool. */
+  readonly toolApprovals: NonNullable<Parameters<typeof createRun>[0]['toolApprovalStorage']>;
   /** The files an agent that runs on a registered SDK worker may read, if its worker may. */
   openSdkFiles(agent: Pick<Agent, 'sdk_runtime'>): RemoteSdkFileTurn | undefined;
   /** The files the agent shares with its subagents, if it and the deployment let it. */

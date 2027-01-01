@@ -364,6 +364,7 @@ function createServices(): RemoteAgentServices {
     appConfig,
     tenantId: TENANT,
     turn,
+    toolApprovals: methods(),
     get hasResolvedConversation() {
       return 'resolvedConversation' in turn;
     },
@@ -1479,6 +1480,73 @@ describe('the bundled files of the skills a run loads itself', () => {
       });
     },
   );
+});
+
+describe('a call that needs an approval', () => {
+  const settings = (toolApproval: object) =>
+    ({
+      endpoints: { agents: { capabilities: ['execute_code', 'subagents'], toolApproval } },
+    }) as unknown as AppConfig;
+  const asks = settings({ enabled: true, mode: 'bypass', ask: ['bash_tool'] });
+
+  /** The answer, or the last event of a stream that has more to say than that it is over. */
+  async function send(path: string, config: AppConfig, payload: object) {
+    command = true;
+    const input =
+      path === '/chat' ? { messages: [{ role: 'user', content: 'Run it' }] } : { input: 'Run it' };
+    const caller = user;
+    user = { ...user, role: 'CODER' } as RemoteRequest['user'];
+    try {
+      const { body, text } = await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_coder', store: false, ...input, ...payload })
+        .expect(200);
+      if (!('stream' in payload) || !payload.stream) return body;
+      const events = text.split('\n').filter((line) => line.startsWith('data: {'));
+      const last = JSON.parse(events[events.length - 1].slice('data: '.length));
+      return last.response ?? last;
+    } finally {
+      user = caller;
+    }
+  }
+
+  describe.each([
+    ['/chat', false],
+    ['/chat', true],
+    ['/responses', false],
+    ['/responses', true],
+  ])('on %s (stream: %s)', (path, stream) => {
+    it('is refused and listed, and the run goes on', async () => {
+      const answer = await send(path, asks, { stream });
+      expect(commandFiles).toEqual([]);
+      expect(answer.refused_calls).toEqual([
+        { call_id: 'call_bash_1', name: 'bash_tool', reason: 'approval_required' },
+      ]);
+      expect(asked).toHaveLength(2);
+      expect(JSON.stringify(asked[1].messages)).toContain('bash_tool needs approval');
+    });
+
+    it('is refused and listed when a subagent makes it', async () => {
+      const answer = await send(path, asks, { stream, model: 'agent_lead' });
+      expect(commandFiles).toEqual([]);
+      expect(answer.refused_calls).toEqual([
+        { call_id: 'call_bash_2', name: 'bash_tool', reason: 'approval_required' },
+      ]);
+    });
+
+    it('is listed as denied where a rule forbids it', async () => {
+      const denies = settings({ enabled: true, mode: 'bypass', deny: ['bash_tool'] });
+      const answer = await send(path, denies, { stream });
+      expect(commandFiles).toEqual([]);
+      expect(answer.refused_calls).toMatchObject([{ name: 'bash_tool', reason: 'denied' }]);
+    });
+
+    it('leaves nothing to list where the call is allowed', async () => {
+      const answer = await send(path, settings({ enabled: true, mode: 'bypass' }), { stream });
+      expect(commandFiles).toHaveLength(1);
+      expect(answer).not.toHaveProperty('refused_calls');
+    });
+  });
 });
 
 describe('a run that ends early', () => {

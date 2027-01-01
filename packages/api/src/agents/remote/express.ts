@@ -233,6 +233,7 @@ function bindServices(
     get sdkModelHost() {
       return req.app?.locals?.sdkModelHost;
     },
+    toolApprovals: db,
     openSdkFiles: (agent) =>
       createRemoteSdkFileTurn({
         agent,

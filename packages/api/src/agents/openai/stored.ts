@@ -50,6 +50,15 @@ const receipt = z.object({
   incomplete: z.boolean(),
   nullContent: z.boolean(),
   mcp: z.array(scheduleMCPOutcomeSchema).optional(),
+  refused_calls: z
+    .array(
+      z.object({
+        call_id: z.string(),
+        name: z.string(),
+        reason: z.enum(['approval_required', 'denied']),
+      }),
+    )
+    .optional(),
   /** The API key that received the answer. */
   keyId: z.string().optional(),
 });
@@ -465,6 +474,7 @@ export function createStoredChat({
             incomplete: assistant.tool_results_incomplete === true,
             nullContent: assistant.content === null,
             ...(response.mcp && { mcp: response.mcp }),
+            ...(response.refused_calls && { refused_calls: response.refused_calls }),
             ...(keyId && { keyId }),
           }),
         );
@@ -523,6 +533,7 @@ function readCompletion(row: MessageRow, data: Receipt) {
     ],
     ...(data.usage && { usage: data.usage }),
     ...(data.mcp && { mcp: data.mcp }),
+    ...(data.refused_calls && { refused_calls: data.refused_calls }),
   };
 }
 function readInput(row: MessageRow, entry: InputLayout) {

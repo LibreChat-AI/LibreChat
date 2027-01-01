@@ -80,7 +80,7 @@ async function place(computer: Computer, ...turns: string[][]) {
 }
 
 /** Starts a run in the folder, until it is over or asks its person. */
-async function rest(way: Name, { agent, folder }: { agent: string; folder: Folder }) {
+async function rest(way: Name, { agent, folder }: { agent: string; folder?: Folder }) {
   const begun = await WAYS[way].start(agent, 'Go on', folder);
   callOff = begun.cancel;
   const question = await begun.rests();
@@ -116,18 +116,44 @@ for (const way of NAMES.filter((name) => WAYS[name].places)) {
 }
 
 for (const route of ROUTES) {
-  test(`${route}: a computer is refused where nobody can approve`, { timeout }, async () => {
-    const { agent, folder } = await place('open', []);
+  test(`${route}: only the command that needs an approval is refused`, { timeout }, async () => {
+    const { agent, folder } = await place('open', ['hook fails', 'echo own']);
     const { status, body } = await remote.post(route, ask(route, agent, 'Go on', placed(folder)));
-    assert.equal(status, 500);
-    assert.equal(at(body, 'error', 'code'), 'BYOM_TOOL_APPROVAL_UNSUPPORTED');
-    assert.equal(harness.provider.attempts.length, 0);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(harness.machine.commands, ['echo own']);
+    const read = harness.provider.attempts.at(-1)?.messages.slice(-2) ?? [];
+    const call_id = at(read[0], 'tool_call_id');
+    const reason = 'approval_required';
+    assert.deepEqual(at(body, 'refused_calls'), [{ call_id, name: 'bash_tool', reason }]);
+    assert.match(JSON.stringify(read[0]), /needs approval.*`background: true` can wait/);
+    assert.deepEqual(harness.provider.left(), []);
   });
 }
 
-for (const way of NAMES.filter((name) => !WAYS[name].places)) {
+for (const route of ROUTES) {
+  test(`${route}: follows the approval choice stored on the conversation`, { timeout }, async () => {
+    const { agent, folder } = await place('open', [], ['echo own']);
+    const inside = { codeEnvironmentMode: 'attached', codeWorkspaces: [{ ...folder }] };
+    const turn = chat.turn(agent, 'Hello', { ...inside, codeApprovalMode: 'ask' });
+    const { started } = await chat.run(turn);
+    await harness.store.settled(() => chat.idle());
+    const { reply } = await chat.last(started.conversation);
+    const last =
+      route === 'responses'
+        ? { previous_response_id: reply }
+        : { conversation_id: started.conversation };
+    const { status, body } = await remote.post(route, ask(route, agent, 'Go on', last));
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(harness.machine.commands, []);
+    assert.equal(at(body, 'refused_calls', 0, 'reason'), 'approval_required');
+    assert.deepEqual(harness.provider.left(), []);
+  });
+}
+
+for (const way of NAMES.filter((name) => !WAYS[name].places || !WAYS[name].waits)) {
   test(`${way}: a new chat does not reach a computer by itself`, { timeout }, async () => {
-    await rest(way, await place('open', ['echo own']));
+    const { agent } = await place('open', ['echo own']);
+    await rest(way, { agent });
     assert.deepEqual(harness.machine.commands, []);
   });
 }

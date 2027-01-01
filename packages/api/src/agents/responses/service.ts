@@ -1564,6 +1564,7 @@ export function buildAggregatedResponse(
     error: null,
     tools: context.tools ?? [],
     ...(context.mcp != null && { mcp: context.mcp }),
+    ...(context.refusedCalls && { refused_calls: context.refusedCalls }),
     /** Not forwarded to the model, so reporting the request's ask would misstate the run. */
     tool_choice: 'auto',
     truncation: 'disabled',
