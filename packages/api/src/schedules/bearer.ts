@@ -6,12 +6,12 @@ import {
 } from 'librechat-data-provider';
 import type {
   ScheduledMCPIdentity,
-  ScheduledMCPEnrollment,
   RunGrantResource,
   RunGrantTarget,
   RunGrantToolSelection,
 } from 'librechat-data-provider';
 import type {
+  PendingGrant,
   RunGrantAuthority,
   RunGrantAuthorizationRequest,
   RunGrantFailure,
@@ -75,7 +75,7 @@ export interface ScheduledMCPBearerHost {
     identity: ScheduledMCPIdentity,
     stage: 'activation' | 'invoke' | 'resume',
     signal?: AbortSignal,
-    options?: { manual?: boolean; pending?: ScheduledMCPEnrollment },
+    options?: { manual?: boolean; pending?: PendingGrant },
   ) => ScheduledBearerScope;
 }
 interface BearerInput {
@@ -401,7 +401,7 @@ export function attachScheduledMCPBearer(
   signal?: AbortSignal,
   options?: {
     manual?: boolean;
-    pending?: ScheduledMCPEnrollment;
+    pending?: PendingGrant;
     onFailure?: BearerFailureRecorder;
     /** The user the request authenticated, or the owner a readiness check loaded. */
     principal?: ExecutionPrincipal;

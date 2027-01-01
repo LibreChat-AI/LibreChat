@@ -89,10 +89,21 @@ export type RunGrantStandingResult =
   | { readonly state: 'denied'; readonly failure: RunGrantFailure }
   | { readonly state: 'cancelled' };
 
+/** A probe may replace a saved grant only on the schedule generation the editor read. */
+export type PendingGrant<Identity extends RunGrantIdentity = ScheduledMCPIdentity> =
+  RunGrant<Identity> & {
+    readonly replaces?: { agentId: string; configRevision: number; revision: string | null };
+  };
+
+/** A partial selection narrows readiness but cannot authorize a bearer. */
+export type PreflightGrant<Identity extends RunGrantIdentity = ScheduledMCPIdentity> =
+  | PendingGrant<Identity>
+  | Pick<RunGrant<Identity>, 'consents' | 'everything' | 'tools'>;
+
 interface GrantCheck<Identity extends RunGrantIdentity> {
   signal?: AbortSignal;
-  /** Only the activation probe of a new schedule, before its atomic insert. */
-  pending?: RunGrant<Identity>;
+  /** Only the activation probe before the schedule and grant are written together. */
+  pending?: PendingGrant<Identity>;
 }
 
 export interface RunGrantAuthority<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
