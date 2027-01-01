@@ -16,7 +16,7 @@ const resolveAccess = createInsightsAccessResolver({
   isInsightsEnabled,
   getAgents: db.getAgents,
   getRoleByName: db.getRoleByName,
-  getEffectivePermissions: db.getEffectivePermissions,
+  getAgentPermissionBits: db.getAgentPermissionBits,
   getUserPrincipals: db.getUserPrincipals,
   hasCapabilityForPrincipals: db.hasCapabilityForPrincipals,
   findAccessibleResources: db.findAccessibleResources,

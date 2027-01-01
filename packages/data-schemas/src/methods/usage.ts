@@ -24,6 +24,7 @@ import { createConversationModel } from '~/models/convo';
 import { agentCalls, groupCalls } from './usageCalls';
 import { usageCatalog } from './usageCatalog';
 import { usagePartition } from './usageScope';
+import { agentChats } from './insightsScope';
 import { rankTools } from './usageTools';
 
 const dayMs = 86_400_000;
@@ -452,10 +453,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
             isTemporary: { $in: [false, null] },
             user: { $nin: [null, ''] },
             'messages.0': { $exists: true },
-            $or: [
-              { initial_agent_id: agentId },
-              { initial_agent_id: { $exists: false }, agent_id: agentId },
-            ],
+            ...agentChats([agentId]),
           })
           .sort({ createdAt: -1 })
           .select('createdAt')

@@ -157,7 +157,7 @@ describe('authorizeAgent', () => {
       getRoleByName: methods.getRoleByName,
       hasCapabilityForPrincipals: methods.hasCapabilityForPrincipals,
       findAccessibleResources: methods.findAccessibleResources,
-      getEffectivePermissions: methods.getEffectivePermissions,
+      getAgentPermissionBits: methods.getAgentPermissionBits,
     });
     const selection = () => resolve(viewer, { editorFor: agent.id });
     const expanded = () =>

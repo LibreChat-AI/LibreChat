@@ -9,6 +9,7 @@ import {
   Permissions,
 } from 'librechat-data-provider';
 import type { InsightsScope, TInsightsAgent } from 'librechat-data-provider';
+import type { AllMethods } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { CheckAccessParams } from '~/middleware/access';
 import { checkAccess } from '~/middleware/access';
@@ -58,11 +59,7 @@ export type InsightsAgentAccessDeps = {
     tenantId?: string;
   }) => Promise<boolean>;
   getRoleByName: CheckAccessParams['getRoleByName'];
-  getEffectivePermissions: (
-    principals: Principal[],
-    resourceType: ResourceType,
-    resourceId: string,
-  ) => Promise<number>;
+  getAgentPermissionBits: AllMethods['getAgentPermissionBits'];
   findAccessibleResources: (
     principals: Principal[],
     resourceType: ResourceType,
@@ -137,7 +134,13 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
           permissions: [Permissions.USE],
           getRoleByName: deps.getRoleByName,
         }),
-        deps.getEffectivePermissions(principals, ResourceType.AGENT, target._id.toString()),
+        deps.getAgentPermissionBits(
+          principals.map(({ principalType, principalId }) => ({
+            principalType,
+            principalId: principalId?.toString(),
+          })),
+          target._id.toString(),
+        ),
         user.role === SystemRoles.ADMIN &&
           deps.hasCapabilityForPrincipals({
             principals,

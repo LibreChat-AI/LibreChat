@@ -20,6 +20,7 @@ import type { Model, PipelineStage } from 'mongoose';
 import type { IConversation, IMessage, IUser } from '~/types';
 import type { ITransaction } from '~/schema/transaction';
 import { SUBAGENT_THREAD_ID_PATTERN } from '~/utils/subagentThreadId';
+import { agentChats, chatAgent } from './insightsScope';
 
 type Scoped = {
   tenantId?: string;
@@ -239,21 +240,6 @@ const conversationOwnerMatch = ({ conversationId, userId }: ConversationOwner) =
   user: userId,
 });
 
-function conversationScope(match: Record<string, unknown>, agentIds: string[]): PipelineStage[] {
-  return [
-    {
-      $match: {
-        ...match,
-        $or: [
-          { initial_agent_id: { $in: agentIds } },
-          { initial_agent_id: { $exists: false }, agent_id: { $in: agentIds } },
-        ],
-      },
-    },
-    { $addFields: { insightsAgentId: { $ifNull: ['$initial_agent_id', '$agent_id'] } } },
-  ];
-}
-
 function messageScope(
   match: Record<string, unknown>,
   agentIds: string[],
@@ -286,6 +272,7 @@ function messageScope(
     { $unwind: '$insightsConversation' },
     {
       $addFields: {
+        insightsAgentId: chatAgent('insightsConversation.'),
         insightsOwnerMatches: { $eq: ['$user', '$insightsConversation.user'] },
       },
     },
@@ -297,27 +284,11 @@ function messageScope(
         'insightsConversation.user': { $nin: [null, ''] },
         insightsOwnerMatches: true,
         $or: [
-          { isCreatedByUser: true, 'insightsConversation.initial_agent_id': { $in: agentIds } },
-          {
-            isCreatedByUser: true,
-            'insightsConversation.initial_agent_id': { $exists: false },
-            'insightsConversation.agent_id': { $in: agentIds },
-          },
+          { isCreatedByUser: true, insightsAgentId: { $in: agentIds } },
           {
             isCreatedByUser: { $ne: true },
             model: { $in: agentIds },
-            $or: [
-              {
-                'insightsConversation.initial_agent_id': {
-                  $exists: true,
-                  $nin: [null, ''],
-                },
-              },
-              {
-                'insightsConversation.initial_agent_id': { $exists: false },
-                'insightsConversation.agent_id': { $exists: true, $nin: [null, ''] },
-              },
-            ],
+            insightsAgentId: { $exists: true, $nin: [null, ''] },
           },
         ],
       },
@@ -330,12 +301,9 @@ function scopedConversations(
   scope: InsightsScope,
   agentIds: string[],
 ): PipelineStage[] {
-  if (scope === 'agents') {
-    return conversationScope(match, agentIds);
-  }
   return [
-    { $match: match },
-    { $addFields: { insightsAgentId: { $ifNull: ['$initial_agent_id', '$agent_id'] } } },
+    { $match: scope === 'agents' ? { ...match, ...agentChats(agentIds) } : match },
+    { $addFields: { insightsAgentId: chatAgent() } },
   ];
 }
 
@@ -372,6 +340,7 @@ function scopedTransactions(
     { $unwind: '$insightsConversation' },
     {
       $addFields: {
+        insightsAgentId: chatAgent('insightsConversation.'),
         insightsOwnerMatches: {
           $eq: [
             { $convert: { input: '$user', to: 'string', onError: null, onNull: null } },
@@ -385,14 +354,7 @@ function scopedTransactions(
         ...joinedTenantMatch(tenantId),
         insightsOwnerMatches: true,
         'insightsConversation.isTemporary': { $ne: true },
-        $or: [
-          { agentId: { $in: agentIds } },
-          { 'insightsConversation.initial_agent_id': { $in: agentIds } },
-          {
-            'insightsConversation.initial_agent_id': { $exists: false },
-            'insightsConversation.agent_id': { $in: agentIds },
-          },
-        ],
+        $or: [{ agentId: { $in: agentIds } }, { insightsAgentId: { $in: agentIds } }],
       },
     },
   ];
@@ -410,10 +372,16 @@ function spendStages(
   timeZone: string,
 ): PipelineStage[] {
   const selected = scope === 'agents';
-  const root = {
-    $ifNull: ['$insightsConversation.initial_agent_id', '$insightsConversation.agent_id'],
+  const root = '$insightsAgentId';
+  // A child thread can name its worker as owner, but its messages are never visible.
+  const thread = '$insightsConversation.subagentThread';
+  const child = { $or: [{ $eq: [thread, null] }, { $ne: [{ $ifNull: [thread, null] }, null] }] };
+  const delegated = {
+    $or: [
+      { $not: [{ $in: [root, agentIds] }] },
+      { $and: [child, { $in: ['$agentId', agentIds] }] },
+    ],
   };
-  const delegated = { $not: [{ $in: [root, agentIds] }] };
   const amount = { $abs: { $ifNull: ['$rawAmount', 0] } };
   const completion = { $eq: ['$tokenType', 'completion'] };
   const current = { $gte: ['$createdAt', from] };
@@ -425,7 +393,7 @@ function spendStages(
           completion,
           { $ne: [{ $ifNull: ['$messageId', ''] }, ''] },
           { $ne: [{ $ifNull: [root, ''] }, ''] },
-          { $eq: [{ $ifNull: ['$insightsConversation.subagentThread', null] }, null] },
+          { $not: [child] },
         ],
       },
       {
@@ -742,7 +710,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       ),
       scope === 'agents' && agentIds.length === 1
         ? Conversation.aggregate<{ conversationId: string }>([
-            ...conversationScope({ ...tenant, isTemporary: { $ne: true } }, agentIds),
+            { $match: { ...tenant, isTemporary: { $ne: true }, ...agentChats(agentIds) } },
             { $limit: recoveryBatch + 1 },
             { $project: { _id: 0, conversationId: 1 } },
           ])
