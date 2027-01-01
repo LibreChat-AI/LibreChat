@@ -35,6 +35,9 @@ jest.mock(
       getOpenIDAppAccessToken: jest.requireActual('@librechat/api').getOpenIDAppAccessToken,
       createLogoutUser: jest.requireActual('@librechat/api').createLogoutUser,
       createLocalRegistration: jest.requireActual('@librechat/api').createLocalRegistration,
+      registerShutdownTask: jest.fn(),
+      ...jest.requireActual('../../../packages/api/src/auth/mail'),
+      ...jest.requireActual('../../../packages/api/src/auth/resend'),
       checkEmailConfig: jest.fn(),
       isEmailDomainAllowed: jest.fn(),
       getSafeErrorMetadata: jest.fn((error) => ({ type: error?.name ?? 'UnknownError' })),
@@ -859,13 +862,32 @@ describe('registerUser', () => {
   });
 
   it('contains a failed cleanup of the temporary user and logs safe metadata only', async () => {
-    checkEmailConfig.mockReturnValue(true);
-    sendEmail.mockRejectedValueOnce(new Error('smtp rejected leak@example.com'));
+    updateUser.mockRejectedValueOnce(new Error('db failure leak@example.com'));
     deleteUserById.mockRejectedValueOnce(new Error('db failure leak@example.com'));
 
     const result = await registerUser(registrationPayload);
 
     expect(result).toEqual({ status: 500, message: 'Something went wrong' });
+    expect(deleteUserById).toHaveBeenCalledWith('new-user-id');
+    expect(loggedText()).not.toContain('leak@example.com');
+  });
+
+  it('keeps the account when its email fails and logs safe metadata only', async () => {
+    checkEmailConfig.mockReturnValue(true);
+    sendEmail.mockRejectedValueOnce(new Error('smtp rejected leak@example.com'));
+
+    const { mail, ...result } = await registerUser({
+      ...registrationPayload,
+      email: 'leak@example.com',
+    });
+
+    expect(result).toMatchObject({ status: 200, userCreated: true });
+    expect(await mail).toBe(false);
+    expect(deleteUserById).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('[User ID: new-user-id] The verification email was not sent'),
+      expect.anything(),
+    );
     expect(loggedText()).not.toContain('leak@example.com');
   });
 
@@ -1049,19 +1071,16 @@ describe('requestPasswordReset', () => {
     }
   });
 
-  it('propagates a ban lookup failure without issuing a reset', async () => {
+  it('issues no link when the ban lookup fails, with the general answer', async () => {
     const enabled = process.env.BAN_VIOLATIONS;
     process.env.BAN_VIOLATIONS = 'true';
     try {
       findUser.mockResolvedValueOnce({ _id: 'known-user', email: 'user@example.com' });
       const cause = new Error('database unavailable');
       mockReadBan.mockRejectedValueOnce(cause);
-      await expect(
-        requestPasswordReset({ body: { email: 'user@example.com' } }),
-      ).rejects.toMatchObject({
-        name: 'PasswordResetBanLookupError',
-        cause,
-      });
+      const known = await requestPasswordReset({ body: { email: 'user@example.com' } });
+      findUser.mockResolvedValueOnce(null);
+      expect(known).toEqual(await requestPasswordReset({ body: { email: 'nobody@example.com' } }));
       expect(createToken).not.toHaveBeenCalled();
       expect(sendEmail).not.toHaveBeenCalled();
     } finally {

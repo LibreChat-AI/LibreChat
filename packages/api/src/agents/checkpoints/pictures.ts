@@ -1,6 +1,8 @@
+import { dropExpiredArtifacts } from '@librechat/agents';
 import { isToolMessage, isAIMessage, isBaseMessage } from '@librechat/agents/langchain/messages';
 import type { BaseMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import type { Checkpoint } from '@langchain/langgraph-checkpoint';
+import type { KeepArtifactsConfig } from '@librechat/agents';
 import { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 
 const holdsPictures = (message: BaseMessage): message is ToolMessage =>
@@ -21,32 +23,36 @@ function withoutPictures(message: ToolMessage): ToolMessage {
   });
 }
 
-function dropFrom(messages: BaseMessage[]): BaseMessage[] {
+function dropFrom(messages: BaseMessage[], limits?: KeepArtifactsConfig): BaseMessage[] {
+  /* The pictures the model keeps seeing are marked. What leaves the request leaves the state. */
+  const isOver = (message: BaseMessage): message is ToolMessage =>
+    holdsPictures(message) && (limits == null || message.artifact.keep == null);
+  const trimmed = limits == null ? messages : dropExpiredArtifacts(messages, limits);
   const answered = messages.reduce(
     (last, message, index) => (isAIMessage(message) ? index : last),
     -1,
   );
-  if (!messages.some((message, index) => index < answered && holdsPictures(message))) {
-    return messages;
+  if (!trimmed.some((message, index) => index < answered && isOver(message))) {
+    return trimmed;
   }
-  return messages.map((message, index) =>
-    index < answered && holdsPictures(message) ? withoutPictures(message) : message,
+  return trimmed.map((message, index) =>
+    index < answered && isOver(message) ? withoutPictures(message) : message,
   );
 }
 
 /**
- * Leaves out of a stored state the pictures that the model has answered since. It gets a picture
- * only in the step after the read, so a run could not use them again, but a long one would grow
- * past what one document can hold and lose its pause.
+ * Leaves out of a stored state the pictures that no later request would show. A long run would
+ * otherwise grow past what one document can hold and lose its pause. `limits` are those the run
+ * sends its requests with. Without them every picture leaves that the model has answered.
  */
-export function dropSeenPictures(checkpoint: Checkpoint): Checkpoint {
+export function dropSeenPictures(checkpoint: Checkpoint, limits?: KeepArtifactsConfig): Checkpoint {
   const values = { ...checkpoint.channel_values };
   let changed = false;
   for (const [channel, value] of Object.entries(values)) {
     if (!Array.isArray(value) || value.length === 0 || !value.every(isBaseMessage)) {
       continue;
     }
-    const kept = dropFrom(value);
+    const kept = dropFrom(value, limits);
     if (kept !== value) {
       values[channel] = kept;
       changed = true;

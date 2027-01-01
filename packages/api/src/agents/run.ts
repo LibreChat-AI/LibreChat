@@ -305,6 +305,7 @@ import { canSkillLearningPause } from '~/skills/learning';
 import { getTeamConfigId } from '~/agents/lazySubagents';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
+import { resolveKeptPictures } from '~/agents/pictures';
 import { isSubscribeTool } from '~/agents/events/names';
 import { getProviderAddress } from '~/app/destinations';
 import { buildLangfuseConfig } from '~/langfuse/config';
@@ -5192,6 +5193,7 @@ export async function createRun({
       maxContextTokens,
       useLegacyContent: agent.useLegacyContent ?? false,
       vision: agent.vision,
+      keepArtifacts: keptPictures,
       discoveredTools:
         !isSubagent && discoveredTools.size > 0 ? Array.from(discoveredTools) : undefined,
       summarizationEnabled:
@@ -5270,6 +5272,7 @@ export async function createRun({
   };
 
   const agentsEndpointConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
+  const keptPictures = resolveKeptPictures(agentsEndpointConfig);
   const attachedCodeEnvironmentAgentIds = collectAttachedCodeEnvironmentAgentIds(agents);
   const attachedCodeEnvironmentSettings = collectAttachedCodeEnvironmentPolicySettings(agents);
   const codeApprovalPolicies = collectAttachedCodeApprovalPolicies(agents);
@@ -5776,6 +5779,7 @@ export async function createRun({
       agentsEndpointConfig?.checkpointer,
       conversationId ?? requestBody?.conversationId,
       hooks?.hasHookFor('Stop', resolvedRunId) || hooks?.hasHookFor('StopFinalize', resolvedRunId),
+      keptPictures,
     );
     graphConfig.compileOptions = { ...graphConfig.compileOptions, checkpointer };
     a2aChildHost.canAsk = childrenAsk && checkpointer != null;

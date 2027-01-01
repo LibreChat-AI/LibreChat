@@ -245,6 +245,7 @@ import { MCP_TOOL_NOT_SELECTED } from '~/mcp/selection';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
+import { resolveKeptPictures } from '~/agents/pictures';
 import { checkBackgroundTask } from './backgroundWait';
 import { isMcpImageToolName } from '~/files/watermark';
 import { resolvePictureLimits } from '~/code/picture';
@@ -2147,14 +2148,23 @@ async function handleSandboxImageRead(
     );
   }
   const limits = resolvePictureLimits(codeExecutionContext?.codeEnvironmentConfigSchema);
-  const picture = await preparePicture(buffer, limits.maxDimension, signal);
+  const keep = resolveKeptPictures(req?.config?.endpoints?.agents) != null;
+  const picture = await preparePicture(
+    buffer,
+    { longest: limits.maxDimension, preview: keep },
+    signal,
+  );
   if (!picture.ok) {
     return picture.error.code === 'not_a_picture'
       ? binaryHint()
       : errorResult(tc, describePictureProblem(filePath, picture.error.code));
   }
   onSuccess?.();
-  return { toolCallId: tc.id, status: 'success', ...buildPictureResult(filePath, picture.value) };
+  return {
+    toolCallId: tc.id,
+    status: 'success',
+    ...buildPictureResult(filePath, picture.value, keep),
+  };
 }
 
 /** The worker gave up on sending a picture, or its time ran out before it could say so. */
@@ -2182,18 +2192,23 @@ async function handleWorkspacePictureRead(
     return filtered;
   }
   const limits = resolvePictureLimits(codeExecutionContext.codeEnvironmentConfigSchema);
+  const keep = resolveKeptPictures(req?.config?.endpoints?.agents) != null;
   try {
     const bytes = await readWorkspacePicture({
       ...attachedWorkspaceMutationParams(codeExecutionContext, workspaceId, req, signal),
       file_path: filePath,
       max_bytes: limits.maxBytes,
     });
-    const picture = await preparePicture(bytes, limits.maxDimension, signal);
+    const picture = await preparePicture(
+      bytes,
+      { longest: limits.maxDimension, preview: keep },
+      signal,
+    );
     return picture.ok
       ? {
           toolCallId: tc.id,
           status: 'success',
-          ...buildPictureResult(displayPath, picture.value),
+          ...buildPictureResult(displayPath, picture.value, keep),
         }
       : errorResult(tc, describePictureProblem(displayPath, picture.error.code));
   } catch (error) {
@@ -2303,7 +2318,8 @@ async function handleSandboxFileFallback(
       files: ctx?.files,
       ...codeExecutionRequestParams(codeExecutionContext),
       ...(req ? { req } : {}),
-      ...(ranged ? { maxBytes: MAX_READABLE_BYTES, ...(signal ? { signal } : {}) } : {}),
+      ...(ranged ? { maxBytes: MAX_READABLE_BYTES } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (result != null && 'tooLarge' in result) {
       return errorResult(
@@ -2368,7 +2384,7 @@ async function handleSandboxFileFallback(
       content: numbered,
     };
   } catch (error) {
-    if (signal?.aborted === true && isAbortError(error)) throw error;
+    if (isOwnedAbortError(error, signal)) throw error;
     logger.warn('[handleReadFileCall] Sandbox fallback failed', getSafeErrorMetadata(error));
     const errorMessage = isMissingSandboxPathError(getThrownValueMessage(error))
       ? `"${filePath}" was not found in the code-execution sandbox. List the directory with \`bash_tool\` (e.g. \`ls /mnt/data\`) to find the correct path.`
@@ -2870,6 +2886,7 @@ async function loadSandboxTextForAuthoring({
   req,
   sandboxContext,
   codeExecutionContext,
+  signal,
 }: {
   filePath: string;
   tc: ToolCallRequest;
@@ -2877,6 +2894,7 @@ async function loadSandboxTextForAuthoring({
   req?: ServerRequest;
   sandboxContext?: SandboxSessionContext;
   codeExecutionContext?: CodeExecutionContext;
+  signal?: AbortSignal;
 }): Promise<LoadedSandboxText> {
   const ext = lowercaseExtension(filePath);
   if (BINARY_EXTENSIONS_NEVER_READABLE.has(ext)) {
@@ -2897,6 +2915,7 @@ async function loadSandboxTextForAuthoring({
       files: ctx?.files,
       ...codeExecutionRequestParams(codeExecutionContext),
       ...(req ? { req } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (result != null && 'tooLarge' in result) {
       return {
@@ -2931,6 +2950,7 @@ async function loadSandboxTextForAuthoring({
       bytes: Buffer.byteLength(result.content, 'utf8'),
     };
   } catch (error) {
+    if (isOwnedAbortError(error, signal)) throw error;
     if (isSandboxMissingFileError(error)) {
       return { status: 'missing' };
     }
@@ -4639,6 +4659,7 @@ async function handleSandboxCreateFileCall({
     req,
     sandboxContext,
     codeExecutionContext,
+    signal,
   });
   if (current.status === 'error') {
     return errorResult(tc, current.message);
@@ -4709,6 +4730,7 @@ async function handleSandboxEditFileCall({
     req,
     sandboxContext,
     codeExecutionContext,
+    signal,
   });
   if (current.status === 'missing') {
     return errorResult(tc, `File not found: "${filePath}"`);

@@ -285,7 +285,7 @@ describe.each([
     const response = await signIn(app, { email: 'ada@corp.example', password: DIRECTORY_PASSWORD });
 
     expect(response.status).toBe(404);
-    expect(response.body).toEqual({ message: 'Email does not exist.' });
+    expect(response.body).toEqual({ message: 'Incorrect email or password.' });
     expect(mockConsulted).toEqual(['local']);
   });
 });

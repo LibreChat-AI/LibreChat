@@ -1509,6 +1509,11 @@ endpoints:
   #   # (optional) Prefix each user message sent to the model with the time it was sent
   #   # (user's timezone, to the second). Defaults to false.
   #   promptMessageTimestamps: false
+  #   # (optional) Pictures an agent opens with read_file during an answer: how many of the newest
+  #   # the model keeps seeing in full (0 to 10, default 4). Of older ones it keeps a small copy.
+  #   # Each one counts as input in every later step. With 0 it sees each only in the step after the read.
+  #   viewedPictures:
+  #     keep: 4
   #   # (optional) When conversation titles are generated:
   #   #   immediate (default): generate as soon as the request is made, in parallel
   #   #     with the response, from the user's first message (title appears within ~1-2s).

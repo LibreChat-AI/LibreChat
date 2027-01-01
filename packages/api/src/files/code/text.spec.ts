@@ -99,3 +99,19 @@ it('does not dispatch an already-aborted ranged read or return bytes after cance
   });
   await expect(read({ ...params, signal: inFlight.signal })).rejects.toBe(failure);
 });
+
+it.each([undefined, 262_144])(
+  'starts no read after the run was stopped (byte budget: %p)',
+  async (maxBytes) => {
+    const readFile = jest.fn(async () => ({ content: 'text' }));
+    const readBytes = jest.fn(async () => fileResult('text'));
+    const read = createSandboxTextReader({ readFile, readBytes });
+    const signal = AbortSignal.abort();
+
+    await expect(read({ file_path: params.file_path, maxBytes, signal })).rejects.toBe(
+      signal.reason,
+    );
+    expect(readFile).not.toHaveBeenCalled();
+    expect(readBytes).not.toHaveBeenCalled();
+  },
+);

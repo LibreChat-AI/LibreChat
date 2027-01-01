@@ -25,6 +25,7 @@ import type {
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { RunnableConfig } from '@langchain/core/runnables';
+import type { KeepArtifactsConfig } from '@librechat/agents';
 import type { MongoCheckpointSaverOptions, OwnedCheckpointSaverOptions } from './checkpoints/saver';
 import type { ResolvedCheckpointerConfig } from './checkpoints/config';
 import {
@@ -308,6 +309,8 @@ interface BufferedWriteBatch {
 interface LazyCheckpointLimits {
   /** Only on a dedicated run saver, never the shared Mongo reader. */
   stopContinuation?: boolean;
+  /** Limits for pictures the run keeps showing its model. See `resolveKeptPictures`. */
+  pictures?: KeepArtifactsConfig;
   /** Trusted root conversation for child payload cleanup, never derived from child IDs. */
   conversationId?: string;
   /** Soft warn threshold in bytes. Defaults to {@link CHECKPOINT_WARN_BYTES}. */
@@ -320,6 +323,7 @@ export type LazyMongoSaverOptions = MongoCheckpointSaverOptions & LazyCheckpoint
 
 export class LazyMongoSaver extends OwnedMongoSaver {
   private readonly stopContinuation: boolean;
+  private readonly pictures?: KeepArtifactsConfig;
   private completed?: CheckpointTuple;
   /** checkpoint id → time the resumable `putWrites` anchoring it arrived; consumed by `put`. */
   private readonly writeAnchorIds = new Map<string, number>();
@@ -346,9 +350,10 @@ export class LazyMongoSaver extends OwnedMongoSaver {
   constructor(options: OwnedCheckpointSaverOptions & LazyCheckpointLimits);
   constructor(options: LazyMongoSaverOptions);
   constructor(options: OwnedCheckpointSaverOptions & LazyCheckpointLimits) {
-    const { warnBytes, hardLimitBytes, stopContinuation, ...mongoOptions } = options;
+    const { warnBytes, hardLimitBytes, stopContinuation, pictures, ...mongoOptions } = options;
     super(mongoOptions);
     this.stopContinuation = stopContinuation === true;
+    this.pictures = pictures;
     this.warnBytes = warnBytes ?? CHECKPOINT_WARN_BYTES;
     this.hardLimitBytes = hardLimitBytes ?? CHECKPOINT_HARD_LIMIT_BYTES;
   }
@@ -413,7 +418,7 @@ export class LazyMongoSaver extends OwnedMongoSaver {
     metadata: CheckpointMetadata,
   ): Promise<RunnableConfig> {
     return this.noteUnstored(config, () =>
-      this.store(config, dropSeenPictures(checkpoint), metadata),
+      this.store(config, dropSeenPictures(checkpoint, this.pictures), metadata),
     );
   }
 
@@ -785,6 +790,7 @@ export async function getAgentCheckpointer(
   cfg: TCheckpointerConfig | undefined,
   conversationId?: string,
   stopContinuation = false,
+  pictures?: KeepArtifactsConfig,
 ): Promise<LazyMongoSaver | undefined> {
   const resolved = resolveCheckpointerConfig(cfg);
   if (resolved.type === 'memory') {
@@ -810,8 +816,8 @@ export async function getAgentCheckpointer(
       logger.warn('[checkpointer] Failed to retry the checkpoint indexes:', error);
     });
   }
-  return saver && (conversationId || stopContinuation)
-    ? createMongoSaver(resolved, conversationId, stopContinuation)
+  return saver && (conversationId || stopContinuation || pictures)
+    ? createMongoSaver(resolved, conversationId, stopContinuation, pictures)
     : saver;
 }
 
@@ -972,8 +978,10 @@ function createMongoSaver(
   resolved: ResolvedCheckpointerConfig,
   conversationId?: string,
   stopContinuation = false,
+  pictures?: KeepArtifactsConfig,
 ): LazyMongoSaver {
   return new LazyMongoSaver({
+    pictures,
     conversationId,
     stopContinuation,
     repository: checkpointRepository(resolved),

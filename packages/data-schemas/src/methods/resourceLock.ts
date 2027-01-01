@@ -160,7 +160,10 @@ export function createResourceLockMethods(
       'user-bootstrap',
       operation,
       {
-        busy: () => new Error('Initial user provisioning is busy'),
+        busy: () =>
+          Object.assign(new Error('Initial user provisioning is busy'), {
+            code: 'USER_BOOTSTRAP_BUSY',
+          }),
         unavailable: (cause?: unknown) => {
           throw Object.assign(new Error('Initial user provisioning lock is unavailable'), {
             cause,

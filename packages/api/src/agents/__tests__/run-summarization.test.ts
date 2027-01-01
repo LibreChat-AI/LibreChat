@@ -23,6 +23,7 @@ import {
 import type {
   CompactionSemanticIndex,
   SubagentTaskConfig,
+  KeepArtifactsConfig,
   SubagentConfig,
   AgentInputs,
 } from '@librechat/agents';
@@ -37,6 +38,7 @@ import { executionFixture } from '~/agents/authority/execution.helper';
 import { SUBSCRIBE_TOOL_DESCRIPTIONS } from '~/agents/events/names';
 import { initializeOpenAI } from '~/endpoints/openai/initialize';
 import { getProviderConfig } from '~/endpoints/config/providers';
+import { getAgentCheckpointer } from '~/agents/checkpointer';
 import { createSecretRebindingGuard } from '~/app/rebinding';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createEnvReferencePolicy } from '~/app/allowlist';
@@ -9026,6 +9028,23 @@ describe('ask_user_question run wiring', () => {
     // event-dispatched surfaces, where interrupt() cannot pause the run.
     expect((agent.graphTools as Array<{ name: string }>).map((t) => t.name)).toEqual([ASK]);
     expect((agent.tools as Array<{ name: string }>).map((t) => t.name)).not.toContain(ASK);
+  });
+
+  it.each([
+    [undefined, 4],
+    [{ keep: 2 }, 2],
+    [{ keep: 0 }, undefined],
+  ])('limits viewed pictures alike for the request and the store (%j)', async (viewed, images) => {
+    const config = await runAndGetConfig(makeAgent({ tools: [askToolInstance] }), {
+      hitlCapable: true,
+      appConfig: {
+        ...plainAppConfig,
+        endpoints: { [EModelEndpoint.agents]: { viewedPictures: viewed } },
+      },
+    });
+    const limits = firstAgent(config).keepArtifacts as KeepArtifactsConfig | undefined;
+    expect(limits?.images).toBe(images);
+    expect(jest.mocked(getAgentCheckpointer).mock.lastCall?.[3]).toEqual(limits);
   });
 
   it('detects the tool via toolRegistry / toolDefinitions too', async () => {

@@ -2,6 +2,7 @@ import { JsonPlusSerializer } from '@langchain/langgraph-checkpoint';
 import { AIMessage, HumanMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Checkpoint } from '@langchain/langgraph-checkpoint';
+import type { KeepArtifactsConfig } from '@librechat/agents';
 import { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import { dropSeenPictures } from './pictures';
 
@@ -13,7 +14,9 @@ const call = (...ids: string[]) =>
     tool_calls: ids.map((id) => ({ id, name: 'read_file', args: {} })),
   });
 
-const read = (id: string, modelOnly = true) =>
+const LIMITS = { images: 2, chars: 1_000_000, dropAtOnce: 1, previews: 16 };
+
+const read = (id: string, modelOnly = true, kept = false) =>
   new ToolMessage({
     id: `message-${id}`,
     tool_call_id: id,
@@ -23,6 +26,7 @@ const read = (id: string, modelOnly = true) =>
     artifact: {
       ...(modelOnly ? { [MODEL_ONLY_ARTIFACT_KEY]: true } : {}),
       content: [{ type: 'image_url', image_url: { url: PICTURE } }],
+      ...(kept && { keep: { preview: [{ type: 'image_url', image_url: { url: 'small' } }] } }),
     },
   });
 
@@ -37,9 +41,12 @@ const state = (messages: BaseMessage[]) =>
   }) as Checkpoint;
 
 /** The messages as a later process reads them. */
-async function stored(messages: BaseMessage[]): Promise<BaseMessage[]> {
+async function stored(
+  messages: BaseMessage[],
+  limits?: KeepArtifactsConfig,
+): Promise<BaseMessage[]> {
   const serde = new JsonPlusSerializer();
-  const [type, bytes] = await serde.dumpsTyped(dropSeenPictures(state(messages)));
+  const [type, bytes] = await serde.dumpsTyped(dropSeenPictures(state(messages), limits));
   return (await serde.loadsTyped(type, bytes)).channel_values.messages;
 }
 
@@ -63,6 +70,33 @@ describe('dropSeenPictures', () => {
       content: 'Image: workspace/a.png',
     });
     expect(later).toHaveLength(messages.length);
+  });
+
+  const long = () =>
+    ['a', 'b', 'c'].flatMap((id) => [
+      call(id, `skill-${id}`),
+      read(id, true, true),
+      read(`skill-${id}`),
+    ]);
+
+  it('keeps what the run still shows its model, and of the others the small copy', async () => {
+    const later = await stored([...long(), call('d')], LIMITS);
+
+    expect(pictures(later)).toEqual(['b', 'c']);
+    expect((later[1] as ToolMessage).artifact.keep.preview).toHaveLength(1);
+  });
+
+  it('keeps only the small copies for a run without limits', async () => {
+    const later = await stored([...long(), call('d')]);
+
+    expect(pictures(later)).toEqual([]);
+    expect((later[7] as ToolMessage).artifact.keep.preview).toHaveLength(1);
+  });
+
+  it('gives the same answer for a state that it has trimmed already', async () => {
+    const once = await stored([...long(), call('d')], LIMITS);
+    const again = state(once);
+    expect(dropSeenPictures(again, LIMITS)).toBe(again);
   });
 
   it('leaves the running graph as it is', () => {

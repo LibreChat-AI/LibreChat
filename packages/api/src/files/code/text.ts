@@ -33,11 +33,11 @@ export function createSandboxTextReader({
   readBytes: (params: SandboxTextReadParams) => Promise<SandboxImageReadResult>;
 }): SandboxTextReader {
   return async (params) => {
+    params.signal?.throwIfAborted();
     if (params.maxBytes == null) return readFile(params);
     if (!Number.isSafeInteger(params.maxBytes) || params.maxBytes < 1) {
       throw new Error('Invalid sandbox text-read byte budget.');
     }
-    params.signal?.throwIfAborted();
     const result = await readBytes(params);
     params.signal?.throwIfAborted();
     if (result == null) return null;
