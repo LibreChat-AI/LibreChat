@@ -3188,6 +3188,13 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** `stableContext` keeps the prompt prefix stable across turns for provider prompt caching:
        * prompt time is anchored to the conversation start, a later date is announced in history. */
       promptCache: z.object({ stableContext: z.boolean().optional().default(false) }).optional(),
+      /** Pictures an agent opened with `read_file` during an answer. */
+      viewedPictures: z
+        .object({
+          /** How many of the newest ones the model keeps seeing in full. Of older ones it keeps a small copy. With 0 it sees each only in the step after the read. */
+          keep: z.number().int().min(0).max(10).default(4),
+        })
+        .optional(),
       /** Prefixes every user message in the prompt with the time it was sent, to the second. */
       promptMessageTimestamps: z.boolean().optional().default(false),
       /** The instructions file (`AGENTS.md`, else `CLAUDE.md`) at each attached workspace root,

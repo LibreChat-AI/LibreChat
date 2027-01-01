@@ -235,7 +235,7 @@ describe('stripMetadata', () => {
 
 describe('the copy of a viewed picture', () => {
   const prepare = async (input: Buffer) => {
-    const result = await preparePicture(input, LONGEST);
+    const result = await preparePicture(input, { longest: LONGEST });
     if (!result.ok) {
       throw new Error(result.error.code);
     }

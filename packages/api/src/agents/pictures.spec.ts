@@ -12,8 +12,10 @@ import { getCodeBridgeWorkerStatus } from '~/code/bridge';
 import { WorkspaceToolHttpError } from '~/code/workspace';
 import { createToolExecuteHandler } from './handlers';
 import { readWorkspacePicture } from '~/code/fetch';
+import { resolveKeptPictures } from './pictures';
 
 type Sent = { path: string; body: Record<string, unknown> };
+type Block = { image_url: { url: string } };
 type Answer = { status?: number; body: Record<string, unknown> };
 
 const sent: Sent[] = [];
@@ -86,12 +88,14 @@ function read(
     readWorkspaceFile = jest.fn().mockRejectedValue(new Error('read as text')),
     filters,
     signal,
+    viewedPictures,
   }: {
     context?: Partial<CodeExecutionContext>;
     workspace?: Partial<NonNullable<CodeExecutionContext['codeWorkspace']>>;
     readWorkspaceFile?: ToolExecuteOptions['readWorkspaceFile'];
     filters?: Record<string, unknown>;
     signal?: AbortSignal;
+    viewedPictures?: { keep: number };
   } = {},
 ): Promise<ToolExecuteResult> {
   const codeExecutionContext: CodeExecutionContext = {
@@ -115,7 +119,10 @@ function read(
     loadTools: async () => ({
       loadedTools: [],
       configurable: {
-        req: { user: { id: 'user-1' }, config: { filters } },
+        req: {
+          user: { id: 'user-1' },
+          config: { filters, endpoints: { agents: { viewedPictures } } },
+        },
         codeEnvAvailable: true,
         accessibleSkillIds: [],
         codeExecutionContext,
@@ -139,8 +146,18 @@ function read(
 
 /** The picture the model gets. */
 async function shown(result: ToolExecuteResult) {
-  const { content } = result.artifact as { content: [{ image_url: { url: string } }] };
-  const [head, data] = content[0].image_url.url.split(',');
+  const { content } = result.artifact as { content: Block[] };
+  return open(content);
+}
+
+/** The small copy that stays with the model later. */
+async function small(result: ToolExecuteResult) {
+  const { keep } = result.artifact as { keep: { preview: Block[] } };
+  return open(keep.preview);
+}
+
+async function open([{ image_url }]: Block[]) {
+  const [head, data] = image_url.url.split(',');
   const bytes = Buffer.from(data, 'base64');
   return { head, bytes, ...(await sharp(bytes).metadata()) };
 }
@@ -176,7 +193,9 @@ describe('pictures from a connected computer', () => {
 
     expect(result).toMatchObject({
       status: 'success',
-      content: `Image: workspace/shots/after.png (${png.length} bytes, image/png, 300x200)`,
+      content: expect.stringMatching(
+        `^Image: workspace/shots/after.png \\(${png.length} bytes, image/png, 300x200\\)\n`,
+      ),
     });
     expect((await shown(result)).bytes.equals(png)).toBe(true);
     expect(sent).toEqual([
@@ -234,6 +253,39 @@ describe('pictures from a connected computer', () => {
     expect(dominant.r).toBeGreaterThan(200);
   });
 
+  it.each(['png', 'jpeg'] as const)('carry a small copy without metadata (%s)', async (format) => {
+    const file = await picture(900, 600)
+      .withExif({ IFD0: { Copyright: 'somebody' } })
+      .toFormat(format)
+      .toBuffer();
+    answer = send(file, `image/${format}`);
+    const result = await read(`workspace/a.${format}`);
+    const copy = await small(result);
+
+    expect(copy).toMatchObject({
+      head: `data:image/${format};base64`,
+      format,
+      width: 200,
+      height: 133,
+    });
+    expect(copy.exif).toBeUndefined();
+    expect(copy.bytes.includes('somebody')).toBe(false);
+  });
+
+  it('do not grow in their small copy', async () => {
+    answer = send(await picture(30, 20).png().toBuffer(), 'image/png');
+    expect(await small(await read('workspace/a.png'))).toMatchObject({ width: 30, height: 20 });
+  });
+
+  it('are shown once, without a small copy, where none are to be kept', async () => {
+    const png = await picture(300, 200).png().toBuffer();
+    answer = send(png, 'image/png');
+    const result = await read('workspace/a.png', { viewedPictures: { keep: 0 } });
+
+    expect(result.content).toBe(`Image: workspace/a.png (${png.length} bytes, image/png, 300x200)`);
+    expect(result.artifact).not.toHaveProperty('keep');
+  });
+
   it('follow the limits of the environment', async () => {
     answer = send(await picture(900, 600).png().toBuffer(), 'image/png');
     const result = await read('workspace/a.png', {
@@ -269,6 +321,20 @@ describe('pictures from a connected computer', () => {
 
     expect(sent[0].body).toMatchObject({ worktree: 'fix', path: 'a.png' });
     expect(sent[1].body).toMatchObject({ workspaceInstanceId: 'b'.repeat(64) });
+  });
+});
+
+describe('resolveKeptPictures', () => {
+  it.each([
+    [undefined, { images: 4, dropAtOnce: 2 }],
+    [{ keep: 1 }, { images: 1, dropAtOnce: 1 }],
+    [{ keep: 10 }, { images: 10, dropAtOnce: 2 }],
+  ])('answers %j', (viewedPictures, limits) => {
+    expect(resolveKeptPictures({ viewedPictures })).toMatchObject(limits);
+  });
+
+  it('keeps none with 0', () => {
+    expect(resolveKeptPictures({ viewedPictures: { keep: 0 } })).toBeUndefined();
   });
 });
 
