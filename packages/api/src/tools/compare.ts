@@ -6,6 +6,7 @@ import {
 import type { TCustomConfig, TPlugin } from 'librechat-data-provider';
 import type { LCToolRegistry } from '@librechat/agents';
 import type { Dispatcher } from 'undici';
+import { isAdminToolAllowed } from './filter';
 
 type GitHubCompareConfig = TCustomConfig['githubCompare'];
 
@@ -72,9 +73,7 @@ export function getGitHubCompareCatalogTools(
   filtered: string[],
 ): Array<{ type: 'function'; function: typeof GitHubCompareToolDefinition }> {
   if (
-    included.length > 0
-      ? !included.includes(GitHubCompareToolName)
-      : filtered.includes(GitHubCompareToolName)
+    !isAdminToolAllowed(GitHubCompareToolName, { includedTools: included, filteredTools: filtered })
   ) {
     return [];
   }

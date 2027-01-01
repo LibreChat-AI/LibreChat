@@ -201,7 +201,13 @@ async function readPinnedContext({
     }
   }
   assertPinnedMemoryUpdatesAllowed(req, memoryUpdates, onTraversalFailure);
-  const toolGroupsPromise = sampleToolGroups(agent, resolveMCPConfig, readers, req.user);
+  const toolGroupsPromise = sampleToolGroups(
+    agent,
+    resolveMCPConfig,
+    readers,
+    req.user,
+    req.config,
+  );
   void toolGroupsPromise.catch(() => {});
   let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
   try {

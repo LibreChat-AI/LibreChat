@@ -9,6 +9,7 @@ import type { ToolItem } from '../../items/types';
 import type { AgentForm } from '~/common';
 import PluginAuthForm from '~/components/Plugins/Store/PluginAuthForm';
 import Choices, { useToolSecrets } from '~/components/Secrets/Choices';
+import { useUninstallToolCredentials } from '../../hooks';
 import { pluginNeedsAuth } from '../../items/auth';
 import Background from '../../../Background';
 import { useLocalize } from '~/hooks';
@@ -16,6 +17,7 @@ import { useLocalize } from '~/hooks';
 interface Props {
   item: ToolItem;
   agentId: string;
+  onClose?: () => void;
 }
 
 /** Client mirror of the server's image-gen background exclusion
@@ -24,13 +26,14 @@ interface Props {
 const isBackgroundEligibleTool = (toolId: string): boolean =>
   !imageGenTools.has(toolId) && toolId !== 'image_gen_oai' && toolId !== 'image_edit_oai';
 
-export default function ToolSection({ item, agentId }: Props) {
+export default function ToolSection({ item, agentId, onClose }: Props) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { getValues, setValue } = useFormContext<AgentForm>();
   const updateUserPlugins = useUpdateUserPluginsMutation();
+  const uninstallToolCredentials = useUninstallToolCredentials();
 
-  const requiresAuth = pluginNeedsAuth(item.plugin);
+  const requiresAuth = !item.unavailable && pluginNeedsAuth(item.plugin);
   const [savedAuth, setSavedAuth] = useState(false);
   const [editing, setEditing] = useState(false);
 
@@ -38,6 +41,29 @@ export default function ToolSection({ item, agentId }: Props) {
   const { isUsed } = useToolSecrets(agentId, item.id);
   const showForm = requiresAuth && !isUsed && (!savedAuth || editing);
   const showConfigured = requiresAuth && savedAuth && !editing;
+
+  if (item.unavailable) {
+    const handleRemove = () => {
+      const current = (getValues('tools') ?? []) as string[];
+      setValue(
+        'tools',
+        current.filter((tool) => tool !== item.id),
+        { shouldDirty: true },
+      );
+      uninstallToolCredentials(item.id);
+      onClose?.();
+    };
+    return (
+      <div className="flex flex-col items-start gap-4">
+        <p className="text-text-secondary text-sm leading-relaxed">
+          {localize('com_ui_tools_unavailable_description')}
+        </p>
+        <Button type="button" variant="outline" onClick={handleRemove}>
+          {localize('com_ui_tools_remove')}
+        </Button>
+      </div>
+    );
+  }
 
   /** Add this tool's pluginKey to the agent's tools so it becomes usable. */
   const enableTool = () => {

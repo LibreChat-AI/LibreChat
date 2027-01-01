@@ -30,6 +30,7 @@ function getSuffix(item: AgentItem): string | null {
 
 function getDescription(item: AgentItem, localize: (key: TranslationKeys) => string): string {
   if (item.kind === 'mcp') return item.description.trim();
+  if (item.kind === 'tool' && item.unavailable) return item.description.trim();
   if (item.kind === 'builtin' && item.detail) return localize(item.detail);
   return '';
 }
@@ -253,11 +254,23 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets, status }: Props) {
           )}
         </div>
       </div>
-      {item.status === 'needs_setup' && (
-        <span role="status" className="flex shrink-0 items-center">
-          <span className="bg-status-error size-1.5 rounded-full" aria-hidden="true" />
-          <span className="sr-only">{localize('com_ui_tools_needs_setup')}</span>
-        </span>
+      {status != null ? (
+        <TooltipAnchor
+          description={status.label}
+          render={
+            <span role="status" className="flex shrink-0 items-center">
+              <span className={cn('size-1.5 rounded-full', status.tone)} aria-hidden="true" />
+              <span className="sr-only">{status.label}</span>
+            </span>
+          }
+        />
+      ) : (
+        item.status === 'needs_setup' && (
+          <span role="status" className="flex shrink-0 items-center">
+            <span className="bg-status-error size-1.5 rounded-full" aria-hidden="true" />
+            <span className="sr-only">{localize('com_ui_tools_needs_setup')}</span>
+          </span>
+        )
       )}
       <div
         className={cn(

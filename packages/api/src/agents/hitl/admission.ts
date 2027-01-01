@@ -10,6 +10,7 @@ import {
 import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { AgentToolOptions } from 'librechat-data-provider';
 import type { PluginHookSource } from '~/agents/hooks/source';
+import type { AdminToolFilterConfig } from '~/tools/filter';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { SkillPrimeWithTools } from '~/agents/skills';
 import type { ResolvedToolApprovalHook } from './hooks';
@@ -31,6 +32,7 @@ import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { aliasMCPToolOptions } from '~/tools/classification';
 import { resolvedToolApprovalHooksCanMatch } from './hooks';
 import { buildEffectiveToolApprovalPolicy } from './allow';
+import { isAdminToolAllowed } from '~/tools/filter';
 import { getMCPSignInRunner } from '~/mcp/signin';
 
 interface ApprovalToolReference {
@@ -91,6 +93,7 @@ interface AdmissionProjectionContext {
   readonly skillPrimes?: readonly SkillPrimeWithTools[];
   readonly rawMcpServerNames?: readonly string[];
   readonly toolsAvailable?: boolean;
+  readonly adminToolFilter?: AdminToolFilterConfig | null;
 }
 
 /** Retain only admission data across server-only lazy projections. */
@@ -117,7 +120,9 @@ export function copyToolApprovalAdmissionMetadata<T extends object>(
   const effectiveTools =
     selectedTools == null && extraToolNames.length === 0
       ? undefined
-      : [...(selectedTools ?? []), ...extraToolNames];
+      : [...(selectedTools ?? []), ...extraToolNames].filter((name) =>
+          isAdminToolAllowed(name, context.adminToolFilter),
+        );
   const normalized = normalizeAgentToolKeys({
     tools:
       context.toolsAvailable === false

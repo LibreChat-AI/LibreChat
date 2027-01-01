@@ -28,7 +28,7 @@ export default function ItemDialogBody({ item, agentId, onClose }: Props) {
     );
   }
   if (item.kind === 'tool') {
-    return <ToolSection item={item} agentId={agentId} />;
+    return <ToolSection item={item} agentId={agentId} onClose={onClose} />;
   }
   if (item.kind === 'skill') {
     return <SkillSection item={item} />;

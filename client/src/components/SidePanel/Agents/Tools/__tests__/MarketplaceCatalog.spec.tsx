@@ -10,7 +10,8 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, options?: { number?: number }) =>
+    options?.number ? key + options.number : key,
   useAuthContext: () => ({ user: { id: 'u1' } }),
 }));
 
@@ -50,6 +51,49 @@ describe('MarketplaceCatalog', () => {
     );
     expect(screen.getByRole('button', { name: /DALL-E/ })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: /^Code/ })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('names known hidden tools and numbers only unknown plugins', () => {
+    const saved = ['calculator', 'ask_user_question', 'removed', 'google'];
+    render(
+      <MarketplaceCatalog
+        items={[]}
+        selectedIds={new Set()}
+        onToggle={jest.fn()}
+        unavailable={saved}
+        attached={saved}
+      />,
+    );
+    expect(screen.getByText('com_ui_ask_user')).toBeVisible();
+    expect(screen.getByText('com_ui_tools_unavailable1')).toBeVisible();
+    expect(screen.getByText('com_ui_tool_name_calculator')).toBeVisible();
+    expect(screen.getByText('com_ui_tool_name_google')).toBeVisible();
+    expect(screen.queryByText('com_ui_tools_unavailable2')).toBeNull();
+  });
+
+  test('missing cards show the tool kind and can only be detached, with focus passed on', () => {
+    const removed = jest.fn();
+    render(
+      <MarketplaceCatalog
+        items={[]}
+        selectedIds={new Set()}
+        onToggle={jest.fn()}
+        unavailable={['old', 'gone', 'ask_user_question']}
+        attached={['old', 'ask_user_question']}
+        onRemoveMissing={removed}
+      />,
+    );
+    const first = screen.getByRole('button', {
+      name: /unavailable1 .*kind_tools .*unavailable_status/,
+      pressed: true,
+    });
+    const detached = screen.getByRole('button', { name: /unavailable2/, pressed: false });
+    expect(detached).toBeDisabled();
+    fireEvent.click(first);
+    expect(removed).toHaveBeenCalledWith(
+      'old',
+      screen.getByRole('button', { name: /com_ui_ask_user/ }),
+    );
   });
 
   test('empty catalog shows "no results" message', () => {

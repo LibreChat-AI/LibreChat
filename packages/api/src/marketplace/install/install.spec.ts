@@ -159,11 +159,17 @@ const toolFilterDeps = () => ({
   filterAuthorizedTools: async ({
     tools,
     resolvedServerNames,
+    hiddenSavedTools,
   }: {
     tools: string[];
+    hiddenSavedTools?: ReadonlySet<string>;
     resolvedServerNames?: Set<string>;
   }) => {
-    const allowed = tools.filter((tool) => !tool.startsWith('forbidden'));
+    const allowed = tools.filter(
+      (tool) =>
+        !tool.startsWith('forbidden') &&
+        (!filteredTools.includes(tool) || hiddenSavedTools?.has(tool)),
+    );
     for (const tool of allowed) {
       if (tool.includes('_mcp_')) {
         resolvedServerNames?.add(tool.split('_mcp_').pop() as string);
@@ -245,6 +251,7 @@ const installers = (save: typeof saveSkillFile = saveSkillFile) =>
   ]);
 
 let nameAttempts = 50;
+let filteredTools: string[] = [];
 
 function app(registry = installers(), kinds?: string[]) {
   const api = express();
@@ -255,6 +262,7 @@ function app(registry = installers(), kinds?: string[]) {
     marketplace.config = {
       config: { marketplace: { enabled: true, kinds, skills: { maxNameAttempts: nameAttempts } } },
       filters,
+      filteredTools,
       actions: policy,
     } as never;
     tenantStorage.run({ tenantId: tenant }, next);
@@ -434,6 +442,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  filteredTools = [];
   ownsCopy = true;
   role = 'MARKET';
   tenant = TENANT;
@@ -2754,6 +2763,20 @@ describe('marketplace agent install', () => {
     role = 'MARKET';
     const updated = await post(`${path}/update`).expect(200);
     expect(updated.body).toMatchObject({ version: 2, state: 'active' });
+  });
+
+  it('keeps only already installed hidden tools still selected by the update', async () => {
+    const base = { ...agentPayload(''), tools: ['calculator', 'open_weather'], mcpServers: [] };
+    const id = await seedListing('agent', 'helper', base);
+    const path = `/listings/${id}/install`;
+    const installed = await post(path, { idempotencyKey: 'first' }).expect(200);
+    filteredTools = ['calculator', 'open_weather', 'google'];
+    await nextVersion(id, { ...base, tools: ['calculator', 'google'] }, 'agent');
+    await post(`${path}/update`).expect(200);
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      tools: string[];
+    }>();
+    expect(copy?.tools).toEqual(['calculator']);
   });
 
   it('an update keeps tool authorization and adds only new actions, without secrets', async () => {

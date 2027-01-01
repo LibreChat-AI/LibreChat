@@ -33,6 +33,8 @@ const getAvailableTools = async (req, res) => {
       toolkits,
       toolDefinitions,
       githubCompare: appConfig?.githubCompare,
+      filteredTools: appConfig?.filteredTools,
+      includedTools: appConfig?.includedTools,
     });
 
     res.status(200).json(toolsOutput);

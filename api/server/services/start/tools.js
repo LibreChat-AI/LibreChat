@@ -4,11 +4,10 @@ const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const { Tools, ImageVisionTool } = require('librechat-data-provider');
 const {
-  getToolkitKey,
+  createCatalogFilter,
   getGitHubCompareCatalogTools,
   getSessionSendCatalogTools,
   getSessionStartCatalogTools,
-  isToolModuleFile,
   oaiToolkit,
   geminiToolkit,
   BoundedCalculator,
@@ -32,24 +31,13 @@ const { toolkits } = require('~/app/clients/tools/manifest');
  * @returns {Record<string, FunctionTool>} An object mapping each tool's plugin key to its instance.
  */
 function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] }) {
-  const filter = new Set([...adminFilter]);
-  const included = new Set(adminIncluded);
+  const filter = createCatalogFilter(
+    { filteredTools: adminFilter, includedTools: adminIncluded },
+    toolkits,
+  );
   const tools = [];
-  /* Structured Tools Directory */
-  const files = fs.readdirSync(directory);
-
-  if (included.size > 0 && adminFilter.length > 0) {
-    logger.warn(
-      'Both `includedTools` and `filteredTools` are defined; `filteredTools` will be ignored.',
-    );
-  }
-
-  for (const file of files) {
+  for (const file of fs.readdirSync(directory).filter(filter.load)) {
     const filePath = path.join(directory, file);
-    if (!isToolModuleFile(file) || (filter.has(file) && included.size === 0)) {
-      continue;
-    }
-
     let ToolClass = null;
     try {
       ToolClass = require(filePath);
@@ -73,11 +61,7 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
       continue;
     }
 
-    if (filter.has(toolInstance.name) && included.size === 0) {
-      continue;
-    }
-
-    if (included.size > 0 && !included.has(file) && !included.has(toolInstance.name)) {
+    if (!filter.allows(toolInstance.name, file)) {
       continue;
     }
 
@@ -93,13 +77,7 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
   ];
   for (const toolInstance of basicToolInstances) {
     const formattedTool = formatFunctionTool(toolInstance);
-    let toolName = formattedTool[Tools.function].name;
-    toolName = getToolkitKey({ toolkits, toolName }) ?? toolName;
-    if (filter.has(toolName) && included.size === 0) {
-      continue;
-    }
-
-    if (included.size > 0 && !included.has(toolName)) {
+    if (!filter.allows(formattedTool[Tools.function].name)) {
       continue;
     }
     tools.push(formattedTool);

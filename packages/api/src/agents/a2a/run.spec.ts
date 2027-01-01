@@ -284,6 +284,30 @@ describe('A2A run', () => {
     expect(sent[1].contextId).toBe(getA2ARunContext(first.run)?.contextId);
   });
 
+  it('delivers the pending remote answer but refuses another question after hiding', async () => {
+    const replies: string[] = [];
+    const server = await serve((script) => {
+      replies.push(script.said);
+      return script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which colour?');
+    });
+    const harness = { server, conversationId: 'conversation-hidden-question' };
+    const first = await build(harness);
+    await first.start();
+    const payload = first.run.getInterrupt()?.payload;
+    if (payload?.type !== 'ask_user_question') throw new Error('Expected a question');
+    const second = await build(harness, {
+      appConfig: { ...configure(harness), includedTools: ['calculator'] },
+      a2aTurn: undefined,
+      sessionStartSource: 'resume',
+      resumeAction: { payload },
+    });
+    await expect(second.resume('Blue')).rejects.toMatchObject({
+      code: ErrorTypes.A2A_QUESTION_UNSUPPORTED,
+    });
+    expect(replies).toContain('Blue');
+    expect(second.run.getInterrupt()).toBeFalsy();
+  });
+
   it('shows a corrected draft before it asks about it', async () => {
     const server = await serve(async (script) => {
       script.artifact('Send $100.');

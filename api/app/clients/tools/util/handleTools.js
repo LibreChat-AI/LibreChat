@@ -3,6 +3,7 @@ const { createSearchTool, createCodeExecutionTool } = require('@librechat/agents
 const {
   BoundedCalculator,
   checkAccess,
+  filterAdminTools,
   createGitHubCompareTool,
   getProxyDispatcher,
   deduplicateToolsByName,
@@ -197,6 +198,8 @@ const loadTools = async ({
   fileStrategy,
   imageOutputType,
 }) => {
+  tools = filterAdminTools(tools, options.req?.config, agent?.id).allowed;
+
   const toolConstructors = {
     flux: FluxAPI,
     calculator: BoundedCalculator,

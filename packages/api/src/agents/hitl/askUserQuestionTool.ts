@@ -293,13 +293,25 @@ export const AskUserQuestionToolDefinition: AskUserQuestionToolDefinitionShape =
  */
 export function createAskUserQuestionTool(
   validationErrorsByToolCallId?: Map<string, ToolInputValidationError>,
+  replay?: { callId: string; position?: number },
 ): DynamicStructuredTool<typeof askUserQuestionToolSchema> {
+  // The SDK caches earlier calls in this batch, while LangGraph replays their answers
+  // by position. Advance over those retained values before reading this call's answer.
+  function resolve<T>(id: string | undefined, ask: () => T): T {
+    if (replay && replay.callId === id) {
+      for (let i = 0; i < (replay.position ?? 0); i++) ask();
+    }
+    return ask();
+  }
+
   /** Kept out of the provider-facing definition. A graph rebuilt during a
    * rolling deploy can still rerun checkpointed legacy `{ question, ... }`
    * arguments through this schema and consume its retained `{ answer }` resume. */
   const legacyAskTool = tool(
     async (input, config?: { toolCall?: { id?: string } }) => {
-      const resolution = askUserQuestion(input, { toolCallId: config?.toolCall?.id });
+      const resolution = resolve(config?.toolCall?.id, () =>
+        askUserQuestion(input, { toolCallId: config?.toolCall?.id }),
+      );
       return JSON.stringify(resolution);
     },
     {
@@ -310,7 +322,9 @@ export function createAskUserQuestionTool(
   );
   const askTool = tool(
     async (input: AskUserQuestionToolInput, config?: { toolCall?: { id?: string } }) => {
-      const resolution = askUserQuestions(input, { toolCallId: config?.toolCall?.id });
+      const resolution = resolve(config?.toolCall?.id, () =>
+        askUserQuestions(input, { toolCallId: config?.toolCall?.id }),
+      );
       return JSON.stringify(resolution);
     },
     {
