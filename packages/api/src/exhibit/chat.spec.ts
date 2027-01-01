@@ -414,6 +414,42 @@ describe('an artifact that was shared with a chat', () => {
     expect(await restore(shared, reader)).toEqual({ archived: 404, waiting: 'no', restored: 404 });
   });
 
+  it('reads recent restricted chat and publisher grants from the primary before restoring', async () => {
+    const shared = await share(await join('reader'));
+    const artifact = await db.setArtifactArchived(shared.made.artifactId, true);
+    if (!artifact) {
+      throw new Error('Missing archived artifact');
+    }
+    const acl = models().AclEntry.collection;
+    const chatsRead = jest.spyOn(acl, 'distinct');
+    const grantsRead = jest.spyOn(acl, 'find');
+    const primary = expect.objectContaining({
+      readPreference: expect.objectContaining({ mode: 'primary' }),
+    });
+    expect(await chats.waiting(artifact, configNow())).toBe('yes');
+    expect(chatsRead).toHaveBeenCalledWith(
+      'resourceId',
+      expect.objectContaining({ resourceType: ResourceType.SHARED_LINK, $or: expect.any(Array) }),
+      primary,
+    );
+    expect(grantsRead).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceType: ResourceType.ARTIFACT }),
+      primary,
+    );
+  });
+
+  it('checks the artifact tenant when the restorer has no tenant context', async () => {
+    const shared = await tenantStorage.run({ tenantId: 'a' }, async () => {
+      await seed();
+      return share('everyone', 'a');
+    });
+    expect(await restore(shared, await join('reader', 'b'))).toEqual({
+      archived: 404,
+      waiting: 'yes',
+      restored: 200,
+    });
+  });
+
   it('excludes other tenants before counting chats or checking for legacy shares', async () => {
     const shared = await share();
     await models().SharedLink.collection.insertOne({

@@ -136,11 +136,12 @@ export function createChatArtifacts({
     sharer: CapabilityUser,
     target: string[] | LeanArtifact,
   ): Promise<LeanArtifact[]> {
-    const artifacts = Array.isArray(target)
-      ? (await db.getArtifacts(target)).filter(({ archivedAt }) => !archivedAt)
-      : [target];
+    const restoring = !Array.isArray(target);
+    const artifacts = restoring
+      ? [target]
+      : (await db.getArtifacts(target)).filter(({ archivedAt }) => !archivedAt);
     const idOf = ({ _id }: LeanArtifact): string => _id.toString();
-    const allowed = await filter(sharer, artifacts.map(idOf), 'share');
+    const allowed = await filter(sharer, artifacts.map(idOf), 'share', restoring);
     return artifacts.filter((artifact) => allowed.has(idOf(artifact)));
   }
 
@@ -291,6 +292,7 @@ export function createChatArtifacts({
             ids,
             sharerId,
             permission,
+            true,
           );
           return shared.length > 0;
         });
@@ -307,7 +309,13 @@ export function createChatArtifacts({
   }
 
   return {
-    waiting,
+    waiting(artifact, config) {
+      const { tenantId } = artifact;
+      const check = () => waiting(artifact, config);
+      return tenantId
+        ? tenantStorage.run({ ...tenantStorage.getStore(), tenantId }, check)
+        : check();
+    },
     offer,
     choose,
     mayShow,
