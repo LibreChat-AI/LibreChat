@@ -3,7 +3,6 @@ import { Constants, channelPreviewConfigSchema } from 'librechat-data-provider';
 import type { AgentMethods, ResponseHandoff, ResponseOwner } from '@librechat/data-schemas';
 import type { ChannelRunLiveTask } from 'librechat-data-provider';
 import type { ResponseAggregator } from '../responses/service';
-import type { HandoffName } from './preview';
 import { handoffTarget, sanitizePreviewTaskIdentity } from './preview';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { withTimeout } from '~/utils/promise';
@@ -18,7 +17,6 @@ function unavailable(error: unknown) {
 export function createHandoffTitles(
   owner: ResponseOwner,
   read?: AgentMethods['getRemoteAgentNames'],
-  admitted?: HandoffName,
 ) {
   const names = new Map<string, string | undefined>();
   const queued = new Set<string>();
@@ -41,9 +39,6 @@ export function createHandoffTitles(
   }
 
   function name(id: string, refresh?: () => void) {
-    // Remote discovery already checked these targets. The ended answer is checked when shown.
-    const loaded = admitted?.(id);
-    if (loaded) return loaded;
     lookup(id, refresh);
     return names.get(id);
   }

@@ -18,7 +18,7 @@ export function handoffTarget(name: unknown): string | undefined {
     : undefined;
 }
 
-export type HandoffName = (id: string) => string | null | undefined;
+type HandoffName = (id: string) => string | null | undefined;
 
 /** Sanitizes a tool-call identifier and display name for live/terminal task chunks. */
 export function sanitizePreviewTaskIdentity(

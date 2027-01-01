@@ -1047,9 +1047,7 @@ export async function runRemoteResponse(
             processRun: responseRuntime.processRun,
             settlement: helpers.createRemoteUsageSettlement(step, services, deps, collectedUsage),
             ...(request.store === true && { rater: createRemoteRater(step, services, deps) }),
-            preview: responseRuntime.answerPreview?.(execution, (id) =>
-              id === primaryConfig.id ? primaryConfig.name : handoffAgentConfigs.get(id)?.name,
-            ),
+            preview: responseRuntime.answerPreview?.(execution),
             ...(request.store === true && { subagents }),
             meter,
             contextMeta:

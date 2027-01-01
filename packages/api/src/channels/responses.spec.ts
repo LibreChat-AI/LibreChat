@@ -12,6 +12,7 @@ import {
   PrincipalType,
   PrincipalModel,
   ResourceType,
+  ContentTypes,
   channelPreviewConfigSchema,
 } from 'librechat-data-provider';
 import type {
@@ -41,6 +42,7 @@ import {
 import { createChannelResponseProjection, createChannelResponseRetirement } from './responses';
 import { createHandoffTitles, handoffOutcomes } from '~/agents/remote/handoffs';
 import { createResponseRetirement } from '~/agents/responses/retirement';
+import { answerTasks } from '~/agents/remote/preview';
 import { GenerationJobManager } from '~/stream';
 
 let mongo: MongoMemoryReplSet;
@@ -670,7 +672,24 @@ describe('the answer so far', () => {
       const read = createMethods(mongoose).getRemoteAgentNames;
       const { project } = fixture(undefined, read);
       const title = async () => (await (await project(run)).tasks?.())?.[0].name;
+      /** The card of a running answer, once the read for its target has answered. */
+      const card = async () => {
+        let answered: ReturnType<typeof read> | undefined;
+        const titles = createHandoffTitles(owner, (...query) => (answered = read(...query)));
+        const parts = [
+          {
+            type: ContentTypes.TOOL_CALL,
+            tool_call: { id: 'handoff', name: 'lc_transfer_to_child', args: '{}' },
+          },
+        ];
+        const shown = () => answerTasks(parts, titles.name)[0].name;
+        expect(shown()).toBe('Agent');
+        await new Promise((resolve) => setImmediate(resolve));
+        await answered;
+        return shown();
+      };
       expect(await title()).toBe('Agent');
+      expect(await card()).toBe('Agent');
       const grant = await mongoose.models.AclEntry.create({
         principalType: PrincipalType.USER,
         principalId: viewer,
@@ -682,14 +701,7 @@ describe('the answer so far', () => {
         grantedAt: new Date(),
       });
       expect(await title()).toBe('Team Writer');
-      let shown!: () => void;
-      const found = new Promise<void>((resolve) => {
-        shown = resolve;
-      });
-      const live = createHandoffTitles(owner, read);
-      live.name('child', shown);
-      await found;
-      expect(live.name('child')).toBe('Team Writer');
+      expect(await card()).toBe('Team Writer');
       await mongoose.models.AclEntry.updateOne(
         { _id: grant._id },
         { resourceType: ResourceType.REMOTE_AGENT },
@@ -705,6 +717,7 @@ describe('the answer so far', () => {
         mongoose.models.Agent.updateOne({ _id: agent._id }, { tenantId: 'other' }).exec(),
       );
       expect(await title()).toBe('Agent');
+      expect(await card()).toBe('Agent');
       await runAsSystem(() =>
         mongoose.models.Agent.updateOne({ _id: agent._id }, { tenantId: owner.tenantId }).exec(),
       );
