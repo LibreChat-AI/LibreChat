@@ -26,10 +26,9 @@ such as Projects, return to their defaults.
 
 ## Chats keep their start
 
-What was sent to the model at the start of a chat now stays the same, so replies
-start sooner and cost less. Each open chat is read in full once more after the
-upgrade. There is nothing to do, and `promptCache.stableContext` no longer has any
-effect.
+What the model read at the start of a chat now stays the same, so its answers start
+sooner and cost less. Each open chat is read in full once more after the upgrade.
+There is nothing to do; `promptCache.stableContext` has no effect any more.
 
 ## API keys and tools that create something
 

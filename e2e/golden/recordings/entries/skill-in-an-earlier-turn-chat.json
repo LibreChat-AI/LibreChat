@@ -33,13 +33,14 @@
                 "messageTokens": "<estimate>",
                 "summaryTokens": 0,
                 "systemMessageTokens": "<estimate>",
-                "toolCount": 4,
+                "toolCount": 5,
                 "toolMessageTokenCounts": {
                   "skill": "<estimate>"
                 },
                 "toolMessageTokens": "<estimate>",
                 "toolSchemaTokens": "<estimate>",
                 "toolTokenCounts": {
+                  "call_tool": "<estimate>",
                   "create_file": "<estimate>",
                   "edit_file": "<estimate>",
                   "read_file": "<estimate>",
@@ -191,10 +192,11 @@
                     "messageTokens": 0,
                     "summaryTokens": 0,
                     "systemMessageTokens": "<estimate>",
-                    "toolCount": 4,
+                    "toolCount": 5,
                     "toolMessageTokens": 0,
                     "toolSchemaTokens": "<estimate>",
                     "toolTokenCounts": {
+                      "call_tool": "<estimate>",
                       "create_file": "<estimate>",
                       "edit_file": "<estimate>",
                       "read_file": "<estimate>",
@@ -264,7 +266,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "tools": ["call_tool", "create_file", "edit_file", "read_file", "skill"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -308,7 +310,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "tools": ["call_tool", "create_file", "edit_file", "read_file", "skill"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -360,7 +362,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "tools": ["call_tool", "create_file", "edit_file", "read_file", "skill"],
       "usage": {
         "input": 1103,
         "output": 103
@@ -373,6 +375,28 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:builtin:skills",
+            "value": "{\"tools\":[{\"name\":\"create_file\",\"description\":\"Create or overwrite a LibreChat skill file under \\\"skills/{skillName}/...\\\".\\n\\nOnly use this tool to author reusable LibreChat skills. Do NOT use it for general documents, drafts, reports, or chat artifacts; write those directly in your response or as an artifact instead. Non-skills paths are rejected.\\n\\nRequires overwrite: true to replace existing files. Supported paths:\\n- skills/{skillName}/SKILL.md - main instructions; keep it lean with YAML frontmatter, trigger-friendly description, workflow steps, and short snippets.\\n- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. If scripts open them, set code-env-references: true in SKILL.md frontmatter.\\n- skills/{skillName}/scripts/{file} - helper scripts.\\n- skills/{skillName}/assets/{file} - static assets.\\n- skills/{skillName}/templates/{file} - output templates, HTML/CSS/JS dashboards.\\n\\nFor SKILL.md, frontmatter name must match {skillName}; create skills/{newName}/SKILL.md to rename.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Skill file path starting with \\\"skills/{skillName}/...\\\" (e.g. \\\"skills/my-skill/SKILL.md\\\"). Only skill files are accepted; do not use for general documents or artifacts. For SKILL.md, the YAML frontmatter name must match {skillName}.\"},\"content\":{\"type\":\"string\",\"description\":\"Complete file contents. Keep a single call well under the streamed tool-argument limit (64 KB by default); build larger files incrementally with edit_file.\"},\"overwrite\":{\"type\":\"boolean\",\"description\":\"Must be true to replace an existing file. Refuses otherwise.\",\"default\":false},\"title\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Briefly describe what changes in this file in plain text, under 60 characters. For example, \\\"Use emoji only on section titles\\\". Avoid generic labels like \\\"Suggested edit\\\".\"}},\"required\":[\"path\",\"content\",\"title\"]}},{\"name\":\"edit_file\",\"description\":\"Apply targeted text replacements to an existing LibreChat skill file under \\\"skills/{skillName}/...\\\".\\n\\nOnly use this tool to edit LibreChat skill files. Do NOT use it for general documents, drafts, reports, or chat artifacts; non-skills paths are rejected.\\n\\nEach old_text must match exactly one location. Tries exact match first; falls back to whitespace-tolerant matching if needed. Reports which matching strategy was used. Returns a unified diff.\\n\\nFor skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move docs, schemas, and examples into references/, and large templates, HTML/CSS/JS dashboards, and code into templates/, assets/, or scripts/ files, and point to them from SKILL.md.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Skill file path to edit, starting with \\\"skills/{skillName}/...\\\". Only skill files are accepted; do not use for general documents or artifacts. edit_file cannot rename skills; keep SKILL.md frontmatter name equal to {skillName}.\"},\"old_text\":{\"type\":\"string\",\"description\":\"Exact text to find. Must match exactly one location in the file.\"},\"new_text\":{\"type\":\"string\",\"description\":\"Replacement text.\"},\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace every location old_text matches instead of requiring exactly one.\"},\"edits\":{\"type\":\"array\",\"maxItems\":100,\"description\":\"Optional batch of replacements. Each old_text must match exactly once unless its replace_all is true.\",\"items\":{\"type\":\"object\",\"properties\":{\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"old_text\",\"new_text\"]}},\"title\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Briefly describe what changes in this file in plain text, under 60 characters. For example, \\\"Use emoji only on section titles\\\". Avoid generic labels like \\\"Suggested edit\\\".\"}},\"required\":[\"path\",\"title\"]}},{\"name\":\"read_file\",\"description\":\"Read the contents of a file. Returns text content with line numbers for easy reference.\\n\\nFor skill files, use the path format: {skillName}/{filePath} (e.g. \\\"pdf-analyzer/src/utils.py\\\", \\\"code-review/SKILL.md\\\").\\n\\nBEHAVIOR:\\n- Text files: returned with numbered lines.\\n- Images (png, jpeg, gif, webp): returned as visual content the model can see.\\n- PDFs: returned as document content.\\n- Other binary files: metadata returned with a note to use bash for processing.\\n- Large files (>256KB text, >10MB binary): metadata only.\\n- SKILL.md: returns the skill's instructions directly.\\n\\nCONSTRAINTS:\\n- Only files from invoked skills or code execution output are accessible.\\n- Do not guess file paths. Use paths from the skill documentation or tool output.\\n\\nAlso accepts authored skill file paths using \\\"skills/{skillName}/...\\\", including \\\"skills/{skillName}/SKILL.md\\\".\\n\\nOmit both range parameters for full skill/sandbox reads; range defaults: 1/200.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to the file. For skill files: \\\"{skillName}/{path}\\\" (e.g. \\\"pdf-analyzer/src/utils.py\\\"). For code execution output: the path as returned by the execution tool.\"},\"start_line\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Optional one-based starting line for a skill, sandbox, or workspace text file.\"},\"max_lines\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":500,\"description\":\"Optional line limit for a skill, sandbox, or workspace text file. Defaults to 200 when either range parameter is supplied for skill or sandbox text; the byte budget may truncate sooner.\"}},\"required\":[\"path\"]}},{\"name\":\"skill\",\"description\":\"Invoke a skill from the user's library. Skills provide domain-specific instructions loaded into the conversation context, and may also provide files accessible via available tools depending on the runtime environment.\\n\\nWHEN TO USE:\\n- The user's request matches a skill listed in the \\\"Available Skills\\\" section of the system prompt.\\n- You MUST invoke the matching skill BEFORE attempting the task yourself.\\n\\nWHAT HAPPENS:\\n- The skill's full instructions are loaded into the conversation as context.\\n- Files bundled with the skill may become accessible via available tools.\\n- Follow the skill's instructions to complete the task.\\n\\nCONSTRAINTS:\\n- Do not invoke a skill that is already active in this conversation.\\n- Skill names come from the catalog, or from a skill you created in this conversation with create_file at \\\"skills/{skillName}/SKILL.md\\\". Do not guess any other name.\\n- Creating a skill does not load it. Invoke it here when you want to follow its instructions.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"skillName\":{\"type\":\"string\",\"description\":\"The kebab-case identifier of the skill to invoke (e.g. \\\"financial-analyzer\\\", \\\"meeting-notes\\\"). Must match a name from the \\\"Available Skills\\\" section, or the name of a skill you created in this conversation.\"},\"args\":{\"type\":\"string\",\"description\":\"Optional freeform arguments string passed to the skill.\"}},\"required\":[\"skillName\"]}}]}"
+          },
+          {
+            "key": "skills",
+            "value": "## Available Skills\n\n- golden-chat: How to greet"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -396,6 +420,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -465,10 +490,11 @@
               "messageTokens": 0,
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 4,
+              "toolCount": 5,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "create_file": "<estimate>",
                 "edit_file": "<estimate>",
                 "read_file": "<estimate>",
@@ -504,6 +530,7 @@
         "user": "<user>"
       },
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -554,10 +581,11 @@
               "messageTokens": 0,
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 4,
+              "toolCount": 5,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "create_file": "<estimate>",
                 "edit_file": "<estimate>",
                 "read_file": "<estimate>",

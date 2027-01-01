@@ -4957,8 +4957,9 @@ export async function createRun({
     }
 
     /**
-     * With a provider that caches the conversation block, only the per-turn parts (memory, RAG, this turn's queued files) stay dynamic; the rest of the conversation's
-     * context is a cached block right after the instructions, followed by a compaction summary.
+     * With a provider that caches the conversation block, only the per-turn parts (memory, RAG,
+     * this turn's queued files) stay dynamic; the rest of the conversation's context is a cached
+     * block right after the instructions, followed by a compaction summary.
      * The block is passed even when empty: the SDK keeps the summary there only when it is set.
      * Subagent runs are isolated and keep the split.
      */

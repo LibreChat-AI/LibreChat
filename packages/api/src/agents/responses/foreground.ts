@@ -819,6 +819,7 @@ export function createResponseTerminal<
 
 interface CompletionRequest
   extends Omit<TurnConversationRequest, 'config' | 'resolvedConversation'> {
+  turnStartedAt?: number;
   config?: AppConfig;
   resolvedConversation?:
     | (ReturnType<typeof resolvePersistableCodeEnvironmentDecision> & {

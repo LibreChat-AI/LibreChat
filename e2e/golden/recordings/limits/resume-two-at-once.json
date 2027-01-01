@@ -60,7 +60,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["guarded_mcp_plain"],
+      "tools": ["call_tool", "guarded_mcp_plain"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -76,7 +76,7 @@
       "model": "golden-child",
       "outcome": "answered",
       "stream": true,
-      "tools": ["guarded_mcp_plain"],
+      "tools": ["call_tool", "guarded_mcp_plain"],
       "usage": {
         "input": 1201,
         "output": 201
@@ -112,7 +112,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["guarded_mcp_plain"],
+      "tools": ["call_tool", "guarded_mcp_plain"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -148,7 +148,7 @@
       "model": "golden-child",
       "outcome": "answered",
       "stream": true,
-      "tools": ["guarded_mcp_plain"],
+      "tools": ["call_tool", "guarded_mcp_plain"],
       "usage": {
         "input": 1202,
         "output": 202
@@ -161,6 +161,24 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:plain",
+            "value": "{\"serverName\":\"plain\",\"tools\":[{\"name\":\"guarded_mcp_plain\",\"description\":\"Returns its value (guarded).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -184,6 +202,24 @@
         "agent_id": "<agent child>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:plain",
+            "value": "{\"serverName\":\"plain\",\"tools\":[{\"name\":\"guarded_mcp_plain\",\"description\":\"Returns its value (guarded).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-child\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -207,6 +243,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -282,13 +319,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 1,
+              "toolCount": 2,
               "toolMessageTokenCounts": {
                 "guarded_mcp_plain": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
               }
             },
@@ -321,6 +359,7 @@
         "user": "<user>"
       },
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -396,13 +435,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 1,
+              "toolCount": 2,
               "toolMessageTokenCounts": {
                 "guarded_mcp_plain": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
               }
             },

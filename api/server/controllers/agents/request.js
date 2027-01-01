@@ -200,13 +200,7 @@ function sendGenerationJson(res, status, body, generationProtocolVersion) {
   return res.status(status).json({ ...body, generationProtocolVersion });
 }
 
-function resolveConversationCreatedAt({
-  userId,
-  conversationId,
-  isNewConvo,
-  conversation,
-  config,
-}) {
+function resolveConversationCreatedAt({ userId, conversationId, isNewConvo, conversation }) {
   return resolveConversationAnchor({
     isNewConversation: isNewConvo,
     /** The document becomes `req.resolvedConversation`, which carries the turn context anchor. */
@@ -1117,7 +1111,6 @@ async function continueRequest({
     conversation: Object.prototype.hasOwnProperty.call(req, 'resolvedConversation')
       ? req.resolvedConversation
       : undefined,
-    config: req.config,
   });
   // Resolve the authoritative project context while idempotency and admission
   // gates proceed below. The promise is awaited before createJob, so rejected

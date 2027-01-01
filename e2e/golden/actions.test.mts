@@ -181,8 +181,9 @@ test('an action function that a search finds runs, and one that is not in the li
   await ways['web chat'](agent);
 
   finished(1);
+  /** The list stays as it was: the found function runs without joining it. */
   const offered = provider.attempts.map(({ tools }) => tools.includes(listed));
-  assert.deepEqual(offered, [false, true, true]);
+  assert.deepEqual(offered, [false, false, false]);
   const [, ran, refused] = told('main');
   assert.match(ran, RAN);
   assert.match(refused, REFUSED);
@@ -266,7 +267,7 @@ test('an approved call does not run once its function is off the list', async ()
   await approve(agent, started, () => keep(agent, [listed]));
 
   finished(0);
-  assert.match(told('main')[0], REFUSED);
+  assert.match(told('main')[0], /is disabled in this conversation/);
 });
 
 test('a schedule runs the action functions that its owner allowed', async () => {

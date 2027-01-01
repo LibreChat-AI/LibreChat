@@ -187,7 +187,6 @@ export interface TurnContextUpdates {
 
 type TurnTimestampRequest = {
   turnStartedAt?: number;
-  config?: unknown;
   turnContextUpdates?: TurnContextUpdates;
 };
 

@@ -6,7 +6,7 @@ import { ask, Remote } from './remote.mts';
 import { at, text } from './json.mts';
 
 /**
- * With a stable context, the time in an agent's instructions is the start of the conversation, so
+ * The time in an agent's instructions is the start of the conversation, so
  * the provider can reuse what it has cached. The turns here are more than a second apart, which
  * the time would show.
  */

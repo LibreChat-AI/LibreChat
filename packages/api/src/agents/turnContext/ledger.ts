@@ -297,8 +297,8 @@ function renderEntry(
  * dispatcher cannot reach, or a hidden/removed MCP server) re-anchors the
  * segment on itself the same way, and the plan reports why. A deleted or changed
  * memory does so too; a turn that sends no message then starts over without
- * storing it, which the next message does. The anchor renders
- * here; the message updates render in the caller's history pass (`lines`).
+ * storing it, which the next message does. The anchor renders here; the message
+ * updates render in the caller's history pass (`lines`).
  */
 export function planTurnContext({
   messages,

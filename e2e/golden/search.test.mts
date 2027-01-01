@@ -84,10 +84,8 @@ test('the text found in a file is still in the prompt after an approval', async 
   assert.equal(more.length, 0);
   assert.match(before, new RegExp(`Text of ${file.file_id}`));
   assert.equal(after.split(`Text of ${file.file_id}`).length, 2, 'once after the approval');
-  assert.deepEqual(
-    harness.search.asked,
-    [1, 2].map(() => ({ file: file.file_id, query: QUESTION })),
-  );
+  /** The prompt keeps what was found, so nothing is searched again. */
+  assert.deepEqual(harness.search.asked, [{ file: file.file_id, query: QUESTION }]);
 });
 
 test('the text of a file deleted during the pause does not come back', async () => {

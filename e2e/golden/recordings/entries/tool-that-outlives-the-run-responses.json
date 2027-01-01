@@ -196,7 +196,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -232,7 +232,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -276,7 +276,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1103,
         "output": 103
@@ -340,7 +340,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1104,
         "output": 104
@@ -353,6 +353,28 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:builtin:background",
+            "value": "{\"tools\":[{\"name\":\"check_background_task\",\"description\":\"Check, cancel, and retrieve tasks dispatched with run_in_background: true.\\n\\nGive a background_task_id to poll one task; omit it to list every task in this thread. A task is finished only when its status is \\\"completed\\\", \\\"error\\\", or \\\"cancelled\\\". Results are not pushed to you; collect them here, passing wait_s to wait for a running task instead of polling repeatedly or sleeping in a shell. Tasks do not outlast this response, so collect each result you need before you finish your answer, and use action \\\"cancel\\\" on a task that never ends by itself, such as a server.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"background_task_id\":{\"type\":\"string\",\"maxLength\":256,\"description\":\"The id returned when the tool or subagent was dispatched. Omit to list all background tasks in this thread.\"},\"action\":{\"type\":\"string\",\"enum\":[\"poll\",\"steer\",\"queue\",\"interrupt\",\"cancel\",\"cancel_message\"],\"description\":\"Defaults to poll. Cancel applies to subagents and may apply to ordinary tools when enabled by the deployment; other controls apply only to subagents.\"},\"message\":{\"type\":\"string\",\"description\":\"Required for steer, queue, or interrupt. At most 65536 characters.\"},\"control_id\":{\"type\":\"string\",\"maxLength\":256,\"description\":\"Required for cancel_message; use the id returned by a prior control action.\"},\"since\":{\"type\":\"string\",\"maxLength\":64,\"description\":\"Subagent poll: activity.cursor from an earlier check; returns only newer nodes.\"},\"expand\":{\"type\":\"string\",\"maxLength\":64,\"description\":\"Subagent poll: a path or range from activity.nodes (\\\"3\\\", \\\"3.2\\\", \\\"1-14\\\"); returns that node with its children.\"},\"wait_s\":{\"type\":\"number\",\"minimum\":0,\"maximum\":300,\"description\":\"Poll only. Holds the call up to this many seconds until the task finishes (without an id: until any running task finishes), then returns the usual result plus timed_out. Use it instead of polling repeatedly or sleeping in a shell. The server may cap it below 300.\"}},\"required\":[]}}]}"
+          },
+          {
+            "key": "tool:mcp:plain",
+            "value": "{\"serverName\":\"plain\",\"tools\":[{\"name\":\"echo_mcp_plain\",\"description\":\"Returns its value (echo).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"},\"run_in_background\":{\"type\":\"boolean\",\"description\":\"Set true to run this tool call in the background: it returns immediately with a background_task_id instead of blocking, so you can keep working while it runs. Collect the result with check_background_task before you finish your answer: the task and its result do not outlast this response. Use for a slow call only when you have other work to do meanwhile; otherwise run it in the foreground.\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -396,6 +418,7 @@
             "type": "text"
           }
         ],
+        "contextUpdates": [],
         "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -491,7 +514,7 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
+              "toolCount": 3,
               "toolMessageTokenCounts": {
                 "check_background_task": "<estimate>",
                 "echo_mcp_plain": "<estimate>"
@@ -499,6 +522,7 @@
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_plain": "<estimate>"
               }

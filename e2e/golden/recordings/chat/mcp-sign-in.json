@@ -94,10 +94,11 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 1,
+              "toolCount": 2,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_locked": "<estimate>"
               }
             },
@@ -297,13 +298,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 1,
+              "toolCount": 2,
               "toolMessageTokenCounts": {
                 "echo_mcp_locked": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_locked": "<estimate>"
               }
             },
@@ -488,13 +490,14 @@
                   "messageTokens": "<estimate>",
                   "summaryTokens": 0,
                   "systemMessageTokens": 0,
-                  "toolCount": 1,
+                  "toolCount": 2,
                   "toolMessageTokenCounts": {
                     "echo_mcp_locked": "<estimate>"
                   },
                   "toolMessageTokens": "<estimate>",
                   "toolSchemaTokens": "<estimate>",
                   "toolTokenCounts": {
+                    "call_tool": "<estimate>",
                     "echo_mcp_locked": "<estimate>"
                   }
                 },
@@ -558,7 +561,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_locked"],
+      "tools": ["call_tool", "echo_mcp_locked"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -594,7 +597,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_locked"],
+      "tools": ["call_tool", "echo_mcp_locked"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -607,6 +610,24 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:locked",
+            "value": "{\"serverName\":\"locked\",\"tools\":[{\"name\":\"echo_mcp_locked\",\"description\":\"Returns its value (echo).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -630,6 +651,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -716,13 +738,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 1,
+              "toolCount": 2,
               "toolMessageTokenCounts": {
                 "echo_mcp_locked": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_locked": "<estimate>"
               }
             },
