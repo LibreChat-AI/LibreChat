@@ -116,7 +116,7 @@ export type UsageSection = ItemUsage & {
   kind: UsageKind;
   items: UsageRow[];
   /** A selected agent with neither runs nor tool results in the period. */
-  empty?: 'older' | 'outside' | 'never';
+  empty?: 'older' | 'expired' | 'outside' | 'never';
 };
 
 /** A check of whether a tool call's result delivers what its label says. Never holds text of either. */

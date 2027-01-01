@@ -393,6 +393,124 @@ function scopedTransactions(
   ];
 }
 
+/** Collapse ordinary spend by model before looking up answers. A single response can
+ * span multiple billed calls or models, so deduct its visible tokens only once. */
+function spendStages(
+  scope: InsightsScope,
+  agentIds: string[],
+  from: Date,
+  to: Date,
+  previousFrom: Date,
+): PipelineStage[] {
+  const selected = scope === 'agents';
+  const root = {
+    $ifNull: ['$insightsConversation.initial_agent_id', '$insightsConversation.agent_id'],
+  };
+  const delegated = { $not: [{ $in: [root, agentIds] }] };
+  const amount = { $abs: { $ifNull: ['$rawAmount', 0] } };
+  const completion = { $eq: ['$tokenType', 'completion'] };
+  const current = { $gte: ['$createdAt', from] };
+  const response = {
+    $cond: [
+      {
+        $and: [
+          delegated,
+          completion,
+          { $ne: [{ $ifNull: ['$messageId', ''] }, ''] },
+          { $ne: [{ $ifNull: [root, ''] }, ''] },
+          { $eq: [{ $ifNull: ['$insightsConversation.subagentThread', null] }, null] },
+        ],
+      },
+      {
+        messageId: '$messageId',
+        current,
+        user: '$insightsConversation.user',
+        tenant: '$tenantId',
+        conversation: '$conversationId',
+        agent: '$agentId',
+      },
+      null,
+    ],
+  };
+  const totals: PipelineStage = {
+    $group: {
+      _id: { model: '$model', current, ...(selected && { response }) },
+      ...(selected && { delegated: { $sum: { $cond: [delegated, amount, 0] } } }),
+      promptTokens: { $sum: { $cond: [completion, 0, amount] } },
+      completionTokens: { $sum: { $cond: [completion, amount, 0] } },
+      cost: { $sum: { $abs: { $ifNull: ['$tokenValue', 0] } } },
+      calls: sumWhen(completion),
+    },
+  };
+  if (!selected) return [totals];
+  return [
+    totals,
+    {
+      $group: {
+        _id: { $ifNull: ['$_id.response', '$_id'] },
+        charges: { $push: '$$ROOT' },
+        delegated: { $sum: '$delegated' },
+      },
+    },
+    { $addFields: { response: { $ifNull: ['$_id.messageId', false] } } },
+    {
+      $lookup: {
+        from: 'messages',
+        localField: 'response',
+        foreignField: 'messageId',
+        as: 'answers',
+      },
+    },
+    {
+      $addFields: {
+        answer: {
+          $arrayElemAt: [
+            {
+              $filter: {
+                input: '$answers',
+                as: 'm',
+                cond: {
+                  $and: [
+                    { $eq: ['$$m.user', '$_id.user'] },
+                    { $eq: ['$$m.tenantId', '$_id.tenant'] },
+                    { $eq: ['$$m.conversationId', '$_id.conversation'] },
+                    { $eq: ['$$m.model', '$_id.agent'] },
+                    { $ne: ['$$m.isCreatedByUser', true] },
+                    { $ne: ['$$m.isTemporary', true] },
+                    { $gte: ['$$m.createdAt', previousFrom] },
+                    { $lte: ['$$m.createdAt', to] },
+                    { $eq: [{ $gte: ['$$m.createdAt', from] }, '$_id.current'] },
+                  ],
+                },
+              },
+            },
+            0,
+          ],
+        },
+      },
+    },
+    { $unwind: { path: '$charges', includeArrayIndex: 'index' } },
+    {
+      $group: {
+        _id: { model: '$charges._id.model', current: '$charges._id.current' },
+        promptTokens: { $sum: '$charges.promptTokens' },
+        completionTokens: { $sum: '$charges.completionTokens' },
+        cost: { $sum: '$charges.cost' },
+        calls: { $sum: '$charges.calls' },
+        delegatedTokens: {
+          $sum: {
+            $cond: [
+              { $eq: ['$index', 0] },
+              { $max: [0, { $subtract: ['$delegated', { $ifNull: ['$answer.tokenCount', 0] }] }] },
+              0,
+            ],
+          },
+        },
+      },
+    },
+  ];
+}
+
 const tokenCount = { $ifNull: ['$tokenCount', 0] };
 /** A saved message joins its conversation's `messages` ids, so a conversation without any is
  *  usually one nobody wrote in (a placeholder or a fixture) and is left out of every count. */
@@ -710,67 +828,23 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
           },
         },
       ]),
-      Transaction.aggregate<SpendRow>([
-        ...scopedTransactions(
-          {
-            ...tenant,
-            ...candidates,
-            tokenType: { $in: ['prompt', 'completion'] },
-            createdAt: both,
-          },
-          scope,
-          agentIds,
-          options.tenantId,
-        ),
-        {
-          $group: {
-            _id: { model: '$model', current: isCurrent },
-            ...(scope === 'agents' && {
-              // Root tokens are already represented by messages. Only add the calls
-              // made for a conversation outside the selected roots.
-              delegatedTokens: {
-                $sum: {
-                  $cond: [
-                    {
-                      $in: [
-                        {
-                          $ifNull: [
-                            '$insightsConversation.initial_agent_id',
-                            '$insightsConversation.agent_id',
-                          ],
-                        },
-                        agentIds,
-                      ],
-                    },
-                    0,
-                    { $abs: { $ifNull: ['$rawAmount', 0] } },
-                  ],
-                },
-              },
-            }),
-            promptTokens: {
-              $sum: {
-                $cond: [
-                  { $eq: ['$tokenType', 'prompt'] },
-                  { $abs: { $ifNull: ['$rawAmount', 0] } },
-                  0,
-                ],
-              },
+      Transaction.aggregate<SpendRow>(
+        [
+          ...scopedTransactions(
+            {
+              ...tenant,
+              ...candidates,
+              tokenType: { $in: ['prompt', 'completion'] },
+              createdAt: both,
             },
-            completionTokens: {
-              $sum: {
-                $cond: [
-                  { $eq: ['$tokenType', 'completion'] },
-                  { $abs: { $ifNull: ['$rawAmount', 0] } },
-                  0,
-                ],
-              },
-            },
-            cost: { $sum: { $abs: { $ifNull: ['$tokenValue', 0] } } },
-            calls: sumWhen({ $eq: ['$tokenType', 'completion'] }),
-          },
-        },
-      ]),
+            scope,
+            agentIds,
+            options.tenantId,
+          ),
+          ...spendStages(scope, agentIds, from, to, previousFrom),
+        ],
+        { allowDiskUse: true },
+      ),
       scope === 'all'
         ? Promise.all([
             User.countDocuments({ ...tenant, createdAt: current }),

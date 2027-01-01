@@ -31,6 +31,7 @@ import Card from '../Card';
 
 const messages = {
   older: 'com_insights_older_activity',
+  expired: 'com_insights_expired_activity',
   outside: 'com_insights_empty_period',
   never: 'com_insights_no_runs',
 } as const;

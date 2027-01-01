@@ -1501,3 +1501,63 @@ it('includes a child charge once without sharing its parent conversation or reas
     (await read()).summary.totalCost,
   );
 });
+
+it('counts visible answers once alongside hidden calls and uncharged messages in both periods', async () => {
+  const { getInsights } = createInsightsMethods(mongoose);
+  const user = new mongoose.Types.ObjectId();
+  const conversationId = 'handoff';
+  const agentId = 'agent-b';
+  const createdAt = new Date('2026-01-03T12:00Z');
+  const previous = new Date('2026-01-02T12:00Z');
+  await fixtures.conversations.insertOne({
+    conversationId,
+    createdAt: previous,
+    user: String(user),
+  });
+  const answer = (messageId: string, at = createdAt) =>
+    fixtures.messages.insertOne({
+      conversationId,
+      messageId,
+      createdAt: at,
+      user: String(user),
+      model: agentId,
+      isCreatedByUser: false,
+      tokenCount: 7,
+    });
+  const charge = (messageId: string, prompt: number, at = createdAt) => {
+    const call = { user, agentId, conversationId, messageId, createdAt: at, model: 'model' };
+    return mongoose.models.Transaction.collection.insertMany([
+      { ...call, tokenType: 'prompt', rawAmount: -prompt },
+      { ...call, tokenType: 'completion', rawAmount: -7 },
+    ]);
+  };
+  const read = () =>
+    getInsights({
+      scope: 'agents',
+      agentIds: [agentId],
+      range: 'custom',
+      fromTimestamp: '2026-01-03T00:00:00Z',
+      toTimestamp: '2026-01-04T00:00:00Z',
+    });
+  await charge('hidden', 20);
+  expect((await read()).summary.totalTokens).toBe(27);
+  await answer('before', previous);
+  await charge('before', 3, previous);
+  await answer('visible');
+  await charge('visible', 3);
+  const mixed = await read();
+  expect([mixed.summary.totalTokens, mixed.previous.totalTokens]).toEqual([37, 10]);
+  await answer('legacy');
+  expect((await read()).summary.totalTokens).toBe(44);
+  await mongoose.models.Transaction.collection.insertOne({
+    user,
+    agentId,
+    conversationId,
+    messageId: 'visible',
+    createdAt,
+    model: 'second',
+    tokenType: 'completion',
+    rawAmount: -4,
+  });
+  expect((await read()).summary.totalTokens).toBe(48);
+});

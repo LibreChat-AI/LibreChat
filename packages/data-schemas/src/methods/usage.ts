@@ -145,6 +145,14 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     now = new Date(),
     kind?: 'tool' | 'call',
   ) {
+    return (await coverageWindow(tenantId, now, kind))?.start ?? null;
+  }
+
+  async function coverageWindow(
+    tenantId: string | undefined,
+    now = new Date(),
+    kind?: 'tool' | 'call',
+  ) {
     const row = await coverage
       .findOne({ tenantId: usagePartition(tenantId) })
       .read('primary')
@@ -164,7 +172,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       }
     }
     const since = Math.max(row.since.getTime(), kind && counted ? counted.getTime() : 0);
-    return new Date(Math.max(first, since));
+    return { start: new Date(Math.max(first, since)), since: row.since };
   }
   const { resolveUsageItem, names, agentNames, serverNames, liveStages } = usageCatalog(mongoose);
 
@@ -433,14 +441,14 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       const partition = { tenantId: usagePartition(tenantId), expiresAt: { $gt: now } };
       const calls = { ...partition, kind: 'call' as const, ...agentCalls(agentId) };
       if (await model.exists({ ...calls, day: { $gte: start, $lt: end } })) return [section];
-      const [retained, since, latest] = await Promise.all([
+      const [retained, window, latest] = await Promise.all([
         model.exists({ ...partition, $or: [{ kind: 'agent', itemId: agentId }, calls] }),
-        getUsageSince(tenantId, now),
+        coverageWindow(tenantId, now),
+        // A worker may have only child threads. This lookup returns dates, never chats.
         createConversationModel(mongoose)
           .findOne({
             tenantId: partition.tenantId,
             isTemporary: { $ne: true },
-            subagentThread: { $exists: false },
             user: { $nin: [null, ''] },
             'messages.0': { $exists: true },
             $or: [
@@ -454,7 +462,9 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       ]);
       const last = latest?.updatedAt ?? latest?.createdAt;
       if (retained) section.empty = 'outside';
-      else if (last && since && last < since) section.empty = 'older';
+      // A retention increase can advance the coverage marker. It is not a first-ever date.
+      else if (last && window && last < window.since) section.empty = 'older';
+      else if (last && window && last < window.start) section.empty = 'expired';
       else if (last && (last < start || last >= end)) section.empty = 'outside';
       else section.empty = 'never';
       return [section];
@@ -495,7 +505,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     const missed = calls.filter(({ agentId, misses }) => agentId && misses.length > 0);
     const [agents, servers] = await Promise.all([
       agentNames(input, [...new Set(missed.map(({ agentId }) => agentId))]),
-      input.agentId ? [] : serverNames(input, [...new Set(calls.map(({ tool }) => tool))]),
+      serverNames(input, [...new Set(calls.map(({ tool }) => tool))]),
     ]);
     return { calls, agents, servers };
   }

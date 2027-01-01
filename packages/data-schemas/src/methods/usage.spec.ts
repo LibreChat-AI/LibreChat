@@ -401,6 +401,12 @@ describe('tool results', () => {
         misses: [{ field: 'timeout', count: 1, days: [now] }],
       },
     ]);
+    const selected = await getUsageCalls({
+      ...report,
+      agentId: 'agent_caller',
+      configured: ['Unrelated'],
+    });
+    expect(selected.servers).toEqual(['Data_mcp_Warehouse']);
     // Neither an agent nor a server of another tenant is named.
     expect(rest).toEqual({
       agents: new Map([['agent_caller', 'Support helper']]),
@@ -517,6 +523,7 @@ it('distinguishes retained activity, calls without runs, pre-collection chats an
     messages: [new mongoose.Types.ObjectId()],
     createdAt: new Date('2099-01-01'),
     conversationId: 'older',
+    subagentThread: { parentConversationId: 'private' },
   });
   expect((await read()).empty).toBe('older');
   const run = { ...use, tenantId: scope.tenantId, kind: 'agent', itemId: scope.agentId } as const;
@@ -532,4 +539,29 @@ it('distinguishes retained activity, calls without runs, pre-collection chats an
   expect((await read()).empty).toBeUndefined();
   await recordItemUsage({ ...run, at: now, failed: true });
   expect(await read()).toMatchObject({ kind: 'agent', uses: 1, failed: 1 });
+});
+
+it('recognizes activity outside retention after recording began', async () => {
+  const { getUsageSections, updateUsageCoverage } = createUsageMethods(mongoose);
+  const tenantId = 'short';
+  const agentId = 'agent_expired';
+  await updateUsageCoverage(tenantId, new Date('2099-01-01'), 7);
+  await mongoose.models.Conversation.collection.insertOne({
+    tenantId,
+    agent_id: agentId,
+    user: 'one',
+    messages: [new mongoose.Types.ObjectId()],
+    createdAt: new Date('2099-12-22'),
+    conversationId: 'expired',
+  });
+  const [section] = await getUsageSections({
+    tenantId,
+    agentId,
+    start: new Date('2099-12-01'),
+    end: new Date('2100-01-02'),
+    now,
+    configured: [],
+    limit: 5,
+  });
+  expect(section.empty).toBe('expired');
 });

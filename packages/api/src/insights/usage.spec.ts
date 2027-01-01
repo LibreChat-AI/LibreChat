@@ -1,14 +1,20 @@
+import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
-import { Types } from 'mongoose';
+import { fork } from 'node:child_process';
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import {
   SystemRoles,
   agentsEndpointSchema,
   PrincipalType,
+  PrincipalModel,
+  ResourceType,
   PermissionBits,
 } from 'librechat-data-provider';
 import type { AppConfig, UsageMethods } from '@librechat/data-schemas';
-import { createInsightsAccessResolver } from './access';
+import { usageServer, record } from './server.helper';
 import { createUsageHandler } from './usage';
 
 function fixture() {
@@ -50,47 +56,15 @@ function fixture() {
     agents: new Map([['agent_a', 'Support helper']]),
     servers: [],
   }));
-  const editor = { use: true, edit: false, manage: false };
   const handler = createUsageHandler({
     isInsightsEnabled: () => false,
-    resolveAccess: createInsightsAccessResolver({
-      isInsightsEnabled: () => true,
-      getAgents: async (filter) =>
-        filter.tenantId === 'other'
-          ? []
-          : [{ _id: new Types.ObjectId(), id: 'agent_a', name: 'Support helper' }],
-      getUserPrincipals: async ({ userId }) => [
-        { principalType: PrincipalType.USER, principalId: userId },
-        { principalType: PrincipalType.PUBLIC },
-        ...(userId === 'group'
-          ? [{ principalType: PrincipalType.GROUP, principalId: 'team' }]
-          : []),
-        ...(userId === 'role'
-          ? [{ principalType: PrincipalType.ROLE, principalId: 'analyst' }]
-          : []),
-      ],
-      getRoleByName: async () => ({ permissions: { AGENTS: { USE: editor.use } } }),
-      getEffectivePermissions: async () =>
-        PermissionBits.VIEW | (editor.edit ? PermissionBits.EDIT : 0),
-      hasCapabilityForPrincipals: async ({ capability }) =>
-        capability === 'manage:agents' && editor.manage,
-      findAccessibleResources: async (principals, _type, required, ids) => {
-        const granted = principals.some(
-          ({ principalType, principalId }) =>
-            principalType === PrincipalType.PUBLIC ||
-            ['team', 'analyst', 'viewer'].includes(String(principalId)),
-        );
-        const bits = PermissionBits.VIEW | (granted ? PermissionBits.VIEW_INSIGHTS : 0);
-        return (bits & required) === required ? ids : [];
-      },
-    }),
+    resolveAccess: async () => ({ enabled: false, scopes: [], agents: [] }),
     resolveUsageItem: async ({ ownerId }) => (!ownerId || ownerId === 'owner' ? item : null),
     getItemUsage: async () => totals,
     getUsageSince: async (_tenantId, now = new Date(), kind) => (kind ? now : new Date(0)),
     getToolResults,
     getUsageCalls,
-    getUsageSections: async ({ agentId }) =>
-      agentId === 'agent_a' ? [{ ...totals, kind: 'agent', items: [] }] : [],
+    getUsageSections: async () => [],
     getUsageComparison: async () => ({ page: 1, items: [], hasMore: false }),
   });
   app.get('/:view', (req, res) => {
@@ -105,7 +79,7 @@ function fixture() {
     );
   });
   const client = request(app);
-  return { client, viewer, totals, settings, toolRating, getToolResults, getUsageCalls, editor };
+  return { client, viewer, totals, settings, toolRating, getToolResults, getUsageCalls };
 }
 
 it('limits small audiences for owners only and rechecks access every time', async () => {
@@ -214,57 +188,194 @@ it('shows what to fix to all-activity admins of the tenant, by the rules that ar
   await client.get('/fixes?days=30').expect(404);
 });
 
-it.each(['sections', 'tools', 'fixes'])(
-  'checks live agent access on /%s before reporting',
-  async (view) => {
-    const { client, viewer, settings } = fixture();
-    const url = '/' + view + '?days=7&scope=agents&agentIds=';
-    for (const id of [
-      'owner',
-      'viewer',
-      'use-only',
-      'stranger',
-      'admin',
-      'group',
-      'role',
-      'revoked',
-    ]) {
-      viewer.id = id;
-      viewer.role = id === 'admin' ? SystemRoles.ADMIN : SystemRoles.USER;
-      const allowed = ['admin', 'viewer', 'group', 'role'].includes(id);
-      const result = await client.get(url + 'agent_a').expect(allowed ? 200 : 403);
-      const missing = await client.get(url + 'agent_missing').expect(403);
-      if (!allowed) expect(result.text).toBe(missing.text);
-      if (allowed && view === 'sections') {
-        expect(result.body).toMatchObject([{ kind: 'agent', uses: 9 }]);
-      }
-      if (allowed && view === 'fixes') {
-        expect(result.body.items).toMatchObject([{ tool: 'web_search', reason: 'rate' }]);
-      }
-    }
-    viewer.id = 'viewer';
-    await client.get(url + 'agent_a&agentIds=agent_b').expect(400);
-    Object.assign(viewer, { tenantId: 'other' });
-    await client.get(url + 'agent_a').expect(403);
-    settings.usageStats = false;
-    await client.get(url + 'agent_a').expect(404);
-  },
-);
+describe('selected usage', () => {
+  let mongo: MongoMemoryServer;
+  const owner = new Types.ObjectId();
+  const viewer = new Types.ObjectId();
+  const member = new Types.ObjectId();
+  const basic = new Types.ObjectId();
+  const bits = PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS;
+  const tenantId = 'one';
+  const user = { id: String(viewer), tenantId, role: String(SystemRoles.USER) };
+  const url = (view: string) => '/' + view + '?days=7&scope=agents&agentIds=';
+  const revoke = () => mongoose.models.AclEntry.deleteOne({ principalId: viewer, tenantId });
 
-it('offers the selected agent editor only while the viewer can open it', async () => {
-  const { client, viewer, editor } = fixture();
-  const report = async () =>
-    (await client.get('/fixes?days=7&scope=agents&agentIds=agent_a').expect(200)).body;
-  viewer.id = 'viewer';
-  expect(await report()).toMatchObject({ canOpenAgent: false, items: [{ tool: 'web_search' }] });
-  editor.edit = true;
-  expect(await report()).toMatchObject({ canOpenAgent: true });
-  editor.use = false;
-  expect(await report()).toMatchObject({ canOpenAgent: false });
-  editor.use = true;
-  editor.edit = false;
-  viewer.role = SystemRoles.ADMIN;
-  expect(await report()).toMatchObject({ canOpenAgent: false });
-  editor.manage = true;
-  expect(await report()).toMatchObject({ canOpenAgent: true });
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    createModels(mongoose);
+    await tenantStorage.run({ tenantId }, () =>
+      createMethods(mongoose).getRoleByName(SystemRoles.USER),
+    );
+  });
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo?.stop();
+  });
+  beforeEach(async () => {
+    await mongoose.models.ItemUsage.deleteMany({});
+    await mongoose.models.AclEntry.deleteMany({});
+    await mongoose.models.Agent.deleteMany({});
+    await mongoose.models.Group.deleteMany({});
+    const agent = await mongoose.models.Agent.create({
+      tenantId,
+      author: owner,
+      id: 'agent_a',
+      name: 'Support helper',
+      provider: 'openai',
+      model: 'test',
+    });
+    const group = await mongoose.models.Group.create({
+      tenantId,
+      name: 'Team',
+      memberIds: [String(member)],
+    });
+    const grant = {
+      tenantId,
+      resourceType: ResourceType.AGENT,
+      resourceId: agent._id,
+      grantedBy: owner,
+      permBits: bits,
+    };
+    await mongoose.models.AclEntry.create([
+      { ...grant, principalType: PrincipalType.PUBLIC },
+      {
+        ...grant,
+        principalType: PrincipalType.USER,
+        principalModel: PrincipalModel.USER,
+        principalId: viewer,
+      },
+      {
+        ...grant,
+        principalType: PrincipalType.USER,
+        principalModel: PrincipalModel.USER,
+        principalId: basic,
+        permBits: PermissionBits.VIEW,
+      },
+      {
+        ...grant,
+        principalType: PrincipalType.GROUP,
+        principalModel: PrincipalModel.GROUP,
+        principalId: group._id,
+      },
+      {
+        ...grant,
+        principalType: PrincipalType.ROLE,
+        principalModel: PrincipalModel.ROLE,
+        principalId: 'analyst',
+      },
+    ]);
+  });
+
+  it.each(['sections', 'tools', 'fixes'])('checks live grants on /%s', async (view) => {
+    const current = { ...user };
+    const settings = { usageStats: true };
+    const client = request(usageServer(current, settings));
+    const read = () => client.get(url(view) + 'agent_a');
+    const missing = await client.get(url(view) + 'agent_missing').expect(403);
+    for (const id of [owner, basic, new Types.ObjectId()]) {
+      current.id = String(id);
+      expect((await read().expect(403)).text).toBe(missing.text);
+    }
+    for (const role of ['analyst', SystemRoles.ADMIN]) {
+      current.role = role;
+      await read().expect(200);
+    }
+    current.role = SystemRoles.USER;
+    current.id = String(member);
+    await read().expect(200);
+    current.id = String(viewer);
+    current.tenantId = 'other';
+    await read().expect(403);
+    current.tenantId = tenantId;
+    await read().expect(200);
+    await client.get(url(view) + 'agent_a&agentIds=agent_b').expect(400);
+    await revoke();
+    expect((await read().expect(403)).text).toBe(missing.text);
+    settings.usageStats = false;
+    await read().expect(404);
+  });
+
+  it('keeps failures on different servers separate even with a common suffix', async () => {
+    const db = createMethods(mongoose);
+    const client = request(usageServer(user));
+    const read = async () => (await client.get(url('fixes') + 'agent_a').expect(200)).body.items;
+    const miss = (name: string, days: number) =>
+      db.recordItemUsage({
+        tenantId,
+        userId: user.id,
+        kind: 'call',
+        agentId: 'agent_a',
+        secret: 'test',
+        itemId: 'search_mcp_' + name,
+        at: new Date(Date.now() - days * 86400000),
+        cause: 'failed',
+        fault: 'auth',
+      });
+    for (const name of ['East_mcp_Library', 'West_mcp_Library']) {
+      await mongoose.models.MCPServer.create({
+        tenantId,
+        author: owner,
+        config: {},
+        serverName: name.replace('_mcp_', ' mcp '),
+      });
+      for (const day of [1, 2, 3]) await miss(name, day);
+    }
+    expect(await read()).toEqual([]);
+    await miss('East_mcp_Library', 1);
+    await miss('East_mcp_Library', 2);
+    expect(await read()).toMatchObject([{ server: 'East_mcp_Library', tool: 'search', count: 5 }]);
+  });
+
+  it('only links the editor with both edit and use access', async () => {
+    const client = request(usageServer(user));
+    const read = async () =>
+      (await client.get(url('fixes') + 'agent_a').expect(200)).body.canOpenAgent;
+    const use = (enabled: boolean) =>
+      mongoose.models.Role.updateOne(
+        { name: SystemRoles.USER, tenantId },
+        { $set: { 'permissions.AGENTS.USE': enabled } },
+      );
+    await use(true);
+    expect(await read()).toBe(false);
+    await mongoose.models.AclEntry.updateOne(
+      { principalId: viewer },
+      { $set: { permBits: bits | PermissionBits.EDIT } },
+    );
+    expect(await read()).toBe(true);
+    await use(false);
+    expect(await read()).toBe(false);
+  });
+
+  it('shares each write once and sees revocation across two server processes', async () => {
+    const local = request(usageServer(user));
+    const child = fork(path.join(__dirname, 'server.helper.ts'), [mongo.getUri(), user.id], {
+      execArgv: ['-r', 'ts-node/register/transpile-only', '-r', 'tsconfig-paths/register'],
+      env: {
+        ...process.env,
+        TS_NODE_PROJECT: path.join(__dirname, '../../tsconfig.json'),
+        TS_NODE_BASEURL: '.',
+        TS_NODE_COMPILER_OPTIONS: JSON.stringify({
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+        }),
+      },
+    });
+    try {
+      const port = await new Promise<number>((resolve, reject) => {
+        child.once('message', resolve);
+        child.once('error', reject);
+        child.once('exit', (code) => reject(new Error('Server exited with ' + code)));
+      });
+      const remote = request('http://127.0.0.1:' + port);
+      const pathName = url('sections') + 'agent_a';
+      expect((await local.get(pathName).expect(200)).body[0].uses).toBe(1);
+      await record(user.id);
+      expect((await remote.get(pathName).expect(200)).body[0].uses).toBe(2);
+      await revoke();
+      await remote.get(pathName).expect(403);
+    } finally {
+      child.kill();
+    }
+  }, 30000);
 });

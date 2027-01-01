@@ -90,7 +90,7 @@ export function createUsageHandler(deps: Deps) {
       const admin = hasAdminInsights(user.role, insights.enabled, deps.isInsightsEnabled());
       const scope = {
         tenantId: user.tenantId,
-        configured: admin ? Object.keys(req.config?.mcpConfig ?? {}) : [],
+        configured: admin || view === 'fixes' ? Object.keys(req.config?.mcpConfig ?? {}) : [],
       };
       const now = new Date();
       const retention = config.usageStatsRetentionDays ?? 90;
