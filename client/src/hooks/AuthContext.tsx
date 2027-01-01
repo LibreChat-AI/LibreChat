@@ -465,6 +465,16 @@ const AuthContextProvider = ({
       setIsAuthReady(true);
       return;
     }
+    /** Navigating back to login from login drops the manual sign-in choice and return address. */
+    const showLogin = () => {
+      if (authConfig?.optional === true || isRequiredTwoFactorSetupRoute()) {
+        return;
+      }
+      const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (path !== withBasePath('/login').toLowerCase()) {
+        navigate(buildLoginRedirectUrl());
+      }
+    };
     const refreshGeneration = request.getAuthGeneration();
     refreshToken.mutate(undefined, {
       onSuccess: (data: t.TRefreshTokenResponse | undefined) => {
@@ -529,12 +539,7 @@ const AuthContextProvider = ({
         if (authConfig?.test === true) {
           return;
         }
-        if (isRequiredTwoFactorSetupRoute()) {
-          return;
-        }
-        if (authConfig?.optional !== true) {
-          navigate(buildLoginRedirectUrl());
-        }
+        showLogin();
       },
       onError: (error) => {
         if (isExternalRedirectRef.current) {
@@ -565,12 +570,7 @@ const AuthContextProvider = ({
         if (authConfig?.test === true) {
           return;
         }
-        if (isRequiredTwoFactorSetupRoute()) {
-          return;
-        }
-        if (authConfig?.optional !== true) {
-          navigate(buildLoginRedirectUrl());
-        }
+        showLogin();
       },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deps are stable at mount; adding refreshToken causes infinite re-fire
