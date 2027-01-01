@@ -1,15 +1,17 @@
 import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
 import type { ChatEvent, ChatErrorData } from 'librechat-data-provider';
+import type { StreamStatusResponse } from './host';
 import type { TerminalContext } from './terminal';
 import {
   handoffToReplacement,
+  readReplacementStatus,
   authorizeTerminalTeardown,
   clearPendingApprovalForTerminal,
   clearAttachedGenerationCreatedAt,
 } from './terminal';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
 import { MAX_RETRIES, getReconnectDelay, getRecoverySteerId } from './start';
-import { settleAfterRetryCeiling } from './ceiling';
+import { settleAfterRetryCeiling, settleTerminalRun } from './ceiling';
 import { restoreReleasedSource } from './steers';
 import { recoverMissingStream } from './missing';
 import { closePendingPause } from '../pending';
@@ -131,6 +133,17 @@ async function handleServedError(
   run.reconnectAttempt = 0;
 }
 
+/** Whether the status proves that a run other than this attachment's came last, and has ended. */
+const isReplacementOver = (status: StreamStatusResponse, generationCreatedAt?: number): boolean => {
+  const latest = status.createdAt ?? status.terminalOutcome?.createdAt;
+  return (
+    supportsGenerationProtocolV2(status) &&
+    status.active === false &&
+    latest != null &&
+    latest !== generationCreatedAt
+  );
+};
+
 /**
  * Error event handler - handles BOTH:
  * 1. HTTP-level errors (status present) - 404, 409, network failures (0)
@@ -160,11 +173,19 @@ export async function handleTransportFailure(
   host.pane.refreshBalance();
 
   if (responseCode === 409) {
-    const handedOff = await handoffToReplacement(ctx, sub.conversationId());
-    if (!sub.isCurrent()) {
+    const conversationId = sub.conversationId();
+    const status = await readReplacementStatus(ctx, conversationId);
+    const handedOff = status != null && (await handoffToReplacement(ctx, conversationId, status));
+    if (handedOff || !sub.isCurrent()) {
       return;
     }
-    if (handedOff) {
+    /** The newer run can be over before this pane learns of it. Nothing is left to attach to,
+     *  and the fence refuses every retry of this one. */
+    if (status != null && isReplacementOver(status, generationCreatedAt)) {
+      run.reconnectAttempt = Math.max(run.reconnectAttempt, 1);
+      sub.close();
+      host.events.flushPendingDeltas();
+      await settleTerminalRun(ctx, status);
       return;
     }
   }
