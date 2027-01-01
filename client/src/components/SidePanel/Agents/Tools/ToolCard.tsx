@@ -2,6 +2,7 @@ import { memo, useState } from 'react';
 import { resolveAppUrl } from 'librechat-data-provider';
 import { TooltipAnchor, VerifiedIcon } from '@librechat/client';
 import { Check, Globe, Info, Settings, Star, User } from 'lucide-react';
+import type { Ref } from 'react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem, ItemStatus } from './items/types';
 import MCPServerContact, {
@@ -17,6 +18,7 @@ import { cn } from '~/utils';
 interface ToolCardProps {
   item: AgentItem;
   selected: boolean;
+  buttonRef?: Ref<HTMLButtonElement>;
   readOnly?: boolean;
   onToggle: (item: AgentItem) => void;
   onConfigure?: (item: AgentItem) => void;
@@ -91,6 +93,7 @@ function ItemIconView({ item, size }: ItemIconProps) {
 function ToolCardImpl({
   item,
   selected,
+  buttonRef,
   readOnly,
   onToggle,
   onConfigure,
@@ -135,6 +138,8 @@ function ToolCardImpl({
     >
       <button
         type="button"
+        ref={buttonRef}
+        disabled={item.kind === 'tool' && item.unavailable && !selected}
         onClick={() => onToggle(item)}
         aria-pressed={readOnly ? undefined : selected}
         className={cn(

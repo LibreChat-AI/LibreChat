@@ -70,6 +70,31 @@ describe('MarketplaceCatalog', () => {
     expect(screen.queryByText('com_ui_tools_unavailable3')).toBeNull();
   });
 
+  test('missing cards show the tool kind and can only be detached, with focus passed on', () => {
+    const removed = jest.fn();
+    render(
+      <MarketplaceCatalog
+        items={[]}
+        selectedIds={new Set()}
+        onToggle={jest.fn()}
+        unavailable={['old', 'gone', 'ask_user_question']}
+        attached={['old', 'ask_user_question']}
+        onRemoveMissing={removed}
+      />,
+    );
+    const first = screen.getByRole('button', {
+      name: /unavailable1 .*kind_tools .*unavailable_status/,
+      pressed: true,
+    });
+    const detached = screen.getByRole('button', { name: /unavailable2/, pressed: false });
+    expect(detached).toBeDisabled();
+    fireEvent.click(first);
+    expect(removed).toHaveBeenCalledWith(
+      'old',
+      screen.getByRole('button', { name: /com_ui_ask_user/ }),
+    );
+  });
+
   test('empty catalog shows "no results" message', () => {
     render(<MarketplaceCatalog items={[]} selectedIds={new Set()} onToggle={jest.fn()} />);
     expect(screen.getByText('com_ui_tools_search_no_results')).toBeInTheDocument();

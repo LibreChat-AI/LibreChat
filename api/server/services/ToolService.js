@@ -9,8 +9,7 @@ const {
   sendEvent,
   getToolkitKey,
   filterAdminTools,
-  isAdminToolAllowed,
-  filterAdminExecutionTools,
+  selectExecutionTools,
   createGitHubCompareRegistry,
   getUserMCPAuthMap,
   createAuthIdentityContext,
@@ -50,7 +49,6 @@ const {
   createLocalToolSearch,
   getSafeErrorMetadata,
   isContentFilterError,
-  isFileAuthoringToolDefinition,
   normalizeActionToolName,
   ASK_USER_QUESTION_TOOL_NAME,
   splitMCPToolKey,
@@ -69,7 +67,6 @@ const {
   createCommandSecrets,
   createWorkerStatusReader,
   loadWorkspaceLifecycleTools,
-  WORKTREE_LIFECYCLE_TOOLS,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
   resolveAttachedWorkspaceCommandTimeoutMax,
@@ -1923,62 +1920,18 @@ async function loadToolsForExecution({
   });
   Object.assign(configurable, configuration);
 
-  const fileAuthoringToolNames = new Set(
-    toolRegistry
-      ? Array.from(toolRegistry.values())
-          .filter((definition) => isFileAuthoringToolDefinition(definition))
-          .map((definition) => definition.name)
-      : [],
-  );
-  const specialToolNames = new Set([
-    AgentConstants.TOOL_SEARCH,
-    AgentConstants.PROGRAMMATIC_TOOL_CALLING,
-    AgentConstants.BASH_PROGRAMMATIC_TOOL_CALLING,
-    AgentConstants.BASH_TOOL,
-    AgentConstants.SKILL_TOOL,
-    AgentConstants.READ_FILE,
-    ...fileAuthoringToolNames,
-    ...WORKTREE_LIFECYCLE_TOOLS,
-  ]);
-
-  let ptcOrchestratedToolNames = [];
-  if (canLoadPTC) {
-    ptcOrchestratedToolNames = Array.from(toolRegistry.values())
-      .filter(
-        (toolDef) =>
-          !specialToolNames.has(toolDef.name) &&
-          isAdminToolAllowed(toolDef.name, appConfig) &&
-          (toolDef.allowed_callers ?? ['direct']).includes('code_execution') &&
-          (activeCodeExecutionToolNames == null || activeCodeExecutionToolNames.has(toolDef.name)),
-      )
-      .map((toolDef) => toolDef.name);
-  }
-
-  const requestedNonSpecialToolNames = toolNames.filter((name) => !specialToolNames.has(name));
-  const { allowed: adminAllowedExecutionTools, unavailable: adminUnavailable } =
-    filterAdminExecutionTools(requestedNonSpecialToolNames, appConfig, agent?.id);
-  const allowedNonSpecialToolNames = adminAllowedExecutionTools.filter((name) => {
-    if (name !== Tools.execute_code) {
-      return true;
-    }
-    const allowed = codeExecutionEnabled && toolRegistry?.has(Tools.execute_code) === true;
-    if (!allowed) {
-      logger.warn(
-        `[loadToolsForExecution] Skipping unregistered or unauthorized ${Tools.execute_code}. ` +
-          `User: ${req.user.id} | Agent: ${agent?.id ?? 'unknown'}`,
-      );
-    }
-    return allowed;
+  const { regularToolNames, actionToolNames, getUnavailable } = selectExecutionTools({
+    toolNames,
+    toolRegistry,
+    activeCodeExecutionToolNames,
+    config: appConfig,
+    agentId: agent?.id,
+    userId: req.user.id,
+    codeExecutionEnabled,
+    isPTC,
+    canLoadPTC,
+    unavailable,
   });
-  const allToolNamesToLoad = isPTC
-    ? [...new Set([...allowedNonSpecialToolNames, ...ptcOrchestratedToolNames])]
-    : allowedNonSpecialToolNames;
-
-  const actionToolNames = [];
-  const regularToolNames = [];
-  for (const name of allToolNamesToLoad) {
-    (isActionTool(name) ? actionToolNames : regularToolNames).push(name);
-  }
 
   if (regularToolNames.length > 0) {
     const includesWebSearch = regularToolNames.includes(Tools.web_search);
@@ -2046,14 +1999,11 @@ async function loadToolsForExecution({
     configurable.ptcToolMap = ptcToolMap;
   }
 
-  const finalUnavailable =
-    adminUnavailable.size > 0 ? new Map([...unavailable, ...adminUnavailable]) : unavailable;
-
   return {
     configurable,
     mcpSignIns,
     mcpRefused: selection.mcpRefused,
-    unavailable: finalUnavailable.size ? finalUnavailable : undefined,
+    unavailable: getUnavailable(),
     loadedTools: allLoadedTools,
   };
 }

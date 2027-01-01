@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  createCatalogFilter,
   filterAdminTools,
   isAdminToolAllowed,
   isGovernedAdminTool,
@@ -93,6 +94,20 @@ describe('admin tool filter', () => {
     expect(
       isAdminCatalogToolAllowed('example', { filteredTools: ['Example.js'] }, ['Example.js']),
     ).toBe(false);
+  });
+
+  it('checks filenames before loading and resolves the module name or toolkit after loading', () => {
+    const files = ['Example.js', 'Example.test.js', 'Example.spec.js', 'Other.js'];
+    const blocked = createCatalogFilter({ filteredTools: ['Example.js'] }, []);
+    expect(files.filter(blocked.load)).toEqual(['Other.js']);
+    const included = createCatalogFilter(
+      { includedTools: ['example', 'kit'], filteredTools: ['Example.js', 'kit'] },
+      [{ name: 'Kit', pluginKey: 'kit' }],
+    );
+    expect(files.filter(included.load)).toEqual(['Example.js', 'Other.js']);
+    expect(included.allows('example', 'Example.js')).toBe(true);
+    expect(included.allows('other', 'Other.js')).toBe(false);
+    expect(included.allows('kit_child')).toBe(true);
   });
 
   it('logs one warning per agent and active filter rather than once per message', () => {

@@ -1,15 +1,14 @@
 import { useState, useRef } from 'react';
-import { Check, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { Button, EmptyState, Skeleton } from '@librechat/client';
 import type { AgentItem, ItemFilter, ItemStatus } from './items/types';
 import type { TranslationKeys } from '~/hooks/useLocalize';
-import { nameUnavailableTools } from './items/unavailable';
+import { unavailableToolItems } from './items/unavailable';
 import { ScrollSentinel } from '~/components/ui';
 import { itemKey } from './items/selectors';
 import { useLocalize } from '~/hooks';
 import { CompactEmpty } from './List';
 import ToolCard from './ToolCard';
-import { cn } from '~/utils';
 
 type View = NonNullable<ItemFilter['view']>;
 
@@ -142,41 +141,23 @@ export default function MarketplaceCatalog({
           </li>
         ))}
         {!more &&
-          nameUnavailableTools(unavailable, localize).map(({ id, name }, index) => {
-            const selected = attached?.includes(id) === true;
-            return (
-              <li key={`missing:${id}`}>
-                <button
-                  type="button"
-                  aria-pressed={selected}
-                  disabled={!selected}
-                  ref={(node) => {
-                    missing.current[index] = node;
-                  }}
-                  onClick={() =>
-                    onRemoveMissing?.(
-                      id,
-                      missing.current.find((button, i) => i > index && button && !button.disabled),
-                    )
-                  }
-                  className={cn(
-                    'touch:h-36 focus-visible:ring-focus-control border-border-control flex h-32 w-full items-start justify-between rounded-2xl border p-4 text-start text-sm font-semibold whitespace-normal focus-visible:ring-2 focus-visible:ring-inset',
-                    selected && 'border-status-success bg-status-success/10',
-                  )}
-                >
-                  <span className="flex flex-col gap-1">
-                    <span>{name}</span>
-                    <span className="text-text-secondary font-normal">
-                      {localize('com_ui_tools_unavailable_status')}
-                    </span>
-                  </span>
-                  {selected && (
-                    <Check className="text-status-success size-5 shrink-0" aria-hidden="true" />
-                  )}
-                </button>
-              </li>
-            );
-          })}
+          unavailableToolItems(unavailable, localize).map((item, index) => (
+            <li key={`missing:${item.id}`}>
+              <ToolCard
+                item={item}
+                selected={attached?.includes(item.id) === true}
+                buttonRef={(node) => {
+                  missing.current[index] = node;
+                }}
+                onToggle={() =>
+                  onRemoveMissing?.(
+                    item.id,
+                    missing.current.find((button, i) => i > index && button && !button.disabled),
+                  )
+                }
+              />
+            </li>
+          ))}
         {showSkeletons &&
           Array.from({ length: SKELETON_COUNT }, (_, index) => (
             <li key={`skeleton:${index}`} aria-hidden="true">

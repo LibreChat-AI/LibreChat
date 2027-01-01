@@ -248,7 +248,7 @@ describe('ToolsMarketplaceDialog', () => {
     render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
     fireEvent.click(
       screen.getByRole('button', {
-        name: 'com_ui_tools_unavailable com_ui_tools_unavailable_status',
+        name: 'com_ui_tools_unavailable com_ui_tools_kind_tools com_ui_tools_unavailable_status',
         pressed: true,
       }),
     );

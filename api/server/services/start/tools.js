@@ -4,12 +4,10 @@ const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const { Tools, ImageVisionTool } = require('librechat-data-provider');
 const {
-  getToolkitKey,
-  isAdminCatalogToolAllowed,
+  createCatalogFilter,
   getGitHubCompareCatalogTools,
   getSessionSendCatalogTools,
   getSessionStartCatalogTools,
-  isToolModuleFile,
   oaiToolkit,
   geminiToolkit,
   BoundedCalculator,
@@ -33,25 +31,13 @@ const { toolkits } = require('~/app/clients/tools/manifest');
  * @returns {Record<string, FunctionTool>} An object mapping each tool's plugin key to its instance.
  */
 function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] }) {
-  const filterConfig = { filteredTools: adminFilter, includedTools: adminIncluded };
-  const hasIncluded = Array.isArray(adminIncluded) && adminIncluded.length > 0;
-  const hasFiltered = Array.isArray(adminFilter) && adminFilter.length > 0;
+  const filter = createCatalogFilter(
+    { filteredTools: adminFilter, includedTools: adminIncluded },
+    toolkits,
+  );
   const tools = [];
-  /* Structured Tools Directory */
-  const files = fs.readdirSync(directory);
-
-  if (hasIncluded && hasFiltered) {
-    logger.warn(
-      'Both `includedTools` and `filteredTools` are defined; `filteredTools` will be ignored.',
-    );
-  }
-
-  for (const file of files) {
+  for (const file of fs.readdirSync(directory).filter(filter.load)) {
     const filePath = path.join(directory, file);
-    if (!isToolModuleFile(file) || (!hasIncluded && adminFilter.includes(file))) {
-      continue;
-    }
-
     let ToolClass = null;
     try {
       ToolClass = require(filePath);
@@ -75,7 +61,7 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
       continue;
     }
 
-    if (!isAdminCatalogToolAllowed(toolInstance.name, filterConfig, [file])) {
+    if (!filter.allows(toolInstance.name, file)) {
       continue;
     }
 
@@ -91,9 +77,7 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
   ];
   for (const toolInstance of basicToolInstances) {
     const formattedTool = formatFunctionTool(toolInstance);
-    const rawName = formattedTool[Tools.function].name;
-    const toolkitKey = getToolkitKey({ toolkits, toolName: rawName });
-    if (!isAdminCatalogToolAllowed(rawName, filterConfig, toolkitKey ? [toolkitKey] : undefined)) {
+    if (!filter.allows(formattedTool[Tools.function].name)) {
       continue;
     }
     tools.push(formattedTool);

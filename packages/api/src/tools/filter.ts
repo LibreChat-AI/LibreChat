@@ -1,8 +1,11 @@
 import { logger } from '@librechat/data-schemas';
 import { GitHubCompareToolName } from '@librechat/agents';
+import type { TPlugin } from 'librechat-data-provider';
 import { GEMINI_IMAGE_GEN_TOOL, IMAGE_GEN_OAI_TOOL, toolkitParent } from '~/tools/toolkits/mapping';
 import { ASK_USER_QUESTION_TOOL_NAME } from '~/agents/hitl/askUserQuestionTool';
 import { SEND_MESSAGE, START_SESSION } from '~/agents/sessions/contract';
+import { isToolModuleFile } from './discovery';
+import { getToolkitKey } from './format';
 
 export interface AdminToolFilterConfig {
   filteredTools?: readonly string[] | null;
@@ -74,6 +77,27 @@ export function isAdminCatalogToolAllowed(
   return hasIncluded
     ? config!.includedTools!.some((entry) => names.has(entry))
     : !config!.filteredTools!.some((entry) => names.has(entry));
+}
+
+/**
+ * Reject blocked filenames before loading any module. An allowlist can also name
+ * the tool inside a file, so check that list only after discovering its name.
+ */
+export function createCatalogFilter(config: AdminToolFilterConfig, toolkits: TPlugin[]) {
+  const included = hasEntries(config.includedTools);
+  if (included && hasEntries(config.filteredTools)) {
+    logger.warn(
+      'Both `includedTools` and `filteredTools` are defined; `filteredTools` will be ignored.',
+    );
+  }
+  return {
+    load: (file: string) =>
+      isToolModuleFile(file) && (included || !config.filteredTools?.includes(file)),
+    allows: (toolName: string, file?: string) => {
+      const alias = file ?? getToolkitKey({ toolkits, toolName });
+      return isAdminCatalogToolAllowed(toolName, config, alias ? [alias] : undefined);
+    },
+  };
 }
 
 /** Runtime decision: leaves non-governed tools (MCP, actions, code, search, memory, skills) untouched. */

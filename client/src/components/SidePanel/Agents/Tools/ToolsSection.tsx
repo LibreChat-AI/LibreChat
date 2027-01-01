@@ -34,7 +34,7 @@ import {
   useDeleteAgentAction,
   useSkillsInfiniteQuery,
 } from '~/data-provider';
-import { findUnavailableToolIds, nameUnavailableTools } from './items/unavailable';
+import { findUnavailableToolIds, unavailableToolItems } from './items/unavailable';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
@@ -325,18 +325,7 @@ export default function ToolsSection({ agentId }: Props) {
       mcpServersMap,
       capabilities: agentsConfig?.capabilities,
     });
-    return nameUnavailableTools(unavailableIds, localize).map(({ id, name }) => {
-      return {
-        kind: 'tool',
-        id,
-        name,
-        description: localize('com_ui_tools_unavailable_status'),
-        iconKey: id === 'ask_user_question' ? 'ask_user_question' : 'tool',
-        status: 'needs_setup',
-        unavailable: true,
-        plugin: { name, pluginKey: id, description: '' } as TPlugin,
-      };
-    });
+    return unavailableToolItems(unavailableIds, localize);
   }, [regularTools, catalogFailure, tools, catalog, mcpServersMap, agentsConfig, localize]);
 
   const memoryTool = useWatch({ control, name: 'memory' });

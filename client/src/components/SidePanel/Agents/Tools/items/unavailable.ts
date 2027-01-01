@@ -5,8 +5,8 @@ import {
   isAgentToolResourceKey,
 } from 'librechat-data-provider';
 import type useLocalize from '~/hooks/useLocalize';
+import type { AgentItem, ToolItem } from './types';
 import type { MCPServerInfo } from '~/common';
-import type { AgentItem } from './types';
 import { builtinName } from './names';
 
 /** Persisted regular or ask-user tools missing from the live catalog (for example admin-hidden). */
@@ -51,16 +51,25 @@ export function findUnavailableToolIds({
   return unavailable;
 }
 
-export function nameUnavailableTools(
+export function unavailableToolItems(
   ids: readonly string[],
   localize: ReturnType<typeof useLocalize>,
-) {
+): ToolItem[] {
   let number = 0;
-  return ids.map((id) => ({
-    id,
-    name:
-      id === 'ask_user_question'
-        ? localize('com_ui_ask_user')
-        : localize('com_ui_tools_unavailable', { number: ++number }),
-  }));
+  return ids.map((id) => {
+    const ask = id === 'ask_user_question';
+    const name = ask
+      ? localize('com_ui_ask_user')
+      : localize('com_ui_tools_unavailable', { number: ++number });
+    return {
+      kind: 'tool',
+      id,
+      name,
+      description: localize('com_ui_tools_unavailable_status'),
+      iconKey: ask ? 'ask_user_question' : 'tool',
+      status: 'needs_setup',
+      unavailable: true,
+      plugin: { name, pluginKey: id, description: '' },
+    };
+  });
 }
