@@ -6,11 +6,11 @@ import type {
   AgentTriggerDeliveryStatus,
   AgentTriggerDeliveryFailure,
 } from '@librechat/data-schemas';
-import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type { AgentTriggerEnqueueOptions, AgentTriggerEnvelope } from '../agents/triggers';
+import type { PreflightGrant } from '~/agents/authority/contract';
 import type { SlotClaimResult } from './capacity';
 
 export interface ScheduleLimits {
@@ -408,10 +408,9 @@ export type ScheduleMCPPreflight = (
     manual?: boolean;
     /**
      * The grant a schedule is being created or edited with. It is not stored yet, so it is
-     * handed over: readiness then covers the MCP tools it allows, as for a stored grant, and
-     * the grant the edit replaces is not consulted.
+     * handed over so readiness covers the MCP tools it allows.
      */
-    grant?: Pick<ScheduledMCPEnrollment, 'consents' | 'everything' | 'tools'>;
+    grant?: PreflightGrant;
   },
 ) => Promise<ScheduleMCPOutcome[]>;
 

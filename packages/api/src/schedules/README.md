@@ -486,11 +486,15 @@ routing is supported only through its Authorization header; resource tokens
 cannot enter URLs, subprocess arguments, OBO assertions or OAuth exchanges.
 No login refresh token or second credential store is added.
 
-When an enabled schedule is created, the host checks the owner's new grant at
-`activation` before the schedule and grant are inserted together. Both availability
-settings probe the allowed servers. A failed probe blocks creation with "Skip the run".
-The probe's grant belongs only to that creation request. Edits, re-enabling a
-schedule and running it use stored consent for bearer authorization.
+When an enabled schedule is created, both availability settings probe the servers
+in the owner's new grant at `activation`. With "Skip the run", an edit that supplies
+a new grant also probes that grant. The host checks that the saved schedule and grant
+revisions still match the edit before and after the bearer lookup. A failed server
+probe blocks a strict save. A preflight timeout can block either setting.
+
+The new grant belongs only to that request until the schedule and grant are saved
+together. Permissive edits, edits without a new grant (including re-enabling),
+and runs use stored consent for bearer authorization.
 
 The request captures owner, tenant and enrolled root identity, including restored
 approval requests. Every mint/use rechecks current authority and the owner's allowed tools.

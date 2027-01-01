@@ -40,7 +40,7 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-async function setup() {
+async function setup(onMail?: () => Promise<void>) {
   const user = { id: new mongoose.Types.ObjectId().toString(), role: 'USER' } as IUser;
   const methods = createMethods(mongoose);
   const storage = createScheduleMCPConsentStorage(mongoose);
@@ -135,6 +135,7 @@ async function setup() {
         server: resource.serverName,
         saved: (await storage.readRunGrant(identity)) != null,
       });
+      if (resource.serverName === 'mail' && stage === 'activation') await onMail?.();
       return {
         state: 'ready',
         accessToken: 'test-only',
@@ -145,6 +146,7 @@ async function setup() {
       };
     },
   });
+  const connected: string[] = [];
   const preflightMCP = createScheduleMCPPreflight({
     execution: createRunGrantExecution({
       storage,
@@ -167,6 +169,7 @@ async function setup() {
         serverName,
         context: requestScopedConnections,
       });
+      connected.push(serverName);
       return {
         fetchToolsSnapshot: async () => ({
           tools: [{ name: 'read', inputSchema: { type: 'object' as const } }],
@@ -227,10 +230,22 @@ async function setup() {
     await handlers.updateSchedule(req, res as Response);
     return methods.getScheduleById(id, user.id);
   }
+  async function choice(identity: ScheduledMCPIdentity, ...servers: string[]) {
+    const view = await service.view(identity);
+    return {
+      expectedRevision: view.revision,
+      offerDigest: view.offer!.digest,
+      lifetimeHours: 1,
+      allow: Object.fromEntries(servers.map((server) => [server, ['read']])),
+    };
+  }
   return {
     create,
     edit,
+    choice,
+    methods,
     service,
+    connected,
     probes,
     limits,
     storage,
@@ -269,6 +284,149 @@ it.each([true, false])(
   },
 );
 
+it('checks a strict edit against the servers it will grant', async () => {
+  const f = await setup();
+  await f.create(true);
+  const { identity } = f.probes[0];
+  const authorization = await f.choice(identity, 'files', 'mail');
+  const saved = await f.edit(identity.scheduleId, { name: 'Both', authorization });
+  expect(saved).toMatchObject({
+    name: 'Both',
+    configRevision: 1,
+    mcpConsent: { scheduleRevision: 1 },
+  });
+  expect(saved?.mcpConsent?.consents.map((c) => c.resource.serverName).sort()).toEqual([
+    'files',
+    'mail',
+  ]);
+});
+
+it('renews an expired grant on a strict edit', async () => {
+  const f = await setup();
+  await f.create(true);
+  const { identity } = f.probes[0];
+  const id = identity.scheduleId;
+  await mongoose.models.Schedule.updateOne(
+    { id },
+    {
+      $set: {
+        'mcpConsent.grantedAtMs': 1,
+        'mcpConsent.absoluteExpiresAtMs': 2,
+        'mcpConsent.consents.$[].grantedAtMs': 1,
+        'mcpConsent.consents.$[].absoluteExpiresAtMs': 2,
+      },
+    },
+  );
+  await expect(f.check(id)).rejects.toMatchObject({
+    outcomes: [expect.objectContaining({ reason: 'consent_expired' })],
+  });
+  const authorization = await f.choice(identity, 'files');
+  expect(await f.edit(id, { name: 'Renewed', authorization })).toMatchObject({ configRevision: 1 });
+  await expect(f.check(id)).resolves.toEqual([{ server: 'files', status: 'ready' }]);
+});
+
+it('keeps the saved grant through a refused probe, a failed write and a retry', async () => {
+  let offline = true;
+  const f = await setup(async () => {
+    if (offline) throw new Error('mail unavailable');
+  });
+  await f.create(true);
+  const { identity } = f.probes[0];
+  const id = identity.scheduleId;
+  const before = await f.methods.getScheduleById(id);
+  const edit = async () =>
+    f.edit(id, {
+      name: 'Mail',
+      authorization: await f.choice(identity, 'mail'),
+    });
+  expect(await edit()).toEqual(before);
+  offline = false;
+  jest.spyOn(f.methods, 'updateScheduleById').mockRejectedValueOnce(new Error('write failed'));
+  await expect(edit()).rejects.toThrow('write failed');
+  expect(await f.methods.getScheduleById(id)).toEqual(before);
+  await expect(f.check(id)).resolves.toEqual([{ server: 'files', status: 'ready' }]);
+  expect(await edit()).toMatchObject({ name: 'Mail', configRevision: 1 });
+  await expect(f.check(id)).resolves.toEqual([{ server: 'mail', status: 'ready' }]);
+});
+
+it('keeps an overlapping run and a winning edit independent of the losing grant', async () => {
+  const f = await setup(async () => {
+    await f.check(id);
+    await f.edit(id, { name: 'Winner', authorization: await f.choice(identity, 'files') });
+  });
+  await f.create(true);
+  const { identity } = f.probes[0];
+  const id = identity.scheduleId;
+  const saved = await f.edit(id, {
+    name: 'Loser',
+    authorization: await f.choice(identity, 'mail'),
+  });
+  expect(saved).toMatchObject({ name: 'Winner', configRevision: 1 });
+  expect(f.connected).not.toContain('mail');
+  expect(f.probes.filter((p) => p.stage === 'mint').map((p) => p.server)).toEqual(['files']);
+  await expect(f.check(id)).resolves.toEqual([{ server: 'files', status: 'ready' }]);
+});
+
+it('refuses a strict replacement revoked during the bearer lookup', async () => {
+  const f = await setup(async () => {
+    await f.service.revoke(identity, authorization.expectedRevision!);
+  });
+  await f.create(true);
+  const { identity } = f.probes[0];
+  const authorization = await f.choice(identity, 'mail');
+  const saved = await f.edit(identity.scheduleId, { name: 'Mail', authorization });
+  expect(f.connected).not.toContain('mail');
+  expect(saved).toMatchObject({
+    configRevision: 0,
+    mcpConsent: { revokedAtMs: expect.any(Number) },
+  });
+});
+
+it('keeps permissive edits on the stored bearer path', async () => {
+  const f = await setup();
+  await f.create(false);
+  const { identity } = f.probes[0];
+  const authorization = await f.choice(identity, 'mail');
+  const saved = await f.edit(identity.scheduleId, { name: 'Mail', authorization });
+  expect(saved).toMatchObject({ configRevision: 1 });
+  expect(f.probes.map((p) => p.server)).not.toContain('mail');
+  await expect(f.check(identity.scheduleId)).resolves.toEqual([
+    { server: 'mail', status: 'ready' },
+  ]);
+});
+
+it('requires a stored grant on enable and a strict edit without a new choice', async () => {
+  const f = await setup();
+  await f.create(true);
+  const { identity } = f.probes[0];
+  const id = identity.scheduleId;
+  const { revision } = await f.service.view(identity);
+  await f.service.revoke(identity, revision!);
+  expect(await f.edit(id, { name: 'Refused' })).toMatchObject({ name: 'Digest' });
+  await f.edit(id, { enabled: false });
+  expect(await f.edit(id, { enabled: true })).toMatchObject({ enabled: false });
+});
+
+it('checks a new agent against its own offer on a strict edit', async () => {
+  const f = await setup();
+  await f.create(true);
+  const { identity } = f.probes[0];
+  const agentId = 'other';
+  const draft = await f.service.draft({ ...identity, agentId, scheduleId: 'draft' });
+  const saved = await f.edit(identity.scheduleId, {
+    agent_id: agentId,
+    authorization: {
+      offerDigest: draft.offer!.digest,
+      allow: { mail: ['read'] },
+      lifetimeHours: 1,
+    },
+  });
+  expect(saved).toMatchObject({
+    agent_id: agentId,
+    mcpConsent: { consents: [{ identity: { agentId }, resource: { serverName: 'mail' } }] },
+  });
+});
+
 it('uses saved consent on enable and when changing strictness', async () => {
   const f = await setup();
   const result = await f.create(true, false);
@@ -278,13 +436,7 @@ it('uses saved consent on enable and when changing strictness', async () => {
   expect(f.probes).toEqual([]);
   expect(await f.edit(id, { enabled: true })).toMatchObject({ enabled: true });
   for (const mcpStrict of [false, true]) {
-    const view = await f.service.view(f.probes[0].identity);
-    const authorization = {
-      expectedRevision: view.revision,
-      offerDigest: view.offer!.digest,
-      lifetimeHours: 1,
-      allow: { files: ['read'] },
-    };
+    const authorization = await f.choice(f.probes[0].identity, 'files');
     expect(await f.edit(id, { mcpStrict, authorization })).toMatchObject({ mcpStrict });
   }
   expect(f.probes).toContainEqual(expect.objectContaining({ saved: true, stage: 'activation' }));

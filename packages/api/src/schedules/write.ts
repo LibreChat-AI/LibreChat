@@ -15,6 +15,7 @@ import type {
 import type { ScheduleMethods, StoredCadence, ISchedule } from '@librechat/data-schemas';
 import type { ScheduleUserContext, ScheduleMCPPreflight, ScheduleLimits } from './types';
 import type { GrantOfferOptions } from '~/agents/authority/service';
+import type { PendingGrant } from '~/agents/authority/contract';
 import type { ServerRequest } from '~/types';
 import {
   hasEnd,
@@ -387,7 +388,7 @@ export interface ScheduleWriter {
     signal: AbortSignal,
     limits: ScheduleLimits,
     scheduleId: string,
-    grant?: ISchedule['mcpConsent'],
+    grant?: PendingGrant,
     strict?: boolean,
   ) => Promise<Refusal | null>;
   checkPayload: (
@@ -464,8 +465,8 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
     signal: AbortSignal,
     limits: ScheduleLimits,
     scheduleId: string,
-    /** The grant a schedule is being created with: not stored yet, so not found by its id. */
-    grant?: ISchedule['mcpConsent'],
+    /** The grant that will be written with this schedule. */
+    grant?: PendingGrant,
     /**
      * The schedule runs only while every server is ready (`mcpStrict`). Otherwise a server
      * that is not ready does not refuse the write: each run is started without it.
