@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
-import type { registerShutdownTask } from '~/app/shutdown';
-import { getSafeErrorMetadata } from '~/utils/errors';
+import type { registerShutdownTask } from '../app/shutdown';
+import { getSafeErrorMetadata } from '../utils/errors';
 import { waitMinimum } from './answer';
 
 /** How long a shutdown waits for mails that are still being sent. */
