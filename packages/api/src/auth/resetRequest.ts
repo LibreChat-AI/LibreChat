@@ -1,7 +1,10 @@
 import { logger } from '@librechat/data-schemas';
+import { ErrorTypes } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { UserDocumentId } from './verification';
 import type { ServerRequest } from '~/types/http';
+import type { MailWork } from './mail';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { isLocalAccount } from './password';
 
@@ -121,4 +124,67 @@ export async function issuePasswordReset(
 
   logger.info(`[requestPasswordReset] Link emailed. [User ID: ${user._id}]`);
   return { message: PASSWORD_RESET_REQUEST_MESSAGE };
+}
+
+interface PasswordResetDeps extends PasswordResetRequestDeps {
+  mails: Pick<MailWork, 'answer'>;
+  getPreAuthConfig: () => Promise<AppConfig>;
+  getAccountConfig: (user: PasswordResetRecipient) => Promise<AppConfig>;
+  isAllowedDomain: (email: string, domains?: string[] | null) => boolean;
+  find: (email: string) => Promise<PasswordResetRecipient | null>;
+  emailEnabled: () => boolean;
+  clientUrl: string;
+  appName: () => string;
+}
+
+/**
+ * Two-phase domain check: the pre-auth config (`librechat.yaml` plus the `__base__` override,
+ * cached) blocks globally denied domains before the user lookup, then the account's config (its
+ * role's overrides, in its tenant if any) is checked after it.
+ *
+ * The first check returns an Error (HTTP 400): it says that the domain is blocked for everyone.
+ * After it, every address gets the same answer. No link is issued when the account's config
+ * cannot be read, so a broader policy never decides the reset.
+ */
+export function createPasswordReset(
+  deps: PasswordResetDeps,
+): (req: { body: { email: string } }) => Promise<{ message: string } | Error> {
+  const reset = async (email: string, base: AppConfig): Promise<void> => {
+    const user = await deps.find(email);
+    let config = base;
+    if (user) {
+      try {
+        config = await deps.getAccountConfig(user);
+      } catch (error) {
+        logger.error(
+          "[requestPasswordReset] Failed to resolve the account's config; no link issued:",
+          getSafeErrorMetadata(error),
+        );
+        return;
+      }
+    }
+    if (!deps.isAllowedDomain(email, config?.registration?.allowedDomains)) {
+      logger.warn("[requestPasswordReset] The account's config blocked the domain");
+      return;
+    }
+    await issuePasswordReset(deps, {
+      user,
+      emailEnabled: deps.emailEnabled(),
+      clientUrl: deps.clientUrl,
+      appName: deps.appName(),
+    });
+  };
+
+  return async ({ body: { email } }) => {
+    const base = await deps.getPreAuthConfig();
+    if (!deps.isAllowedDomain(email, base?.registration?.allowedDomains)) {
+      logger.warn('[requestPasswordReset] Blocked - email domain not allowed');
+      return Object.assign(new Error('Email domain not allowed'), { code: ErrorTypes.AUTH_FAILED });
+    }
+    return deps.mails.answer(
+      { message: PASSWORD_RESET_REQUEST_MESSAGE },
+      () => reset(email, base),
+      '[requestPasswordReset] Request failed',
+    );
+  };
 }
