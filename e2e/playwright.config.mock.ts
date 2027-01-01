@@ -49,6 +49,9 @@ const gitHostServerPath = path.resolve(rootPath, 'e2e/setup/fake-git-host-server
 const GIT_HOST_PORT = process.env.E2E_GIT_HOST_PORT || '8793';
 const gitHostKeyPath = path.resolve(rootPath, 'e2e/.generated/git-host.key');
 const gitHostCertPath = path.resolve(rootPath, 'e2e/.generated/git-host.crt');
+/** Stands in for `cdn.jsdelivr.net`, where the app loads its code editor from. */
+const editorServerPath = path.resolve(rootPath, 'e2e/setup/fake-editor-server.js');
+const EDITOR_PORT = process.env.E2E_EDITOR_PORT || '8796';
 /**
  * The GitHub App of the agent events scenarios, which the fake git host also plays. Events stay
  * off in the lane's config: those scenarios turn them on for themselves and off again
@@ -571,6 +574,23 @@ function ensureGitHostCertificate() {
   );
 }
 
+/**
+ * Sends the browser's requests for `cdn.jsdelivr.net` to the local editor server. Switches, not a
+ * route: with interception on, the undocked artifact window never gets its style sheet.
+ */
+function editorHostArgs(): string[] {
+  const address = `127.0.0.1:${EDITOR_PORT}`;
+  const { publicKey } = new crypto.X509Certificate(fs.readFileSync(gitHostCertPath));
+  const key = publicKey.export({ type: 'spki', format: 'der' });
+  return [
+    `--host-resolver-rules=MAP cdn.jsdelivr.net ${address}`,
+    /** Artifact previews are public pages, which Chromium keeps from calling a local address. */
+    `--ip-address-space-overrides=${address}=public`,
+    /** `ignoreHTTPSErrors` leaves out the service worker that serves a static preview. */
+    `--ignore-certificate-errors-spki-list=${crypto.createHash('sha256').update(key).digest('base64')}`,
+  ];
+}
+
 function neutralizeCredentialEnv(env: NodeJS.ProcessEnv, keep: Set<string>) {
   for (const key of Object.keys(env)) {
     if (!keep.has(key) && SECRET_KEY_PATTERN.test(key)) {
@@ -671,6 +691,8 @@ export default defineConfig({
       use: {
         ...devices['Desktop Chrome'],
         ...(chromiumChannel ? { channel: chromiumChannel } : {}),
+        /** A spec with `launchOptions` of its own goes without. */
+        launchOptions: { args: editorHostArgs() },
       },
     },
     path.resolve(__dirname, 'specs/mock'),
@@ -769,6 +791,22 @@ export default defineConfig({
         E2E_GIT_HOST_CERT: gitHostCertPath,
       },
       url: `https://localhost:${GIT_HOST_PORT}/`,
+      ignoreHTTPSErrors: true,
+      stdout: 'pipe',
+      timeout: 60_000,
+      reuseExistingServer: false,
+    },
+    {
+      // Answers the browser's requests to cdn.jsdelivr.net: the editor's files, the rest passed on.
+      command: `node ${editorServerPath}`,
+      cwd: rootPath,
+      env: {
+        ...process.env,
+        E2E_EDITOR_PORT: EDITOR_PORT,
+        E2E_GIT_HOST_KEY: gitHostKeyPath,
+        E2E_GIT_HOST_CERT: gitHostCertPath,
+      },
+      url: `https://127.0.0.1:${EDITOR_PORT}/`,
       ignoreHTTPSErrors: true,
       stdout: 'pipe',
       timeout: 60_000,
