@@ -5,6 +5,7 @@ import { LockKeyhole, Plus } from 'lucide-react';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
 import { Button, EmptyState, useToastContext } from '@librechat/client';
 import {
+  agentParameterKey,
   MemoryScope,
   MemoryAccess,
   SystemRoles,
@@ -21,9 +22,9 @@ import {
 } from 'librechat-data-provider';
 import type { Agent, AgentUpdateParams } from 'librechat-data-provider';
 import type { FieldNamesMarkedBoolean } from 'react-hook-form';
+import type { AgentParameterConfig, ResolvedAgentParameterSettings } from './parameters';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { TranslationKeys } from '~/hooks/useLocalize';
-import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
@@ -319,6 +320,7 @@ export function composeAgentUpdatePayload(
   }
 
   return {
+    modelParameterSettings,
     payload: {
       name,
       artifacts,
@@ -421,7 +423,11 @@ export function computeInstructionsPromptChanged(
 
 /** PATCH only edits. A form reset fills defaults that older records never stored.
  * Sending a whole form also undoes unrelated edits made in another tab. */
-function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdateParams {
+export function agentChanges(
+  payload: AgentUpdateParams,
+  stored?: Agent,
+  settings?: ResolvedAgentParameterSettings,
+): AgentUpdateParams {
   if (!stored) return payload;
   const changes = { ...payload };
   for (const key of Object.keys(payload) as Array<keyof AgentUpdateParams & keyof Agent>) {
@@ -435,6 +441,18 @@ function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdatePa
   if (legacyPicks || skills.some((key) => key in changes)) {
     changes.skills_scope = payload.skills_scope;
     changes.skills_enabled = payload.skills_enabled;
+  }
+  // Leave unsupported legacy values dormant on unrelated PATCHes. A changed selection
+  // or parameter must send the filtered set, as must an explicit administrator drop.
+  if (
+    settings?.family === 'mistral' &&
+    'model_parameters' in changes &&
+    !Object.keys(stored.model_parameters ?? {}).some((key) =>
+      settings.drops.has(agentParameterKey(key, settings.family)),
+    ) &&
+    isEqual(payload.model_parameters, pruneAgentModelParameters(stored.model_parameters, settings))
+  ) {
+    delete changes.model_parameters;
   }
   // A second tab may have changed the other parts of this selection.
   if ('provider' in changes || 'model' in changes || 'model_parameters' in changes) {
@@ -1198,6 +1216,7 @@ function AgentPanelBody({
         const changes = agentChanges(
           basePayload,
           isSavedAgentOption(data.agent, agent_id) ? data.agent : undefined,
+          composed.modelParameterSettings,
         );
         if (
           data.avatar_action === 'upload' &&

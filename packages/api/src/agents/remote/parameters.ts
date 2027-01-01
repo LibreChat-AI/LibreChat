@@ -1,5 +1,7 @@
 import {
   callerMay,
+  resolveAgentParameterProfile,
+  agentParameterKey,
   omitsSamplingParameters,
   supportsAdaptiveThinking,
   getBedrockClaudeMaxOutput,
@@ -8,11 +10,7 @@ import {
 import type { Agent, TEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RemoteReasoningDeps } from './reasoning';
-import {
-  parameterKey,
-  resolveAgentInferenceParameters,
-  resolveParameterFamily,
-} from '../inference';
+import { resolveAgentInferenceParameters } from '../inference';
 import { getAgentLockedFields } from '~/modelSpecs/locks';
 import { resolveRemoteReasoning } from './reasoning';
 import { getAgentInferencePolicy } from '../input';
@@ -67,8 +65,8 @@ export function applyCallerParameters(params: {
   const { model, locked, caller, provider, reasoned, customParams } = params;
   const own = reasoned ?? params.own;
   const target = { provider, model, customParams };
-  const family = resolveParameterFamily(provider, customParams);
-  const key = (name: string) => parameterKey(name, family);
+  const { family } = resolveAgentParameterProfile(provider, customParams);
+  const key = (name: string) => agentParameterKey(name, family);
   const lockedKeys = new Set([...(locked ?? [])].map(key));
   const { parameters: fitting } = resolveAgentInferenceParameters({
     ...target,

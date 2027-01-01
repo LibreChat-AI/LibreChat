@@ -1,6 +1,11 @@
 import { z } from 'zod';
-import { tConversationSchema, THINKING_BLOCK_BINDING } from 'librechat-data-provider';
-import type { Agent, TEndpoint } from 'librechat-data-provider';
+import {
+  resolveAgentParameterProfile,
+  agentParameterKey,
+  tConversationSchema,
+  THINKING_BLOCK_BINDING,
+} from 'librechat-data-provider';
+import type { ParameterFamily, Agent, TEndpoint } from 'librechat-data-provider';
 import { sanitizeModelParameters } from './parameters';
 
 type InferenceIssue = {
@@ -56,7 +61,6 @@ export function retainAgentInferenceInput(
   };
 }
 
-export type Family = 'openai' | 'anthropic' | 'google' | 'bedrock' | 'mistral';
 type CustomDefinition = NonNullable<
   NonNullable<TEndpoint['customParams']>['paramDefinitions']
 >[number];
@@ -168,22 +172,8 @@ const mistral: Fields = {
   stop: flat.stop,
 };
 
-const profiles: Record<Family, Fields> = { openai, anthropic, google, bedrock, mistral };
+const profiles: Record<ParameterFamily, Fields> = { openai, anthropic, google, bedrock, mistral };
 const builtinKeys = new Set(Object.values(profiles).flatMap((fields) => Object.keys(fields)));
-const aliases: Readonly<Record<string, string>> = {
-  max_context_tokens: 'maxContextTokens',
-  frequencyPenalty: 'frequency_penalty',
-  presencePenalty: 'presence_penalty',
-  thinking_budget: 'thinkingBudget',
-  top_k: 'topK',
-  stopSequences: 'stop',
-  stop_sequences: 'stop',
-  reasoningEffort: 'reasoning_effort',
-  reasoningSummary: 'reasoning_summary',
-  reasoningMode: 'reasoning_mode',
-  reasoningContext: 'reasoning_context',
-};
-
 // Admin declarations describe flat wire extras, never clients or request identity.
 const conversationKeys = new Set(
   Object.keys(flat).map((key) => key.replace(/_/g, '').toLowerCase()),
@@ -329,40 +319,6 @@ function isCustomKey(key: string): boolean {
   );
 }
 
-function knownFamily(provider: string): Family | undefined {
-  switch (provider.toLowerCase()) {
-    case 'openai':
-    case 'azureopenai':
-      return 'openai';
-    case 'anthropic':
-      return 'anthropic';
-    case 'google':
-    case 'vertexai':
-      return 'google';
-    case 'bedrock':
-      return 'bedrock';
-    case 'mistral':
-    case 'mistralai':
-      return 'mistral';
-    default:
-      return undefined;
-  }
-}
-
-/** The name under which a family of providers knows a setting that others call differently. */
-export function parameterKey(key: string, family: Family): string {
-  if (key === 'topP' || key === 'top_p') {
-    return family === 'openai' ? 'top_p' : 'topP';
-  }
-  if (['max_tokens', 'maxTokens', 'maxOutputTokens', 'max_output_tokens'].includes(key)) {
-    if (family === 'openai') {
-      return 'max_tokens';
-    }
-    return family === 'bedrock' || family === 'mistral' ? 'maxTokens' : 'maxOutputTokens';
-  }
-  return Object.prototype.hasOwnProperty.call(aliases, key) ? aliases[key] : key;
-}
-
 function customSchema(
   definition: CustomDefinition,
   builtinValue?: unknown,
@@ -434,28 +390,6 @@ export function isAgentInferenceExtension(definition: CustomDefinition): boolean
   );
 }
 
-/** Which set of parameter names and ranges a provider's settings follow. */
-export function resolveParameterFamily(
-  provider: string,
-  customParams?: TEndpoint['customParams'],
-): Family {
-  const nativeFamily =
-    knownFamily(provider) ?? (provider.toLowerCase().startsWith('mistral') ? 'mistral' : undefined);
-  const override = customParams?.defaultParamsEndpoint?.toLowerCase() ?? '';
-  if (nativeFamily === 'mistral') {
-    if (override === 'openrouter') {
-      return 'openai';
-    }
-    const overrideFamily = knownFamily(override);
-    return overrideFamily != null && overrideFamily !== 'openai' ? overrideFamily : 'mistral';
-  }
-  return (
-    ((nativeFamily == null || nativeFamily === 'openai') && knownFamily(override)) ||
-    nativeFamily ||
-    'openai'
-  );
-}
-
 /** Projects persisted or submitted settings without admitting SDK constructor options. */
 export function resolveAgentInferenceParameters({
   parameters,
@@ -470,20 +404,17 @@ export function resolveAgentInferenceParameters({
   customParams?: TEndpoint['customParams'];
   availableRegions?: readonly string[];
 }): InferenceResult {
-  const family = resolveParameterFamily(provider, customParams);
-  const isOpenRouter =
-    provider.toLowerCase() === 'openrouter' ||
-    customParams?.defaultParamsEndpoint?.toLowerCase() === 'openrouter';
+  const { family, openRouter } = resolveAgentParameterProfile(provider, customParams);
   let fields = profiles[family];
   if (family === 'bedrock' && /anthropic|claude/i.test(model)) {
     fields = bedrockAnthropic;
   }
-  if (family === 'openai' && isOpenRouter) {
+  if (openRouter) {
     fields = openrouter;
   }
   const definitions = new Map(
     (customParams?.paramDefinitions ?? []).map((definition) => [
-      parameterKey(definition.key, family),
+      agentParameterKey(definition.key, family),
       definition,
     ]),
   );
@@ -529,7 +460,7 @@ export function resolveAgentInferenceParameters({
     if (value == null || (typeof value === 'string' && value.trim() === '')) {
       continue;
     }
-    const target = parameterKey(key, family);
+    const target = agentParameterKey(key, family);
     const builtin = Object.prototype.hasOwnProperty.call(fields, target);
     const definition = definitions.get(target);
     let schema = builtin ? fields[target] : undefined;

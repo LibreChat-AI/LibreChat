@@ -445,3 +445,74 @@ describe('Hydrogen saved Agent controls', () => {
     expect(settings.visibleParameters.map((param) => param.key)).not.toContain('thinkingLevel');
   });
 });
+
+it('offers only accepted controls and preserves saved sampling settings on a Mistral endpoint', () => {
+  const settings = resolveAgentParameterSettings({
+    provider: 'Mistral',
+    model: 'mistral-large-latest',
+    endpointsConfig: { Mistral: { order: 0, type: EModelEndpoint.custom } },
+    webSearchAllowed: true,
+  });
+  const keys = settings.visibleParameters.map(({ key }) => key);
+  expect(keys).not.toContain('useResponsesApi');
+  expect(keys).toEqual(expect.arrayContaining(['temperature', 'topP', 'maxTokens', 'stop']));
+  expect(settings.visibleParameters.find(({ key }) => key === 'temperature')?.range?.max).toBe(1);
+  const saved = { ...defaults, top_p: 0.7, max_tokens: 512, useResponsesApi: true };
+  expect(pruneAgentModelParameters(saved, settings)).toMatchObject({ topP: 0.7, maxTokens: 512 });
+  expect(pruneAgentModelParameters(saved, settings)).not.toHaveProperty('useResponsesApi');
+});
+
+it.each<[string, string | undefined, string]>([
+  ['Mistral', undefined, 'maxTokens'],
+  ['MISTRAL-proxy', 'custom', 'maxTokens'],
+  ['MistralAI', 'openAI', 'maxTokens'],
+  ['Mistral', 'azureOpenAI', 'maxTokens'],
+  ['Mistral', 'unknown', 'maxTokens'],
+  ['Mistral', 'anthropic', 'thinkingBudget'],
+  ['Mistral', 'google', 'url_context'],
+  ['Mistral', 'vertexai', 'url_context'],
+  ['Mistral', 'bedrock', 'region'],
+  ['Mistral', 'openrouter', 'promptCache'],
+  ['Gateway', 'mistralai', 'maxTokens'],
+  ['Gateway', 'mistral', 'maxTokens'],
+  ['Gateway', 'custom', 'useResponsesApi'],
+  ['Anthropic', 'google', 'thinkingBudget'],
+  ['Google', 'anthropic', 'url_context'],
+])(
+  'resolves %s with %s settings for an opaque deployment',
+  (provider, defaultParamsEndpoint, key) => {
+    const settings = resolveAgentParameterSettings({
+      provider,
+      model: defaultParamsEndpoint === 'bedrock' ? 'amazon.nova-pro-v1:0' : 'deployment',
+      endpointsConfig: {
+        [provider]: {
+          order: 0,
+          type: EModelEndpoint.custom,
+          customParams: { defaultParamsEndpoint },
+        },
+      },
+      webSearchAllowed: true,
+    });
+    expect(settings.parameterKeys.has(key)).toBe(true);
+  },
+);
+
+it('waits for discovery before pruning a Mistral alias backed by a native provider', () => {
+  const target = { provider: 'Mistral', model: 'deployment', webSearchAllowed: true };
+  const saved = { ...defaults, thinkingBudget: 4096 };
+  expect(pruneAgentModelParameters(saved, resolveAgentParameterSettings(target))).toBe(saved);
+  const settings = resolveAgentParameterSettings({
+    ...target,
+    endpointsConfig: {
+      Mistral: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        provider: EModelEndpoint.anthropic,
+        customParams: { defaultParamsEndpoint: 'google' },
+      },
+    },
+  });
+  expect(settings.parameterKeys.has('effort')).toBe(true);
+  expect(settings.parameterKeys.has('url_context')).toBe(false);
+  expect(pruneAgentModelParameters(saved, settings)).toBe(saved);
+});

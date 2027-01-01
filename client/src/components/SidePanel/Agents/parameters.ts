@@ -4,7 +4,8 @@ import {
   tConversationSchema,
   EModelEndpoint,
   applyModelAwareDefaults,
-  getEndpointField,
+  agentParameterKey,
+  resolveAgentParameterProfile,
   getSettingsKeys,
   normalizeEndpointName,
   resolveModelCatalogKey,
@@ -12,6 +13,7 @@ import {
   ReasoningParameterFormat,
 } from 'librechat-data-provider';
 import type {
+  ParameterFamily,
   AgentModelParameters,
   SettingDefinition,
   TModelReasoning,
@@ -39,6 +41,8 @@ export type ResolvedAgentParameterSettings = {
   /** Whether the agent or endpoint config currently requests provider-native web search. */
   nativeWebSearchRequested: boolean;
   schemaResolved: boolean;
+  family: ParameterFamily;
+  drops: ReadonlySet<string>;
 };
 
 const NON_CONTROL_PARAMETER_KEYS = new Set<keyof AgentModelParameters>(['model']);
@@ -71,10 +75,31 @@ export function resolveAgentParameterSettings({
 }): ResolvedAgentParameterSettings {
   const resolvedEndpointsConfig = endpointsConfig ?? {};
   const parameterEndpoint = resolveModelCatalogKey(provider, resolvedEndpointsConfig);
-  const endpointType = getEndpointField(resolvedEndpointsConfig, parameterEndpoint, 'type');
-  const customParams = resolvedEndpointsConfig[parameterEndpoint]?.customParams;
-  const [combinedKey, endpointKey] = getSettingsKeys(endpointType ?? parameterEndpoint, model);
-  const overriddenEndpointKey = customParams?.defaultParamsEndpoint ?? endpointKey;
+  const config = resolvedEndpointsConfig[parameterEndpoint];
+  const customParams = config?.customParams;
+  const endpoint = config?.type ?? parameterEndpoint;
+  const { family, openRouter } = resolveAgentParameterProfile(
+    endpoint === EModelEndpoint.custom ? (config?.provider ?? provider) : endpoint,
+    customParams,
+  );
+  // An absent custom catalog may still be loading, including its provider override.
+  const unresolved =
+    config == null &&
+    endpoint !== EModelEndpoint.bedrock &&
+    (family === 'mistral' || !Object.hasOwn(agentParamSettings, endpoint));
+  let profile: string = family;
+  if (openRouter) {
+    profile = 'openrouter';
+  } else if (family === 'openai') {
+    // Preserve native routing defaults for OpenAI and Azure settings.
+    const configured = customParams?.defaultParamsEndpoint ?? endpoint;
+    profile =
+      configured === EModelEndpoint.openAI || configured === EModelEndpoint.azureOpenAI
+        ? configured
+        : EModelEndpoint.custom;
+  }
+  const [combinedKey, endpointKey] = getSettingsKeys(profile, model);
+  const canonical = (key: string) => (family === 'mistral' ? agentParameterKey(key, family) : key);
   const dropParamsMap = startupConfig?.endpointsDropParamsMap;
   const dropParamsEntry =
     dropParamsMap?.[provider] ??
@@ -84,12 +109,19 @@ export function resolveAgentParameterSettings({
     ? dropParamsEntry
     : dropParamsEntry?.[model];
   const dropParamsSet = resolveDropParamsUIKeys(
-    Array.isArray(resolvedDropParams) ? resolvedDropParams : undefined,
-    overriddenEndpointKey,
+    Array.isArray(resolvedDropParams) ? resolvedDropParams.map(canonical) : undefined,
+    endpointKey,
   );
-  const defaultParams =
-    agentParamSettings[combinedKey] ?? agentParamSettings[overriddenEndpointKey];
-  const overriddenParams = customParams?.paramDefinitions;
+  const defaultParams = unresolved
+    ? undefined
+    : (agentParamSettings[combinedKey] ?? agentParamSettings[endpointKey]);
+  const definitions = customParams?.paramDefinitions;
+  const overriddenParams =
+    family === 'mistral'
+      ? definitions?.map((param) =>
+          param.key == null ? param : { ...param, key: canonical(param.key) },
+        )
+      : definitions;
   const overriddenParamsMap = keyBy(overriddenParams ?? [], 'key');
   /** Keep endpoint-recognized keys independent of model visibility. Only explicit
    * administrator drops remove keys from the schema used by both save paths. */
@@ -107,6 +139,9 @@ export function resolveAgentParameterSettings({
     (overriddenParamsMap[param.key] as SettingDefinition) ?? param;
   const parameters = endpointParams.map(applyOverride);
   const parameterKeys = new Set(parameters.map((param) => param.key));
+  if (family === 'mistral' && !dropParamsSet.has('promptPrefix')) {
+    parameterKeys.add('promptPrefix');
+  }
   if (
     endpointKey === EModelEndpoint.bedrock &&
     !dropParamsSet.has('additionalModelRequestFields')
@@ -115,7 +150,7 @@ export function resolveAgentParameterSettings({
   }
   const visibleParameters = applyModelAwareDefaults(
     endpointParams,
-    overriddenEndpointKey,
+    endpointKey,
     model,
     resolvedEndpointsConfig[parameterEndpoint]?.responsesApiRouting,
     modelReasoning,
@@ -150,6 +185,8 @@ export function resolveAgentParameterSettings({
   }
 
   return {
+    family,
+    drops: dropParamsSet,
     schemaResolved,
     parameters,
     parameterKeys,
@@ -168,7 +205,7 @@ export function pruneAgentModelParameters(
   }
 
   const currentKeys = Object.keys(normalizedParameters) as Array<keyof AgentModelParameters>;
-  let prunedParameters: Partial<AgentModelParameters> | undefined;
+  let prunedParameters: Record<string, unknown> | undefined;
 
   for (const key of currentKeys) {
     if (
@@ -180,6 +217,12 @@ export function pruneAgentModelParameters(
     }
 
     prunedParameters ??= { ...normalizedParameters };
+    if (settings.family === 'mistral') {
+      const target = agentParameterKey(key, settings.family);
+      if (settings.parameterKeys.has(target) && prunedParameters[target] == null) {
+        prunedParameters[target] = normalizedParameters[key];
+      }
+    }
     delete prunedParameters[key];
   }
 

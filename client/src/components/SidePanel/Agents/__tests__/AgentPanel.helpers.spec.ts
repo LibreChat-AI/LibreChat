@@ -18,6 +18,7 @@ import type { FieldNamesMarkedBoolean } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import {
   composeAgentUpdatePayload,
+  agentChanges,
   persistAvatarChanges,
   isAvatarUploadOnlyDirty,
   hasPersistedDirtyFields,
@@ -414,6 +415,33 @@ describe('composeAgentUpdatePayload', () => {
       expect(stored.additionalModelRequestFields).toEqual(additionalModelRequestFields);
     },
   );
+
+  it('leaves legacy Mistral settings untouched on a rename and filters them on a parameter edit', () => {
+    const form = createForm();
+    form.provider = 'Mistral';
+    form.model = 'mistral-large-latest';
+    form.agent = {
+      id: 'agent_123',
+      provider: form.provider,
+      model: form.model,
+      model_parameters: { ...form.model_parameters, useResponsesApi: true },
+    } as AgentForm['agent'];
+    const save = () => {
+      const { payload, modelParameterSettings } = composeAgentUpdatePayload(
+        form,
+        'agent_123',
+        { endpointsConfig: { Mistral: { order: 0, type: EModelEndpoint.custom } } },
+        { instructionsPromptChanged: false },
+      );
+      return agentChanges(payload, form.agent, modelParameterSettings);
+    };
+    form.name = 'Edited';
+    expect(save().model_parameters).toBeUndefined();
+    form.model_parameters.temperature = 0.6;
+    const edited = save().model_parameters;
+    expect(edited).toMatchObject({ temperature: 0.6, topP: 1 });
+    expect(edited).not.toHaveProperty('useResponsesApi');
+  });
 
   it('prunes dropped model parameters during submission', () => {
     const form = createForm();

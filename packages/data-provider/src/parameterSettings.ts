@@ -1291,6 +1291,18 @@ export const agentParamSettings: Record<string, SettingsConfiguration | undefine
   return acc;
 }, {});
 
+agentParamSettings.mistral = [
+  librechat.maxContextTokens,
+  bedrock.maxTokens,
+  mistral.temperature,
+  mistral.topP,
+  baseDefinitions.stop,
+  librechat.resendFiles,
+  librechat.imageDetail,
+  openAIParams.disableStreaming,
+  librechat.fileTokenLimit,
+];
+
 export const reasoningSettingKeys = [
   'reasoning_effort',
   'effort',
