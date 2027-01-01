@@ -3,12 +3,13 @@ import { withMongo } from '../db';
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
-test('declining stops provisioning and continuing still requires authenticated acceptance @scenario:openid-consent-first-sign-in', async ({
+test('automatic OpenID asks after sign-in until the account accepts @scenario:openid-consent-first-sign-in', async ({
   page,
 }) => {
   const email = `consent-${crypto.randomUUID()}@example.com`;
   const password = 'TestPassword321!';
-  let handoffs = 0;
+  const account = () => withMongo((db) => db.collection('users').findOne({ email }));
+  await page.addInitScript(() => localStorage.setItem('navVisible', 'true'));
   await page.route('**/api/config', async (route) => {
     const response = await route.fetch();
     const config = await response.json();
@@ -29,33 +30,49 @@ test('declining stops provisioning and continuing still requires authenticated a
 
   // The harness has no OpenID provider. Its handoff provisions a real local account and cookie.
   await page.route('**/oauth/openid', async (route) => {
-    handoffs++;
-    const registered = await page.request.post('/api/auth/register', {
-      data: { email, password, confirm_password: password, name: 'Consent Tester' },
-    });
-    expect(registered.ok()).toBeTruthy();
+    if (!(await account())) {
+      const registered = await page.request.post('/api/auth/register', {
+        data: { email, password, confirm_password: password, name: 'Consent Tester' },
+      });
+      expect(registered.ok()).toBeTruthy();
+    }
     const login = await page.request.post('/api/auth/login', { data: { email, password } });
     expect(login.ok()).toBeTruthy();
     await route.fulfill({ status: 302, headers: { location: '/c/new' } });
   });
 
   try {
-    await page.goto('/login');
-    const prompt = page.getByRole('dialog', { name: 'Terms of Service' });
-    await expect(prompt.getByText('Read these terms.')).toBeVisible();
-    await prompt.getByRole('button', { name: 'Decline' }).click();
-    await expect(prompt).toBeHidden();
-    expect(handoffs).toBe(0);
-    expect(await withMongo((db) => db.collection('users').countDocuments({ email }))).toBe(0);
-
-    await page.reload();
-    await prompt.getByRole('button', { name: 'Accept' }).click();
     const modal = page.getByRole('dialog', { name: 'Terms and conditions' });
+    const signIn = async () => {
+      const terms = page.waitForResponse('**/api/user/terms');
+      await page.goto('/login');
+      await expect(page).toHaveURL(/\/c\/new/);
+      return (await terms).json();
+    };
+    const waitForLogout = async () => {
+      await expect(page.getByLabel('Email')).toBeVisible();
+      // The form appears before the logout response clears the OpenID redirect guard.
+      await page.waitForFunction(() => localStorage.getItem('logoutPending') === null);
+    };
+
+    expect(await signIn()).toMatchObject({ termsAccepted: false });
     await expect(modal.getByText('Read these terms.')).toBeVisible();
-    expect(handoffs).toBe(1);
-    const account = await withMongo((db) => db.collection('users').findOne({ email }));
-    expect(account).toBeTruthy();
-    expect(account?.termsAccepted).not.toBe(true);
+    await modal.getByRole('button', { name: 'I do not accept' }).click();
+    await waitForLogout();
+    expect(await account()).toMatchObject({ termsAccepted: false });
+
+    expect(await signIn()).toMatchObject({ termsAccepted: false });
+    await modal.getByRole('button', { name: 'I accept' }).click();
+    await expect(modal).toBeHidden();
+    expect(await account()).toMatchObject({ termsAccepted: true });
+
+    await page.getByTestId('nav-user').click();
+    await page.getByRole('menuitem', { name: 'Log out' }).click();
+    await waitForLogout();
+
+    expect(await signIn()).toMatchObject({ termsAccepted: true });
+    await expect(page.getByTestId('nav-user')).toBeVisible();
+    await expect(modal).toBeHidden();
   } finally {
     await withMongo((db) => db.collection('users').deleteOne({ email }));
   }
