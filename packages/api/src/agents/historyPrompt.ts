@@ -177,7 +177,11 @@ export function createHistoryPrompt({
     prompt: number;
     recounted: boolean;
   };
-  memory: (prompt: PromptRow[]) => PromptRow[] | null;
+  /**
+   * The history for the memory step, without what only the model is told. Null when that step is
+   * off or can read the prompt itself. Call it after `complete`, which adds such text.
+   */
+  memory: (prompt: PromptRow[], active?: boolean) => PromptRow[] | null;
   /** Renders deferred context updates (and any late ledger) after retrieval; returns added tokens. */
   complete: (
     prompt: PromptRow[],
@@ -249,8 +253,7 @@ export function createHistoryPrompt({
         droppedSummary ||
         droppedToolCalls ||
         context != null;
-      needsMemory ||=
-        hasFile || event.memoryCopy || context != null || isDeferred || hasSteerNotes(before);
+      needsMemory ||= hasFile || event.memoryCopy || context != null || hasSteerNotes(before);
 
       const db = positiveCount(Number(row.tokenCount));
       const recounted =
@@ -282,8 +285,8 @@ export function createHistoryPrompt({
         recounted,
       };
     },
-    memory(prompt) {
-      if (!needsMemory) return null;
+    memory(prompt, active = true) {
+      if (!active || !needsMemory) return null;
       return stripUnresolvedToolCallParts(
         prompt.map((message, i) => {
           if (copies[i] != null) return copies[i];
@@ -320,6 +323,7 @@ export function createHistoryPrompt({
         encoding,
         countTokens,
       });
+      needsMemory ||= notes.size > 0;
       let total = 0;
       for (const [i, context] of notes) {
         const message = prompt[i];

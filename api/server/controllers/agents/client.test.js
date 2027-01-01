@@ -7175,6 +7175,8 @@ describe('AgentClient - titleConvo', () => {
         agent: mockAgent,
         endpoint: EModelEndpoint.agents,
       });
+      /** The memory step is on. */
+      client.processMemory = jest.fn();
       client.conversationId = 'convo-123';
       client.responseMessageId = 'response-123';
       client.shouldSummarize = false;
@@ -9411,7 +9413,7 @@ describe('AgentClient - titleConvo', () => {
       expect(client.memoryPayload[0].content).toBe('What is written here?');
     });
 
-    it('recounts a quote-bearing history row from quote-merged content, also in the memory copy', async () => {
+    it('recounts a quote-bearing history row from quote-merged content and keeps the memory payload unbuilt without file context', async () => {
       const { countFormattedMessageTokens } = require('@librechat/api');
       countFormattedMessageTokens.mockImplementation(({ content }) => {
         const text = Array.isArray(content)
@@ -9446,7 +9448,7 @@ describe('AgentClient - titleConvo', () => {
 
       expect(result.tokenCountMap['msg-1']).toBe(77);
       expect(result.tokenCountMap['msg-2']).toBe(3);
-      expect(client.memoryPayload[0].content).toContain('> quoted excerpt');
+      expect(client.memoryPayload).toBeNull();
     });
 
     describe('context updates', () => {
@@ -9505,6 +9507,13 @@ describe('AgentClient - titleConvo', () => {
         mockAgent.dynamicToolContextMap = {};
         const withoutDate = await client.buildMessages(history(), 'msg-3', {});
         expect(withoutDate.prompt[2].content).toBe('Next question');
+      });
+
+      it('makes no memory copy of the same prompt while the memory step is off', async () => {
+        client.processMemory = undefined;
+        const { prompt } = await client.buildMessages(history(), 'msg-3', {});
+        expect(prompt[2].content).toContain('<context_update>');
+        expect(client.memoryPayload).toBeNull();
       });
 
       it('reuses rows with no prompt-only content in the memory payload', async () => {

@@ -2625,29 +2625,6 @@ class AgentClient extends BaseClient {
       orderedMessages,
       this.responseMessageId,
     );
-    const memoryPayload = history.memory(payload);
-    if (memoryPayload != null) {
-      /** The memory copy feeds `processMemory` through the same
-       *  `formatAgentMessages` replay, which reads `part.media`/`part.steer`
-       *  and ignores `part.quotes` — so a steer whose substance lives in its
-       *  quote must be quote-merged here too or memory extraction never sees
-       *  it. Quote merge only (`resendFiles: false`): file media is exactly
-       *  what the memory copy exists to exclude, and text-only stamps touch
-       *  no file fetch or encode. Runs after the fill above so late-built
-       *  copies are stamped too. */
-      const memorySteerTargets = collectSteerStampTargets(memoryPayload, false);
-      if (memorySteerTargets.length > 0) {
-        await stampSteerPartMedia({
-          client: this,
-          user: this.options.req?.user,
-          payload: memoryPayload,
-          targets: memorySteerTargets,
-          getFiles: db.getFiles,
-          resendFiles: false,
-        });
-      }
-    }
-    this.memoryPayload = memoryPayload;
     /** Read by the skill learning gate: formatting drops what these rows read from outside. */
     this.branchRows = orderedMessages;
     messages = orderedMessages;
@@ -2671,6 +2648,29 @@ class AgentClient extends BaseClient {
       augmentedPrompt,
       turnContext?.ledger,
     );
+    const memoryPayload = history.memory(payload, this.processMemory != null);
+    if (memoryPayload != null) {
+      /** The memory copy feeds `processMemory` through the same
+       *  `formatAgentMessages` replay, which reads `part.media`/`part.steer`
+       *  and ignores `part.quotes` — so a steer whose substance lives in its
+       *  quote must be quote-merged here too or memory extraction never sees
+       *  it. Quote merge only (`resendFiles: false`): file media is exactly
+       *  what the memory copy exists to exclude, and text-only stamps touch
+       *  no file fetch or encode. Runs after the fill above so late-built
+       *  copies are stamped too. */
+      const memorySteerTargets = collectSteerStampTargets(memoryPayload, false);
+      if (memorySteerTargets.length > 0) {
+        await stampSteerPartMedia({
+          client: this,
+          user: this.options.req?.user,
+          payload: memoryPayload,
+          targets: memorySteerTargets,
+          getFiles: db.getFiles,
+          resendFiles: false,
+        });
+      }
+    }
+    this.memoryPayload = memoryPayload;
 
     this.retainedAnswers = await retainedAnswersPromise;
     promptTokens = getAgentPromptTokenEstimate(
