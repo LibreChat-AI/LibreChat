@@ -82,11 +82,10 @@ test.describe('subscriptions an agent makes in a chat', () => {
     await expect(panel).toContainText(`Follow in this chat: ${item}`);
     await expect(panel).toContainText('Say what the reviewer wants.');
     const terms = panel.getByTestId('approval-subscribe');
-    await expect(terms).toContainText(agent.name);
     await expect(terms).toContainText('All event types');
     await expect(terms).toContainText('People with write access only, no bots');
     await expect(terms).toContainText('3 days at most');
-    await expect(terms).toContainText('with only the tools you allow');
+    await expect(panel.getByTestId('follow-choice')).toContainText(agent.name);
     expect((await listSubscriptions(page.request, token, agent.id)).subscriptions).toEqual([]);
 
     await answer(page, 'Follow without tools');
@@ -186,6 +185,46 @@ test.describe('subscriptions an agent makes in a chat', () => {
     await expect(follows(page)).toContainText(`Watching ${REPO}#62`, { timeout: 30_000 });
     const after = await grantOf(page.request, token, id);
     expect([...after.tools.allowed].sort()).toEqual([...wanted].sort());
+  });
+
+  test('keeps every answer in view in a low window @scenario:agent-subscribe-answers-in-view', async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const named = [
+      'approval_probe',
+      'create_work_item',
+      'padded_echo',
+      'recall_fact',
+      'remember_fact',
+      'slow_echo',
+    ].map((tool) => `${tool}_mcp_e2e-memory`);
+    const why = 'To look into the findings of a review, note them, and answer whoever wrote them.';
+    const staged = await prepare(page, ['web_search', ...named]);
+    undo.push(await connectAccount(page, staged.token));
+    await openChat(page, staged);
+    const panel = composerApprovalPanel(page);
+    const answers = panel.getByTestId('follow-answer');
+    const ask = async (number: number, tools: string[], count: number) => {
+      const args = { item: `${REPO}#${number}`, instructions, needs: { tools, why }, bots: true };
+      await sendMessage(page, callTool('subscribe', args));
+      await expect(answers).toHaveCount(count, { timeout: 30_000 });
+      for (const entry of await answers.all()) await expect(entry).toBeInViewport({ ratio: 1 });
+    };
+
+    await ask(60, named, 3);
+    await expect(panel.getByTestId('follow-choice')).toContainText('slow_echo on e2e-memory');
+    await answer(page, 'Don’t follow');
+    await expect(panel).toBeHidden({ timeout: 30_000 });
+
+    await ask(61, named.slice(0, 3), 3);
+    await answer(page, 'Follow with 3 tools');
+    await expect(reply(page, 'subscribe')).toContainText('"subscribed"', { timeout: 30_000 });
+    /** Access that is too small has one answer more. */
+    await ask(62, ['web_search', ...named], 4);
+    await answer(page, 'Don’t follow');
+    await expect(panel).toBeHidden({ timeout: 30_000 });
   });
 
   test('offers the tools it asked for under an event that had none @scenario:agent-subscribe-allows-tools-from-the-notice', async ({

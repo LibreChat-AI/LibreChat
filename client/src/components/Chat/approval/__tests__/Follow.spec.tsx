@@ -137,6 +137,39 @@ it('guesses nothing when the agent names no tools', async () => {
   expect(onDecide).toHaveBeenLastCalledWith(null, undefined);
 });
 
+it('opens the list with what the chosen answer allows', async () => {
+  const ticked = () =>
+    screen.getAllByRole('checkbox', { checked: true }).map((box) => box.getAttribute('id'));
+  const open = () => userEvent.click(button('com_ui_events_notice_choose'));
+  show({ needs });
+  await userEvent.click(button('com_ui_follow_with:2'));
+  await open();
+  expect(ticked()).toEqual([
+    expect.stringMatching(/-execute_code$/),
+    expect.stringMatching(new RegExp(`-${READ}$`)),
+  ]);
+  // Looking changes nothing. Leaving one out does.
+  expect(onDecide).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole('checkbox', { name: 'com_ui_run_code' }));
+  expect(onDecide).toHaveBeenLastCalledWith('approve', expect.objectContaining({ tools: [READ] }));
+  expect(button('com_ui_follow_chosen:1')).toHaveAttribute('aria-pressed', 'true');
+  await userEvent.click(button('com_ui_follow_without'));
+  await open();
+  expect(screen.queryAllByRole('checkbox', { checked: true })).toEqual([]);
+});
+
+it('says until when access would last, and until when it does, to the minute', () => {
+  const view = show({ needs });
+  const end = screen.getByText(/^com_ui_access_until:/).textContent ?? '';
+  expect(end).toMatch(/\d:\d\d\D/);
+  expect(end).not.toMatch(/\d:\d\d:\d\d/);
+  view.unmount();
+  mockGrant.mockReturnValue(held(['execute_code', READ]));
+  show({ needs, subscription: 'sub_1' });
+  expect(screen.getByText(/^com_ui_schedule_consent_deadline:/)).toBeInTheDocument();
+  expect(screen.queryByText(/^com_ui_access_until:/)).toBeNull();
+});
+
 it('follows without tools, and can turn the follow down', async () => {
   show({ needs });
   await userEvent.click(button('com_ui_follow_without'));
@@ -191,10 +224,10 @@ it('names every tool that can change something before the choice counts', async 
   const many = Array.from({ length: 9 }, (_, index) => `tool_${index}`);
   mockOffer.mockReturnValue(view({ tools: { offered: many, allowed: [] } }));
   show({ needs: { tools: [...many, 'gone_tool'] } });
-  expect(screen.queryByText('tool_8')).toBeNull();
+  expect(screen.queryByText(/tool_8/)).toBeNull();
   expect(screen.getByText('com_ui_access_absent:gone_tool')).toBeInTheDocument();
   await userEvent.click(button('com_ui_access_more:3'));
-  expect(screen.getByText('tool_8')).toBeInTheDocument();
+  expect(screen.getByText(/tool_8/)).toBeInTheDocument();
   expect(onDecide).not.toHaveBeenCalled();
 });
 
@@ -203,7 +236,7 @@ it('opens the folded names by itself once the choice is taken', async () => {
   mockOffer.mockReturnValue(view({ tools: { offered: many, allowed: [] } }));
   show({ needs: { tools: many } });
   await userEvent.click(button('com_ui_follow_with:9'));
-  expect(screen.getByText('tool_8')).toBeInTheDocument();
+  expect(screen.getByText(/tool_8/)).toBeInTheDocument();
 });
 
 it('can follow without tools while the list is still loading', async () => {

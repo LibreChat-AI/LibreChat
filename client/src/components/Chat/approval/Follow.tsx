@@ -4,9 +4,15 @@ import { Button, ErrorCard, Spinner } from '@librechat/client';
 import type { FollowChoiceProps } from '@librechat/chat/react';
 import type { FollowAccess } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { accessEnd, accessHours, accessRequest, readAsked } from '~/components/MCP/access';
+import {
+  accessEnd,
+  accessHours,
+  accessRequest,
+  accessTime,
+  readAsked,
+} from '~/components/MCP/access';
 import { useEventGrant, useEventOffer, useFollowedItems } from '~/data-provider/Events';
-import GrantTools, { grantEnd, useGrantChoice } from '~/components/MCP/GrantTools';
+import GrantTools, { useGrantChoice } from '~/components/MCP/GrantTools';
 import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { activityHref } from '~/components/Workspace/paths';
 import RenewalNote from '~/components/MCP/RenewalNote';
@@ -31,8 +37,9 @@ function Answer({
   const noteId = useId();
   return (
     <div
+      data-testid="follow-answer"
       className={cn(
-        'rounded-theme-surface relative flex flex-col items-start gap-1 border px-3 py-2 max-md:py-3',
+        'rounded-theme-surface relative flex flex-col items-start gap-1 border px-3 py-1.5 max-md:py-3',
         isChosen
           ? 'border-border-xheavy ring-border-xheavy ring-1 ring-inset'
           : 'border-border-medium hover:border-border-heavy',
@@ -98,8 +105,10 @@ export default function FollowChoice({
   /** Ticked one by one, also before the card was closed and opened again. */
   const chosen = granted != null && !isAsked ? granted : null;
   const showsPicker = data?.offer != null && (isPicking || chosen != null);
-  const ticked = picks ?? chosen ?? state.other;
   const keeps = isYes && access === 'keep';
+  /** The list opens with what the chosen answer allows, and without one with what there is. */
+  const answered = keeps ? held : granted;
+  const ticked = picks ?? answered ?? (isYes && access === 'none' ? [] : state.other);
 
   const choose = (next: FollowAccess | undefined) => {
     setIsPicking(false);
@@ -118,15 +127,17 @@ export default function FollowChoice({
   const isKept = held.length > 0 && missing.length === 0 && !showsPicker;
 
   return (
-    <div className="flex flex-col gap-2" data-testid="follow-choice">
-      <p className="text-text-primary text-sm font-medium wrap-anywhere">
-        {localize('com_ui_follow_question', { agent: name })}
-      </p>
-      {needs?.why && (
-        <p className="text-text-secondary text-xs wrap-anywhere">
-          {localize('com_ui_follow_why', { agent: name, why: needs.why })}
+    <div className="flex flex-col gap-1.5" data-testid="follow-choice">
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <p className="text-text-primary text-sm font-medium wrap-anywhere">
+          {localize('com_ui_follow_question', { agent: name })}
         </p>
-      )}
+        {needs?.why && (
+          <p className="text-text-secondary text-xs wrap-anywhere">
+            {localize('com_ui_follow_why', { agent: name, why: needs.why })}
+          </p>
+        )}
+      </div>
       {data == null && failure == null && <Spinner />}
       {failure != null && (
         <ErrorCard
@@ -171,22 +182,25 @@ export default function FollowChoice({
           onChoose={() => pick(chosen)}
         />
       )}
-      <Answer
-        title={localize('com_ui_follow_without')}
-        isChosen={isYes && access === 'none'}
-        disabled={disabled}
-        onChoose={() => choose('none')}
-      >
-        {localize('com_ui_follow_without_note', { agent: name })}
-      </Answer>
-      {allowed.includes('reject') && (
+      {/* Side by side where they fit, so that no answer is below the edge of a low window. */}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(14rem,1fr))] gap-1.5">
         <Answer
-          title={localize('com_ui_follow_not')}
-          isChosen={active === 'reject'}
+          title={localize('com_ui_follow_without')}
+          isChosen={isYes && access === 'none'}
           disabled={disabled}
-          onChoose={() => onDecide(active === 'reject' ? null : 'reject')}
-        />
-      )}
+          onChoose={() => choose('none')}
+        >
+          {localize('com_ui_follow_without_note', { agent: name })}
+        </Answer>
+        {allowed.includes('reject') && (
+          <Answer
+            title={localize('com_ui_follow_not')}
+            isChosen={active === 'reject'}
+            disabled={disabled}
+            onChoose={() => onDecide(active === 'reject' ? null : 'reject')}
+          />
+        )}
+      </div>
       <div className="flex flex-wrap gap-1.5 empty:hidden">
         {data?.offer != null && data.tools.offered.length > 0 && (
           <Button
@@ -195,7 +209,10 @@ export default function FollowChoice({
             variant="outline-tray"
             disabled={disabled}
             aria-expanded={showsPicker}
-            onClick={() => setIsPicking((value) => !value)}
+            onClick={() => {
+              setPicks(null);
+              setIsPicking((value) => !value);
+            }}
           >
             {localize('com_ui_events_notice_choose')}
           </Button>
@@ -237,12 +254,18 @@ export default function FollowChoice({
         <div className="text-text-secondary flex flex-col gap-1 text-xs">
           {isKept ? (
             <>
-              {data.expiresAtMs != null && <p>{grantEnd(data.expiresAtMs, localize)}</p>}
+              {data.expiresAtMs != null && (
+                <p>
+                  {localize('com_ui_schedule_consent_deadline', {
+                    time: accessTime(data.expiresAtMs),
+                  })}
+                </p>
+              )}
               {data.renewsOnSignIn && <p>{localize('com_ui_schedule_consent_renews')}</p>}
             </>
           ) : (
             <>
-              <p>{grantEnd(accessEnd(data, hours), localize)}</p>
+              <p>{localize('com_ui_access_until', { time: accessTime(accessEnd(data, hours)) })}</p>
               {data.offer && <RenewalNote hours={accessHours(data, hours)} offer={data.offer} />}
             </>
           )}

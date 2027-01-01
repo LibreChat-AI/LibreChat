@@ -15,6 +15,7 @@ import type {
   SubscriptionIdentity,
   ToolNeeds,
   ConfirmRunGrant,
+  RunGrantView,
   FollowAccess,
   Subscription,
   Connection,
@@ -135,7 +136,7 @@ export interface SubscribeToolDeps {
   changed: TokenUpkeep['changed'];
   getConvo: (userId: string, conversationId: string) => Promise<object | null>;
   /** The service behind Tool access, which stores what the person chose on the card. */
-  grants: () => Pick<RunGrantService<SubscriptionIdentity>, 'draft' | 'view' | 'confirm'>;
+  grants: () => Pick<RunGrantService<SubscriptionIdentity>, 'grant' | 'view' | 'confirm'>;
   /** Where a chat's turn keeps what its person decided. */
   jobs: { getJobStore: () => Pick<IJobStore, 'getJob'> | null | undefined };
   /** The address of the app, for links into Automations. */
@@ -337,24 +338,27 @@ const sameTools = (left: readonly string[], right: readonly string[]): boolean =
   new Set(left).size === new Set(right).size && left.every((tool) => right.includes(tool));
 
 /**
- * Stores the access the person chose. False when what they saw no longer holds, unless the same
- * tools are allowed by now: by another card of the same batch, or by this call run before.
+ * Has the trigger allow what the person chose. False when what they saw no longer holds, unless
+ * the same tools are allowed by now: stored as the trigger was made, by another card of the same
+ * batch, or by this call run before.
  */
 async function storeAccess(
   grants: ReturnType<SubscribeToolDeps['grants']>,
   identity: SubscriptionIdentity,
   choice: ConfirmRunGrant,
-  isDrafted: boolean,
+  isStored: boolean,
 ): Promise<boolean> {
+  const view = isStored ? await grants.view(identity) : undefined;
+  const holds = ({ state, tools }: RunGrantView) =>
+    state === 'active' && sameTools(tools.allowed, choice.tools ?? []);
+  if (view && holds(view)) return true;
   try {
-    const digest = isDrafted ? (await grants.view(identity)).offer?.digest : choice.offerDigest;
-    if (digest == null) return false;
-    await grants.confirm(identity, { ...choice, offerDigest: digest });
+    const offerDigest = view?.offer?.digest ?? choice.offerDigest;
+    await grants.confirm(identity, { ...choice, offerDigest });
     return true;
   } catch (error) {
     if (!(error instanceof RunGrantError)) throw error;
-    const { state, tools } = await grants.view(identity);
-    return state === 'active' && sameTools(tools.allowed, choice.tools ?? []);
+    return holds(await grants.view(identity));
   }
 }
 
@@ -495,13 +499,21 @@ async function subscribe(
     agentId,
     invocationMode: 'delegated',
   });
-  // Made from the offer for a trigger that was not there yet, which is checked before one is.
-  const isDrafted =
-    choice?.expectedRevision === null &&
-    (await deps.grants().draft(identity('draft'))).offer?.digest === choice.offerDigest;
+  // Made from the offer for a trigger that was not there yet, and stored in the same insert, so a
+  // choice that no longer holds leaves no trigger behind.
+  const grant =
+    choice?.expectedRevision === null
+      ? await deps
+          .grants()
+          .grant(identity('draft'), choice)
+          .catch((error: unknown) => {
+            if (error instanceof RunGrantError) return undefined;
+            throw error;
+          })
+      : undefined;
   if (
     choice?.expectedRevision === null &&
-    !isDrafted &&
+    !grant &&
     (await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)) == null
   ) {
     return ACCESS_CHANGED;
@@ -509,7 +521,7 @@ async function subscribe(
   const subscription =
     run.preview || !found
       ? await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)
-      : await deps.subscriptions.adopt(userId, draft, setup.maxPerUser);
+      : await deps.subscriptions.adopt(userId, draft, setup.maxPerUser, grant);
   if (subscription === 'limit') {
     return refuse(
       'person_limit_reached',
@@ -541,7 +553,10 @@ async function subscribe(
       },
     };
   }
-  if (choice && !(await storeAccess(deps.grants(), identity(subscription.id), choice, isDrafted))) {
+  if (
+    choice &&
+    !(await storeAccess(deps.grants(), identity(subscription.id), choice, grant != null))
+  ) {
     return ACCESS_CHANGED;
   }
   const needs = openNeeds(args.needs, approval?.access);

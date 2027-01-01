@@ -60,6 +60,10 @@ export function accessHours(view: RunGrantView, wanted: number): number {
 export const accessEnd = (view: RunGrantView, wanted: number): number =>
   Date.now() + accessHours(view, wanted) * HOUR_MS;
 
+/** An end as the chat says it: to the minute. */
+export const accessTime = (at: number): string =>
+  new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
 /** A confirmation of exactly these tools, or nothing where none can be given. */
 export function accessRequest(
   view: RunGrantView,

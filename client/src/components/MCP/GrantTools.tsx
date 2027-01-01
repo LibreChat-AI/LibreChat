@@ -518,6 +518,7 @@ export default function GrantTools({
   });
   const toolLabel = (tool: string) => grantToolLabel(tool, data.tools, localize, listed, plugins);
   const reading = readingTools(offeredOther, data.tools);
+  const offersReading = listed && reading.length > 0;
   /** Where a grant names its tools, the shortcut is there while one is not ticked. */
   const shortcut = !standing && !(listed && other.length === offeredOther.length);
   return (
@@ -563,28 +564,27 @@ export default function GrantTools({
           </div>
         </div>
       )}
-      {choosing && shortcut && (
-        <Button
-          size="compact"
-          variant="outline"
-          className="self-start"
-          disabled={busy}
-          onClick={allowEverything}
-        >
-          {/* A listed grant holds only what is ticked; elsewhere the boxes also cover later additions. */}
-          {localize(listed ? 'com_ui_tools_mcp_select_all' : 'com_ui_schedule_consent_allow_all')}
-        </Button>
-      )}
-      {choosing && listed && reading.length > 0 && (
-        <Button
-          size="compact"
-          variant="outline"
-          className="self-start"
-          disabled={busy}
-          onClick={() => setOther(reading)}
-        >
-          {localize('com_ui_access_only_reading', { count: reading.length })}
-        </Button>
+      {choosing && (shortcut || offersReading) && (
+        <div className="flex flex-wrap gap-2">
+          {shortcut && (
+            <Button size="compact" variant="outline" disabled={busy} onClick={allowEverything}>
+              {/* A listed grant holds only what is ticked; elsewhere the boxes also cover later additions. */}
+              {localize(
+                listed ? 'com_ui_tools_mcp_select_all' : 'com_ui_schedule_consent_allow_all',
+              )}
+            </Button>
+          )}
+          {offersReading && (
+            <Button
+              size="compact"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setOther(reading)}
+            >
+              {localize('com_ui_access_only_reading', { count: reading.length })}
+            </Button>
+          )}
+        </div>
       )}
       {(!choosing || (listed && data.state === 'active')) && data.everything && (
         <p className="text-text-secondary text-sm">

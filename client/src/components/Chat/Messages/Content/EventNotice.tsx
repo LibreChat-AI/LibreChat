@@ -13,12 +13,18 @@ import {
   useEventGrantMutations,
   useEventSubscriptions,
 } from '~/data-provider/Events';
-import { accessEnd, accessRequest, hoursUntil, readAsked } from '~/components/MCP/access';
+import {
+  accessEnd,
+  accessRequest,
+  accessTime,
+  hoursUntil,
+  readAsked,
+} from '~/components/MCP/access';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { ChatContext, useChatContext } from '~/Providers/ChatContext';
 import { subscriptionTitle } from '~/components/Automations/items';
-import { grantEnd } from '~/components/MCP/GrantTools';
+import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { useHasAccess, useLocalize } from '~/hooks';
 import ToolNames from '~/components/MCP/ToolNames';
 import useEventsOffered from './useEventsOffered';
@@ -40,6 +46,7 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.CREATE,
   });
+  const agents = useAgentsMapContext();
   const grant = useEventGrant(subscription.id);
   const [open, setOpen] = useState(false);
   /** Set once this turn was seen to lack tools, so allowing them offers to go on with it. */
@@ -70,6 +77,7 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
   const isWithout = lack == null && !isShort && watch?.tools === false;
   const allowed = asked && grant.data?.state === 'active' && !isShort && !isWithout;
   if (!open && lack == null && !isShort && !isWithout && !allowed) return null;
+  const asksTools = canConfirm && grant.data != null && missing.length > 0;
   const isBusy = confirm.isLoading || allow.isLoading || grant.isFetching;
   const wanted = watch == null ? 1 : hoursUntil(watch.expiresAt);
   const allowAsked = () => {
@@ -78,31 +86,33 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
     setAsked(true);
     confirm.mutate(request);
   };
-  let says: TranslationKeys = 'com_ui_events_notice_no_tools';
+  /** Access that ended is named as the trigger's own page names it. */
+  let says: TranslationKeys =
+    lack === 'com_ui_events_grant_expired' ? lack : 'com_ui_events_notice_no_tools';
   if (allowed) says = 'com_ui_events_notice_allowed';
   else if (isWithout) says = 'com_ui_events_notice_without';
   else if (isShort) says = 'com_ui_events_notice_short';
-  /** Access that ended is named as the trigger's own page names it. */ else if (
-    lack === 'com_ui_events_grant_expired'
-  )
-    says = lack;
   return (
     <div
       role="status"
       className="border-border-light text-text-secondary mt-1 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs"
     >
       <p className="min-w-0 flex-1 basis-48">{localize(says)}</p>
-      {canConfirm && grant.data != null && missing.length > 0 && (
-        <div className="flex w-full flex-col items-start gap-2">
-          {watch?.needs?.why && <p className="wrap-anywhere">{watch.needs.why}</p>}
+      {asksTools && (
+        <div className="flex w-full flex-col gap-2">
+          {watch?.needs?.why && (
+            <p className="wrap-anywhere">
+              {localize('com_ui_follow_why', {
+                why: watch.needs.why,
+                agent: agents?.[subscription.agentId]?.name ?? localize('com_ui_agent'),
+              })}
+            </p>
+          )}
           <ToolNames whole items={missing} tools={grant.data.tools} />
           <p>
             {localize('com_ui_access_who', { who: localize(sendersOf(subscription, watch)) })}{' '}
-            {grantEnd(accessEnd(grant.data, wanted), localize)}
+            {localize('com_ui_access_until', { time: accessTime(accessEnd(grant.data, wanted)) })}
           </p>
-          <Button type="button" variant="outline" size="xs" disabled={isBusy} onClick={allowAsked}>
-            {localize('com_ui_events_notice_allow', { count: missing.length })}
-          </Button>
         </div>
       )}
       {(confirm.isError || allow.isError) && !isBusy && (
@@ -110,26 +120,32 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
           {localize('com_ui_events_error_grant')}
         </p>
       )}
-      {isWithout && canConfirm && (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={isBusy}
-          onClick={() => {
-            setAsked(true);
-            allow.mutate(watch.id);
-          }}
-        >
-          {localize('com_ui_events_notice_use')}
-        </Button>
-      )}
-      {allowed ? (
-        <Button type="button" variant="outline" size="xs" disabled={isSubmitting} onClick={goOn}>
-          {localize('com_ui_events_notice_continue')}
-        </Button>
-      ) : (
-        canConfirm && (
+      <div className="flex flex-wrap gap-2 empty:hidden">
+        {asksTools && (
+          <Button type="button" variant="outline" size="xs" disabled={isBusy} onClick={allowAsked}>
+            {localize('com_ui_events_notice_allow', { count: missing.length })}
+          </Button>
+        )}
+        {isWithout && canConfirm && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={isBusy}
+            onClick={() => {
+              setAsked(true);
+              allow.mutate(watch.id);
+            }}
+          >
+            {localize('com_ui_events_notice_use')}
+          </Button>
+        )}
+        {allowed && (
+          <Button type="button" variant="outline" size="xs" disabled={isSubmitting} onClick={goOn}>
+            {localize('com_ui_events_notice_continue')}
+          </Button>
+        )}
+        {!allowed && canConfirm && (
           <Button
             ref={trigger}
             type="button"
@@ -142,8 +158,8 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
           >
             {localize('com_ui_events_notice_choose')}
           </Button>
-        )
-      )}
+        )}
+      </div>
       {open && (
         <EventGrant
           canConfirm={canConfirm}

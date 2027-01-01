@@ -33,6 +33,7 @@ import {
   findAskUserQuestionContentIndex,
 } from './resume';
 import { buildToolApprovalPayload } from './__fixtures__/approval';
+import { captureChatTurnOrigin } from '~/agents/chat/origin';
 
 describe('mapToolApprovalResolutions', () => {
   test('maps each decision type to the SDK discriminated shape, keyed by tool_call_id', () => {
@@ -305,6 +306,35 @@ describe('hasInvalidToolApprovalResolutions', () => {
         { tool_call_id: 'b', decision: 'reject' },
       ]),
     ).toBe(false);
+  });
+});
+
+describe('tool access sent with a decision', () => {
+  const payload: Agents.ToolApprovalInterruptPayload = {
+    ...buildToolApprovalPayload([{ name: 'subscribe', arguments: '{}', tool_call_id: 'a' }]),
+  };
+  const sent = (triggered: boolean) => {
+    const req = {};
+    captureChatTurnOrigin(req, { triggered });
+    return req;
+  };
+  const decisions = [{ tool_call_id: 'a', decision: 'approve' as const, access: 'keep' as const }];
+
+  it('counts from the signed-in person alone', () => {
+    expect(resolveResumeValue({ payload }, { decisions }, sent(false))).toHaveProperty(
+      'resumeValue',
+    );
+    expect(resolveResumeValue({ payload }, { decisions }, sent(true))).toMatchObject({
+      status: 403,
+    });
+    expect(resolveResumeValue({ payload }, { decisions })).toMatchObject({ status: 403 });
+  });
+
+  it('leaves a decision without it to whoever may answer', () => {
+    const plain = [{ tool_call_id: 'a', decision: 'approve' as const }];
+    expect(resolveResumeValue({ payload }, { decisions: plain }, sent(true))).toHaveProperty(
+      'resumeValue',
+    );
   });
 });
 

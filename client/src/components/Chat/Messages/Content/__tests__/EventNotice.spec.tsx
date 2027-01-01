@@ -14,9 +14,12 @@ let mockWatch: object | undefined;
 let mockAllowed: string[] = [];
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string, values?: { count?: number }) =>
-    values?.count == null ? key : `${key}:${values.count}`,
+  useLocalize: () => (key: string, values?: object) =>
+    values ? `${key}:${Object.values(values).join(',')}` : key,
   useHasAccess: () => mockCreate,
+}));
+jest.mock('~/Providers/AgentsMapContext', () => ({
+  useAgentsMapContext: () => ({ agent_1: { name: 'Lia' } }),
 }));
 jest.mock('../useEventsOffered', () => ({ __esModule: true, default: () => true }));
 jest.mock('~/Providers/ChatContext', () => {
@@ -46,7 +49,16 @@ jest.mock('~/Providers/ChatContext', () => {
 });
 jest.mock('~/data-provider/Events', () => ({
   useEventSubscriptions: () => ({
-    data: [{ id: 'sub_1', connection: 'c1', events: [], actors: 'write', bots: false }],
+    data: [
+      {
+        id: 'sub_1',
+        agentId: 'agent_1',
+        connection: 'c1',
+        events: [],
+        actors: 'write',
+        bots: false,
+      },
+    ],
   }),
   useEventConnections: () => ({ data: [] }),
   useEventGrant: (id: string) => {
@@ -159,7 +171,9 @@ describe('on an item the agent asked tools for', () => {
       mockWatch = asked();
       show();
       const notice = screen.getByRole('status');
-      expect(notice).toHaveTextContent('To fix findings');
+      expect(notice).toHaveTextContent('com_ui_follow_why:To fix findings,Lia');
+      expect(notice).toHaveTextContent('com_ui_access_until');
+      expect(notice).not.toHaveTextContent('com_ui_schedule_consent_deadline');
       expect(notice).toHaveTextContent('bash');
       expect(notice).toHaveTextContent('com_ui_access_who');
       expect(mockConfirm).not.toHaveBeenCalled();

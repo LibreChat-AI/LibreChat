@@ -43,6 +43,8 @@ function setup() {
   const grants = new Map<string, RunGrant<SubscriptionIdentity>>();
   const decisions = new Map<string, { decision: 'approve' | 'reject'; access?: FollowAccess }>();
   const offered = [...TOOLS];
+  /** What happens elsewhere between the last look at the offer and the trigger being made. */
+  const beforeMade = jest.fn();
   const unused = async (): Promise<never> => {
     throw new Error('not used');
   };
@@ -113,11 +115,13 @@ function setup() {
     subscriptions: {
       get: async (id) => rows.find((row) => row.id === id) ?? null,
       list: async () => [...rows],
-      adopt: async (user, draft) => {
+      adopt: async (user, draft, _max, grant) => {
+        beforeMade();
         const found = rows.find((row) => row.madeBy === 'agent');
         if (found) return found;
         const row = { ...draft, id: 'sub_1', user, madeBy: 'agent', revision: 0 };
         rows.push(row as Subscription);
+        if (grant) grants.set(row.id, grant);
         return row as Subscription;
       },
     },
@@ -181,6 +185,7 @@ function setup() {
   return {
     held,
     rows,
+    beforeMade,
     offered,
     identity,
     service,
@@ -259,6 +264,15 @@ it('follows nothing when the tools changed after the person was asked', async ()
   expect(await run({}, 'call_1')).toMatchObject({ error: { code: 'access_changed' } });
   expect(held).toEqual([]);
   expect(rows).toEqual([]);
+});
+
+it('leaves no trigger without its access when a chosen tool goes away at that moment', async () => {
+  const { choose, decide, run, rows, offered, allowed, beforeMade } = setup();
+  decide('call_1', await choose(['web_search']));
+  beforeMade.mockImplementation(() => offered.splice(offered.indexOf('web_search'), 1));
+  expect(await run({}, 'call_1')).toHaveProperty('subscribed');
+  expect(rows).toHaveLength(1);
+  expect(await allowed()).toEqual(['web_search']);
 });
 
 it('takes the same choice of two cards answered at once, and no other', async () => {

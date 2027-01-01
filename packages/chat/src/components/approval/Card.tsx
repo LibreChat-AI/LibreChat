@@ -1,5 +1,6 @@
-import { Fragment, useMemo } from 'react';
-import { X, Check, Pencil, MessageSquare } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Button } from '@librechat/client';
+import { X, Check, Pencil, ChevronRight, MessageSquare } from 'lucide-react';
 import type { ReactNode, ReactElement, ComponentType } from 'react';
 import type { Agents } from 'librechat-data-provider';
 import type { Repetition, ScheduleRequest } from '../../core/parts/schedule';
@@ -21,6 +22,9 @@ export type ApprovalReviewCopy = {
 }['translate'];
 
 type DecisionType = Agents.ToolApprovalDecisionType;
+
+/** More of a folded prompt than one line can show. */
+const LINE = 200;
 
 const KIND_LABELS: Record<ApprovalPreview['kind'], string> = {
   command: 'com_ui_proposed_command',
@@ -131,16 +135,24 @@ function Terms({
   agent,
   testId,
   localize,
+  isCompact = false,
 }: {
   rows: ReadonlyArray<readonly [label: string, value: string]>;
   agent?: string;
+  /** Short ones share a line, for a card whose question has to stay in view. */
+  isCompact?: boolean;
   testId: string;
   localize: ApprovalReviewCopy;
 }): ReactElement {
   return (
     <dl
       data-testid={testId}
-      className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 px-3 pb-3 text-sm"
+      className={classes(
+        'px-3 text-sm',
+        isCompact
+          ? 'flex flex-wrap gap-x-5 gap-y-0.5 pb-2'
+          : 'grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 pb-3',
+      )}
     >
       {agent != null && (
         <>
@@ -151,10 +163,10 @@ function Terms({
         </>
       )}
       {rows.map(([label, value]) => (
-        <Fragment key={label}>
-          <dt className="text-text-secondary">{localize(label)}</dt>
+        <div key={label} className={isCompact ? 'flex gap-x-2' : 'contents'}>
+          <dt className="text-text-secondary shrink-0">{localize(label)}</dt>
           <dd className="text-text-primary wrap-anywhere">{value}</dd>
-        </Fragment>
+        </div>
       ))}
     </dl>
   );
@@ -199,10 +211,13 @@ function ScheduleTerms({
 function SubscribeTerms({
   subscribe: { events, days, actors, bots, botsAdded, checks, conditions },
   agent,
+  asksTools,
   localize,
 }: {
   subscribe: SubscribeRequest;
   agent?: string;
+  /** The question below names the agent and what it may do, and the title says where. */
+  asksTools: boolean;
   localize: ApprovalReviewCopy;
 }): ReactElement {
   let from: string | undefined;
@@ -226,7 +241,8 @@ function SubscribeTerms({
   return (
     <Terms
       testId="approval-subscribe"
-      agent={agent}
+      isCompact={asksTools}
+      agent={asksTools ? undefined : agent}
       localize={localize}
       rows={[
         [
@@ -244,8 +260,12 @@ function SubscribeTerms({
             ? localize('com_ui_approval_subscribe_longest')
             : localize('com_ui_approval_subscribe_days', { count: days }),
         ],
-        ['com_ui_approval_schedule_where', localize('com_ui_approval_schedule_here')],
-        ['com_ui_approval_subscribe_may', localize('com_ui_approval_subscribe_no_tools')],
+        ...(asksTools
+          ? []
+          : ([
+              ['com_ui_approval_schedule_where', localize('com_ui_approval_schedule_here')],
+              ['com_ui_approval_subscribe_may', localize('com_ui_approval_subscribe_no_tools')],
+            ] as const)),
       ]}
     />
   );
@@ -314,6 +334,8 @@ export type ApprovalCardProps = {
   index?: number;
   /** A decision already sent, where the card has no controls that could record it. */
   decision?: DecisionType;
+  /** The controls ask what the agent may do, so the card keeps to what they do not say. */
+  asksTools?: boolean;
   /** The decision controls, or the notice that stands in for them. */
   children: ReactNode;
 };
@@ -331,9 +353,12 @@ export default function ApprovalCard({
   localize,
   index,
   decision,
+  asksTools = false,
   children,
 }: ApprovalCardProps): ReactElement {
   const { getDecision } = useApprovalContext();
+  /** Folded to one line beside the question, which has to stay in view. */
+  const [isOpen, setIsOpen] = useState(!asksTools);
   const descriptionKey =
     preview.skill == null ? approvalDescriptionKey(preview.description) : undefined;
   const description = descriptionKey != null ? localize(descriptionKey) : preview.description;
@@ -365,7 +390,7 @@ export default function ApprovalCard({
        * rule between cards is all that separates them. */
       className="border-border-medium shrink-0 not-first:border-t"
     >
-      <div className="flex items-start gap-3 p-3">
+      <div className={classes('flex items-start gap-3 p-3', asksTools && 'pb-1.5')}>
         <ActionMark
           toolName={toolName}
           skill={preview.skill != null}
@@ -404,7 +429,12 @@ export default function ApprovalCard({
         />
       )}
       {preview.subscribe != null && (
-        <SubscribeTerms subscribe={preview.subscribe} agent={preview.agent} localize={localize} />
+        <SubscribeTerms
+          subscribe={preview.subscribe}
+          agent={preview.agent}
+          asksTools={asksTools}
+          localize={localize}
+        />
       )}
       {diff != null && target ? (
         <DiffBand
@@ -421,24 +451,53 @@ export default function ApprovalCard({
         </DiffBand>
       ) : (
         <div className="border-border-medium border-y">
-          <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
-            {localize(KIND_LABELS[preview.kind])}
-          </p>
-          <pre
-            /* A whole prompt can be longer than its box, which the keyboard has to scroll too. */
-            {...(isPrompt && {
-              role: 'region',
-              tabIndex: 0,
-              'aria-label': localize(KIND_LABELS[preview.kind]),
-            })}
-            dir={direction}
-            className={classes(
-              'text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 text-xs leading-5 break-words whitespace-pre-wrap',
-              isPrompt ? 'font-sans' : 'font-mono',
-            )}
-          >
-            {preview.body || localize(empty)}
-          </pre>
+          {asksTools ? (
+            <div className="px-3 py-1">
+              <Button
+                type="button"
+                size="bare-xs"
+                variant="text-action"
+                aria-expanded={isOpen}
+                className="max-w-full min-w-0"
+                onClick={() => setIsOpen((value) => !value)}
+              >
+                <ChevronRight
+                  aria-hidden="true"
+                  className={classes(
+                    'size-3.5 shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none',
+                    isOpen ? 'rotate-90' : 'rtl:-scale-x-100',
+                  )}
+                />
+                <span className="shrink-0">{localize(KIND_LABELS[preview.kind])}</span>
+                {!isOpen && (
+                  <span aria-hidden="true" dir="auto" className="min-w-0 truncate font-normal">
+                    {preview.body.slice(0, LINE) || localize(empty)}
+                  </span>
+                )}
+              </Button>
+            </div>
+          ) : (
+            <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
+              {localize(KIND_LABELS[preview.kind])}
+            </p>
+          )}
+          {isOpen && (
+            <pre
+              /* A whole prompt can be longer than its box, which the keyboard has to scroll too. */
+              {...(isPrompt && {
+                role: 'region',
+                tabIndex: 0,
+                'aria-label': localize(KIND_LABELS[preview.kind]),
+              })}
+              dir={direction}
+              className={classes(
+                'text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 text-xs leading-5 break-words whitespace-pre-wrap',
+                isPrompt ? 'font-sans' : 'font-mono',
+              )}
+            >
+              {preview.body || localize(empty)}
+            </pre>
+          )}
           {preview.truncated && (
             <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">
               {localize('com_ui_preview_truncated')}

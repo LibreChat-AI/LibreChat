@@ -27,9 +27,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
   const localize = useLocalize();
   const host = useChatApprovalHost();
   const renderRequest = useCallback(
-    (props: ApprovalRequestRenderProps) => (
-      <ToolApproval {...props} surface="composer" renderFollowChoice={renderFollowChoice} />
-    ),
+    (props: ApprovalRequestRenderProps) => <ToolApproval {...props} surface="composer" />,
     [],
   );
   return (
@@ -39,6 +37,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
         triggerRef={triggerRef}
         localize={localize}
         renderRequest={renderRequest}
+        renderFollowChoice={renderFollowChoice}
       />
     </ApprovalResumeHostProvider>
   );

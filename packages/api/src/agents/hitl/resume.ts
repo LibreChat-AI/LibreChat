@@ -13,6 +13,7 @@ import type { ResolvedToolInput, ToolInputResumeValue } from './input';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { attachToolInputs, resolveToolInputResume } from './input';
 import { isToolApprovalPayloadValid } from './policy';
+import { readTurnKind } from '~/agents/chat/origin';
 
 /**
  * Translate the host-facing approval wire format into the SDK's resume value.
@@ -593,17 +594,23 @@ export type ResumeResult =
       invalid?: string[];
     };
 
-/** Checks the answer to a pause and translates it to the value the SDK resumes with. */
+/**
+ * Checks the answer to a pause and translates it to the value the SDK resumes with. Tool access
+ * is taken only from `req` of a signed-in person, never from one the server's trigger host sent.
+ */
 export function resolveResumeValue(
   { payload }: { payload?: Agents.HumanInterruptPayload },
   body: ResumeBody,
+  req?: object,
 ): ResumeResult {
   switch (payload?.type) {
-    case 'tool_approval':
-      return resolveToolApprovalResume(
-        payload,
-        Array.isArray(body.decisions) ? body.decisions : [],
-      );
+    case 'tool_approval': {
+      const decisions = Array.isArray(body.decisions) ? body.decisions : [];
+      if (readTurnKind(req) !== 'user' && decisions.some((entry) => entry?.access !== undefined)) {
+        return { status: 403, error: 'Only the signed-in person may choose tool access' };
+      }
+      return resolveToolApprovalResume(payload, decisions);
+    }
     case 'ask_user_question':
       return resolveAskUserQuestionResume(payload, body);
     case 'tool_input':

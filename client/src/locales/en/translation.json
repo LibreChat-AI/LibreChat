@@ -4947,6 +4947,7 @@
   "com_ui_access_only_reading": "Only reading ({{count}})",
   "com_ui_access_absent": "Not available here: {{tools}}",
   "com_ui_access_who": "Who can start these turns: {{who}}.",
+  "com_ui_access_until": "If you allow tools, until {{time}}.",
   "com_ui_access_change": "Change or end it in Automations",
   "com_ui_tool_name_find_subscriptions": "Find subscriptions",
   "com_ui_tool_name_subscribe": "Subscribe",
