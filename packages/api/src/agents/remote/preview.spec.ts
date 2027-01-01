@@ -6,6 +6,7 @@ import {
 import type { MessageContentComplex } from '@librechat/agents';
 import { answerTasks, answerText, createAnswerPreview, joinAnswer } from './preview';
 import { responseOutputText } from '~/agents/responses/segments';
+import { createHandoffTitles } from './handoffs';
 
 const text = (value: string): MessageContentComplex => ({ type: 'text', text: value });
 
@@ -81,6 +82,83 @@ describe('createAnswerPreview', () => {
     jest.advanceTimersByTime(ms);
     await settle();
   };
+
+  it('publishes the generic title immediately and refreshes it without another model event', async () => {
+    const seen: string[] = [];
+    const titles = createHandoffTitles(
+      { userId: 'viewer' },
+      async () => new Map([['child', 'Writer 👩‍💻']]),
+    );
+    const preview = createAnswerPreview({
+      intervalMs: 250,
+      now,
+      handoffName: titles.name,
+      write: async (_text, _length, _activity, tasks) => {
+        if (tasks) seen.push(tasks[0].name);
+      },
+    });
+    preview.update([
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id: 't', name: 'lc_transfer_to_child', args: '{}' },
+      },
+    ]);
+    expect(seen).toEqual(['Agent']);
+    await settle();
+    await advance(250);
+    expect(seen).toEqual(['Agent', 'Writer 👩‍💻']);
+    preview.close();
+  });
+
+  it('reads distinct targets in one batch and keeps failed reads generic', async () => {
+    const calls = new Map(
+      ['first', 'second', 'first'].map((target, i) => {
+        const id = String(i);
+        return [id, { id, name: 'lc_transfer_to_' + target, arguments: '{}' }] as const;
+      }),
+    );
+    const titles = createHandoffTitles({ userId: 'viewer' }, async (ids) =>
+      ids.join(',') === 'first,second' ? new Map([['first', 'Writer']]) : new Map(),
+    );
+    expect((await titles.finish(calls))?.map((task) => task.name)).toEqual([
+      'Writer',
+      'Agent',
+      'Writer',
+    ]);
+    const failed = createHandoffTitles({ userId: 'viewer' }, async () => {
+      throw new Error('offline');
+    });
+    expect((await failed.finish(calls))?.map((task) => task.name)).toEqual([
+      'Agent',
+      'Agent',
+      'Agent',
+    ]);
+  });
+
+  it('shares one short deadline across all terminal name reads and ignores late names', async () => {
+    let release!: (name: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    const titles = createHandoffTitles(
+      { userId: 'viewer' },
+      async () => new Map([['0', await pending]]),
+      undefined,
+      250,
+    );
+    const calls = new Map(
+      Array.from({ length: 10 }, (_, index) => {
+        const id = String(index);
+        return [id, { id, name: 'lc_transfer_to_' + id, arguments: '{}' }] as const;
+      }),
+    );
+    const done = titles.finish(calls);
+    await advance(250);
+    expect((await done)?.map((task) => task.name)).toEqual(Array(10).fill('Agent'));
+    release('Late');
+    await settle();
+    expect(titles.name('0')).toBeUndefined();
+  });
 
   it('writes the first text at once, then at most once per interval, ending with the latest', async () => {
     const write = jest.fn(async () => {});
@@ -249,7 +327,7 @@ describe('channel preview settings', () => {
 });
 
 describe('answerTasks', () => {
-  it('uses admitted handoff names and keeps rejected and stopped transfers failed', () => {
+  it('waits for execution evidence before completing a transfer', () => {
     const call = (
       id: string,
       target: string,
@@ -289,7 +367,7 @@ describe('answerTasks', () => {
     );
     expect(tasks).toEqual([
       { id: 'starting', name: 'Team Writer', status: 'in_progress' },
-      { id: 'done', name: 'Team Writer', status: 'complete' },
+      { id: 'done', name: 'Team Writer', status: 'in_progress' },
       { id: 'missing', name: 'Agent', status: 'error' },
       { id: 'stopped', name: 'Team Writer', status: 'error' },
       { id: 'failed', name: 'Agent', status: 'error' },

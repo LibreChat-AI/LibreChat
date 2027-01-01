@@ -13,12 +13,16 @@ import type {
   Run,
 } from '@librechat/agents';
 import type {
+  AgentMethods,
+  ResponseTerminalReceipt,
+  StoredResponseRecord,
+} from '@librechat/data-schemas';
+import type {
   Agents,
   TMessage,
   TAgentsEndpoint,
   ChannelRunFailureCode,
 } from 'librechat-data-provider';
-import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
 import type { Request, Response as HttpResponse } from 'express';
 import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/host';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -98,6 +102,7 @@ import { resolveResponseContinuation } from './persistence';
 import { SubmissionRefusedError } from '../hooks/refusal';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
+import { createHandoffTitles } from '../remote/handoffs';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { isNothingToSendError } from '../remote/empty';
@@ -249,7 +254,8 @@ export interface ResponseExecutionRuntime {
   /** The response of a run that failed, with what it had written and why it ended. */
   failed: (response: Response, error: unknown) => Response & { status: 'failed' };
   processRun: (
-    run: Pick<Run<IState>, 'processStream' | 'resume'>,
+    run: Pick<Run<IState>, 'processStream' | 'resume'> &
+      Partial<Pick<Run<IState>, 'getHandoffOutcome'>>,
     ...args: Parameters<Run<IState>['processStream']>
   ) => ReturnType<Run<IState>['processStream']>;
   resolveContinuation: (envelope: ResponsesRunEnvelope) => Promise<{
@@ -345,6 +351,7 @@ export function createResponseExecutionRuntime(
   res: HttpResponse,
   continuation: Parameters<typeof resolveResponseContinuation>[2] & {
     generateResponseId?: () => string;
+    getRemoteAgentNames?: AgentMethods['getRemoteAgentNames'];
     /** What a background response's owner is told about a run that failed. */
     describeFailure: (error: unknown) => string;
     failureReason?: (error: unknown) => ChannelRunFailureCode | undefined;
@@ -389,6 +396,12 @@ export function createResponseExecutionRuntime(
   let toolHandler: EventHandler | undefined;
   const seeded = new WeakSet<ResponseAggregator>();
   let live: ResponseAggregator | undefined;
+  let handoffs: ReturnType<typeof createHandoffTitles> | undefined;
+  let outcome: Run<IState>['getHandoffOutcome'] | undefined;
+  async function channelTasks() {
+    if (!handoffs || !live) return;
+    return handoffs.finish(live.toolCalls, outcome?.()?.transitions);
+  }
   let finishedCalls: ReadonlySet<string> | undefined;
   /** Adds what the owner answered in the pause this run goes on from. */
   function addAnswers(response: Response, { review, resume }: StoredResponseRecord): void {
@@ -700,6 +713,7 @@ export function createResponseExecutionRuntime(
             ...identity,
             status: final.status,
             responseJSON: JSON.stringify(final),
+            channelHandoffs: await channelTasks(),
             ...(paused?.stoppedTurnJSON != null && { turnJSON: paused.stoppedTurnJSON }),
             ...(!candidate && kept && { turnJSON: kept.turnJSON }),
             ...(checkpoint ??
@@ -732,6 +746,7 @@ export function createResponseExecutionRuntime(
       ...enrolledExecution.getPersistenceIdentity(),
       status: prepared.status,
       responseJSON: JSON.stringify(prepared),
+      channelHandoffs: await channelTasks(),
       ...(turnJSON == null ? {} : { turnJSON }),
       ...(checkpoint ??
         (admission.resume && admission.record.review?.checkpointConfigJSON
@@ -1193,6 +1208,7 @@ export function createResponseExecutionRuntime(
     checkpointInstructions: (present) => (responseHadInstructions ??= present),
     graphMessages: (messages) => (admission?.resume ? [] : messages),
     async processRun(run, input, config, options) {
+      if (handoffs) outcome = run.getHandoffOutcome?.bind(run);
       if (!admission?.resume) {
         if (!admission || !interactive || !continuation.jobs)
           return run.processStream(input, config, options);
@@ -1280,18 +1296,23 @@ export function createResponseExecutionRuntime(
     answerPreview(execution, handoffName) {
       const jobs = continuation.jobs;
       if (!admission || !jobs?.updateMetadata) return;
-      const intervalMs = previewInterval(
-        admission.record.requestKey,
-        (req as ServerRequest).config?.endpoints?.agents,
-      );
+      const intervalMs = previewInterval(admission.record.requestKey, agentsConfig);
       if (intervalMs == null) return;
       const prior = previous();
       const { responseId, requestKey } = admission.record;
       // A client of another system reads the answer only, never what the run does for it.
       const textOnly = requestKey.startsWith(A2A_TASK_PREFIX);
+      if (!textOnly && agentsConfig?.channels?.preview?.taskDisplayMode !== 'off') {
+        handoffs ??= createHandoffTitles(
+          admission.record,
+          continuation.getRemoteAgentNames,
+          handoffName,
+          intervalMs,
+        );
+      }
       return createAnswerPreview({
         intervalMs,
-        handoffName,
+        handoffName: handoffs?.name,
         prefix: prior ? responseOutputText(prior) : '',
         write: async (preview, previewLength, previewActivity, previewTasks) => {
           await jobs.updateMetadata?.(

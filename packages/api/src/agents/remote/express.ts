@@ -101,6 +101,7 @@ type ResponseRuntimeOptions = Parameters<typeof createResponseExecutionRuntime>[
 
 /** What a Responses run's continuation and tool approvals read and write. */
 type ResponseRuntimeStorage = NonNullable<ResponseRuntimeOptions['toolApprovalStorage']> &
+  Pick<ResponseRuntimeOptions, 'getRemoteAgentNames'> &
   Required<Pick<ResponseRuntimeOptions, 'getMessage' | 'addConvoToolApprovalAllows'>>;
 
 /** How the skills of earlier turns and their files are read. */
@@ -466,6 +467,7 @@ function bindResponsesOutput(
       createResponseExecutionRuntime(req, res, {
         ...options,
         jobs: GenerationJobManager,
+        getRemoteAgentNames: wiring.db.getRemoteAgentNames,
         pluginHookSource: getPluginHookSource(),
         getMessage: wiring.db.getMessage,
         toolApprovalStorage: wiring.db,

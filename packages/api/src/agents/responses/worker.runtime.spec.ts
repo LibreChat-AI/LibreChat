@@ -673,22 +673,37 @@ describe('background Responses execution handoff', () => {
     });
     const seen: Array<boolean> = [];
     let mode: 'auto' | 'off' = 'auto';
+    let taskDisplayMode: 'plan' | 'off' = 'plan';
+    const viewers = new Set<string>();
     const { app } = fixture(async (req, res) => {
       (req as ServerRequest).config = {
         config: {},
         fileStrategy: FileSources.local,
         imageOutputType: 'png',
-        endpoints: { agents: { channels: channelConfigSchema.parse({ preview: { mode } }) } },
+        endpoints: {
+          agents: {
+            channels: channelConfigSchema.parse({
+              preview: { mode, taskDisplayMode, intervalMs: 250 },
+            }),
+          },
+        },
       };
       const preview = createResponseExecutionRuntime(req, res, {
         describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
+        getRemoteAgentNames: async (targets, tenant, viewer) => {
+          viewers.add([targets.join(','), tenant, viewer.userId, mode, taskDisplayMode].join('/'));
+          return new Map([['child', 'Writer']]);
+        },
       }).answerPreview?.({ createdAt: 5 });
       seen.push(preview != null);
-      preview?.report('writing');
-      preview?.update([{ type: 'text', text: 'Partial' }]);
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      preview?.update([
+        { type: 'text', text: 'Partial' },
+        { type: 'tool_call', tool_call: { id: 'tc', name: 'lc_transfer_to_child', args: '{}' } },
+      ]);
+      if (preview) await new Promise((resolve) => setTimeout(resolve, 500));
+      preview?.close();
       res.json({ ok: true });
     });
     try {
@@ -700,19 +715,32 @@ describe('background Responses execution handoff', () => {
           .send({})
           .expect(200);
       }
-      mode = 'off';
+      expect(update).toHaveBeenLastCalledWith(
+        'resp_channel',
+        expect.objectContaining({
+          preview: 'Partial',
+          previewLength: 7,
+          previewTasks: [{ id: 'tc', name: 'Writer', status: 'in_progress' }],
+        }),
+        5,
+      );
+      taskDisplayMode = 'off';
       await request(app)
         .post('/')
         .set('x-lc-response-worker', '1')
         .auth(mintBackgroundResponseWorkerToken(channel, secret), { type: 'bearer' })
         .send({})
         .expect(200);
-      expect(seen).toEqual([false, true, false]);
-      expect(update).toHaveBeenLastCalledWith(
-        'resp_channel',
-        { preview: 'Partial', previewLength: 7, previewActivity: 'writing' },
-        5,
-      );
+      mode = 'off';
+      taskDisplayMode = 'plan';
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mintBackgroundResponseWorkerToken(channel, secret), { type: 'bearer' })
+        .send({})
+        .expect(200);
+      expect(seen).toEqual([false, true, true, false]);
+      expect(viewers).toEqual(new Set([`child/${owner.tenantId}/${owner.userId}/auto/plan`]));
       expect(new Set(update.mock.calls.map(([id]) => id))).toEqual(new Set(['resp_channel']));
     } finally {
       update.mockRestore();

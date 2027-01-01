@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import type { ChannelRunLiveTask } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
@@ -63,6 +64,8 @@ export interface ResponseTerminalReceipt {
   ownerId?: string;
   status: 'completed' | 'failed' | 'incomplete' | 'cancelled';
   responseJSON: string;
+  /** Private, viewer-scoped handoff outcomes. Never part of the Responses wire output. */
+  channelHandoffs?: ChannelRunLiveTask[];
   /** Private immutable projection facts for canonical history recovery. */
   turnJSON?: string;
   checkpointNamespace?: string;
@@ -107,6 +110,7 @@ export interface StoredResponseRecord {
   /** The process executing the run; `ProcessPresence` says whether it still lives. */
   processId?: string;
   responseJSON?: string;
+  channelHandoffs?: ChannelRunLiveTask[];
   cancellationRequestedAt?: number;
   review?: ResponseReviewCheckpoint;
   resume?: ResponseResumeIntent;
@@ -120,6 +124,19 @@ export interface StoredResponseRecord {
 export function createStoredResponseModel(
   mongoose: typeof import('mongoose'),
 ): Model<StoredResponseRecord> {
+  const channelHandoffs = {
+    type: [
+      new Schema<ChannelRunLiveTask>(
+        {
+          id: { type: String, required: true, maxlength: 64 },
+          name: { type: String, required: true, maxlength: 160 },
+          status: { type: String, required: true, enum: ['complete', 'error'] },
+        },
+        { _id: false },
+      ),
+    ],
+    default: undefined,
+  };
   const terminalSchema = new Schema<ResponseTerminalReceipt>(
     {
       generationCreatedAt: { type: Number, required: true, min: 1 },
@@ -131,6 +148,7 @@ export function createStoredResponseModel(
         enum: ['completed', 'failed', 'incomplete', 'cancelled'],
       },
       responseJSON: { type: String, required: true },
+      channelHandoffs,
       turnJSON: String,
       checkpointNamespace: String,
       checkpointConfigJSON: String,
@@ -184,6 +202,7 @@ export function createStoredResponseModel(
       generationCreatedAt: Number,
       processId: String,
       responseJSON: String,
+      channelHandoffs,
       cancellationRequestedAt: Number,
       pendingTerminal: {
         type: terminalSchema,

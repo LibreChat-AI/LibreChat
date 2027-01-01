@@ -75,7 +75,6 @@ const execution = createChannelExecutionAdapter({
   responseProjection: createChannelResponseProjection({
     storage: responseStorage,
     readResponse: readBackgroundResponse,
-    getAgentName: db.getAgentName,
     cancelResponse: cancelBackgroundResponse,
     readJob: (responseId) => GenerationJobManager.getJob(responseId),
   }),

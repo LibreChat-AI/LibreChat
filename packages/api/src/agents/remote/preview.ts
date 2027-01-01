@@ -32,7 +32,7 @@ export function sanitizePreviewTaskIdentity(
   const cleanedName =
     typeof name === 'string'
       ? name
-          .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+          .replace(/(?:(?!\u200D)[\p{Cc}\p{Cf}])+/gu, ' ')
           .replace(/\s+/g, ' ')
           .trim()
       : '';
@@ -114,7 +114,11 @@ export function answerTasks(
       (typeof tc.output === 'string' && isFailedToolOutput(tc.output))
     )
       status = 'error';
-    else if (tc.output != null || tc.progress === 1 || tc.runStepStatus === 'completed')
+    // A model can announce a transfer and then fall back. Only the SDK can confirm the switch.
+    else if (
+      handoffTarget(tc.name) == null &&
+      (tc.output != null || tc.progress === 1 || tc.runStepStatus === 'completed')
+    )
       status = 'complete';
     tasks.push({ ...identity, status });
   }
@@ -134,7 +138,7 @@ function tasksDigest(tasks: readonly ChannelRunLiveTask[]): string {
  */
 export function createAnswerPreview(options: {
   intervalMs: number;
-  handoffName?: HandoffName;
+  handoffName?: (id: string, refresh: () => void) => string | undefined;
   /** Text the run had written before it paused, which its final answer starts with. */
   prefix?: string;
   write: (
@@ -176,7 +180,7 @@ export function createAnswerPreview(options: {
     }
     pending = false;
     const text = joinAnswer(prefix, answerText(latest));
-    const tasks = answerTasks(latest, options.handoffName);
+    const tasks = answerTasks(latest, (id) => options.handoffName?.(id, changed));
     const digest = tasksDigest(tasks);
     const current = activity;
     if (text === written && current === reported && digest === writtenTasks) return;
@@ -201,6 +205,7 @@ export function createAnswerPreview(options: {
       });
   }
   const changed = (): void => {
+    if (closed) return;
     if (busy) pending = true;
     else if (!timer) flush();
   };

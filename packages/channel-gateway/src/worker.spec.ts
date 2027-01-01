@@ -2341,14 +2341,49 @@ describe('streamed preview of the answer so far', () => {
       activity: 'tools',
       tasks: [
         { id: 't1', name: 'init', status: 'complete' },
-        { id: 't2', name: 'search_docs <!channel>', status: 'in_progress' },
+        {
+          id: 't2',
+          name: 'search_docs <!channel> A&B <https://example.org|Docs> 👩‍💻',
+          status: 'in_progress',
+        },
       ],
     };
     const label = liveStatusText(f.state, 10_000);
     expect(label).toContain('Running search_docs');
     expect(label).toContain('20 s');
     expect(label).not.toContain('<!channel>');
+    expect(label).toContain('A&amp;B &lt;https://example.org|Docs&gt; 👩‍💻');
+    expect(liveStatusText(f.state, 10_000, 'off')).not.toContain('search_docs');
   });
+
+  test.each(['failed', 'cancelled'] as const)(
+    'closes handoff cards when the answer is %s',
+    async (status) => {
+      const f = fixture();
+      writes(f, ['']);
+      const advance = f.hooks.advance;
+      f.hooks.advance = () => {
+        advance?.();
+        if (f.state.live) {
+          f.state.live.tasks = [{ id: 'tc', name: 'Agent', status: 'in_progress' }];
+        } else {
+          f.state.snapshot = { status, text: '', responseId: 'resp_test', elapsedMs: 2000 };
+          f.state.tasks = [{ id: 'tc', name: 'Writer', status: 'complete' }];
+        }
+      };
+      f.hooks.slack = async (method) =>
+        slackOK({ channel: 'C1', ts: method.endsWith('Stream') ? '555.001' : '123.800' });
+      await f.execute();
+      const chunks = JSON.parse(calls(f, 'chat.stopStream')[0].body.get('chunks') ?? '[]');
+      expect(chunks).toContainEqual({
+        type: 'task_update',
+        id: 'tc',
+        title: 'Writer',
+        status: 'complete',
+      });
+    },
+    20_000,
+  );
 
   test('streams task_update and plan_update chunks in timeline/plan modes and completes open tasks on finalize', async () => {
     const f = fixture();

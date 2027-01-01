@@ -13,6 +13,7 @@ import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
 import { requestResponseCancellation } from './completion';
 import { sealBackgroundFileRequest } from './fileRequest';
 import { publishResponseDispatch } from './outbox';
+import { responseHandoffs } from './types';
 
 export type BackgroundResponseResult =
   | { ok: true; response: Response }
@@ -94,9 +95,11 @@ export function buildPendingBackgroundResponse(
 }
 
 function view(record: StoredResponseRecord): Response {
-  return record.responseJSON
+  const response = record.responseJSON
     ? (JSON.parse(record.responseJSON) as Response)
     : buildPendingBackgroundResponse(record);
+  if (record.channelHandoffs) response[responseHandoffs] = record.channelHandoffs;
+  return response;
 }
 
 /** Provider-neutral Responses lifecycle; no channel, Slack, service-token or rendering dependency. */

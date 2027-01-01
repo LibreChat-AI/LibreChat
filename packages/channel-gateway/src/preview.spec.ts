@@ -1,5 +1,25 @@
-import { Previews, previewText, previewRefusal, PREVIEW_MAX_CHARS } from './preview';
+import {
+  buildTaskChunks,
+  Previews,
+  previewText,
+  previewRefusal,
+  PREVIEW_MAX_CHARS,
+} from './preview';
 import { SlackWriteError } from './slack';
+
+it('refreshes a handoff title even when its status has not changed', () => {
+  const task = { id: 'tc', name: 'Writer', status: 'in_progress' as const };
+  const sent = buildTaskChunks([task], new Map(), 'timeline', false);
+  const updated = buildTaskChunks(
+    [{ ...task, name: 'Agent' }],
+    new Map(sent.updates.map((item) => [item.id, item])),
+    'timeline',
+    false,
+  );
+  expect(updated.chunks).toEqual([
+    { type: 'task_update', id: 'tc', title: 'Agent', status: 'in_progress' },
+  ]);
+});
 
 describe('previewText', () => {
   const answers = [
