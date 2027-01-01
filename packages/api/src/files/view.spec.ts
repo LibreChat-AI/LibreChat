@@ -66,7 +66,7 @@ function answering(place: ReturnType<typeof store>, run = 'answer-1', user = 'us
     artifactPromises,
     queueGeneratedFile,
     async read(bytes: Buffer, call: string, name = 'workspace/shots/after.png') {
-      const prepared = await preparePicture(bytes, 2000);
+      const prepared = await preparePicture(bytes, { longest: 2000 });
       if (!prepared.ok) {
         throw new Error(prepared.error.code);
       }
@@ -222,14 +222,18 @@ describe('preparePicture', () => {
       return new Promise(() => undefined);
     });
 
-    await expect(preparePicture(input, 2000, stop.signal)).rejects.toBe(stop.signal.reason);
-    await expect(preparePicture(input, 2000, stop.signal)).rejects.toBe(stop.signal.reason);
+    await expect(preparePicture(input, { longest: 2000 }, stop.signal)).rejects.toBe(
+      stop.signal.reason,
+    );
+    await expect(preparePicture(input, { longest: 2000 }, stop.signal)).rejects.toBe(
+      stop.signal.reason,
+    );
     expect(pictures.inspectPicture).toHaveBeenCalledTimes(1);
   });
 
   it('says when nobody can look at the picture now', async () => {
     jest.spyOn(pictures, 'inspectPicture').mockRejectedValue(new PictureServiceError('BUSY'));
-    expect(await preparePicture(await png('#000000'), 2000)).toEqual({
+    expect(await preparePicture(await png('#000000'), { longest: 2000 })).toEqual({
       ok: false,
       error: { code: 'unavailable' },
     });
@@ -239,6 +243,6 @@ describe('preparePicture', () => {
     ['text', Buffer.from('not a picture at all'), 'not_a_picture'],
     ['a header alone', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), 'damaged'],
   ])('refuses %s', async (_label, bytes, code) => {
-    expect(await preparePicture(bytes, 2000)).toEqual({ ok: false, error: { code } });
+    expect(await preparePicture(bytes, { longest: 2000 })).toEqual({ ok: false, error: { code } });
   });
 });

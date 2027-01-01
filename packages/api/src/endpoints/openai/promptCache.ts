@@ -642,6 +642,7 @@ const agentInputDispositions: Record<keyof AgentInputs, PromptCacheDisposition> 
   toolNameAliases: excluded(
     'Shorter tool names read back from the response. The request carries only the full names.',
   ),
+  keepArtifacts: excluded('Repeats pictures in the history; no effect on the prefix.'),
   vision: excluded('Replaces images in the history with a text marker; no effect on the prefix.'),
 };
 

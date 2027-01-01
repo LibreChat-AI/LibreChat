@@ -2224,6 +2224,9 @@ export const CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES = 500;
 export const CODE_ENVIRONMENT_READ_IMAGE_MAX_BYTES: number = 10 * 1024 * 1024;
 /** Longest side, in pixels, that every provider takes, also for several pictures in one request. */
 export const CODE_ENVIRONMENT_READ_IMAGE_DEFAULT_DIMENSION = 2000;
+/** Follows the line of text in what `read_file` returns for a picture. For the model only, so the chat leaves it out. */
+export const VIEWED_PICTURE_NOTE =
+  'This picture is shown in full first; later a small copy or only this text may stay here in its place. What you said about it came from the full picture. Read the file again only to look once more.';
 export const CODE_ENVIRONMENT_READ_IMAGE_HARD_MAX_DIMENSION = 8000;
 /**
  * Client retry horizon across Code API admission windows. Also the hard cap:
@@ -3188,6 +3191,13 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** `stableContext` keeps the prompt prefix stable across turns for provider prompt caching:
        * prompt time is anchored to the conversation start, a later date is announced in history. */
       promptCache: z.object({ stableContext: z.boolean().optional().default(false) }).optional(),
+      /** Pictures an agent opened with `read_file` during an answer. */
+      viewedPictures: z
+        .object({
+          /** How many of the newest ones the model keeps seeing in full. Of older ones it keeps a small copy. With 0 it sees each only in the step after the read. */
+          keep: z.number().int().min(0).max(10).default(4),
+        })
+        .optional(),
       /** Prefixes every user message in the prompt with the time it was sent, to the second. */
       promptMessageTimestamps: z.boolean().optional().default(false),
       /** The instructions file (`AGENTS.md`, else `CLAUDE.md`) at each attached workspace root,
