@@ -1,3 +1,5 @@
+import type { OversizedFile } from '~/files/code/oversized';
+
 /** A file to copy, named by its place, and the path it gets in the artifact. */
 export interface FileReference {
   name: string;
@@ -53,6 +55,8 @@ export interface WorkspaceAccess {
   executionProfile: 'default' | 'stateful';
   sessionId?: string;
   files?: readonly unknown[];
+  /** Files that are missing there because of their size. */
+  oversized?: readonly OversizedFile[];
   runtimeSessionHint?: string;
 }
 

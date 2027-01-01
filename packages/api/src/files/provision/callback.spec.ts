@@ -15,6 +15,7 @@ import {
   createProvisionFilesCallback,
   createGeneratedFileQueue,
   FilesUnavailableError,
+  getOversizedFiles,
   getProvisionedFileNotice,
 } from './callback';
 import { createFileProvisionRecovery, withFileProvisioning } from '../operations';
@@ -2351,6 +2352,10 @@ describe('oversized Code API file rejections (HTTP 413)', () => {
     const second = await provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
     expect(second).toEqual([]);
     expect(getProvisionedFileNotice(second, Constants.EXECUTE_CODE)).toBeUndefined();
+    /** The model is told once, while the files stay known for every later call. */
+    for (const files of [provisioned, second]) {
+      expect(getOversizedFiles(files)).toEqual([{ path: 'scan.pdf', size: 60 * 1024 * 1024 }]);
+    }
     expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(2);
   });
 

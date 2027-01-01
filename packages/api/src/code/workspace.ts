@@ -440,6 +440,10 @@ const WORKER_REASONS: Readonly<Record<string, string>> = {
     "The worktree's HEAD is not on a shared branch or tag, so removing it would lose commits. It was not removed.",
   'Worktree has an in-progress Git operation':
     'The worktree has a Git operation in progress, such as a merge or rebase, so it was not removed.',
+  'The answer took too long to send. Try again, or ask for less at once.':
+    'The answer took too long to send. Try again, or ask for less at once.',
+  'The picture took too long to send. Read a smaller copy of it.':
+    'The picture took too long to send. Read a smaller copy of it.',
 };
 
 const MISSING_LANE = [
