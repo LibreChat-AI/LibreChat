@@ -266,7 +266,12 @@ export function placeFinalTurn({
     return messages;
   }
   const request: TMessage = { ...userMessage, ...data.requestMessage };
-  const response: TMessage = { ...initialResponse, ...data.responseMessage };
+  const response: TMessage = {
+    ...initialResponse,
+    ...data.responseMessage,
+    /** A whole answer comes without the mark, which the row may have from a partial save. */
+    unfinished: data.responseMessage.unfinished,
+  };
   const indexes = getResumeMessageIndexes(
     messages,
     request.messageId,

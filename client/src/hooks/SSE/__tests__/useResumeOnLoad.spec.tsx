@@ -2327,6 +2327,74 @@ describe('useResumeOnLoad', () => {
       expect(historyReads(invalidate)).toBe(0);
     });
 
+    describe('a history read just before the answer was saved', () => {
+      /** What the server keeps of an answer when the page is closed while it is written. */
+      const partial = {
+        ...buildUserMessage(CONVERSATION_ID, EVENT_REPLY_ID),
+        isCreatedByUser: false,
+        unfinished: true,
+      } as TMessage;
+      const whole = { ...partial, unfinished: false };
+
+      const open = async (status: ReturnType<typeof inactive>) => {
+        let rows = [buildUserMessage(CONVERSATION_ID), partial];
+        const invalidate = jest.fn().mockResolvedValue(undefined);
+        const pane = renderUseResumeOnLoad({
+          getMessages: () => rows,
+          messagesLoaded: false,
+          seedQueryClient: (client) => {
+            client.setQueryData([QueryKeys.messages, CONVERSATION_ID], rows);
+            client.invalidateQueries = invalidate;
+          },
+        });
+        clock += 50;
+        mockUseStreamStatus.mockReturnValue(status);
+        pane.rerender({ messagesLoaded: true });
+        await settle();
+        return {
+          ...pane,
+          reads: () => historyReads(invalidate as unknown as jest.SpyInstance),
+          land: async (reply: TMessage) => {
+            pane.rerender({ messagesLoaded: false });
+            clock += 50;
+            rows = [rows[0], reply];
+            await land(pane.queryClient, rows);
+            pane.rerender({ messagesLoaded: true });
+            await settle();
+          },
+        };
+      };
+
+      it('is read again, and the answer counts as pending until then', async () => {
+        const pane = await open(finished(7_000));
+        expect(pane.reads()).toBe(1);
+        expect(pane.result.current).toBe(true);
+
+        await pane.land(whole);
+        expect(pane.result.current).toBe(false);
+        expect(pane.reads()).toBe(1);
+      });
+
+      it('ends the wait when the saved answer is still not whole', async () => {
+        const pane = await open(finished(7_000));
+        await pane.land(partial);
+        expect(pane.result.current).toBe(false);
+        expect(pane.reads()).toBe(1);
+      });
+
+      it('is left alone for an answer that really stopped', async () => {
+        const stopped: Agents.TerminalOutcome = {
+          createdAt: 7_000,
+          status: 'aborted',
+          userMessageId: 'event-turn-1',
+          responseMessageId: EVENT_REPLY_ID,
+        };
+        const pane = await open(inactive(stopped));
+        expect(pane.reads()).toBe(0);
+        expect(pane.result.current).toBe(false);
+      });
+    });
+
     it('refreshes an already loaded reply when the status read found an expired approval', async () => {
       mockUseStreamStatus.mockReturnValue(
         inactive({
@@ -2485,7 +2553,10 @@ describe('useResumeOnLoad', () => {
   });
 
   /** The real status query: only the HTTP call is replaced. */
-  it('draws the saved answer of a run that was still being saved when the status was read', async () => {
+  it.each([
+    ['without the answer', []],
+    ['with the part saved when the page was closed', [{ text: 'The sav', unfinished: true }]],
+  ])('draws the saved answer after a history %s', async (_state, parts) => {
     jest.useFakeTimers();
     const { useStreamStatus } = jest.requireActual('~/data-provider/SSE/queries');
     mockUseStreamStatus.mockImplementation(useStreamStatus);
@@ -2497,6 +2568,7 @@ describe('useResumeOnLoad', () => {
       parentMessageId: USER_MESSAGE_ID,
       isCreatedByUser: false,
     };
+    const early = [question, ...parts.map((part) => ({ ...answer, ...part }))];
     const key = [QueryKeys.messages, CONVERSATION_ID];
     const history = jest.fn(async () => [question, answer]);
     const get = jest
@@ -2527,7 +2599,7 @@ describe('useResumeOnLoad', () => {
       getMessages: rows,
       seedQueryClient: (seeded) => {
         client = seeded;
-        seeded.setQueryData(key, [question]);
+        seeded.setQueryData(key, early);
         new QueryObserver(seeded, {
           queryKey: key,
           queryFn: history,
@@ -2539,7 +2611,7 @@ describe('useResumeOnLoad', () => {
     await act(async () => void (await jest.advanceTimersByTimeAsync(999)));
     expect(get).toHaveBeenCalledTimes(1);
     expect(history).not.toHaveBeenCalled();
-    expect(rows()).toEqual([question]);
+    expect(rows()).toEqual(early);
 
     await act(async () => void (await jest.advanceTimersByTimeAsync(50)));
     expect(get).toHaveBeenCalledTimes(2);
@@ -2551,6 +2623,105 @@ describe('useResumeOnLoad', () => {
     jest.useRealTimers();
   });
 
+  /** The real history query, wired to the hook as the session wires it. */
+  describe('the wait for the rest of a complete answer', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const question = buildUserMessage(CONVERSATION_ID);
+    const whole = {
+      ...question,
+      messageId: RESPONSE_MESSAGE_ID,
+      parentMessageId: USER_MESSAGE_ID,
+      isCreatedByUser: false,
+      unfinished: false,
+    };
+    const early = [question, { ...whole, unfinished: true }];
+    const key = [QueryKeys.messages, CONVERSATION_ID];
+    const elapse = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+
+    const arrive = async (read: () => Promise<TMessage[]>) => {
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: false,
+          terminalOutcome: {
+            createdAt: 7_000,
+            status: 'complete',
+            userMessageId: USER_MESSAGE_ID,
+            responseMessageId: RESPONSE_MESSAGE_ID,
+          },
+        },
+      });
+      const history = jest.fn(read);
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      client.setQueryData(key, early);
+      const observer = new QueryObserver(client, {
+        queryKey: key,
+        queryFn: history,
+        staleTime: Infinity,
+      });
+      const rows = () => client.getQueryData<TMessage[]>(key);
+      const { rerender, result, queryClient, unmount } = renderUseResumeOnLoad({
+        getMessages: rows,
+        seedQueryClient: (seeded) => {
+          seeded.invalidateQueries = client.invalidateQueries.bind(client);
+        },
+      });
+      const stop = observer.subscribe(({ isFetching }) =>
+        act(() => rerender({ conversationId: CONVERSATION_ID, messagesLoaded: !isFetching })),
+      );
+      await elapse(0);
+      return {
+        rows,
+        history,
+        isPending: () => result.current,
+        end: () => {
+          stop();
+          unmount();
+          client.clear();
+          queryClient.clear();
+        },
+      };
+    };
+
+    it('ends as soon as the read fails', async () => {
+      const { history, isPending, rows, end } = await arrive(
+        () => new Promise((_, reject) => setTimeout(() => reject(new Error('HTTP 503')), 300)),
+      );
+      await elapse(290);
+      expect(isPending()).toBe(true);
+      await elapse(20);
+      expect(history).toHaveBeenCalledTimes(1);
+      expect(rows()).toEqual(early);
+      expect(isPending()).toBe(false);
+      end();
+    });
+
+    it('ends within a heartbeat when the read never answers', async () => {
+      const { isPending, end } = await arrive(() => new Promise<TMessage[]>(() => undefined));
+      await elapse(4_900);
+      expect(isPending()).toBe(true);
+      await elapse(200);
+      expect(isPending()).toBe(false);
+      end();
+    });
+
+    it('still takes the whole answer from a read that comes after it', async () => {
+      const { isPending, rows, end } = await arrive(
+        () => new Promise((resolve) => setTimeout(() => resolve([question, whole]), 8_000)),
+      );
+      await elapse(7_900);
+      expect(rows()).toEqual(early);
+      expect(isPending()).toBe(false);
+      await elapse(200);
+      expect(rows()).toEqual([question, whole]);
+      expect(isPending()).toBe(false);
+      end();
+    });
+  });
+
   /** The real history query with the app's retries, wired to the hook as the session wires it. */
   describe('a run that answers a message the history lacks', () => {
     beforeEach(() => jest.useFakeTimers());
@@ -2560,7 +2731,7 @@ describe('useResumeOnLoad', () => {
     const key = [QueryKeys.messages, CONVERSATION_ID];
     const elapse = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
 
-    const arrive = async (read: () => Promise<TMessage[]>) => {
+    const arrive = async (read: () => Promise<TMessage[]>, early = [question]) => {
       let attached: TSubmission | null = null;
       mockUseStreamStatus.mockReturnValue({
         isSuccess: true,
@@ -2583,7 +2754,7 @@ describe('useResumeOnLoad', () => {
       });
       const history = jest.fn(read);
       const client = new QueryClient();
-      client.setQueryData(key, [question]);
+      client.setQueryData(key, early);
       const observer = new QueryObserver(client, {
         queryKey: key,
         queryFn: history,
@@ -2623,6 +2794,23 @@ describe('useResumeOnLoad', () => {
       await elapse(20);
       expect(attached()).toMatchObject({ resumeStreamId: CONVERSATION_ID });
       expect(history).toHaveBeenCalledTimes(1);
+      end();
+    });
+
+    it('takes the whole answer along when only a part of it was loaded', async () => {
+      const whole = {
+        ...question,
+        messageId: 'answer-before-it',
+        isCreatedByUser: false,
+        unfinished: false,
+      };
+      const { history, attached, end } = await arrive(
+        async () => [question, whole],
+        [question, { ...whole, unfinished: true }],
+      );
+      await elapse(10);
+      expect(history).toHaveBeenCalledTimes(1);
+      expect(attached()?.messages).toEqual([question, whole]);
       end();
     });
 

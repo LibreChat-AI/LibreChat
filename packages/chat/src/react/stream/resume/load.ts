@@ -20,11 +20,11 @@ import { useResumeAnnouncements, ACTIVE_JOB_REARM_INTERVAL_MS } from './announce
 import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submission';
 import { attachRunApprovalAtom, pendingApprovalActionFamily } from '../../approval';
 import { detachedRunByConvoId, queuedMessagesByConvoId } from '../../steer/queue';
+import { hasDrawn, isReplyOutdated, settleFinishedRun } from './finished';
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
 import { siblingIdxFamily, siblingKey } from '../../thread';
 import { submissionStartFamily } from '../../generation';
 import { useOwedSuccessor } from './successor';
-import { settleFinishedRun } from './finished';
 import { useChatHost } from '../../chat/host';
 import { useSteerState } from '../steer';
 import { useStreamHost } from '../host';
@@ -130,6 +130,10 @@ export function useResumeOnLoad(
   /** The run whose history read took longer than a heartbeat: it is attached to without it. */
   const [overdueGap, setOverdueGap] = useState<string | null>(null);
   useEffect(() => () => clearTimeout(gapTimerRef.current), []);
+  /** The run whose history read for the rest of its answer is under way. */
+  const restRef = useRef<string | null>(null);
+  /** The run whose first such read is over, or took longer than a heartbeat. */
+  const [restSettled, setRestSettled] = useState<string | null>(null);
   const restoreResumeBranch = useCallback(
     (resumeState: Agents.ResumeState, messages: TMessage[], activeConversationId: string) => {
       const targetMessageId = getResumeBranchTargetMessageId(resumeState, messages);
@@ -368,7 +372,8 @@ export function useResumeOnLoad(
     /**
      * A run that began as the one before it ended can be found before this pane has that turn:
      * its stream was refused, or the history was read too early to hold the answer. The run
-     * names the message its question answers, so a history without it is read again first, once.
+     * names the message its question answers, so a history without it, or with only a part of it,
+     * is read again first, once.
      * That read may bring nothing, be retried or hang: the run is attached to when it is over,
      * and a heartbeat later at the latest. On `/c/new` no history query fills the pane, so there
      * is nothing to read there.
@@ -379,7 +384,9 @@ export function useResumeOnLoad(
       answered !== Constants.NO_PARENT &&
       gapRef.current !== run &&
       conversationId === routeConversationId &&
-      getMessages()?.some((message) => message.messageId === answered) !== true
+      getMessages()?.some(
+        ({ messageId, unfinished }) => messageId === answered && unfinished !== true,
+      ) !== true
     ) {
       gapRef.current = run;
       clearTimeout(gapTimerRef.current);
@@ -546,12 +553,49 @@ export function useResumeOnLoad(
     attachedGenerationCreatedAt,
   });
 
+  /**
+   * A part of a complete answer is not its end while the read for the rest is on its way. That
+   * read may fail or hang: the wait is over with it, and a heartbeat later at the latest.
+   */
+  const terminal = streamStatus?.terminalOutcome;
+  const rest =
+    conversationId && isReplyOutdated(terminal, getMessages())
+      ? `${conversationId}:${terminal?.createdAt}`
+      : null;
+  const drawn = conversationId ? drawnRef.current.get(conversationId) : undefined;
+  const awaitsRest =
+    rest != null &&
+    restSettled !== rest &&
+    (!messagesLoaded || !hasDrawn(cache, drawn, conversationId ?? '', terminal?.createdAt));
+
+  useEffect(() => {
+    if (rest == null) {
+      return;
+    }
+    const timer = setTimeout(() => setRestSettled(rest), ACTIVE_JOB_REARM_INTERVAL_MS);
+    return () => clearTimeout(timer);
+  }, [rest]);
+
+  useEffect(() => {
+    if (messagesLoaded) {
+      if (rest != null && restRef.current === rest) {
+        setRestSettled(rest);
+      }
+      restRef.current = null;
+      return;
+    }
+    /** A read that was under way before this run's own one was asked for does not count. */
+    const asked = conversationId ? drawnRef.current.get(conversationId) : undefined;
+    restRef.current = asked != null && asked.createdAt === terminal?.createdAt ? rest : null;
+  }, [rest, messagesLoaded, conversationId, terminal?.createdAt]);
+
   return (
     resumableEnabled &&
     Boolean(conversationId) &&
     conversationId !== Constants.NEW_CONVO &&
     !isSubmitting &&
     (attachedGenerationCreatedAt != null ||
+      awaitsRest ||
       (!hasActiveSubmissionForThisConvo &&
         processedConvoRef.current !== conversationId &&
         (isFetching ||

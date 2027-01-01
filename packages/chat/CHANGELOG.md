@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An answer that is complete no longer says that it stopped before it finished when the page is loaded again in the moment it ends.
+
 ## 0.1.0-next.26
 
 - A host that passes `renderVisual` in its message parts host draws visuals that the model wrote as a page of its own: a `visual` block of the kind `html`, with the page below the first line. That page is never part of the chat itself, so the host has to run it in a frame that reaches nothing. Without `renderVisual`, people read its title and its sentence.
