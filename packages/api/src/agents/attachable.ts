@@ -28,6 +28,7 @@ export async function filterAttachableTools(
   deps: AgentToolFilterDeps,
   resolvedServerNames: Set<string> = new Set(),
   resolvedServerGrants?: Map<string, AgentMCPGrant>,
+  hiddenSavedTools?: ReadonlySet<string>,
 ): Promise<string[]> {
   const hasMCPTools = tools.some((tool) => tool?.includes(Constants.mcp_delimiter));
   const [availableTools, configServers] = await Promise.all([
@@ -37,6 +38,7 @@ export async function filterAttachableTools(
   return deps.filterAuthorizedTools({
     tools,
     availableTools,
+    hiddenSavedTools,
     configServers,
     resolvedServerNames,
     resolvedServerGrants,

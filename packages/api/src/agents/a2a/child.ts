@@ -188,6 +188,8 @@ class A2AChildModel extends BaseChatModel {
 export interface A2AChildHost {
   /** Whether the run can wait for a person. A child in the background still cannot. */
   canAsk: boolean;
+  /** Bind the graph tool to consume a saved answer without accepting further questions. */
+  answering?: boolean;
   files?: A2AFileHost;
   /** Whether there is a chat to show the remote agent's steps in. */
   showSteps?: boolean;
@@ -215,7 +217,8 @@ export function createA2AChildInputs(
   let graph: StandardGraph | undefined;
   /** What the user attached stays here: the parent did not say that it may leave. */
   const files = host.files && new A2AFiles({ ...host.files, getInputs: async () => [] });
-  if (host.canAsk) graphTools.push(createAskUserQuestionTool(host.toolInputValidationErrors));
+  if (host.canAsk || host.answering)
+    graphTools.push(createAskUserQuestionTool(host.toolInputValidationErrors));
   if (files) {
     const deliver: A2AFileDelivery = (output) =>
       host.toolEnd?.handle(
@@ -251,7 +254,7 @@ export function createA2AChildInputs(
             options,
             runtimeId,
             host: a2aHost,
-            canAsk: canAsk === true,
+            canAsk: host.canAsk && canAsk === true,
             asker: name ?? undefined,
             onStart: () => host.onStart?.(agentId),
             onPause: host.onPause,

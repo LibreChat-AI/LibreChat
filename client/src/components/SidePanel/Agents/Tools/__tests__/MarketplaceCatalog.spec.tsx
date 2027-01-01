@@ -53,8 +53,8 @@ describe('MarketplaceCatalog', () => {
     expect(screen.getByRole('button', { name: /^Code/ })).toHaveAttribute('aria-pressed', 'false');
   });
 
-  test('names admin-hidden Ask user separately from numbered unavailable plugins', () => {
-    const saved = ['calculator', 'ask_user_question', 'removed'];
+  test('names known hidden tools and numbers only unknown plugins', () => {
+    const saved = ['calculator', 'ask_user_question', 'removed', 'google'];
     render(
       <MarketplaceCatalog
         items={[]}
@@ -66,8 +66,9 @@ describe('MarketplaceCatalog', () => {
     );
     expect(screen.getByText('com_ui_ask_user')).toBeVisible();
     expect(screen.getByText('com_ui_tools_unavailable1')).toBeVisible();
-    expect(screen.getByText('com_ui_tools_unavailable2')).toBeVisible();
-    expect(screen.queryByText('com_ui_tools_unavailable3')).toBeNull();
+    expect(screen.getByText('com_ui_tool_name_calculator')).toBeVisible();
+    expect(screen.getByText('com_ui_tool_name_google')).toBeVisible();
+    expect(screen.queryByText('com_ui_tools_unavailable2')).toBeNull();
   });
 
   test('missing cards show the tool kind and can only be detached, with focus passed on', () => {

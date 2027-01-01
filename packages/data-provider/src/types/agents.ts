@@ -741,6 +741,8 @@ export namespace Agents {
     codeExecutionBinding?: CodeExecutionApprovalBinding;
     /** Server-only owner of a question asked after a handoff or in a parallel graph. */
     questionAgentId?: string;
+    /** Server-only graph calls still awaiting an answer, including parallel agents. */
+    pendingQuestions?: Array<{ callId: string; agentId: string; position?: number }>;
     toolApprovalBindings?: Record<string, ToolApprovalGrantBinding>;
     /**
      * Server-only MCP key-spelling pairs the paused run knew for the tools it offered

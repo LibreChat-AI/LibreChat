@@ -284,29 +284,28 @@ describe('A2A run', () => {
     expect(sent[1].contextId).toBe(getA2ARunContext(first.run)?.contextId);
   });
 
-  it('continues a hidden question through a second pause on the same remote task', async () => {
+  it('delivers the pending remote answer but refuses another question after hiding', async () => {
+    const replies: string[] = [];
     const server = await serve((script) => {
-      if (script.said === 'Blue') {
-        script.artifact('Booked in blue.');
-        return script.status(TaskState.TASK_STATE_COMPLETED);
-      }
+      replies.push(script.said);
       return script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which colour?');
     });
     const harness = { server, conversationId: 'conversation-hidden-question' };
-    let current = await build(harness);
-    await current.start();
-    for (const reply of ['Unsure', 'Blue']) {
-      const payload = current.run.getInterrupt()?.payload;
-      if (payload?.type !== 'ask_user_question') throw new Error('Expected a question');
-      current = await build(harness, {
-        appConfig: { ...configure(harness), includedTools: ['calculator'] },
-        a2aTurn: undefined,
-        sessionStartSource: 'resume',
-        resumeAction: { payload },
-      });
-      await current.resume(reply);
-    }
-    expect(current.answer()).toBe('Booked in blue.');
+    const first = await build(harness);
+    await first.start();
+    const payload = first.run.getInterrupt()?.payload;
+    if (payload?.type !== 'ask_user_question') throw new Error('Expected a question');
+    const second = await build(harness, {
+      appConfig: { ...configure(harness), includedTools: ['calculator'] },
+      a2aTurn: undefined,
+      sessionStartSource: 'resume',
+      resumeAction: { payload },
+    });
+    await expect(second.resume('Blue')).rejects.toMatchObject({
+      code: ErrorTypes.A2A_QUESTION_UNSUPPORTED,
+    });
+    expect(replies).toContain('Blue');
+    expect(second.run.getInterrupt()).toBeFalsy();
   });
 
   it('shows a corrected draft before it asks about it', async () => {

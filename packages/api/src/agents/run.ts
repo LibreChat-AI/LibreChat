@@ -284,6 +284,7 @@ import { applyReadRulesToCopies, noteAnswerLimits } from '~/agents/hitl/copies';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getWithheldCredential, sendsOperatorCredential } from './withheld';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
+import { rememberQuestions, checkpointQuestions } from './hitl/questions';
 import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
@@ -3307,7 +3308,7 @@ function assertSubagentDepth(depth: number, agentId: string): void {
 interface AgentInputOptions {
   isSubagent?: boolean;
   /** Set for a child that runs remotely, with the signal of its call. */
-  a2a?: { binding: A2ABinding; signal: AbortSignal };
+  a2a?: { binding: A2ABinding; signal: AbortSignal; parentToolCallId?: string };
 }
 
 type BuildAgentInput = (agent: RunAgent, opts?: AgentInputOptions) => AgentInputs;
@@ -3331,7 +3332,13 @@ function createLazySubagentConfig(
       throw context.signal.reason ?? new Error('Subagent resolution was aborted.');
     }
     if (child.a2a != null) {
-      return toInput(resolvedChild, { a2a: { binding: child.a2a, signal: context.signal } });
+      return toInput(resolvedChild, {
+        a2a: {
+          binding: child.a2a,
+          signal: context.signal,
+          parentToolCallId: context.parentToolCallId,
+        },
+      });
     }
     if (onResolvedAgent) {
       forEachLoadedAgent([resolvedChild], (agent) =>
@@ -4419,7 +4426,10 @@ export async function createRun({
   sdkFiles?: SdkFileSession;
   sdkResumeState?: import('@librechat/agents/runtime').RemoteSdkResumeState;
   /** From the server's pending action, never the resume request. */
-  resumeAction?: Pick<Agents.PendingAction, 'payload' | 'questionAgentId'>;
+  resumeAction?: Pick<Agents.PendingAction, 'payload' | 'questionAgentId' | 'pendingQuestions'> & {
+    checkpointId?: string;
+    checkpointNs?: string;
+  };
   /** What a remote A2A agent is sent. Such a run reads nothing from `messages`. */
   a2aTurn?: A2ATurn;
   a2aFiles?: A2AFileHost;
@@ -4535,6 +4545,7 @@ export async function createRun({
     resumingPause && askToolAdminDisabled && resumeAction?.payload?.type === 'ask_user_question'
       ? resumeAction.payload
       : undefined;
+  let pending = resumeAction?.pendingQuestions;
   let answering: string | undefined;
   if (question && !question.subagent) {
     answering = resumeAction?.questionAgentId ?? (agents.length === 1 ? agents[0].id : undefined);
@@ -4547,7 +4558,28 @@ export async function createRun({
       )?.agentId;
     }
   }
+  // Older Responses pauses have neither an owner nor chat steps. Read just their pinned checkpoint.
+  if (question && !question.subagent && !answering && threadId && resumeAction?.checkpointId) {
+    const saver = await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);
+    if (saver) {
+      pending = await checkpointQuestions(
+        saver,
+        threadId,
+        checkpointNamespace,
+        resumeAction.checkpointId,
+        resumeAction.checkpointNs,
+      );
+      answering = pending.find(({ callId }) => callId === question.tool_call_id)?.agentId;
+    }
+  }
+  const waiting = new Map<string, string>();
+  if (question && !question.subagent && answering && question.tool_call_id) {
+    for (const { callId, agentId } of pending ?? []) waiting.set(callId, agentId);
+    waiting.set(question.tool_call_id, answering);
+  }
+  const owners = new Set(waiting.values());
   const answeringChild = question?.subagent?.agent_id;
+  if (answeringChild && question?.tool_call_id) waiting.set(question.tool_call_id, answeringChild);
   if (registration?.a2a != null) {
     /** Nothing below applies: it prepares a model of ours, or hands our tools to one. */
     if (summarizeOnly || clientToolNames?.size || grantExecution != null || granted) {
@@ -4583,7 +4615,8 @@ export async function createRun({
     return createA2ARun({
       checkpointer,
       /** A question is lost without a durable place to wait, so it is refused there. */
-      canAsk: mayAsk && checkpointer != null,
+      canAsk: mayAsk && checkpointer != null && !askToolAdminDisabled,
+      answering: mayAsk && checkpointer != null && askToolAdminDisabled,
       signal,
       turn: a2aTurn,
       files: a2aFiles,
@@ -4794,7 +4827,13 @@ export async function createRun({
     if (opts.a2a != null) {
       return createA2AChildInputs(agent, opts.a2a.binding, opts.a2a.signal, {
         ...a2aChildHost,
-        canAsk: a2aChildHost.canAsk && (!askToolAdminDisabled || answeringChild === agent.id),
+        canAsk: a2aChildHost.canAsk && !askToolAdminDisabled,
+        answering:
+          a2aChildHost.canAsk &&
+          askToolAdminDisabled &&
+          answeringChild === agent.id &&
+          opts.a2a.parentToolCallId != null &&
+          opts.a2a.parentToolCallId === question?.subagent?.parent_tool_call_id,
       });
     }
     if (agent.id !== agents[0]?.id && agent.sdk_runtime != null) {
@@ -5151,8 +5190,11 @@ export async function createRun({
      */
     let tools = agent.tools;
     let graphTools: GenericTool[] | undefined;
-    const resumingQuestion = !isSubagent && answering != null && answering === agent.id;
-    if (resumingQuestion || agentRequestsAskUserQuestion(agent)) {
+    const resumingQuestion = !isSubagent && owners.has(agent.id);
+    if (
+      resumingQuestion ||
+      (!clientToolNames?.has(ASK_USER_QUESTION_TOOL_NAME) && agentRequestsAskUserQuestion(agent))
+    ) {
       /** The turn context's plan: a tool it switched off stays bound and refuses calls. */
       const planned = (toolDefinitions as PlanToolDefinition[]).find(
         (def) => def.name === ASK_USER_QUESTION_TOOL_NAME,
@@ -5173,13 +5215,19 @@ export async function createRun({
       const disabled =
         planned?.disabled ?? (keepsBound ? { reason: 'unavailable' as const } : undefined);
       if (
-        resumingQuestion || ((hitlCapable || keepsBound) &&
-        !isSubagent &&
-        !askToolAdminDisabled &&
-        planned?.defer_loading !== true)
+        resumingQuestion ||
+        ((hitlCapable || keepsBound) &&
+          !isSubagent &&
+          !askToolAdminDisabled &&
+          planned?.defer_loading !== true)
       ) {
         graphTools = [
-          createAskUserQuestionTool(toolInputValidationErrors) as unknown as GenericTool,
+          createAskUserQuestionTool(
+            toolInputValidationErrors,
+            resumingQuestion
+              ? pending?.find((q) => q.callId === question?.tool_call_id && q.agentId === agent.id)
+              : undefined,
+          ) as unknown as GenericTool,
         ];
         if (!resumingQuestion && disabled != null) {
           toolRegistry = new Map(toolRegistry ?? []);
@@ -5725,10 +5773,40 @@ export async function createRun({
     // A hidden sibling must not pause the batch for approval. Replaying that second
     // pause would rerun the question without its answer.
     hooks ??= new HookRegistry();
+    // The SDK replays an interrupted sibling before resolving its child graph. Limit
+    // this guard to the paused batch so later tasks can still use the same helper.
+    let parent = question?.subagent?.parent_tool_call_id;
+    if (parent) {
+      hooks.register('PostToolBatch', {
+        hooks: [
+          ({ entries }) => {
+            if (entries.some(({ toolUseId }) => toolUseId === parent)) parent = undefined;
+            return {};
+          },
+        ],
+      });
+    }
     hooks.register('PreToolUse', {
       hooks: [
-        ({ toolName }) => {
-          if (question && toolName === ASK_USER_QUESTION_TOOL_NAME) return {};
+        ({ toolName, toolUseId, executingAgentId, toolInput }) => {
+          if (clientToolNames?.has(toolName)) return {};
+          if (
+            parent &&
+            answeringChild &&
+            toolName === Constants.SUBAGENT &&
+            toolInput.subagent_type === answeringChild &&
+            toolUseId !== parent
+          ) {
+            return { decision: 'deny', reason: 'This tool is not available right now.' };
+          }
+          if (
+            toolName === ASK_USER_QUESTION_TOOL_NAME &&
+            executingAgentId &&
+            waiting.get(toolUseId) === executingAgentId
+          ) {
+            waiting.delete(toolUseId);
+            return {};
+          }
           if (isAdminToolAllowed(toolName, appConfig)) return {};
           return { decision: 'deny', reason: 'This tool is not available right now.' };
         },
@@ -6156,6 +6234,9 @@ export async function createRun({
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
   runRestoredTools.set(run, discoveredTools);
+  if (resumeAction?.payload.type === 'ask_user_question' && pending?.length) {
+    rememberQuestions(run, pending, resumeAction.payload.tool_call_id);
+  }
   registerA2APausedTasks(run, a2aChildPauses);
 
   if (compactionControl != null) {

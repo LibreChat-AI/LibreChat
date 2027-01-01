@@ -34,6 +34,7 @@ import { MAX_SKILL_STATES } from '~/skills/skillStates';
 import { retainAgentMCPGrants } from '~/agents/grants';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAgentContent } from '~/agents/content';
+import { hiddenSavedTools } from '~/tools/filter';
 
 /** The stored copy fields the installer reads. */
 interface StoredCopy {
@@ -625,6 +626,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       deps.toolFilterDeps(req),
       names,
       grants,
+      hiddenSavedTools(copy.tools, req.config),
     );
     /** Every spec is validated and every tool key named before the first write. */
     const suffixes: string[] = [];

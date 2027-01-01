@@ -9068,7 +9068,7 @@ describe('ask_user_question run wiring', () => {
           endpoints: { agents: { toolApproval: { enabled: true, ask: ['calculator'] } } },
         },
       });
-      const decision = async (toolName: string) =>
+      const decision = async (toolName: string, toolUseId = 'q') =>
         (
           await executeHooks({
             registry: config.hooks as HookRegistry,
@@ -9078,13 +9078,34 @@ describe('ask_user_question run wiring', () => {
               executingAgentId: 'agent_2',
               toolName,
               toolInput: {},
-              toolUseId: toolName === ASK ? 'q' : 'calc',
+              toolUseId,
             },
             matchQuery: toolName,
           })
         ).decision;
       expect(await decision(ASK)).not.toBe('deny');
-      expect(await decision('calculator')).toBe('deny');
+      expect(await decision('calculator', 'calc')).toBe('deny');
+      expect(await decision(ASK, 'fresh')).toBe('deny');
+    });
+
+    it('allows an accepted caller function named like a hidden built-in on resume', async () => {
+      const config = await runAndGetConfig(makeAgent(), {
+        ...resume,
+        clientToolNames: new Set(['calculator']),
+      });
+      const result = await executeHooks({
+        registry: config.hooks as HookRegistry,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'caller',
+          executingAgentId: 'agent_1',
+          toolName: 'calculator',
+          toolInput: {},
+          toolUseId: 'caller_calc',
+        },
+        matchQuery: 'calculator',
+      });
+      expect(result.decision).not.toBe('deny');
     });
 
     it('uses the saved call step for a handoff paused before the owner was recorded', async () => {

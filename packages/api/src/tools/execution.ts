@@ -32,7 +32,11 @@ export function selectExecutionTools({
   isPTC,
   canLoadPTC,
   unavailable,
-}: ExecutionTools) {
+}: ExecutionTools): {
+  actionToolNames: string[];
+  regularToolNames: string[];
+  getUnavailable: () => ReadonlyMap<string, string> | undefined;
+} {
   const special = new Set<string>([
     Constants.TOOL_SEARCH,
     Constants.PROGRAMMATIC_TOOL_CALLING,

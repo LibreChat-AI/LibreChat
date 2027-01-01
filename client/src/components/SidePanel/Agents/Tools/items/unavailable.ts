@@ -4,6 +4,7 @@ import {
   AgentCapabilities,
   isAgentToolResourceKey,
 } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type useLocalize from '~/hooks/useLocalize';
 import type { AgentItem, ToolItem } from './types';
 import type { MCPServerInfo } from '~/common';
@@ -51,6 +52,25 @@ export function findUnavailableToolIds({
   return unavailable;
 }
 
+/** Display only. The live catalog remains the authority for adding a tool. */
+const labels = new Map<string, TranslationKeys>([
+  ['ask_user_question', 'com_ui_ask_user'],
+  ['azure-ai-search', 'com_ui_tool_name_azure_ai_search'],
+  ['calculator', 'com_ui_tool_name_calculator'],
+  ['flux', 'com_ui_tool_name_flux'],
+  ['gemini_image_gen', 'com_ui_tool_name_gemini_image_gen'],
+  ['github_compare', 'com_ui_tool_name_github_compare'],
+  ['google', 'com_ui_tool_name_google'],
+  ['image_gen_oai', 'com_ui_tool_name_image_gen_oai'],
+  ['open_weather', 'com_ui_tool_name_open_weather'],
+  ['send_message', 'com_ui_tool_name_send_message'],
+  ['stable-diffusion', 'com_ui_tool_name_stable_diffusion'],
+  ['start_session', 'com_ui_tool_name_start_session'],
+  ['tavily_search_results_json', 'com_ui_tool_name_tavily_search_results_json'],
+  ['traversaal_search', 'com_ui_tool_name_traversaal_search'],
+  ['wolfram', 'com_ui_tool_name_wolfram'],
+]);
+
 export function unavailableToolItems(
   ids: readonly string[],
   localize: ReturnType<typeof useLocalize>,
@@ -58,8 +78,9 @@ export function unavailableToolItems(
   let number = 0;
   return ids.map((id) => {
     const ask = id === 'ask_user_question';
-    const name = ask
-      ? localize('com_ui_ask_user')
+    const label = labels.get(id);
+    const name = label
+      ? localize(label)
       : localize('com_ui_tools_unavailable', { number: ++number });
     return {
       kind: 'tool',

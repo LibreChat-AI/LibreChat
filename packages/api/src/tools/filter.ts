@@ -83,7 +83,13 @@ export function isAdminCatalogToolAllowed(
  * Reject blocked filenames before loading any module. An allowlist can also name
  * the tool inside a file, so check that list only after discovering its name.
  */
-export function createCatalogFilter(config: AdminToolFilterConfig, toolkits: TPlugin[]) {
+export function createCatalogFilter(
+  config: AdminToolFilterConfig,
+  toolkits: TPlugin[],
+): {
+  load: (file: string) => boolean;
+  allows: (toolName: string, file?: string) => boolean;
+} {
   const included = hasEntries(config.includedTools);
   if (included && hasEntries(config.filteredTools)) {
     logger.warn(
