@@ -398,9 +398,19 @@ export function createResponseExecutionRuntime(
   let live: ResponseAggregator | undefined;
   let handoffs: ReturnType<typeof createHandoffTitles> | undefined;
   let outcome: Run<IState>['getHandoffOutcome'] | undefined;
+  /** The handoffs of this answer as they stand. One confirmed before a pause stays confirmed,
+   *  however little the run that goes on from it got to do. */
   async function channelTasks() {
-    if (!handoffs || !live) return;
-    return handoffs.finish(live.toolCalls, outcome?.()?.transitions);
+    const tasks =
+      handoffs && live
+        ? await handoffs.finish(live.toolCalls, outcome?.()?.transitions)
+        : undefined;
+    const paused = admission?.resume ? admission.record.review?.channelHandoffs : undefined;
+    if (!paused) return tasks;
+    const merged = new Map(tasks?.map((task) => [task.id, task]));
+    for (const task of paused)
+      merged.set(task.id, { ...(merged.get(task.id) ?? task), status: 'complete' });
+    return [...merged.values()];
   }
   let finishedCalls: ReadonlySet<string> | undefined;
   /** Adds what the owner answered in the pause this run goes on from. */
@@ -809,15 +819,20 @@ export function createResponseExecutionRuntime(
   async function saveStopped(prepareTurn?: (response: Response) => Promise<string>): Promise<void> {
     if (!admission || !live || !enrolledExecution) return;
     const { pending, output, kept } = written(admission.record, live);
-    if (!output.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
     if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
+    // A handoff can come before any output, and its outcome is only here until it is saved.
+    if (!output.length && !(await channelTasks())?.length) return;
     const response = {
       ...stoppedResponse(previous() ?? pending, output),
       ...kept,
     };
-    await prepare(response, await prepareTurn?.(response));
+    // Nothing written adds nothing to the chat; a turn saved at a pause ends as it was saved.
+    await prepare(
+      response,
+      output.length ? await prepareTurn?.(response) : admission.record.review?.stoppedTurnJSON,
+    );
   }
   return {
     completion:
@@ -1105,6 +1120,7 @@ export function createResponseExecutionRuntime(
         background: true,
         store: true,
       };
+      const handedOver = (await channelTasks())?.filter((task) => task.status === 'complete');
       const paused = await pauseResponseForReview(
         {
           run: input.run,
@@ -1114,6 +1130,7 @@ export function createResponseExecutionRuntime(
           visibleOutputTokens: visibleOutputTokens(input.visibleOutputTokens),
           checkpointer: config?.checkpointer,
           turnContextPin: input.turnContextPin,
+          channelHandoffs: handedOver,
         },
         {
           storage: admission.storage,

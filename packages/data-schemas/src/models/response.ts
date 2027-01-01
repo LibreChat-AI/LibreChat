@@ -32,6 +32,8 @@ export interface ResponseReviewCheckpoint {
   projectionJSON?: string;
   /** The turn as it is saved if the run is stopped while it waits; its questions are stored. */
   stoppedTurnJSON?: string;
+  /** Handoffs confirmed before the pause, for an end written without the run that made them. */
+  channelHandoffs?: ChannelRunLiveTask[];
   /** Visible assistant token counter, separate from billed multi-model usage. */
   visibleOutputTokens?: number;
   /** Private reviewed graph/tool/checkpoint bindings retained after the job consumes its action. */
@@ -221,6 +223,7 @@ export function createStoredResponseModel(
             partialResponseJSON: { type: String, required: true },
             projectionJSON: String,
             stoppedTurnJSON: String,
+            channelHandoffs,
             visibleOutputTokens: {
               type: Number,
               min: 0,

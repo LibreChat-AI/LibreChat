@@ -129,6 +129,7 @@ function responseReviewFilter(
       partialResponseJSON: review.partialResponseJSON,
       projectionJSON: review.projectionJSON,
       stoppedTurnJSON: review.stoppedTurnJSON,
+      channelHandoffs: review.channelHandoffs,
       visibleOutputTokens: review.visibleOutputTokens,
       pendingActionJSON: review.pendingActionJSON,
       checkpointConfigJSON: review.checkpointConfigJSON,
@@ -726,6 +727,7 @@ export function createResponseStorage(
                 ...(review.stoppedTurnJSON == null
                   ? {}
                   : { stoppedTurnJSON: review.stoppedTurnJSON }),
+                ...(review.channelHandoffs && { channelHandoffs: review.channelHandoffs }),
                 ...(review.visibleOutputTokens == null
                   ? {}
                   : { visibleOutputTokens: review.visibleOutputTokens }),
