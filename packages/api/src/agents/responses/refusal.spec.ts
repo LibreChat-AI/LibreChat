@@ -2,9 +2,11 @@ import { ErrorTypes } from 'librechat-data-provider';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryFailure } from '../triggers/engine';
 import type { ResponseRefusalDependencies } from './refusal';
+import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { createResponseRefusal, refusalError } from './refusal';
 import { SubmissionRefusedError } from '../hooks/refusal';
 import { RESPONSE_WORKER_TOKEN_EXPIRED } from './worker';
+import { FileInputError } from '../remote/documentUrl';
 import { backgroundFailure } from './runtime';
 import { SdkAgentRuntimeError } from '../sdk';
 import { A2ARunError } from '../a2a/errors';
@@ -95,5 +97,21 @@ describe('backgroundFailure', () => {
       code,
       message: error.message,
     });
+  });
+
+  it.each([
+    new AttachmentObjectNotFoundError('file-1'),
+    new FileInputError('File not found.', 404),
+  ])('gives one code for a file that is gone or not theirs, and does not name it (%s)', (error) => {
+    expect(backgroundFailure(error, 'file-1 of table.csv')).toEqual({
+      type: 'invalid_request',
+      code: ErrorTypes.FILE_UNAVAILABLE,
+      message: 'A file this answer needs is no longer available.',
+    });
+  });
+
+  it('keeps other refusals of a file as they were', () => {
+    const error = new FileInputError('The PDF is locked.');
+    expect(backgroundFailure(error, error.message)).toMatchObject({ code: 'execution_failed' });
   });
 });

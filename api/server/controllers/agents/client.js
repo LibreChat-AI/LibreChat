@@ -109,6 +109,7 @@ const {
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
   stampPausedCalls,
+  endWithoutFile,
   locateToolInputs,
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
@@ -5297,7 +5298,8 @@ class AgentClient extends BaseClient {
       });
       settleA2AAnswer(this.run, this.contentParts);
     } catch (err) {
-      if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
+      if (endWithoutFile(err, this.contentParts)) return;
+      if (isAgentAttachmentLimitError(err)) {
         logger.warn(
           '[api/server/controllers/agents/client.js #resumeCompletion] Attachment rejected',
           {

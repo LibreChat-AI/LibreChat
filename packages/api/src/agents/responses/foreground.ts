@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createChatExpirationDate, createFallbackRetentionDate } from '@librechat/data-schemas';
 import {
+  ErrorTypes,
   ContentTypes,
   EModelEndpoint,
   TOOL_DISPATCHER_NAME,
@@ -423,8 +424,12 @@ export function projectStoredResponseMessage(
   const settings = pickReportedSettings(response);
   if (skillCards) message.content.unshift(...skillCards);
   // The chat says why it ended, as after a failed answer there.
-  if (response.status === 'failed' && response.error)
-    message.content.push({ type: ContentTypes.ERROR, error: response.error.message });
+  if (response.status === 'failed' && response.error) {
+    const { code, message: text } = response.error;
+    /** The chat has words of its own for it, in the language of its reader. */
+    const error = code === ErrorTypes.FILE_UNAVAILABLE ? JSON.stringify({ type: code }) : text;
+    message.content.push({ type: ContentTypes.ERROR, error });
+  }
   return {
     ...message,
     ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),

@@ -9024,6 +9024,10 @@ export enum ErrorTypes {
    */
   SUBSCRIPTION_RUN_REFUSED = 'subscription_run_refused',
   /**
+   * A run that waited for its person needs a file that was deleted or that they may no longer read
+   */
+  FILE_UNAVAILABLE = 'file_unavailable',
+  /**
    * Provider does not serve the requested model
    */
   MODEL_NOT_FOUND = 'model_not_found',

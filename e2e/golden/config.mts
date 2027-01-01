@@ -411,7 +411,7 @@ export function createConfig(
         sessionSend: true,
         /* With approvals on, the results of a batch are passed on together. */
         toolApproval: {
-          enabled: !exhibits,
+          enabled: !exhibits || code,
           mode: 'bypass',
           ask: [
             'mcp:plain:guarded',

@@ -548,8 +548,15 @@ describe('assertResumeRuntimeContentAllowed', () => {
     );
   });
 
-  it('rejects a checkpoint file reference that can no longer be hydrated', async () => {
+  it.each([
+    ['is gone', []],
+    [
+      'is being deleted',
+      [{ file_id: 'deleted-file', storageOperations: { deletionPending: true } }],
+    ],
+  ])('rejects a checkpoint file reference whose file %s', async (_name, files) => {
     const dependencies = createDependencies();
+    dependencies.getFiles.mockResolvedValue(files);
     dependencies.getAgentCheckpointer.mockResolvedValue({
       getTuple: jest.fn().mockResolvedValue({
         checkpoint: {

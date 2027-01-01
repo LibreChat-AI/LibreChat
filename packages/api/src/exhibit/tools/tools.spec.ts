@@ -925,6 +925,27 @@ describe('files that are copied', () => {
     importer.readWorkspace.mockResolvedValue({ ok: false });
     expect(await change(inSandbox(as(user)), input)).toMatchObject(refused);
   });
+
+  it.each([
+    ['default', 'file_not_found', true],
+    ['default', 'unreadable', false],
+    ['stateful', 'file_not_found', false],
+  ] as const)(
+    'of a %s sandbox with %s may name the size limit: %p',
+    async (profile, code, told) => {
+      importer.readWorkspace.mockResolvedValue({
+        ok: false,
+        faults: [{ from: 'workspace', file: 'big.bin', code }],
+      });
+      const { user, artifact_id } = await setup();
+    const sandbox = { ...workspace, executionProfile: profile };
+    const run = { ...as(user), scope: { sentFileIds: [], workspace: sandbox } };
+    const input = { artifact_id, base_version: 1, from_workspace: [{ path: 'big.bin' }] };
+    const answer = await change(run, input);
+    expect(answer).toMatchObject({ saved: false, error: { code: 'import_failed' } });
+      expect(answer.error.message.includes('over the size limit')).toBe(told);
+    },
+  );
 });
 
 describe('the address in a result', () => {

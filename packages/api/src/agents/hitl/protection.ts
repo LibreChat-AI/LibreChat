@@ -1,4 +1,9 @@
-import { redactKeys, isMemoryEnabled, isMemoryAgentEnabled } from '@librechat/data-schemas';
+import {
+  redactKeys,
+  isFileDeleting,
+  isMemoryEnabled,
+  isMemoryAgentEnabled,
+} from '@librechat/data-schemas';
 import {
   Constants,
   ErrorTypes,
@@ -1154,7 +1159,7 @@ export async function assertResumeRuntimeContentAllowed(
   const checkpointFileIds = new Set(checkpointFileIdOccurrences);
   const resolvedFilesById = new Map(
     resolvedFiles
-      .filter((file) => checkpointFileIds.has(file.file_id ?? ''))
+      .filter((file) => checkpointFileIds.has(file.file_id ?? '') && !isFileDeleting(file))
       .map((file) => [file.file_id, file]),
   );
   const missingCheckpointFileIds = [...checkpointFileIds].filter(
@@ -1173,7 +1178,7 @@ export async function assertResumeRuntimeContentAllowed(
         {},
       )) ?? [];
     for (const file of ownerFiles) {
-      if (missingCheckpointFileIdSet.has(file.file_id ?? '')) {
+      if (missingCheckpointFileIdSet.has(file.file_id ?? '') && !isFileDeleting(file)) {
         resolvedFilesById.set(file.file_id, file);
       }
     }

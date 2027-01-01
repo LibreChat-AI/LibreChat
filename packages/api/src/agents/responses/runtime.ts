@@ -82,6 +82,7 @@ import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/requ
 import { createsAutomation, resolveRunApproval } from '../automations/approval';
 import { captureAuthoredSkills, restoreAuthoredSkills } from '../authored';
 import { AgentRunBalanceError, getAgentErrorMetadata } from '../errors';
+import { isAttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { isToolInputResume, readAnsweredInputs } from '../hitl/input';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { buildAggregatedOutput, generateResponseId } from './service';
@@ -95,6 +96,7 @@ import { getChatProjectContextKey } from '~/projects/context';
 import { buildPendingBackgroundResponse } from './background';
 import { resolveSkillLearningRun } from '~/skills/learning';
 import { resolveResponseContinuation } from './persistence';
+import { isMissingFileInput } from '../remote/documentUrl';
 import { SubmissionRefusedError } from '../hooks/refusal';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
@@ -278,6 +280,12 @@ export function backgroundFailure(error: unknown, message: string): ResponseErro
     return { type: 'invalid_request', code: error.body.code, message };
   if (isNothingToSendError(error))
     return { type: 'invalid_request', code: ErrorTypes.EMPTY_MESSAGES, message };
+  if (isAttachmentObjectNotFoundError(error) || isMissingFileInput(error))
+    return {
+      type: 'invalid_request',
+      code: ErrorTypes.FILE_UNAVAILABLE,
+      message: 'A file this answer needs is no longer available.',
+    };
   return { type: 'server_error', code: 'execution_failed', message };
 }
 
@@ -644,8 +652,10 @@ export function createResponseExecutionRuntime(
             ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
+          const lacksFile = result.error?.code === ErrorTypes.FILE_UNAVAILABLE;
           // Nothing of a resumed run was kept, so it ends as if it was stopped while it paused.
-          const paused = cancelled && !candidate ? current.review : undefined;
+          const paused =
+            (cancelled || lacksFile) && !candidate && !kept ? current.review : undefined;
           if (cancelled)
             final = {
               ...result,
@@ -655,6 +665,7 @@ export function createResponseExecutionRuntime(
               completed_at: Math.floor(Date.now() / 1000),
               error: null,
             };
+          else if (paused) final = { ...result, output: pausedOutput(paused.partialResponseJSON) };
           else if (
             (error || identity.outcome === 'error') &&
             (result.status === 'completed' || result.status === 'incomplete')

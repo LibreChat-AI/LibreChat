@@ -136,6 +136,13 @@ describe('classifyErrorText', () => {
     );
   });
 
+  it('reads a file that is no longer available as its own sentence', () => {
+    const failure = classifyErrorText(JSON.stringify({ type: ErrorTypes.FILE_UNAVAILABLE }));
+    expect(failure.kind === 'payload' && errorCopyKey(failure.code ?? '')).toBe(
+      'com_error_file_unavailable',
+    );
+  });
+
   it('reads a message whose PDFs pass the request page limit as its own sentence', () => {
     const body = { type: ErrorTypes.DOCUMENT_PAGE_LIMIT, pages: 130, limit: 100 };
     const failure = classifyErrorText(JSON.stringify(body));
