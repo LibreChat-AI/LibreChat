@@ -67,7 +67,7 @@ export default function Menu({
   const { canShare } = useShareScopes(ResourceType.ARTIFACT);
   const { title, artifactId, permissions } = artifact;
   const { change, isArchived, isChanging } = useArchive(artifact);
-  const waiting = useWaiting(artifact, listed);
+  const { check, checking } = useWaiting(artifactId, isOpen && isArchived && !isAsking);
   const copy = useCopyToClipboard({ text: artifactUrl(artifactId) });
   const copying = useMakeCopy(artifact, shown ?? artifact.currentVersion);
   const navigate = useNavigate();
@@ -90,6 +90,16 @@ export default function Menu({
       setOpen(false);
     }
   }, [isAsking]);
+
+  const restore = async () => {
+    const answer = await check();
+    if (answer === 'no') {
+      setOpen(false);
+      await change(false);
+    } else if (answer) {
+      onAsk(artifact, answer === 'yes' ? 'unarchive-linked' : 'unarchive', trigger.current);
+    }
+  };
 
   const duplicate = async () => {
     const made = await copying.make();
@@ -130,11 +140,11 @@ export default function Menu({
     },
     {
       show: mayRemove,
-      disabled: isChanging,
+      disabled: isChanging || checking,
       label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
       icon: isArchived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />,
-      onClick: () => void change(!isArchived),
-      ...(waiting !== 'no' && asks(waiting === 'yes' ? 'unarchive-linked' : 'unarchive')),
+      ...(isArchived && asks('unarchive')),
+      onClick: isArchived ? restore : () => void change(true),
     },
     {
       show: mayUnlink,

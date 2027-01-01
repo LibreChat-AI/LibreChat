@@ -555,3 +555,6 @@ export type TArtifactError = {
     maxDays?: number;
   };
 };
+
+/** Whether taking an artifact out of the archive lets others open it again through a link or chat. */
+export type TArtifactExposure = { waiting: 'yes' | 'no' | 'maybe' };

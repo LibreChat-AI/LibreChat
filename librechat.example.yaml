@@ -2951,6 +2951,7 @@ endpoints:
 #     opensPerMinute: 100    # Opens from one network address in a minute (TRUST_PROXY must be right)
 #     refusalsPerMinute: 30  # Of those, opens of links that do not work. Over either: "not found"
 #     changesPerMinute: 7    # Links one person makes, changes or replaces in a minute
+#     maxRestoreChats: 20    # Above this many shared chats, always ask before restoring
 
 # Memory configuration for user memories
 # memory:
