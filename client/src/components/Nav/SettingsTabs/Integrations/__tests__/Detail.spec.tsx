@@ -106,35 +106,35 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
+const started = {
+  url: 'https://github.test/login/oauth/authorize',
+  flowId: 'flow-1',
+  expiresInSeconds: 600,
+};
+function offerSignIn() {
+  jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+    tokens: true,
+    connections: [],
+  } as unknown as AdminConnections);
+  jest.mocked(dataService.getIntegrations).mockResolvedValue(offered);
+  jest.mocked(dataService.connectIntegration).mockResolvedValue(started);
+  const popup = {
+    closed: false,
+    opener: {},
+    location: { href: '' },
+    close() {
+      this.closed = true;
+    },
+  };
+  jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  return popup;
+}
+
 describe('Detail', () => {
   it('signs in to GitHub in a popup, lists the account once it lands, and backs events with it', async () => {
-    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
-      tokens: true,
-      connections: [],
-    } as unknown as AdminConnections);
-    jest.mocked(dataService.getIntegrations).mockResolvedValue(offered);
-    jest.mocked(dataService.connectIntegration).mockResolvedValue({
-      url: 'https://github.test/login/oauth/authorize',
-      flowId: 'flow-1',
-      expiresInSeconds: 600,
-    });
+    const popup = offerSignIn();
     jest.mocked(dataService.createAgentEventTokenConnection).mockResolvedValue({} as never);
-    const popup = { closed: false, close: jest.fn(), opener: {}, location: { href: '' } };
-    jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <Provider>
-          <Detail
-            open
-            provider="github"
-            access={{ read: true, manage: true, use: true }}
-            pull={false}
-            onOpenChange={() => {}}
-            triggerRef={createRef()}
-          />
-        </Provider>
-      </QueryClientProvider>,
-    );
+    show();
     fireEvent.click(await screen.findByLabelText('com_ui_integrations_private'));
     fireEvent.click(
       await screen.findByRole('button', {
@@ -171,7 +171,8 @@ describe('Detail', () => {
       ],
     } as unknown as TIntegrationList);
     // The sign-in page, in the popup, announces how the flow settled.
-    window.dispatchEvent(
+    fireEvent(
+      window,
       new StorageEvent('storage', {
         key: OAUTH_SETTLED_CHANNEL,
         newValue: JSON.stringify({ outcome: 'succeeded', flowId: 'flow-1', announcement: 'a1' }),
@@ -413,6 +414,8 @@ describe('Detail', () => {
       screen.queryByRole('button', { name: /com_ui_events_connection_resume/ }),
     ).not.toBeInTheDocument();
     expect(await follow()).toHaveTextContent('com_ui_integrations_follow_paused');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_manage acme-robotics' }));
+    expect(screen.getByRole('button', { name: 'com_ui_integrations_pause' })).toBeEnabled();
   });
 
   it.each([
@@ -431,7 +434,7 @@ describe('Detail', () => {
     /** Their own Disconnect and the window's Close are all there is. */
     expect(
       screen.getAllByRole('button').map((one) => one.getAttribute('aria-label') ?? one.textContent),
-    ).toEqual([`com_ui_pr_account_disconnect_aria:${GITHUB}`, expect.stringMatching(/close/i)]);
+    ).toEqual(['com_ui_close', `com_ui_pr_account_disconnect_aria:${GITHUB}`]);
   });
 
   it('shows someone without agent events only their account', async () => {
@@ -615,8 +618,12 @@ describe('Detail', () => {
       .mockResolvedValue({ configured: true, provider: 'gitlab', ...connected });
     show({ provider: 'gitlab', pull: true });
     expect(await screen.findByText('mona-lane')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_integrations_account_about_merge')).toBeInTheDocument();
-    expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_manage_var:mona-lane' }));
+    expect(
+      await screen.findByRole('button', { name: /com_ui_pr_account_disconnect_aria/ }),
+    ).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+    expect(screen.getByRole('button', { name: 'com_ui_manage_var:mona-lane' })).toHaveFocus();
   });
 
   it('is the same window with one part for Linear', async () => {
@@ -629,12 +636,12 @@ describe('Detail', () => {
       authorize: 'https://linear.test/authorize',
     } as never);
     show({ provider: 'linear' });
-    expect(await screen.findByText('com_ui_integrations_workspaces_about')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_integrations_workspaces')).toBeInTheDocument();
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(1);
     expect(
       screen.queryByRole('button', { name: 'com_ui_integrations_link_install' }),
     ).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_integrations_install' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_slack_add_workspace' }));
     await waitFor(() =>
       expect(dataService.startAgentEventInstall).toHaveBeenCalledWith({ provider: 'linear' }),
     );

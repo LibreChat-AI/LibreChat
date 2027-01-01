@@ -6,6 +6,7 @@ import type { IntegrationAccountView, IntegrationFeature } from 'librechat-data-
 import type { TranslationKeys } from '~/hooks';
 import {
   watchIntegrationSignIn,
+  usePendingSetup,
   useConnectIntegrationMutation,
   useDisconnectIntegrationMutation,
   useDefaultIntegrationMutation,
@@ -148,6 +149,7 @@ export function AccountActions({
 }) {
   const localize = useLocalize();
   const id = useId();
+  const signingIn = usePendingSetup(account.flowId);
   const { create } = useEventTokenMutations();
   const choose = useDefaultIntegrationMutation();
   const disconnect = useDisconnectIntegrationMutation();
@@ -177,7 +179,7 @@ export function AccountActions({
       {choose.isError && (
         <Alert variant="error">{localize('com_ui_integrations_default_error')}</Alert>
       )}
-      {active && connection == null && again.includes('events') && (
+      {active && !signingIn && connection == null && again.includes('events') && (
         <Button
           id={`${id}-events`}
           type="button"
