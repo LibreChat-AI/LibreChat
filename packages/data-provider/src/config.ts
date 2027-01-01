@@ -2224,6 +2224,9 @@ export const CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES = 500;
 export const CODE_ENVIRONMENT_READ_IMAGE_MAX_BYTES: number = 10 * 1024 * 1024;
 /** Longest side, in pixels, that every provider takes, also for several pictures in one request. */
 export const CODE_ENVIRONMENT_READ_IMAGE_DEFAULT_DIMENSION = 2000;
+/** Follows the line of text in what `read_file` returns for a picture. For the model only, so the chat leaves it out. */
+export const VIEWED_PICTURE_NOTE =
+  'This picture is shown in full first; later a small copy or only this text may stay here in its place. What you said about it came from the full picture. Read the file again only to look once more.';
 export const CODE_ENVIRONMENT_READ_IMAGE_HARD_MAX_DIMENSION = 8000;
 /**
  * Client retry horizon across Code API admission windows. Also the hard cap:

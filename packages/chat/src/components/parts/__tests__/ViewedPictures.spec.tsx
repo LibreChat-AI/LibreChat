@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { VIEWED_PICTURE_NOTE } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TAttachment } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
@@ -87,11 +88,18 @@ describe('ReadFileCall', () => {
 
   it('keeps what the model is told about the picture out of the step', async () => {
     const line = 'Image: workspace/shots/after.png (1385 bytes, image/png, 300x200)';
-    step(`${line}\nOnly for the model.`);
+    step(`${line}\n${VIEWED_PICTURE_NOTE}`);
     fireEvent.click(screen.getByText('Viewed after.png'));
 
     expect(await screen.findByText(line)).toBeInTheDocument();
-    expect(screen.queryByText(/Only for the model/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/This picture is shown/)).not.toBeInTheDocument();
+  });
+
+  it('shows all of a text that begins like the line of a picture', async () => {
+    step('Image: a.png (1385 bytes, image/png, 300x200)\nThe rest of the file.');
+    fireEvent.click(screen.getByText('Viewed after.png'));
+
+    expect(await screen.findByText(/The rest of the file/)).toBeInTheDocument();
   });
 
   it('says that anything else was read, whatever its name', () => {

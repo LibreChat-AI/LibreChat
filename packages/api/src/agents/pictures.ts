@@ -4,6 +4,10 @@ import type { KeepArtifactsConfig } from '@librechat/agents';
 const DEFAULT_KEEP = 4;
 /** Encoded characters of the kept pictures together, so that a paused run can still be stored. */
 const MAX_CHARS = 4_000_000;
+/**
+ * Not a setting. A small copy is cheap, the 16 bounds what a stored state can hold, and `keep: 0`
+ * switches both off.
+ */
 const MAX_PREVIEWS = 16;
 
 /**

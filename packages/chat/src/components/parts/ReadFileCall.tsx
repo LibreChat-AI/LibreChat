@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { FileText, Image } from 'lucide-react';
 import { cn, useLocalize } from '@librechat/client';
+import { VIEWED_PICTURE_NOTE } from 'librechat-data-provider';
 import type { TAttachment, PartMetadata } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
@@ -56,8 +57,8 @@ const FILENAME_MAP: Record<string, string> = {
   dockerfile: 'dockerfile',
 };
 
-/** The line that stands for a picture in the output of `read_file`. What follows is for the model. */
-const PICTURE_LINE = /^Image: .+ \(\d+ bytes, image\/.*/;
+/** The line that stands for a picture in the output of `read_file`. */
+const PICTURE_LINE = /^Image: .+ \(\d+ bytes, image\//;
 
 export function langFromPath(filePath: string): string {
   const name = filePath.split('/').pop()?.toLowerCase() ?? '';
@@ -93,8 +94,8 @@ export default function ReadFileCall({
   onExpand?: () => void;
 }): React.JSX.Element {
   const localize = useLocalize();
-  const picture = PICTURE_LINE.exec(result)?.[0];
-  const output = picture ?? result;
+  const isPicture = PICTURE_LINE.test(result);
+  const output = isPicture ? result.replace(`\n${VIEWED_PICTURE_NOTE}`, '') : result;
   const filePath = useMemo(
     () => parseJsonField(args, 'path') || parseJsonField(args, 'file_path'),
     [args],
@@ -117,7 +118,6 @@ export default function ReadFileCall({
 
   const highlighted = useLazyHighlight(showCode && hasOutput ? output : undefined, lang);
 
-  const isPicture = picture != null;
   const Icon = isPicture ? Image : FileText;
   const finishedText =
     phase === 'cancelled'

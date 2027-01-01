@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
+import { VIEWED_PICTURE_NOTE } from 'librechat-data-provider';
 import type { PictureFacts, PicturePass, PictureSize } from './pictures';
 import { changePicture, inspectPicture, verifyPicture } from './pictures';
 import { InvalidImageError, PictureServiceError } from './upload/errors';
@@ -190,10 +191,6 @@ function describe(filePath: string, { source, width, height }: PreparedPicture):
   return notes.length ? `${line}. Shown: ${notes.join(', ')}.` : line;
 }
 
-/** For the model only. The chat shows the first line, which `describe` makes. */
-const KEPT_LINE =
-  'This picture is shown in full first; later a small copy or only this text may stay here in its place. What you said about it came from the full picture. Read the file again only to look once more.';
-
 const imageBlock = (buffer: Buffer, mimeType: PreparedPicture['mimeType']) => ({
   type: 'image_url',
   image_url: { url: `data:${mimeType};base64,${buffer.toString('base64')}` },
@@ -218,7 +215,9 @@ export function buildPictureResult(
     height,
   };
   return {
-    content: keep ? `${describe(filePath, picture)}\n${KEPT_LINE}` : describe(filePath, picture),
+    content: keep
+      ? `${describe(filePath, picture)}\n${VIEWED_PICTURE_NOTE}`
+      : describe(filePath, picture),
     artifact: {
       [MODEL_ONLY_ARTIFACT_KEY]: true,
       [VIEWED_PICTURE_ARTIFACT_KEY]: viewed,
