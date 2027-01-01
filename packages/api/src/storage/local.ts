@@ -41,26 +41,39 @@ export function resolvePublicFile(paths: LocalStoragePaths, urlPath: string): Pr
 }
 
 /**
- * Like `resolvePublicFile`, for reading only. Images saved before #21426 on an install whose
- * `imageOutput` is not `publicPath/images` still sit under `publicPath/images`, so a missing image
- * is looked up there too.
+ * Images saved before #21426 on an install whose `imageOutput` is not `publicPath/images` still sit
+ * under `publicPath/images`. Returns that copy of `urlPath` when it exists, inside `<owner>` when an
+ * owner is given.
  *
- * @deprecated TODO: remove the `publicPath/images` fallback in a later release, once such images
- * have aged out. Deletion already ignores that directory.
+ * @deprecated TODO: remove this fallback and its callers in a later release, once such images have
+ * aged out.
+ */
+async function findLegacyImage(
+  paths: LocalStoragePaths,
+  urlPath: string,
+  ownerId?: string,
+): Promise<string | undefined> {
+  const image = getImageRelative(urlPath);
+  const legacyDir = path.join(paths.publicPath, 'images');
+  if (image === undefined || path.resolve(legacyDir) === path.resolve(getImageDir(paths))) return;
+  const legacy = await resolveLocalFile(legacyDir, image);
+  const root = ownerId ? path.join(legacyDir, ownerId) : legacyDir;
+  return isStrictlyWithin(root, legacy) && (await exists(legacy)) ? legacy : undefined;
+}
+
+/**
+ * Like `resolvePublicFile`, for reading only: a missing image is also looked up where it was saved
+ * before #21426.
+ *
+ * @deprecated TODO: switch callers back to `resolvePublicFile` when `findLegacyImage` goes.
  */
 export async function resolvePublicFileForRead(
   paths: LocalStoragePaths,
   urlPath: string,
 ): Promise<string> {
   const filePath = await resolvePublicFile(paths, urlPath);
-  const image = getImageRelative(urlPath);
-  const legacyDir = path.join(paths.publicPath, 'images');
-  if (image === undefined || path.resolve(legacyDir) === path.resolve(getImageDir(paths))) {
-    return filePath;
-  }
-  if (await exists(filePath)) return filePath;
-  const legacy = await resolveLocalFile(legacyDir, image);
-  return isStrictlyWithin(legacyDir, legacy) && (await exists(legacy)) ? legacy : filePath;
+  if (getImageRelative(urlPath) === undefined || (await exists(filePath))) return filePath;
+  return (await findLegacyImage(paths, urlPath)) ?? filePath;
 }
 
 function getSubfolderDir(paths: LocalStoragePaths, urlPath: string, subfolder: string): string {
@@ -167,7 +180,9 @@ export function createLocalFileDeleter({
     ) {
       return;
     }
-    await unlinkStoredFile(filePath);
+    const legacy = await findLegacyImage(req.config.paths, cleanFilepath, ownerId);
+    if (legacy) await unlinkStoredFile(legacy);
+    if (!legacy || (await exists(filePath))) await unlinkStoredFile(filePath);
   };
 }
 

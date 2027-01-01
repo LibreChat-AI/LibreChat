@@ -212,13 +212,17 @@ describe('local images outside publicPath', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it('deletes a served image and leaves a same-named file under publicPath alone', async () => {
+  const writeImage = (file: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'png');
+  };
+  const legacyImage = (owner: string, name: string) =>
+    path.join(paths.publicPath, 'images', owner, name);
+
+  it('deletes a served image and its copy saved under publicPath before the fix', async () => {
     const served = path.join(paths.imageOutput, 'user-1', 'old.png');
-    const unserved = path.join(paths.publicPath, 'images', 'user-1', 'old.png');
-    [served, unserved].forEach((file) => {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, 'png');
-    });
+    const legacy = legacyImage('user-1', 'old.png');
+    [served, legacy].forEach(writeImage);
 
     await remove(
       { user: { id: 'user-1' }, config: { paths } },
@@ -226,7 +230,52 @@ describe('local images outside publicPath', () => {
     );
 
     expect(fs.existsSync(served)).toBe(false);
-    expect(fs.existsSync(unserved)).toBe(true);
+    expect(fs.existsSync(legacy)).toBe(false);
+  });
+
+  it('deletes an image that exists only under publicPath, without a missing-file warning', async () => {
+    const legacy = legacyImage('user-1', 'only.png');
+    writeImage(legacy);
+
+    await remove(
+      { user: { id: 'user-1' }, config: { paths } },
+      { file_id: 'file-1', filepath: '/images/user-1/only.png' },
+    );
+
+    expect(fs.existsSync(legacy)).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the copy under publicPath while another record still uses the image', async () => {
+    const legacy = legacyImage('user-1', 'shared.png');
+    writeImage(legacy);
+    const keep = createLocalFileDeleter({
+      deleteRagFile,
+      logger,
+      hasOtherImageReference: jest.fn().mockResolvedValue(true),
+    });
+
+    await keep(
+      { user: { id: 'user-1' }, config: { paths } },
+      { file_id: 'file-1', filepath: '/images/user-1/shared.png' },
+    );
+
+    expect(fs.existsSync(legacy)).toBe(true);
+  });
+
+  it.each([
+    '/images/user-2/protected.png',
+    '/images/user-1/../user-2/protected.png',
+    '/images/user-1/..%2Fuser-2%2Fprotected.png',
+  ])('does not delete the copy of %s under publicPath from another owner', async (filepath) => {
+    const other = legacyImage('user-2', 'protected.png');
+    writeImage(other);
+
+    await expect(
+      remove({ user: { id: 'user-1' }, config: { paths } }, { file_id: 'file-1', filepath }),
+    ).rejects.toThrow('Invalid file path');
+
+    expect(fs.existsSync(other)).toBe(true);
   });
 
   it.each([
