@@ -76,7 +76,9 @@ function Dashboard({
   panel,
   usage,
   fixes,
+  delegated,
 }: {
+  delegated: boolean;
   usage: ReactNode;
   fixes: ReactNode;
   data: TInsightsResponse;
@@ -85,13 +87,6 @@ function Dashboard({
   narrow: boolean;
   panel: boolean;
 }) {
-  const delegated =
-    params.agentIds?.length === 1 &&
-    data.summary.totalMessages === 0 &&
-    data.summary.totalConversations === 0 &&
-    data.previous.totalMessages === 0 &&
-    data.previous.totalConversations === 0 &&
-    data.churnedUsers.length === 0;
   const list = cards(data, params, locale, narrow).filter(
     (card) => !delegated || card.id === 'models',
   );
@@ -250,14 +245,14 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
       data.scope === 'agents' && params.scope === 'agents' && params.agentIds?.length === 1
         ? params.agentIds[0]
         : undefined;
-    const empty =
-      idle(data.summary) &&
-      idle(data.previous) &&
-      data.churnedUsers.length === 0 &&
-      !(
-        agentId &&
-        (data.summary.totalCost != null || data.previous.totalCost != null || data.models.length)
-      );
+    const quiet = idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0;
+    const billed = (summary: TInsightsResponse['summary']) =>
+      summary.totalTokens > 0 || summary.totalCost != null;
+    const delegated =
+      quiet &&
+      data.scope === 'agents' &&
+      (billed(data.summary) || billed(data.previous) || data.models.length > 0);
+    const empty = quiet && !delegated;
     const fallback = empty ? (
       <EmptyState
         icon={SectionIcons.insights}
@@ -286,6 +281,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     const usage = counted ? (
       <Sections
         agentId={agentId}
+        active={!idle(data.summary) || billed(data.summary)}
         fallback={fallback}
         range={data.range}
         period={params.range}
@@ -313,6 +309,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
       >
         {refreshError}
         <Dashboard
+          delegated={delegated}
           usage={usage}
           fixes={
             counted && (

@@ -33,7 +33,7 @@ const messages = {
   older: 'com_insights_older_activity',
   expired: 'com_insights_expired_activity',
   outside: 'com_insights_empty_period',
-  never: 'com_insights_no_runs',
+  unavailable: 'com_insights_no_runs',
 } as const;
 
 const labels: Record<UsageKind, TranslationKeys> = {
@@ -45,13 +45,14 @@ const labels: Record<UsageKind, TranslationKeys> = {
 
 type Props = {
   agentId?: string;
+  active: boolean;
   fallback: ReactElement | null;
   range: TInsightsResponse['range'];
   period: TInsightsParams['range'];
   locale: string;
 };
 
-export default function Sections({ agentId, range, period, locale, fallback }: Props) {
+export default function Sections({ agentId, active, range, period, locale, fallback }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const { selection, expired } = useUsagePeriod(range, period, agentId);
@@ -77,12 +78,14 @@ export default function Sections({ agentId, range, period, locale, fallback }: P
     );
   }
   if (!query.data) return <Skeleton className="h-72 rounded-xl" />;
-  const empty = agentId && query.data[0]?.empty;
-  if (empty && !staleFailure) {
+  const reason = agentId && query.data[0]?.empty;
+  if (reason && !staleFailure) {
+    // Charges may already be visible while the run is still in progress.
+    const empty = active ? 'unavailable' : reason;
     return (
       <EmptyState
         icon={SectionIcons.insights}
-        title={localize(messages[empty])}
+        title={localize(messages[empty] ?? messages.unavailable)}
         description={empty === 'outside' ? localize('com_insights_empty_period_detail') : undefined}
       />
     );

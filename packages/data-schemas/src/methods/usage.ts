@@ -444,11 +444,12 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       const [retained, window, latest] = await Promise.all([
         model.exists({ ...partition, $or: [{ kind: 'agent', itemId: agentId }, calls] }),
         coverageWindow(tenantId, now),
-        // A worker may have only child threads. This lookup returns dates, never chats.
+        // Include written child threads. A rename or pin changes updatedAt without
+        // a run. Use the existing agent indexes, including legacy missing flags.
         createConversationModel(mongoose)
           .findOne({
             tenantId: partition.tenantId,
-            isTemporary: { $ne: true },
+            isTemporary: { $in: [false, null] },
             user: { $nin: [null, ''] },
             'messages.0': { $exists: true },
             $or: [
@@ -456,17 +457,18 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
               { initial_agent_id: { $exists: false }, agent_id: agentId },
             ],
           })
-          .sort({ updatedAt: -1 })
-          .select('updatedAt createdAt')
+          .sort({ createdAt: -1 })
+          .select('createdAt')
           .lean(),
       ]);
-      const last = latest?.updatedAt ?? latest?.createdAt;
+      const last = latest?.createdAt;
       if (retained) section.empty = 'outside';
       // A retention increase can advance the coverage marker. It is not a first-ever date.
       else if (last && window && last < window.since) section.empty = 'older';
       else if (last && window && last < window.start) section.empty = 'expired';
       else if (last && (last < start || last >= end)) section.empty = 'outside';
-      else section.empty = 'never';
+      // A worker can have charges without a saved chat or a retained run.
+      else section.empty = 'unavailable';
       return [section];
     }
     const groups = new Map(

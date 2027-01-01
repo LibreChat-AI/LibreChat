@@ -237,6 +237,30 @@ describe('Insights side panel', () => {
     expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' }));
   });
 
+  it('shows tokens and spend by default when all readable agents worked as helpers', () => {
+    mockRole = 'USER';
+    mockAccess.mockImplementation(() => ({
+      ...granted,
+      data: { access: true, scopes: ['agents'] },
+    }));
+    mockInsightsQuery.mockImplementation((params) => ({
+      ...loaded,
+      data: {
+        ...insights,
+        scope: params.scope,
+        summary: { ...quiet, totalTokens: 123, totalCost: 0.5 },
+        timeline: [],
+        previousTimeline: [],
+        topAgents: [],
+      },
+    }));
+    renderPanel();
+    expect(screen.getByRole('region', { name: 'com_insights_total_tokens' })).toHaveTextContent(
+      '123',
+    );
+    expect(screen.getByRole('region', { name: 'com_insights_cost' })).toHaveTextContent('0.50');
+  });
+
   it('keeps the comparison of a quiet period instead of calling it empty', () => {
     mockInsightsQuery.mockImplementation(() => ({
       ...loaded,

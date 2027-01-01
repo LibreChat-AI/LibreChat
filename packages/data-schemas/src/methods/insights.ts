@@ -66,6 +66,8 @@ type EndpointCount = { _id: string | null; conversations: number };
 type AgentCount = { _id: string; conversations: number; users: number };
 type SpendRow = {
   delegatedTokens?: number;
+  currentOverlap?: number;
+  previousOverlap?: number;
   _id: { model: string | null; current: boolean };
   promptTokens: number;
   completionTokens: number;
@@ -423,7 +425,6 @@ function spendStages(
       },
       {
         messageId: '$messageId',
-        current,
         user: '$insightsConversation.user',
         tenant: '$tenantId',
         conversation: '$conversationId',
@@ -443,6 +444,22 @@ function spendStages(
     },
   };
   if (!selected) return [totals];
+  // Charges keep their own dates. Remove the overlap once from the window
+  // where the message was saved, even if all its charges are in the other one.
+  const overlap = (inCurrent: boolean) => ({
+    $sum: {
+      $cond: [
+        {
+          $and: [
+            { $eq: ['$index', 0] },
+            { $eq: [{ $gte: ['$answer.createdAt', from] }, inCurrent] },
+          ],
+        },
+        { $min: ['$delegated', { $ifNull: ['$answer.tokenCount', 0] }] },
+        0,
+      ],
+    },
+  });
   return [
     totals,
     {
@@ -479,7 +496,6 @@ function spendStages(
                     { $ne: ['$$m.isTemporary', true] },
                     { $gte: ['$$m.createdAt', previousFrom] },
                     { $lte: ['$$m.createdAt', to] },
-                    { $eq: [{ $gte: ['$$m.createdAt', from] }, '$_id.current'] },
                   ],
                 },
               },
@@ -497,15 +513,9 @@ function spendStages(
         completionTokens: { $sum: '$charges.completionTokens' },
         cost: { $sum: '$charges.cost' },
         calls: { $sum: '$charges.calls' },
-        delegatedTokens: {
-          $sum: {
-            $cond: [
-              { $eq: ['$index', 0] },
-              { $max: [0, { $subtract: ['$delegated', { $ifNull: ['$answer.tokenCount', 0] }] }] },
-              0,
-            ],
-          },
-        },
+        delegatedTokens: { $sum: '$charges.delegated' },
+        currentOverlap: overlap(true),
+        previousOverlap: overlap(false),
       },
     },
   ];
@@ -942,7 +952,10 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     };
     const delegated = (current: boolean) =>
       spendRows.reduce(
-        (tokens, row) => tokens + (row._id.current === current ? (row.delegatedTokens ?? 0) : 0),
+        (tokens, row) =>
+          tokens +
+          (row._id.current === current ? (row.delegatedTokens ?? 0) : 0) -
+          ((current ? row.currentOverlap : row.previousOverlap) ?? 0),
         0,
       );
     const summary: TInsightsSummary = {

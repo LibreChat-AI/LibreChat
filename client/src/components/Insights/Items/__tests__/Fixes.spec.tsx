@@ -39,6 +39,7 @@ jest.mock('~/data-provider', () => ({
       warehouse: { dbId: 'db-1', title: 'Data warehouse' },
       shared: { dbId: 'db-2' },
       Tracker: {},
+      'My Server': { dbId: 'db-1' },
     },
   }),
 }));
@@ -243,4 +244,22 @@ it('omits the agent count and requires editor access for both selected agent lin
     expect(result.map((line) => line.link)).toEqual([link, link]);
     view.unmount();
   }
+});
+
+it('restores a selected server name and link only from the viewer’s server list', async () => {
+  load.mockResolvedValue(
+    report([
+      fix({ server: 'My_Server', tool: 'read' }),
+      fix({ server: 'Other_Server', tool: 'read' }),
+    ]),
+  );
+  show({ agentId: 'agent_b' });
+  expect(await lines()).toMatchObject([
+    {
+      title: 'Check the time limit of My Server',
+      link: '/workspace/mcp-builder?server=My%20Server',
+    },
+    { link: null },
+  ]);
+  expect(screen.queryByText(/Other[ _]Server/)).not.toBeInTheDocument();
 });

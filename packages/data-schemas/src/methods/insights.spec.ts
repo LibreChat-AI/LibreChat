@@ -1560,4 +1560,19 @@ it('counts visible answers once alongside hidden calls and uncharged messages in
     rawAmount: -4,
   });
   expect((await read()).summary.totalTokens).toBe(48);
+
+  // Billing can precede the save or arrive late. The charge owns the tokens.
+  const before = new Date('2026-01-02T23:59:59Z');
+  const after = new Date('2026-01-03T00:00:01Z');
+  await charge('late-save', 20, before);
+  await answer('late-save', after);
+  const saved = await read();
+  expect([saved.summary.totalTokens, saved.previous.totalTokens]).toEqual([48, 37]);
+  await answer('late-charge', before);
+  await charge('late-charge', 20, after);
+  const charged = await read();
+  expect([charged.summary.totalTokens, charged.previous.totalTokens]).toEqual([75, 37]);
+  await charge('late-save', 3, after);
+  const split = await read();
+  expect([split.summary.totalTokens, split.previous.totalTokens]).toEqual([85, 37]);
 });

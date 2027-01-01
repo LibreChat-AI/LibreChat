@@ -515,18 +515,22 @@ it('distinguishes retained activity, calls without runs, pre-collection chats an
   };
   const read = async () => (await getUsageSections(scope))[0];
   await updateUsageCoverage(scope.tenantId, now, 90);
-  expect((await read()).empty).toBe('never');
+  expect((await read()).empty).toBe('unavailable');
+  const run = { ...use, tenantId: scope.tenantId, kind: 'agent', itemId: scope.agentId } as const;
+  await recordItemUsage({ ...run, at: new Date('2099-12-01'), retentionDays: 7 });
+  // Once the worker's run has expired there may be no written thread left.
+  expect((await read()).empty).toBe('unavailable');
   await mongoose.models.Conversation.collection.insertOne({
     user: 'one',
     tenantId: scope.tenantId,
     agent_id: scope.agentId,
     messages: [new mongoose.Types.ObjectId()],
     createdAt: new Date('2099-01-01'),
+    updatedAt: now, // A rename today does not date the agent's work.
     conversationId: 'older',
     subagentThread: { parentConversationId: 'private' },
   });
   expect((await read()).empty).toBe('older');
-  const run = { ...use, tenantId: scope.tenantId, kind: 'agent', itemId: scope.agentId } as const;
   await recordItemUsage({ ...run, at: new Date('2099-12-31') });
   expect((await read()).empty).toBe('outside');
   await recordItemUsage({

@@ -6095,7 +6095,7 @@
   "com_insights_usage_off": "Recording runs and tool results is off on this server",
   "com_insights_older_activity": "Usage details are unavailable for this agent’s earlier activity",
   "com_insights_expired_activity": "This agent’s earlier activity is outside the retention period",
-  "com_insights_no_runs": "No activity recorded for this agent yet",
+  "com_insights_no_runs": "No run details are available for this period",
   "com_insights_empty_period": "No activity in this period",
   "com_insights_empty_period_detail": "Try a longer period or a different scope",
   "com_insights_endpoints": "Endpoints",

@@ -12,6 +12,7 @@ import {
   PermissionBits,
   hasPermissions,
   PermissionTypes,
+  buildServerNameAliases,
 } from 'librechat-data-provider';
 import type {
   ToolFix,
@@ -30,6 +31,7 @@ import { useMCPServersQuery } from '~/data-provider';
 import { getResponseStatus } from '~/utils/errors';
 import { useUsagePeriod } from './period';
 import { exact } from '../format';
+import { cn } from '~/utils';
 import Card from '../Card';
 
 /** `server` marks what is set for a whole server. `check` marks an estimate from the ratings. */
@@ -187,18 +189,24 @@ function List({
 }) {
   const { data: servers } = useMCPServersQuery();
   const target = useTarget(servers, canOpenAgent, agentId);
+  // Selected reports carry only normalized tool suffixes. Restore names
+  // and destinations exclusively from servers this viewer can see.
+  const aliases = agentId && servers ? buildServerNameAliases(Object.keys(servers)) : undefined;
   return (
     <ul className="divide-border-light -my-2.5 flex flex-col divide-y">
-      {items.map((fix) => (
-        <Line
-          key={JSON.stringify([fix.reason, fix.server, fix.tool, fix.agent?.id])}
-          fix={fix}
-          selected={!!agentId}
-          locale={locale}
-          target={target(fix)}
-          server={(fix.server && servers?.[fix.server]?.title?.trim()) || fix.server}
-        />
-      ))}
+      {items.map((fix) => {
+        const server = agentId && fix.server ? aliases?.get(fix.server) : fix.server;
+        return (
+          <Line
+            key={JSON.stringify([fix.reason, fix.server, fix.tool, fix.agent?.id])}
+            fix={fix}
+            selected={!!agentId}
+            locale={locale}
+            target={target({ ...fix, server })}
+            server={(server && servers?.[server]?.title?.trim()) || server}
+          />
+        );
+      })}
     </ul>
   );
 }
@@ -226,7 +234,8 @@ function Line({
   const calls = exact(fix.calls, locale);
 
   /** What the title names. The rest of the place goes with the facts. */
-  const subject = (wide ? server : tool) ?? tool ?? server ?? '';
+  const subject =
+    (wide ? server : tool) ?? tool ?? server ?? (fix.server ? localize('com_ui_mcp_server') : '');
   const heading =
     agent && tool != null
       ? localize('com_ui_fixes_by_agent', { agent: agent.name, name: tool })
@@ -245,7 +254,14 @@ function Line({
   let Icon = server == null ? Wrench : SectionIcons.mcp;
   if (agent) Icon = SectionIcons.agents;
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 py-2.5 @xl/insights:grid-cols-[auto_minmax(0,1fr)_auto_8rem]">
+    <li
+      className={cn(
+        'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 py-2.5',
+        target
+          ? '@xl/insights:grid-cols-[auto_minmax(0,1fr)_auto_8rem]'
+          : '@xl/insights:grid-cols-[auto_minmax(0,1fr)_auto]',
+      )}
+    >
       <span className="bg-surface-tertiary text-text-secondary hidden size-8 items-center justify-center rounded-lg @xl/insights:flex">
         <Icon className="size-4" aria-hidden="true" />
       </span>
