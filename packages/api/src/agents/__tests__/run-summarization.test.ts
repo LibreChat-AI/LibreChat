@@ -32,8 +32,8 @@ import type { AppConfig, ConfigOverrideLayer, IUser } from '@librechat/data-sche
 import type { BaseMessage } from '@langchain/core/messages';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { OpenAIConfiguration, AzureOptions } from '~/types';
+import { createRun, getRunDiscoveredTools, isAskUserQuestionAdminDisabled } from '~/agents/run';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
-import { createRun, isAskUserQuestionAdminDisabled } from '~/agents/run';
 import { executionFixture } from '~/agents/authority/execution.helper';
 import { SUBSCRIBE_TOOL_DESCRIPTIONS } from '~/agents/events/names';
 import { initializeOpenAI } from '~/endpoints/openai/initialize';
@@ -8472,6 +8472,12 @@ describe('createRun deferred-tool replay (HITL resume)', () => {
   const defNames = (agents: Array<Record<string, unknown>>): string[] =>
     (agents[0].toolDefinitions as Array<{ name: string }>).map((d) => d.name);
 
+  const foundEarlier = {
+    _getType: () => 'tool',
+    name: 'tool_search',
+    content: JSON.stringify({ tools: [{ name: 'deep_tool' }] }),
+  };
+
   it('promotes a replayed discovered tool into toolDefinitions when messages is empty (resume)', async () => {
     const agents = await captureAgents(makeDeferredAgent(), {
       messages: [],
@@ -8507,6 +8513,19 @@ describe('createRun deferred-tool replay (HITL resume)', () => {
     const names = defNames(agents);
     expect(names).toContain('deep_tool'); // replayed
     expect(names).toContain('from_history'); // extracted from messages
+  });
+
+  it.each([
+    ['its history', { messages: [foundEarlier] }],
+    ['an earlier pause', { messages: [], discoveredToolNames: ['deep_tool'] }],
+  ])('keeps a tool known from %s for the next pause', async (_, extra) => {
+    (Run.create as jest.Mock).mockResolvedValueOnce({ getDiscoveredTools: () => ['new_tool'] });
+    const run = await createRun({
+      agents: [makeDeferredAgent()] as never,
+      signal: new AbortController().signal,
+      ...(extra as object),
+    });
+    expect(getRunDiscoveredTools(run)).toEqual(['deep_tool', 'new_tool']);
   });
 
   it('ignores replayed names when the agent has no deferred tools (inert)', async () => {
@@ -9080,6 +9099,20 @@ describe('ask_user_question run wiring', () => {
     ]);
     expect((agent.toolRegistry as Map<string, unknown>).has(ASK)).toBe(false);
     expect((agent.toolRegistry as Map<string, unknown>).has('other_tool')).toBe(true);
+  });
+
+  it('keeps the tool listed but unavailable for a non-HITL caller with a fixed tool list', async () => {
+    const config = await runAndGetConfig(
+      makeAgent({ toolDispatch: true, toolDefinitions: [{ name: ASK }, { name: 'other_tool' }] }),
+      { hitlCapable: false },
+    );
+    expect(getCheckpointer(config)).toBeUndefined();
+    const agent = firstAgent(config);
+    expect((agent.graphTools as Array<{ name: string }>).map((t) => t.name)).toEqual([ASK]);
+    expect((agent.toolRegistry as Map<string, unknown>).get(ASK)).toEqual({
+      name: ASK,
+      disabled: { reason: 'unavailable' },
+    });
   });
 
   it('does not mutate the caller-owned toolRegistry when stripping (clone-before-mutate)', async () => {

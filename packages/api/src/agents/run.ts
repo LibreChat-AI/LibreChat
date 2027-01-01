@@ -425,17 +425,28 @@ export function getRunMCPToolAliases(run: object | null | undefined): readonly M
   return run == null ? [] : (runMCPToolAliases.get(run) ?? []);
 }
 
+/**
+ * Tools each run had from its start because `tool_search` found them before it. The SDK reports
+ * only what the run itself found.
+ */
+const runRestoredTools = new WeakMap<object, ReadonlySet<string>>();
+
 export interface RunDiscoverySnapshot {
   getDiscoveredTools?: () => string[];
   getRunMessages?: () => BaseMessage[] | undefined;
 }
 
-/** Reads canonical run discovery state, with best-effort history parsing for older releases. */
+/** Every tool of the run that `tool_search` found, in this run or before it. */
 export function getRunDiscoveredTools(run: RunDiscoverySnapshot): string[] {
+  return Array.from(new Set([...(runRestoredTools.get(run) ?? []), ...readRunDiscoveries(run)]));
+}
+
+/** Reads canonical run discovery state, with best-effort history parsing for older releases. */
+function readRunDiscoveries(run: RunDiscoverySnapshot): string[] {
   if (typeof run.getDiscoveredTools === 'function') {
     const discoveredTools = run.getDiscoveredTools();
     if (Array.isArray(discoveredTools)) {
-      return Array.from(new Set(discoveredTools));
+      return discoveredTools;
     }
   }
 
@@ -5120,15 +5131,27 @@ export async function createRun({
         toolRegistry = new Map(toolRegistry);
         toolRegistry.delete(ASK_USER_QUESTION_TOOL_NAME);
       }
-      if (hitlCapable && !isSubagent && !askToolAdminDisabled && planned?.defer_loading !== true) {
+      /**
+       * A run that cannot ask, such as one an event started, still sends the tool where the turn
+       * context fixes the tool list: without it, the provider's cache of the whole chat is lost.
+       */
+      const keepsBound = !hitlCapable && toolDispatch != null && planned != null;
+      const disabled =
+        planned?.disabled ?? (keepsBound ? { reason: 'unavailable' as const } : undefined);
+      if (
+        (hitlCapable || keepsBound) &&
+        !isSubagent &&
+        !askToolAdminDisabled &&
+        planned?.defer_loading !== true
+      ) {
         graphTools = [
           createAskUserQuestionTool(toolInputValidationErrors) as unknown as GenericTool,
         ];
-        if (planned?.disabled != null) {
+        if (disabled != null) {
           toolRegistry = new Map(toolRegistry ?? []);
           toolRegistry.set(ASK_USER_QUESTION_TOOL_NAME, {
             name: ASK_USER_QUESTION_TOOL_NAME,
-            disabled: planned.disabled,
+            disabled,
           } as PlanToolDefinition);
         }
       }
@@ -6069,6 +6092,7 @@ export async function createRun({
   }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
+  runRestoredTools.set(run, discoveredTools);
   registerA2APausedTasks(run, a2aChildPauses);
 
   if (compactionControl != null) {
