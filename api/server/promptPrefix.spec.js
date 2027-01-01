@@ -1,0 +1,327 @@
+const jwt = require('jsonwebtoken');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { once } = require('node:events');
+const { createServer } = require('node:http');
+const { createHmac, randomUUID } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { MongoClient, ObjectId } = require('mongodb');
+const { MongoMemoryServer } = require('mongodb-memory-server');
+const { mkdtemp, mkdir, rm, writeFile } = require('node:fs/promises');
+
+const secret = 'prompt-prefix-test-secret';
+const owner = new ObjectId();
+const NO_PARENT = '00000000-0000-0000-0000-000000000000';
+const [recall, remember] = ['recall_fact', 'remember_fact'].map((name) => `${name}_mcp_facts`);
+
+/** The real server in a process of its own, without a client build. */
+const serverScript = `
+  const [root, entry, config] = process.argv.slice(1);
+  require(config).dist = root;
+  const { Server } = require('node:http');
+  const { listen } = Server.prototype;
+  Server.prototype.listen = function (...args) {
+    this.once('listening', () => process.send(this.address().port));
+    return listen.apply(this, args);
+  };
+  require(entry);
+`;
+
+const config = (provider) => `version: 1.3.19
+mcpServers:
+  facts:
+    type: stdio
+    command: node
+    args: [${JSON.stringify(require.resolve('../../e2e/setup/fake-mcp-server.js'))}]
+endpoints:
+  allowedAddresses: ['127.0.0.1:${provider}']
+  agents:
+    capabilities: [deferred_tools, ask_user_question, tools, artifacts]
+    promptCache: { stableContext: true }
+    events: { enabled: true }
+  custom:
+    - name: Claude
+      provider: anthropic
+      apiKey: test
+      baseURL: http://127.0.0.1:${provider}
+      models: { default: [claude-opus-5-6] }
+      titleConvo: false
+interface:
+  agentEvents: { use: true, create: true }
+`;
+
+/** One model answer as Anthropic streams it: a signed thought, then a text or a tool call. */
+function answer(id, { text, call }) {
+  const blocks = [
+    [
+      { type: 'thinking', thinking: '', signature: '' },
+      { type: 'thinking_delta', thinking: `Thought ${id}` },
+      { type: 'signature_delta', signature: `c2lnbmVk${id}` },
+    ],
+    call
+      ? [
+          { type: 'tool_use', id: `toolu_${id}`, name: call[0], input: {} },
+          { type: 'input_json_delta', partial_json: JSON.stringify(call[1]) },
+        ]
+      : [
+          { type: 'text', text: '' },
+          { type: 'text_delta', text },
+        ],
+  ];
+  const usage = { input_tokens: 1, output_tokens: 1 };
+  const message = { id: `msg_${id}`, type: 'message', role: 'assistant', content: [], usage };
+  return [
+    { type: 'message_start', message },
+    ...blocks.flatMap(([content_block, ...deltas], index) => [
+      { type: 'content_block_start', index, content_block },
+      ...deltas.map((delta) => ({ type: 'content_block_delta', index, delta })),
+      { type: 'content_block_stop', index },
+    ]),
+    { type: 'message_delta', delta: { stop_reason: call ? 'tool_use' : 'end_turn' }, usage },
+    { type: 'message_stop' },
+  ]
+    .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join('');
+}
+
+/** A request as the blocks the provider caches, in its order, and how many a mark covers. */
+function readPrefix({ tools = [], system = [], messages }) {
+  const blocks = [...tools, ...system];
+  for (const { role, content } of messages) {
+    const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+    blocks.push(...parts.map((part) => ({ role, ...part })));
+  }
+  return {
+    marked: blocks.findLastIndex((block) => block.cache_control != null) + 1,
+    blocks: blocks.map(({ cache_control: _, ...block }) => JSON.stringify(block)),
+  };
+}
+
+describe('prompt prefix of a chat with Claude', () => {
+  let root;
+  let mongo;
+  let server;
+  let exit;
+  let base;
+  let agent;
+  let script = [];
+  let requests = [];
+
+  const provider = createServer(async (req, res) => {
+    const chunks = await req.toArray();
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(answer(requests.length, script.shift() ?? { text: 'Unexpected call' }));
+  });
+
+  const headers = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${jwt.sign({ id: owner.toString() }, secret)}`,
+    'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0 Safari/537.36',
+  };
+  const until = async (read) => {
+    for (;;) {
+      const value = await read();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+  const api = async (method, path, body) => {
+    /** A 503 means: ask again shortly. */
+    const response = await until(async () => {
+      const reply = await fetch(base + path, { method, headers, body: JSON.stringify(body) });
+      return reply.status !== 503 && reply;
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
+    return text ? JSON.parse(text) : undefined;
+  };
+
+  /** Plays the model's answers and waits until the turn has ended or asks the person. */
+  const settle = async (chat) => {
+    const { pendingAction } = await until(async () => {
+      const status = await api('GET', `/api/agents/chat/status/${chat.id}`);
+      return script.length === 0 && (status.pendingAction || !status.active) && status;
+    });
+    chat.action = pendingAction;
+    if (pendingAction) return;
+    const reply = await until(async () => {
+      const last = (await api('GET', `/api/messages/${chat.id}`)).at(-1);
+      return last && !last.isCreatedByUser && !last.unfinished && last;
+    });
+    chat.parent = reply.messageId;
+  };
+  const send = async (chat, text, answers) => {
+    script = answers;
+    const { conversationId } = await api('POST', '/api/agents/chat/agents', {
+      text,
+      endpoint: 'agents',
+      agent_id: agent,
+      messageId: randomUUID(),
+      conversationId: chat.id ?? null,
+      parentMessageId: chat.parent ?? NO_PARENT,
+    });
+    chat.id = conversationId;
+    await settle(chat);
+  };
+  const decide = async (chat, answers) => {
+    script = answers;
+    await api('POST', '/api/agents/chat/resume', {
+      endpoint: 'agents',
+      agent_id: agent,
+      conversationId: chat.id,
+      actionId: chat.action.actionId,
+      answers: { go: 'yes' },
+    });
+    await settle(chat);
+  };
+  /** Each request that does not start with all that the one before it had marked for the cache. */
+  const findRewrites = () =>
+    requests.map(readPrefix).flatMap(({ blocks }, i, prefixes) => {
+      if (i === 0) return [];
+      const { blocks: sent, marked } = prefixes[i - 1];
+      const at = sent.slice(0, marked).findIndex((block, index) => block !== blocks[index]);
+      if (marked > 0 && at === -1) return [];
+      return [{ request: i, block: at, was: sent[at], now: blocks[at] }];
+    });
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'prompt-prefix-'));
+    provider.listen(0, '127.0.0.1');
+    await once(provider, 'listening');
+    await mkdir(join(root, 'logs'));
+    await Promise.all([
+      writeFile(join(root, 'index.html'), '<html><head></head><body></body></html>'),
+      writeFile(join(root, 'librechat.yaml'), config(provider.address().port)),
+    ]);
+    mongo = await MongoMemoryServer.create({
+      instance: { args: process.platform === 'win32' ? [] : ['--nounixsocket'] },
+    });
+    const uri = mongo.getUri('prompt-prefix');
+    const client = await MongoClient.connect(uri);
+    try {
+      const user = { _id: owner, email: 'owner@example.test', role: 'ADMIN', provider: 'local' };
+      await client.db().collection('users').insertOne(user);
+    } finally {
+      await client.close();
+    }
+    const entry = [require.resolve('./index'), require.resolve('~/config/paths')];
+    server = spawn(process.execPath, ['-e', serverScript, root, ...entry], {
+      cwd: root,
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        MONGO_URI: uri,
+        CONFIG_PATH: join(root, 'librechat.yaml'),
+        LIBRECHAT_LOG_DIR: join(root, 'logs'),
+        JWT_SECRET: secret,
+        HOST: '127.0.0.1',
+        PORT: '0',
+        DOMAIN_CLIENT: 'http://127.0.0.1',
+        ALLOW_SOCIAL_LOGIN: 'false',
+        USE_REDIS: 'false',
+        SCHEDULES_SINGLE_PROCESS: 'true',
+        MEILI_NO_SYNC: 'true',
+      },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    let output = '';
+    for (const stream of [server.stdout, server.stderr]) {
+      stream.on('data', (chunk) => {
+        output = (output + chunk).slice(-4000);
+      });
+    }
+    exit = once(server, 'exit');
+    const [port] = await Promise.race([
+      once(server, 'message'),
+      exit.then(([code]) => {
+        throw new Error(`The server exited with ${code}:\n${output}`);
+      }),
+    ]);
+    base = `http://127.0.0.1:${port}`;
+    await until(async () => (await fetch(`${base}/readyz`)).ok);
+    await until(async () => (await api('GET', '/api/mcp/tools')).servers?.facts?.tools?.length);
+    const created = await api('POST', '/api/agents', {
+      name: 'Prefix',
+      provider: 'Claude',
+      model: 'claude-opus-5-6',
+      instructions: 'Answer from the facts.',
+      artifacts: 'default',
+      tools: ['sys__server__sys_mcp_facts', recall, remember, 'ask_user_question'],
+      tool_options: { [remember]: { defer_loading: true } },
+    });
+    agent = created.id;
+  }, 90_000);
+
+  beforeEach(() => {
+    requests = [];
+  });
+
+  afterAll(async () => {
+    server?.kill('SIGKILL');
+    await exit;
+    provider.closeAllConnections();
+    provider.close();
+    await mongo?.stop();
+    if (root) await rm(root, { recursive: true, force: true });
+  });
+
+  it('keeps what was sent when the next message follows a turn with tools', async () => {
+    const chat = {};
+    await send(chat, 'First', [{ call: [recall, {}] }, { text: 'One' }]);
+    await send(chat, 'Second', [{ call: [recall, {}] }, { text: 'Two' }]);
+    await send(chat, 'Third', [{ text: 'Three' }]);
+    expect(requests).toHaveLength(5);
+    expect(findRewrites()).toEqual([]);
+  });
+
+  it('keeps what was sent when a turn finds a tool, asks the person and goes on', async () => {
+    const chat = {};
+    const question = { id: 'go', question: 'Go on?' };
+    const fact = { name: remember, arguments: { fact: 'Water is wet' } };
+    await send(chat, 'Note it', [
+      { call: ['tool_search', { query: 'remember fact' }] },
+      { call: ['ask_user_question', { questions: [question] }] },
+    ]);
+    expect(chat.action).toBeDefined();
+    await decide(chat, [{ call: ['call_tool', fact] }, { text: 'Noted' }]);
+    expect(JSON.stringify(requests.at(-1).messages)).toContain('noted: Water is wet');
+    await send(chat, 'And now?', [{ text: 'Still noted' }]);
+    expect(requests).toHaveLength(5);
+    expect(findRewrites()).toEqual([]);
+  });
+
+  it('keeps what was sent when an event continues a chat and the person goes on', async () => {
+    const events = '/api/agents/events';
+    const { source, secret: key } = await api('POST', `${events}/setup/sources`, { name: 'CI' });
+    const subscription = { agentId: agent, connection: source.id, group: { by: 'single' } };
+    const { id } = await api('POST', `${events}/subscriptions`, {
+      ...subscription,
+      events: ['webhook.received'],
+      prompt: 'Say what changed.',
+    });
+    const grant = `${events}/subscriptions/${id}/grant`;
+    const { offer, revision, tools } = await api('GET', grant);
+    const access = { offerDigest: offer.digest, expectedRevision: revision, tools: tools.offered };
+    await api('POST', grant, { ...access, allow: {}, lifetimeHours: 1 });
+    const chat = {};
+    const deliver = async (text) => {
+      script = [{ text }];
+      const [name, time] = [randomUUID(), `${Math.floor(Date.now() / 1000)}`];
+      const mac = createHmac('sha256', Buffer.from(key.slice('whsec_'.length), 'base64'));
+      const signature = `v1,${mac.update(`${name}.${time}.{}`).digest('base64')}`;
+      const signed = { 'webhook-id': name, 'webhook-timestamp': time };
+      Object.assign(headers, signed, { 'webhook-signature': signature });
+      await api('POST', new URL(source.url).pathname, {});
+      await until(() => script.length === 0);
+      chat.id ??= (await api('GET', '/api/convos')).conversations[0].conversationId;
+      await settle(chat);
+    };
+    await deliver('Event one');
+    await send(chat, 'Look', [{ call: [recall, {}] }, { text: 'Looked' }]);
+    await deliver('Event two');
+    await send(chat, 'And now?', [{ text: 'Fine' }]);
+    expect(requests).toHaveLength(5);
+    expect(findRewrites()).toEqual([]);
+  });
+});
