@@ -159,6 +159,10 @@ it('preserves the visible branch, sends edits and regenerations, and walks conse
     question,
     sibling,
   ]);
+  const changed = { ...question, content: [{ type: ContentTypes.TEXT as const, text: 'Changed' }] };
+  expect(
+    orderHistory({ purpose: 'prompt', messages: [changed, reply], parentMessageId: 'a' }),
+  ).toEqual([changed]);
   const edited = { ...question, text: 'Edited' };
   expect(
     orderHistory({ purpose: 'prompt', messages: [edited, reply], parentMessageId: 'a' }),

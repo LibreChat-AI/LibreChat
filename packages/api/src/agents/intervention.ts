@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import type { ModelOutputWithFinishReason } from './truncation';
 
 export type Intervention = 'input' | 'output';
 
@@ -17,9 +16,7 @@ function hasAction(value: unknown, action: string): boolean {
 }
 
 /** ConverseStream puts the stop and trace in separate events. The SDK merges both at model end. */
-export function bedrockIntervention(
-  meta: ModelOutputWithFinishReason['response_metadata'],
-): Intervention | undefined {
+export function bedrockIntervention(meta?: Record<string, unknown>): Intervention | undefined {
   const reason = field(meta?.messageStop, 'stopReason') ?? meta?.stopReason;
   if (reason !== 'guardrail_intervened') return;
   const guardrail = field(meta?.trace ?? field(meta?.metadata, 'trace'), 'guardrail');
@@ -38,11 +35,22 @@ interface Row {
   parentMessageId?: string | null;
   isCreatedByUser?: boolean;
   text?: string | null;
+  content?: unknown;
   providerBlock?: string;
 }
 
-function fingerprint(text: string): string {
-  return createHash('sha256').update(text).digest('hex');
+function fingerprint(row: Row): string {
+  // A part edit can change the prompt without replacing the row's plain text.
+  const parts = Array.isArray(row.content)
+    ? row.content.flatMap((part) => {
+        const text = field(part, 'text');
+        return typeof text === 'string' ? [text] : [];
+      })
+    : [];
+  const extra = parts.length === 1 && parts[0] === row.text ? [] : parts;
+  return createHash('sha256')
+    .update(JSON.stringify([row.text, ...extra]))
+    .digest('hex');
 }
 
 /** Save on the reply so parallel branches and regenerations have independent outcomes. */
@@ -54,7 +62,7 @@ export function providerBlockFields(
   return {
     providerBlock:
       sink.intervention === 'input' && typeof user?.text === 'string'
-        ? fingerprint(user.text)
+        ? fingerprint(user)
         : 'output',
   };
 }
@@ -67,6 +75,6 @@ export function blockedInput(reply: Row, parent?: Row): boolean {
     parent?.isCreatedByUser === true &&
     parent.messageId === reply.parentMessageId &&
     typeof parent.text === 'string' &&
-    fingerprint(parent.text) === reply.providerBlock
+    fingerprint(parent) === reply.providerBlock
   );
 }

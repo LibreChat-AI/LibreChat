@@ -993,6 +993,7 @@ export function createResponsePersistence(
     ? providerBlockFields(
         { intervention },
         {
+          content: parent?.content,
           text:
             typeof parent?.content === 'string' ? parent.content : JSON.stringify(parent?.content),
         },
