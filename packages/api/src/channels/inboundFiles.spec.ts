@@ -13,7 +13,9 @@ import {
   type ChannelInboundAgent,
   type ChannelInboundFileDependencies,
 } from './inboundFiles';
+import { DocumentServiceError } from '~/files/upload/errors';
 import { createValidPdf } from '~/files/encode/pdf.fixture';
+import * as parser from '~/files/pdf-process';
 
 const PNG_BYTES = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
@@ -263,6 +265,18 @@ describe('createChannelInboundFileService', () => {
       status: 'skipped',
       skipped: { externalFileId: 'F01', filename: 'broken.pdf', reason: 'invalid_content' },
     });
+
+    const late = jest
+      .spyOn(parser, 'parsePdfInProcess')
+      .mockRejectedValue(new DocumentServiceError('BUSY'));
+    const unchecked = createValidPdf(2);
+    const passed = await makeDeps().service.ingest(
+      makeRun(),
+      makeRef({ filename: 'late.pdf', mediaType: 'application/pdf', bytes: unchecked.length }),
+      unchecked,
+    );
+    expect(passed.status).toBe('ingested');
+    late.mockRestore();
 
     const azureChat = makeDeps({
       agent: {

@@ -5,6 +5,8 @@ import { mbToBytes, pdfPageCountSchema } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 import {
   validatePdf,
+  readPdfPages,
+  countPdfPages,
   validateVideo,
   validateAudio,
   validateBedrockDocument,
@@ -491,8 +493,38 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       const limits = pdfPageCountSchema.parse({});
       await expect(
         parser.parsePdfInProcess(input, { ...limits, timeoutMs: 1 }),
-      ).resolves.toBeNull();
+      ).rejects.toMatchObject({ name: 'DocumentServiceError', code: 'BUSY' });
       await expect(parser.parsePdfInProcess(input, limits)).resolves.toBe(2);
+    });
+
+    it('counts again after a count ran out of time', async () => {
+      const pdf = createValidPdf(2, 0, 'counted-again');
+      const parse = parser.parsePdfInProcess;
+      const spy = jest
+        .spyOn(parser, 'parsePdfInProcess')
+        .mockImplementationOnce((input, limits) => parse(input, { ...limits, timeoutMs: 1 }));
+
+      await expect(countPdfPages(pdf)).resolves.toBeNull();
+      await expect(countPdfPages(pdf)).resolves.toBe(2);
+      await expect(countPdfPages(pdf)).resolves.toBe(2);
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('counts again after the process for it did not start', async () => {
+      const pdf = createValidPdf(3, 0, 'not-started');
+      const path = jest.replaceProperty(process, 'execPath', '/no/such/program');
+      await expect(readPdfPages(pdf)).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+      path.restore();
+      await expect(readPdfPages(pdf)).resolves.toBe(3);
+    });
+
+    it('reads a PDF that cannot be parsed only once', async () => {
+      const malformed = Buffer.from('%PDF-1.7\nread only once\n', 'latin1');
+      const spy = jest.spyOn(parser, 'parsePdfInProcess');
+
+      await expect(countPdfPages(malformed)).resolves.toBeNull();
+      await expect(countPdfPages(malformed)).resolves.toBeNull();
+      expect(spy).toHaveBeenCalledTimes(1);
     });
 
     it('should leave the page limit to the provider when the PDF cannot be parsed', async () => {

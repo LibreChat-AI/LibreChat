@@ -156,8 +156,9 @@ function cachePdfPageCount(key: string, count: number | null): void {
  * requests for the same content share one parse, and parsing runs under the
  * shared encode limiter.
  * @returns The page count, or `null` if the PDF cannot be parsed.
+ * @throws {DocumentServiceError} when nobody could look at it, so nothing is known about the PDF.
  */
-export async function countPdfPages(
+export async function readPdfPages(
   pdfBuffer: Buffer,
   parser?: PdfPageCountConfig,
 ): Promise<number | null> {
@@ -181,19 +182,30 @@ export async function countPdfPages(
       const count = await parsePdfPageCount(pdfBuffer, limits);
       cachePdfPageCount(key, count);
       return count;
-    } catch (error) {
-      /* Nothing was learned about this PDF, so the next turn asks again. */
-      if (error instanceof DocumentServiceError) {
-        return null;
-      }
-      throw error;
     } finally {
+      /* A failure is not kept: nothing was learned about this PDF, so the next turn asks again. */
       inFlightPdfPageCounts.delete(key);
     }
   })();
 
   inFlightPdfPageCounts.set(key, pending);
   return pending;
+}
+
+/** Like `readPdfPages`, for a caller that goes on without the count: `null` whenever it is unknown. */
+export async function countPdfPages(
+  pdfBuffer: Buffer,
+  parser?: PdfPageCountConfig,
+): Promise<number | null> {
+  try {
+    return await readPdfPages(pdfBuffer, parser);
+  } catch (error) {
+    if (error instanceof DocumentServiceError) {
+      logger.warn('Nobody could count the PDF pages, leaving the page limit to the provider');
+      return null;
+    }
+    throw error;
+  }
 }
 
 async function parsePdfPageCount(

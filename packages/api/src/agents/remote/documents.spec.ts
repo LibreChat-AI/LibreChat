@@ -12,8 +12,13 @@ import type { FileInputHost } from './documents';
 import type { ServerRequest } from '~/types';
 import { resolveRemoteInputFiles, prepareRemoteResponseFileMessages } from './documents';
 import { convertInputToMessages } from '../responses/service';
+import { DocumentServiceError } from '~/files/upload/errors';
 import { createValidPdf } from '~/files/encode/pdf.fixture';
 import { convertMessages } from '../openai/service';
+import * as parser from '~/files/pdf-process';
+
+const busy = new DocumentServiceError('BUSY');
+const UNCHECKED = 'The PDF could not be checked right now. Try again.';
 
 const payload = { filename: 'notes.txt', file_data: 'data:text/plain;base64,d29ya3M=' };
 function host(provider = Providers.OPENAI, config?: ServerRequest['config']) {
@@ -211,6 +216,14 @@ describe('remote document inputs', () => {
       const files = await resolveRemoteInputFiles('responses', input, limited(limits));
       expect(files?.get(sent)).toMatchObject({ type: 'document' });
       expect(files?.get(over)).toEqual(leftOut(over.filename, reason));
+    });
+
+    it('names a PDF that could not be checked in time', async () => {
+      const spy = jest.spyOn(parser, 'parsePdfInProcess').mockRejectedValueOnce(busy);
+      const late = inline('late.pdf', createValidPdf(3), 'application/pdf');
+      const files = await resolveRemoteInputFiles('responses', [result('1', late)], limited({}));
+      expect(files?.get(late)).toEqual(leftOut('late.pdf', UNCHECKED));
+      spy.mockRestore();
     });
 
     it('names files it may not read, and lends only delivered ones to the worker', async () => {
@@ -717,6 +730,21 @@ it.each([
     }
   },
 );
+
+it('says that a PDF could not be checked in time, and takes it on the next try', async () => {
+  const spy = jest.spyOn(parser, 'parsePdfInProcess').mockRejectedValueOnce(busy);
+  const data = `data:application/pdf;base64,${createValidPdf(4).toString('base64')}`;
+  const part = { type: 'input_file', filename: 'late.pdf', file_data: data };
+  const input = [{ role: 'user', content: [part] }];
+  await expect(resolveRemoteInputFiles('responses', input, host())).rejects.toMatchObject({
+    status: 503,
+    code: 'file_check_unavailable',
+    message: UNCHECKED,
+  });
+  const files = await resolveRemoteInputFiles('responses', input, host());
+  expect(files?.get(part)).toMatchObject({ type: 'file' });
+  spy.mockRestore();
+});
 
 it.each(['chat', 'responses'] as const)(
   'redacts file metadata lookup diagnostics on %s',

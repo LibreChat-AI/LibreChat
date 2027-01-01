@@ -33,7 +33,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { StoredUploadRef } from '~/files/orphan';
 import {
-  countPdfPages,
+  readPdfPages,
   validatePdf,
   validateImage,
   validateBedrockDocument,
@@ -46,6 +46,7 @@ import { resolveAgentAttachmentLimits } from '~/agents/attachments';
 import { getConfiguredFileSizeLimit } from '~/files/encode/utils';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { supportsDocumentInput } from '~/files/encode/document';
+import { DocumentServiceError } from '~/files/upload/errors';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getRetentionExpiry } from '~/files/retention';
@@ -210,6 +211,18 @@ function fileExtension(name: string): string {
   const dot = name.lastIndexOf('.');
   if (dot <= 0 || dot === name.length - 1) return '';
   return name.slice(dot + 1).toLowerCase();
+}
+
+/** Whether a PDF has pages. One that nobody could look at in time goes to the provider, as in a chat. */
+async function isReadable(buffer: Buffer, appConfig: AppConfig): Promise<boolean> {
+  try {
+    return !!(await readPdfPages(buffer, appConfig.fileConfig?.pdfPageCount));
+  } catch (error) {
+    if (error instanceof DocumentServiceError) {
+      return true;
+    }
+    throw error;
+  }
 }
 
 function skipResult(
@@ -645,9 +658,7 @@ export function createChannelInboundFileService(
             isSizeValidationError(validation.error) ? 'too_large' : 'invalid_content',
           );
         }
-        const pages =
-          validation.pageCount ?? (await countPdfPages(buffer, appConfig.fileConfig?.pdfPageCount));
-        if (!pages) {
+        if (!validation.pageCount && !(await isReadable(buffer, appConfig))) {
           return skipResult(ref, filename, 'invalid_content');
         }
         const stored = await storeOwnedFile({

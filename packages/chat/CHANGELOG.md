@@ -22,6 +22,7 @@
 - Disabled entries of a menu are dimmed in the default theme too.
 - The card of a question ends before the message jump list. It ran below the list.
 - In Safari, closing an artifact that was opened with the mouse leads back to its link. The focus was lost.
+- A turn that failed because the server could not check a PDF in time counts as a failure of a file, like the other file errors. It needs a LibreChat server that sends `file_check_unavailable`.
 
 ## 0.1.0-next.25
 
