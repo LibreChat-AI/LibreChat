@@ -5,6 +5,7 @@ import {
   CHANNEL_REFUSAL_REASON_MAX_CHARS,
 } from 'librechat-data-provider';
 import type {
+  ChannelPreviewConfig,
   ChannelRunFailureCode,
   ChannelRunIncomplete,
   ChannelRunSnapshot,
@@ -263,7 +264,10 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       ...(tasks?.length ? { tasks } : {}),
     };
   }
-  return async (run: ChannelRunRecord): Promise<ChannelResponseProjection> => {
+  return async (
+    run: ChannelRunRecord,
+    settings?: ChannelPreviewConfig,
+  ): Promise<ChannelResponseProjection> => {
     const execution = run.execution;
     if (execution?.protocol !== 'responses' || !execution.responseId)
       throw new ChannelExecutionError('execution_not_prepared');
@@ -303,7 +307,10 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       status === 'running' && !run.cancellationRequested
         ? await live(response.id, owner, stored.generationCreatedAt)
         : undefined;
-    const tasks = terminal ? await responseTasks(response, owner, deps.getAgentName) : undefined;
+    const showTitles = settings?.mode !== 'off' && settings?.taskDisplayMode !== 'off';
+    const tasks = terminal
+      ? await responseTasks(response, owner, showTitles ? deps.getAgentName : undefined)
+      : undefined;
     const incomplete = reachedLimit(response);
     const reason = failureReason(response);
     const skipped = leftOut(response);

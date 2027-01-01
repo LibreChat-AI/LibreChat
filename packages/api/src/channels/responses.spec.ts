@@ -1,23 +1,25 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
-  PermissionBits,
-  PrincipalType,
-  PrincipalModel,
-  ResourceType,
-} from 'librechat-data-provider';
-import {
   createModels,
   createMethods,
   createResponseStorage,
   tenantStorage,
   runAsSystem,
 } from '@librechat/data-schemas';
+import {
+  PermissionBits,
+  PrincipalType,
+  PrincipalModel,
+  ResourceType,
+  channelPreviewConfigSchema,
+} from 'librechat-data-provider';
 import type {
   ChannelRunRecord,
   ResponseStorage,
   StoredResponseRecord,
 } from '@librechat/data-schemas';
+import type { ChannelPreviewConfig } from 'librechat-data-provider';
 import type { Response } from '~/agents/responses/types';
 import type { ChannelGenerationJob } from './responses';
 import {
@@ -111,7 +113,10 @@ beforeEach(async () => {
     },
   };
 });
-function fixture(readJob?: (responseId: string) => Promise<ChannelGenerationJob | undefined>) {
+function fixture(
+  readJob?: (responseId: string) => Promise<ChannelGenerationJob | undefined>,
+  getAgentName = createMethods(mongoose).getAgentName,
+) {
   let authorized = true;
   const cancel = jest.fn(async () => {});
   const service = createBackgroundResponseService({
@@ -138,7 +143,7 @@ function fixture(readJob?: (responseId: string) => Promise<ChannelGenerationJob 
       readResponse: service.retrieve,
       cancelResponse: service.cancel,
       readJob,
-      getAgentName: createMethods(mongoose).getAgentName,
+      getAgentName,
       now: () => 6000,
     }),
     cancel,
@@ -581,6 +586,30 @@ describe('the answer so far', () => {
     arguments: '{}',
     status: 'completed' as const,
   });
+
+  it('skips handoff name reads while previews or task titles are off', () =>
+    scoped(async () => {
+      const reads = new Set<string>();
+      const { project } = fixture(undefined, async (id) => {
+        reads.add(id);
+        return 'Team Writer';
+      });
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'completed',
+        completed_at: 5,
+        output: [transfer('handoff')],
+      });
+      const task = async (settings: Partial<ChannelPreviewConfig>) =>
+        (await project(run, channelPreviewConfigSchema.parse(settings))).tasks?.[0];
+      expect(await task({})).toMatchObject({ name: 'Team Writer' });
+      reads.clear();
+      for (const settings of [{ mode: 'off' }, { taskDisplayMode: 'off' }] as const) {
+        expect(await task(settings)).toEqual({ id: 'handoff', name: 'Agent', status: 'complete' });
+      }
+      expect(reads.size).toBe(0);
+      expect(await task({ taskDisplayMode: 'plan' })).toMatchObject({ name: 'Team Writer' });
+    }));
 
   it('names only visible handoffs and distinguishes a transfer from a rejected or unfinished call', () =>
     scoped(async () => {
