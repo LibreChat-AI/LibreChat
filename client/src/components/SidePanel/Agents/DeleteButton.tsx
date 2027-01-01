@@ -53,6 +53,8 @@ function useDeleteAgent({
         message: localize('com_ui_agent_deleted'),
         status: 'success',
       });
+      /* Edits of a deleted agent have nowhere to go, so the move on does not ask about them. */
+      reset();
 
       if (createMutation.data?.id ?? '') {
         logger.log('agents', 'resetting createMutation');

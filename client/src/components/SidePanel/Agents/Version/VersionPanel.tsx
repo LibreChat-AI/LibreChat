@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import { useToastContext } from '@librechat/client';
-import { InstructionsPromptErrorCode } from 'librechat-data-provider';
+import { EModelEndpoint, InstructionsPromptErrorCode } from 'librechat-data-provider';
 import type { AgentState, AgentWithVersions, VersionContext, VersionRecord } from './types';
 import type { TranslationKeys } from '~/hooks';
 import {
@@ -8,8 +8,8 @@ import {
   useRevertAgentVersionMutation,
   useGetExpandedAgentByIdQuery,
 } from '~/data-provider';
+import { useAskBeforeLeaving, useAskBeforeReplacing } from '~/components/Workspace/Page/guard';
 import { getInstructionsPromptErrorCode } from '../instructionsPromptUtils';
-import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import BackButton from '~/components/SidePanel/BackButton';
 import { useQueryFailure } from '~/hooks/useLoadFailure';
@@ -40,6 +40,7 @@ export default function VersionPanel({
   isSaving?: boolean;
 }) {
   const ask = useAskBeforeLeaving('restore');
+  const askBeforeReplacing = useAskBeforeReplacing(EModelEndpoint.agents);
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { showToast } = useToastContext();
@@ -134,12 +135,13 @@ export default function VersionPanel({
             revertAgentVersion.mutate(variables, { onSuccess: onRestored });
           });
         } else {
-          revertAgentVersion.mutate(variables);
+          askBeforeReplacing(() => revertAgentVersion.mutate(variables), 'restore');
         }
       }
     },
     [
       ask,
+      askBeforeReplacing,
       isSaving,
       onRestoring,
       onRestored,

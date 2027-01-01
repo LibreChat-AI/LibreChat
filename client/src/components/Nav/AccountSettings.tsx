@@ -20,6 +20,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { cn, openInNewTab, policyUrls } from '~/utils';
@@ -123,6 +124,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
     placement: collapsed ? `${railSide}-end` : 'top-start',
   });
   const handleEscape = useMenuEscape(menu);
+  const askBeforeLeaving = useAskBeforeLeaving();
 
   return (
     <Menu.MenuProvider store={menu}>
@@ -215,7 +217,14 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             {localize('com_nav_settings')}
           </Menu.MenuItem>
           <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
-          <Menu.MenuItem onClick={() => logout()} className={dropdownRowClasses}>
+          <Menu.MenuItem
+            onClick={() => {
+              /** Staying returns focus to the account button, as the menu item is gone. */
+              accountSettingsButtonRef.current?.focus({ preventScroll: true });
+              askBeforeLeaving(() => logout());
+            }}
+            className={dropdownRowClasses}
+          >
             <LogOut className="me-2 size-4 shrink-0" aria-hidden="true" />
             {localize('com_nav_log_out')}
           </Menu.MenuItem>

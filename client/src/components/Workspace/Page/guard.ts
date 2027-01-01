@@ -1,17 +1,27 @@
 import { createElement, useCallback, useContext, useEffect, useRef } from 'react';
 import { request } from 'librechat-data-provider';
-import { atom, useAtomValue, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
 import type { BlockerFunction } from 'react-router-dom';
 import type { RefObject } from 'react';
 
-type LeaveGuard = (go: () => void, onCancel?: () => void, reason?: 'restore') => void;
+/**
+ * Asks, then calls `go`. An editor that must let go of its edits by hand passes `drop` to `go`,
+ * and it runs only once every other editor has let the move happen as well.
+ */
+type LeaveGuard = (
+  go: (drop?: () => void) => void,
+  onCancel?: () => void,
+  reason?: 'restore',
+) => void;
 
 interface GuardEntry {
   id: symbol;
   guard: LeaveGuard;
   /** Mounted in the active sidebar section, so opening another section drops it. */
   panel: boolean;
+  /** Names a form that moves within its editor can replace, so such a move asks only it. */
+  form?: string;
 }
 
 interface RouterBlockerEntry {
@@ -118,16 +128,24 @@ function composeGuardList(guards: readonly LeaveGuard[]): LeaveGuard | null {
   if (guards.length === 0) {
     return null;
   }
-  if (guards.length === 1) {
-    return guards[0];
-  }
   return (go, onCancel, reason) => {
+    const drops: Array<() => void> = [];
     const run = (index: number) => {
       if (index < 0) {
+        drops.forEach((drop) => drop());
         go();
         return;
       }
-      guards[index](() => run(index - 1), onCancel, reason);
+      guards[index](
+        (drop) => {
+          if (drop) {
+            drops.push(drop);
+          }
+          run(index - 1);
+        },
+        onCancel,
+        reason,
+      );
     };
     run(guards.length - 1);
   };
@@ -166,12 +184,13 @@ export const leaveGuardAtom = atom<LeaveGuard | null, [LeaveGuardUpdate], void>(
 /**
  * Registers an editor's unsaved-changes guard while `active` is true, without clobbering sibling
  * editors. Returns the entry id for `LeaveHistoryGuard` and `useAskOtherLeaveGuards`. An editor
- * rendered inside a sidebar section passes `panel`, so opening another section asks it too.
+ * rendered inside a sidebar section passes `panel`, so opening another section asks it too, and
+ * one whose form other content can replace names it with `form`, for `useAskBeforeReplacing`.
  */
 export function useRegisterLeaveGuard(
   active: boolean,
   guard: LeaveGuard,
-  { panel = false }: { panel?: boolean } = {},
+  { panel = false, form }: { panel?: boolean; form?: string } = {},
 ): symbol {
   const idRef = useRef<symbol>(Symbol('leave-guard'));
   const setStack = useSetAtom(leaveGuardStackAtom);
@@ -180,9 +199,9 @@ export function useRegisterLeaveGuard(
       return;
     }
     const id = idRef.current;
-    setStack((prev) => [...prev.filter((entry) => entry.id !== id), { id, guard, panel }]);
+    setStack((prev) => [...prev.filter((entry) => entry.id !== id), { id, guard, panel, form }]);
     return () => setStack((prev) => prev.filter((entry) => entry.id !== id));
-  }, [active, guard, panel, setStack]);
+  }, [active, guard, panel, form, setStack]);
   return idRef.current;
 }
 
@@ -378,5 +397,27 @@ export function useAskBeforePanelSwitch() {
       }
     },
     [stack],
+  );
+}
+
+/**
+ * Puts other content into the form named `form` at once, or after its editor's question when it
+ * holds unsaved edits. Other editors stay as they are, so they are not asked. The stack is read
+ * when called, so an editor that has just dropped its edits is not asked again.
+ */
+export function useAskBeforeReplacing(form: string) {
+  const store = useStore();
+  return useCallback(
+    (go: () => void, reason?: 'restore') => {
+      const guard = composeGuards(
+        store.get(leaveGuardStackAtom).filter((entry) => entry.form === form),
+      );
+      if (guard) {
+        guard(go, undefined, reason);
+      } else {
+        go();
+      }
+    },
+    [store, form],
   );
 }

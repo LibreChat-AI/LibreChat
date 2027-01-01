@@ -49,6 +49,7 @@ import {
   instructionsPromptErrorKeys,
 } from './instructionsPromptUtils';
 import { useAgentEditor, AgentEditorContext } from '~/components/Automations/useAgentEditor';
+import { useSaveShortcut, useAskBeforeReplacing } from '~/components/Workspace/Page/guard';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import useLoadFailure, { retryAction, useLoadFailures } from '~/hooks/useLoadFailure';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
@@ -58,7 +59,6 @@ import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
-import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
 import { agentAfterSave } from '~/data-provider/Agents/mutations';
@@ -1484,6 +1484,12 @@ function AgentPanelBody({
     event.preventDefault();
     void saveThen();
   };
+  const askBeforeReplacing = useAskBeforeReplacing(EModelEndpoint.agents);
+  const startNewAgent = () =>
+    askBeforeReplacing(() => {
+      reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
+      setCurrentAgentId(undefined);
+    });
   const startChat = () =>
     !restoring &&
     automation.ask(() => {
@@ -1715,10 +1721,7 @@ function AgentPanelBody({
                   variant="outline"
                   className="w-full justify-center"
                   data-icon-motion="off"
-                  onClick={() => {
-                    reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
-                    setCurrentAgentId(undefined);
-                  }}
+                  onClick={startNewAgent}
                   disabled={agentQuery.isInitialLoading}
                   aria-label={localize('com_ui_create_new_agent')}
                 >

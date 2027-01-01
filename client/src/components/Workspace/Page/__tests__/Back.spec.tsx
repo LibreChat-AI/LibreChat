@@ -66,7 +66,9 @@ describe('Back leave guard', () => {
     await userEvent.click(
       await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
     );
-    expect(onSaveAndLeave).toHaveBeenCalledWith(go);
+    expect(go).not.toHaveBeenCalled();
+    act(() => onSaveAndLeave.mock.calls[0][0]());
+    expect(go).toHaveBeenCalled();
   });
 
   it('leaves for the list from its own button', async () => {
