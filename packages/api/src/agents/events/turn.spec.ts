@@ -52,6 +52,7 @@ describe('toDetail', () => {
       sha: 'abc1234def5678',
       branch: 'main',
       labels: ['ready'],
+      key: 'github:pr:4242#17',
     });
   });
 

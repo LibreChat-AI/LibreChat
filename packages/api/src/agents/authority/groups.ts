@@ -15,11 +15,11 @@ import {
   createGrantItemReader,
   MAX_RUN_GRANT_ITEM_LENGTH,
 } from 'librechat-data-provider';
+import type { RunGrantToolSelection, ToolEffect } from 'librechat-data-provider';
 import type { AgentGraphNode, AppConfig, IUser } from '@librechat/data-schemas';
-import type { RunGrantToolSelection } from 'librechat-data-provider';
+import type { LCFunctionTool, ParsedServerConfig } from '~/mcp/types';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { SkillAccessDeps } from '~/skills/access';
-import type { ParsedServerConfig } from '~/mcp/types';
 import type { RunGrantGroups } from './contract';
 import type { PreflightDeps } from './preflight';
 import { getMissingCustomUserVars, createDeadlineAbortSignal } from '~/mcp/utils';
@@ -41,6 +41,9 @@ export const LIST_TIMEOUT_MS = 3_000;
 const LIST_CONCURRENCY = 4;
 const SKILL_PAGE = 100;
 
+/** Tools by the keys an agent selects them by, each with what its server says it does. */
+type ListedTools = Readonly<Record<string, Pick<LCFunctionTool, 'effect'>>>;
+
 /**
  * The tools a server has now, by the keys an agent selects them by, or `null` when it does not
  * say: it cannot be reached, needs a sign-in, or lacks a value its owner has to fill in.
@@ -50,7 +53,7 @@ export type ListServerTools = (
   serverName: string,
   serverConfig: ParsedServerConfig,
   signal?: AbortSignal,
-) => Promise<string[] | null>;
+) => Promise<ListedTools | null>;
 
 /**
  * The skills each agent uses in a run of this user, by the agent's id, and the name of each
@@ -69,6 +72,8 @@ export type ListSkills = (
 export interface GroupDeps {
   /** Absent, no server is asked: each one selected as a whole counts as unread. */
   listTools?: ListServerTools;
+  /** The tools already known of a server an agent selects single tools on. It asks no server. */
+  knownTools?: (userId: string, serverName: string) => Promise<ListedTools | null>;
   listSkills: ListSkills;
 }
 
@@ -83,7 +88,7 @@ export function createServerToolLister(
       userId: string,
       serverName: string,
       serverConfig: ParsedServerConfig,
-    ) => Promise<object | null>;
+    ) => Promise<ListedTools | null>;
   },
 ): ListServerTools {
   const connect: ListServerTools = async (user, serverName, serverConfig, signal) => {
@@ -124,14 +129,14 @@ export function createServerToolLister(
       });
       const snapshot = await connection.fetchToolsSnapshot(undefined, guard.signal);
       if (!snapshot.complete || snapshot.authenticationError) return null;
-      return Object.keys(formatMCPServerTools(serverName, snapshot.tools, serverConfig.toolFilter));
+      return formatMCPServerTools(serverName, snapshot.tools, serverConfig.toolFilter);
     } finally {
       await cleanupMCPRequestContext(context);
     }
   };
   return async (user, serverName, serverConfig, signal) => {
     const cached = await deps.getCachedTools(user.id, serverName, serverConfig);
-    if (cached && Object.keys(cached).length > 0) return Object.keys(cached);
+    if (cached && Object.keys(cached).length > 0) return cached;
     return connect(user, serverName, serverConfig, signal);
   };
 }
@@ -320,6 +325,32 @@ export async function expandGroups(
       return null;
     }
   };
+  const effects: Record<string, ToolEffect> = {};
+  const note = (tools: ListedTools, server: string): void => {
+    for (const [key, { effect }] of Object.entries(tools)) {
+      const item = effect && nameTool(key, server);
+      if (item) effects[item] = effect;
+    }
+  };
+  const readKnown = async (): Promise<void> => {
+    const { knownTools } = deps;
+    if (!knownTools) return;
+    const whole = new Set(servers.values());
+    const single = new Set(
+      selections.flatMap(({ tools }) =>
+        tools.flatMap((key) => {
+          const item = read(key);
+          return item.kind === 'mcp' && reached.has(item.server) && !whole.has(item.server)
+            ? [item.server]
+            : [];
+        }),
+      ),
+    );
+    await mapWithConcurrency([...single], LIST_CONCURRENCY, async (name) => {
+      const tools = await answer(() => knownTools(user.id, name), 'Known tools were not read');
+      if (tools) note(tools, name);
+    });
+  };
   /** What each server listed, by its name and then by the agent it was asked for. */
   const listed = new Map<string, Map<string, { items: string[]; unclear: string[] }>>();
   const readServers = async (): Promise<void> => {
@@ -362,8 +393,9 @@ export async function expandGroups(
             'An MCP server did not list its tools',
           );
           if (!tools) return;
+          note(tools, name);
           // A tool may be named like the marker of the whole server, which would allow every tool.
-          const own = tools.filter((key) => {
+          const own = Object.keys(tools).filter((key) => {
             const item = read(key);
             return item.kind === 'mcp' && item.tool !== Constants.mcp_server;
           });
@@ -382,6 +414,7 @@ export async function expandGroups(
   const [skills] = await Promise.all([
     skilled.length > 0 ? deps.listSkills(user, skilled) : undefined,
     readServers(),
+    readKnown(),
   ]);
   input.signal?.throwIfAborted();
   const unread: RunGrantToolSelection[] = [];
@@ -441,6 +474,7 @@ export async function expandGroups(
       includes,
       unclear: [...unclear].sort(),
       labels: label(shown, skills?.names),
+      effects,
       serversOf: (items) => [
         ...new Set(
           items.flatMap((key) => {

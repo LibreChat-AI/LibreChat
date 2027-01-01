@@ -293,6 +293,7 @@ import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getReasoningReplayTarget } from './reasoningReplay';
+import { hasScheduleConsent } from '~/schedules/configured';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
@@ -4188,6 +4189,7 @@ export async function createRun({
   hitlCapable = false,
   toolsAsk = false,
   approvalCard = false,
+  choosesTools = false,
   pauseGap,
   resolvedToolApprovalHooks,
   skillLearning,
@@ -4384,6 +4386,8 @@ export async function createRun({
    * Builder write tools that ask are offered only then, and only with `hitlCapable`.
    */
   approvalCard?: boolean;
+  /** Whether that card can ask which tools later runs may use: the chat's own, no channel's or API's. */
+  choosesTools?: boolean;
   /**
    * What a scheduled run that could pause is missing on this deployment, from
    * `resolveScheduledPause`. Such a run arrives with `hitlCapable` off and starts anyway:
@@ -4689,6 +4693,7 @@ export async function createRun({
         reviewedToolApprovals.bindings?.[id],
       ]),
     );
+  const scheduleTools = hasScheduleConsent(appConfig) ? 'choose' : 'all';
   const automationReview = createAutomationReview(
     runApproval.asks,
     (id) => codeFileAgents.get(id ?? agents[0].id),
@@ -4697,6 +4702,7 @@ export async function createRun({
     conversationId ?? requestBody?.conversationId,
     followReplay,
     proposals,
+    choosesTools ? scheduleTools : undefined,
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());

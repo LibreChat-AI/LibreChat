@@ -19,10 +19,10 @@ import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query
 import type { TShowToast } from '@librechat/client';
 import type { PluggableList } from 'unified';
 import type { ArtifactWriting, LibraryArtifact, SavedArtifacts } from '../core/parts/exhibit';
+import type { ApprovalResumeHost, FollowChoiceProps } from './approval';
 import type { ErrorEnvironment, ErrorSource } from '../core/errors';
 import type { CurrencyConfig } from '../core/usage/format';
 import type { ToolLabel } from '../core/parts/toolLabels';
-import type { ApprovalResumeHost } from './approval';
 import type { AskCardMode } from './parts/ask';
 import type { PtcTrace } from '../core/ptc';
 import type { ImageArea } from './area';
@@ -485,6 +485,11 @@ export interface MessagePartsHost {
    * cannot be answered from here.
    */
   useApprovalResumeHost?: () => ApprovalResumeHost | null;
+  /**
+   * Asks whether the chat follows something, or has a schedule made, and with which tools, in
+   * place of the plain approval buttons. The tools on offer are the host's to read. Without it a yes changes no tool access.
+   */
+  renderFollowChoice?: (props: FollowChoiceProps) => ReactNode;
   /**
    * A hook that shares a paused question with the host's composer, for a host whose composer can
    * take the question over. Called with the conversation of the calling message. Without it the

@@ -311,6 +311,18 @@ export async function allowTools(
   expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
 }
 
+/** Takes back what the subscription's runs may use. */
+export async function revokeTools(
+  request: APIRequestContext,
+  token: string,
+  id: string,
+): Promise<void> {
+  const { revision } = await grantOf(request, token, id);
+  const path = `${SUBSCRIPTIONS}/${encodeURIComponent(id)}/grant`;
+  const revoked = await json(request, token, 'DELETE', path, { expectedRevision: revision });
+  expect([200, 204]).toContain(revoked.status);
+}
+
 export async function removeSubscription(
   request: APIRequestContext,
   token: string,

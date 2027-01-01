@@ -173,6 +173,12 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
   /** A turn an event subscription started reads as the event, not as a message sent. Read off
    *  the message alone, so an ordinary row adds no hook and no element for it. */
   const event = !edit && wakeupDisplay == null && hasEventOrigin(msg);
+  const subject = edit ? undefined : msg.trigger?.subject;
+  /** Not a turn that reports work a scheduled run left behind: it has an origin. */
+  const scheduleId =
+    msg.isCreatedByUser === true && subject?.kind === 'schedule' && msg.trigger?.origin == null
+      ? subject.id
+      : undefined;
   const isUserSide =
     msg.isCreatedByUser === true &&
     !event &&
@@ -278,6 +284,8 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
                 siblingIdx: siblingIdx ?? 0,
                 setSiblingIdx: setSiblingIdx ?? (() => ({})),
               }))}
+        {scheduleId != null &&
+          host.renderScheduleNotice?.({ schedule: scheduleId, messageId: msg.messageId })}
       </MessageContext.Provider>
     </Row>
   );

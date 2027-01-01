@@ -14,9 +14,12 @@ and has the chat it runs in follow a pull request or an issue.
   here, never as the app or the agent's author: once when they subscribe, and again before each
   turn. A yes is reused for `events.watch.accessTtlSeconds`. After a refusal the event starts no
   turn, and the watch shows why it waits until the person may see the item again.
-- **What such a turn may do.** Read the event and answer in the chat. It holds no tools until the
-  person allows them for the subscription in Automations. The approval card and the tool's answer
-  both say so.
+- **What such a turn may do.** Read the event and answer in the chat, with the tools the person
+  allowed: on the approval card, in the notice under an event, or in Automations. The agent names
+  what it `needs`, which allows nothing. The choice is kept with the decision on the turn's job
+  (`resolvedToolApprovals`) and never read from the call's arguments. It is stored as the
+  subscription's grant, which all it follows shares; a watch with `tools: false` goes without.
+- **Bots** reach a chat through the subscription, or through a watch whose card said so (`bots`).
 - **Limits.** The stricter of the operator's (`endpoints.agents.subscribe`) and the agent's
   (`tool_options.subscribe.limits`) counts, and neither exceeds `events.watch` and `events.runs`.
   The operator's present limit per hour also holds for what was set up before it.

@@ -311,6 +311,7 @@ export const appMessagePartsHost: MessagePartsHost = {
   renderSetKeyDialog: (props) => getAppErrorSlots()?.renderSetKeyDialog(props) ?? null,
   renderErrorActions: (props) => getAppErrorSlots()?.renderErrorActions(props) ?? null,
   useApprovalResumeHost: () => getAppApprovalHooks().useApprovalResumeHost(),
+  renderFollowChoice: (props) => getAppApprovalHooks().renderFollowChoice(props),
   useAskAnswerMode: (conversationId) => getAppApprovalHooks().useAskAnswerMode(conversationId),
 };
 

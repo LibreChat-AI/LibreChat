@@ -14,6 +14,9 @@ const user = { id: 'owner', role: 'USER' } as IUser;
 const config = { type: 'streamable-http', url: 'https://a.example.com' } as ParsedServerConfig;
 const whole = (server: string) => `${Constants.mcp_all}${Constants.mcp_delimiter}${server}`;
 
+/** A listing of tools that no server says anything about. */
+const plain = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, {}]));
+
 describe('createServerToolLister', () => {
   const tool = (name: string) => ({ name, inputSchema: { type: 'object' as const } });
   type Snapshot = Awaited<
@@ -23,7 +26,11 @@ describe('createServerToolLister', () => {
       >['fetchToolsSnapshot']
     >
   >;
-  const lister = (snapshot: Partial<Snapshot>, cached: object | null = null, signIn = false) =>
+  const lister = (
+    snapshot: Partial<Snapshot>,
+    cached: Record<string, object> | null = null,
+    signIn = false,
+  ) =>
     createServerToolLister({
       getCachedTools: async () => cached,
       findPluginAuthsByKeys: async () => [],
@@ -39,10 +46,10 @@ describe('createServerToolLister', () => {
     });
 
   it("answers from the owner's catalog, and asks the server where there is none", async () => {
-    expect(await lister({}, { a_mcp_orders: {} })(user, 'orders', config)).toEqual([
-      'a_mcp_orders',
-    ]);
-    expect(await lister({}, {})(user, 'My orders', config)).toEqual([
+    expect(await lister({}, { a_mcp_orders: {} })(user, 'orders', config)).toEqual({
+      a_mcp_orders: {},
+    });
+    expect(Object.keys((await lister({}, {})(user, 'My orders', config)) ?? {})).toEqual([
       'read_mcp_My_orders',
       'write_mcp_My_orders',
     ]);
@@ -61,9 +68,8 @@ describe('createServerToolLister', () => {
     });
     const asking = { ...config, customUserVars: { KEY: { title: 'Key', description: '' } } };
     const keyed = { ...asking, agentKey: { agentId: 'agent_1', allowed: true } };
-    await expect(list(user, 'orders', keyed as ParsedServerConfig)).resolves.toEqual([
-      'read_mcp_orders',
-    ]);
+    const own = await list(user, 'orders', keyed as ParsedServerConfig);
+    expect(Object.keys(own ?? {})).toEqual(['read_mcp_orders']);
     expect(findPluginAuthsByKeys).not.toHaveBeenCalled();
     expect(connect).toHaveBeenCalledWith(
       expect.objectContaining({ customUserVars: { KEY: 'made-up-agent-key' } }),
@@ -185,7 +191,7 @@ describe('expandGroups', () => {
         ...reached,
       },
       {
-        listTools: async (_user, name) => listed[name] ?? null,
+        listTools: async (_user, name) => (listed[name] ? plain(listed[name]) : null),
         listSkills: async () => ({ byAgent: new Map(), names: new Map() }),
       },
     );
@@ -195,6 +201,34 @@ describe('expandGroups', () => {
       'My orders': ['read_mcp_My_orders'],
     });
     expect(selections).toEqual([{ agentId: 'root', tools: ['read_mcp_My_orders'] }]);
+  });
+
+  it('passes on what each server says of its tools, also of one selected by itself', async () => {
+    const knownTools = jest.fn(async () => ({
+      pay_mcp_bank: { effect: 'writes' as const },
+      close_mcp_bank: {},
+    }));
+    const { groups } = await expandGroups(
+      {
+        user,
+        agents: new Map(),
+        selections: [
+          { agentId: 'root', tools: [whole('orders'), 'pay_mcp_bank', 'close_mcp_bank'] },
+        ],
+        serverNames: ['orders', 'bank'],
+        ...reached,
+      },
+      {
+        listTools: async () => ({
+          read_mcp_orders: { effect: 'reads' },
+          drop_mcp_orders: {},
+        }),
+        knownTools,
+        listSkills: async () => ({ byAgent: new Map(), names: new Map() }),
+      },
+    );
+    expect(groups.effects).toEqual({ read_mcp_orders: 'reads', pay_mcp_bank: 'writes' });
+    expect(knownTools.mock.calls).toEqual([[user.id, 'bank']]);
   });
 
   it('counts a server with more tools than a grant can list as unread', async () => {
@@ -217,7 +251,9 @@ describe('expandGroups', () => {
       },
       {
         listTools: (_user, name) =>
-          name === 'orders' ? Promise.resolve(['read_mcp_orders']) : new Promise(() => undefined),
+          name === 'orders'
+            ? Promise.resolve(plain(['read_mcp_orders']))
+            : new Promise(() => undefined),
         listSkills: async () => ({ byAgent: new Map(), names: new Map() }),
       },
     );
@@ -237,7 +273,7 @@ describe('expandGroups', () => {
         timeoutMs: 50,
       },
       {
-        listTools: async (_user, name) => [`read_mcp_${name}`],
+        listTools: async (_user, name) => plain([`read_mcp_${name}`]),
         listSkills: async () => ({ byAgent: new Map(), names: new Map() }),
       },
     );
@@ -260,8 +296,10 @@ describe('expandGroups', () => {
         ...reached,
       },
       {
-        listTools: async (_user, name, { agentKey }) =>
-          lists[agentKey?.agentId ?? 'person']?.map((tool) => `${tool}_mcp_${name}`) ?? null,
+        listTools: async (_user, name, { agentKey }) => {
+          const list = lists[agentKey?.agentId ?? 'person'];
+          return list ? plain(list.map((tool) => `${tool}_mcp_${name}`)) : null;
+        },
         listSkills: async () => ({ byAgent: new Map(), names: new Map() }),
       },
     );
@@ -349,7 +387,7 @@ describe('expandGroups', () => {
           loadServers: async () => ({ [server]: config }),
         },
         {
-          listTools: async () => [fits, long],
+          listTools: async () => plain([fits, long]),
           listSkills: async () => ({ byAgent: new Map(), names: new Map() }),
         },
       );

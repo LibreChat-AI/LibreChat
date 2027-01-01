@@ -1,4 +1,12 @@
-import { Permissions, PermissionTypes, AgentCapabilities } from 'librechat-data-provider';
+import {
+  Permissions,
+  chosenItems,
+  offeredItems,
+  PermissionTypes,
+  AgentCapabilities,
+  followAccessSchema,
+  scheduledMCPEnrollmentSchema,
+} from 'librechat-data-provider';
 import type { AppConfig, IRole, ISchedule, AgentGraphAccessContext } from '@librechat/data-schemas';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { ScheduleInput, ScheduleHost } from './subject';
@@ -20,6 +28,7 @@ import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { resolveRunConversation } from '~/agents/conversation';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { createScheduleMCPRuntimeHost } from './runtime';
+import { openNeeds } from '~/agents/automations/access';
 import { createScheduleMCPPreflight } from '../mcp';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { captureTurnOrigin } from '../trigger';
@@ -1667,6 +1676,49 @@ describe('a grant that lists the whole of a declared server', () => {
   });
 });
 
+describe('a declared server whose name the keys of its tools cannot hold', () => {
+  it('is allowed by the name the agent calls it, under its own, and its tool runs', async () => {
+    const f = await setup();
+    const name = 'My Server';
+    const key = 'query_mcp_My_Server';
+    const { mcpConsent } = f.config.interfaceConfig!.schedules as {
+      mcpConsent: { resources: Record<string, object> };
+    };
+    f.servers[name] = f.serverConfig;
+    Object.assign(f.config.mcpConfig as object, { [name]: f.serverConfig });
+    mcpConsent.resources[name] = mcpConsent.resources.warehouse;
+    f.setCandidates([key]);
+    const { offer, targets, tools } = await f.host.consent.service.draft(f.identity);
+    expect(tools.servers).toEqual([name]);
+    const offered = targets.flatMap(({ resource, permittedTools }) =>
+      chosenItems({ allow: { [resource.serverName]: permittedTools[0].tools } }),
+    );
+    expect(offeredItems([key], offered, tools.servers)).toEqual(['query_mcp_My Server']);
+
+    const choice = { offerDigest: offer!.digest, lifetimeHours: 1, allow: { [name]: ['query'] } };
+    const access = followAccessSchema.parse({ ...choice, expectedRevision: null, tools: [] });
+    expect(openNeeds({ tools: [key] }, access)).toEqual({ tools: ['query_mcp_My Server'] });
+    const grant = await f.host.consent.service.grant(f.identity, choice);
+    f.snapshot.enrollment = scheduledMCPEnrollmentSchema.parse(grant);
+    f.row.mcpConsent = f.snapshot.enrollment;
+    f.connect.mockClear();
+    await expect(f.check()).resolves.toEqual([{ server: name, status: 'ready' }]);
+    await f.host.prepare({ req: f.req, context: f.context });
+    expect(scheduleExecution(f.context)!.narrow('root', [key, 'send_mcp_My_Server'])).toEqual([
+      key,
+    ]);
+    await expect(
+      bindRunGrantInvocation(f.context, 'root', 'query')!.authorize({
+        user: f.caller,
+        serverName: name,
+        serverConfig: f.serverConfig,
+        toolName: 'query',
+        loadTools: async () => ({ tools: [readTool], complete: true }),
+      }),
+    ).resolves.toBeUndefined();
+  });
+});
+
 describe('a schedule being created with its grant', () => {
   /** Nothing is stored for it yet: the grant comes with the readiness check. */
   async function creating(
@@ -1777,6 +1829,22 @@ describe('a schedule its owner never authorized', () => {
   const missing = {
     failure: { reason: 'consent_missing', status: 'mcp_reauth_required', recovery: 'authorize' },
   };
+
+  it('has no tool at all where the person chose none, so no run fails for calling one', async () => {
+    const f = await unauthorized();
+    const keys = ['web_search', 'query_mcp_warehouse', 'skills'];
+    const narrow = async () =>
+      (await f.host.execution.resolve(f.identity, 'invoke'))?.narrow('root', keys);
+    expect(await narrow()).toEqual(keys);
+    f.snapshot.bare = true;
+    f.snapshot.required = true;
+    f.connect.mockClear();
+    expect(await narrow()).toEqual([]);
+    await expect(f.check()).resolves.toEqual([]);
+    expect(f.connect).not.toHaveBeenCalled();
+    Object.assign(f.consent, { enabled: false });
+    expect(await narrow()).toEqual(keys);
+  });
 
   it('keeps using MCP tools with no deadline, and until one that has not passed', async () => {
     const f = await unauthorized();

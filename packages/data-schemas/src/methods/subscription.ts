@@ -82,9 +82,15 @@ export type Subscriptions = {
    * The subscription the `subscribe` tool's watches run under for this owner, agent and
    * connection: the one it made before, whatever the owner did with it since, or `draft`
    * stored as it. 'limit' when the owner may hold no more subscriptions. The draft's `cap` is
-   * applied to one the owner never edited, and only ever lowers one they did.
+   * applied to one the owner never edited, and only ever lowers one they did. A `grant` is
+   * stored with one that is made now, and never with one that was there.
    */
-  adopt: (owner: string, draft: SubscriptionDraft, max: number) => Promise<Subscription | 'limit'>;
+  adopt: (
+    owner: string,
+    draft: SubscriptionDraft,
+    max: number,
+    grant?: RunGrant<SubscriptionIdentity>,
+  ) => Promise<Subscription | 'limit'>;
   /**
    * A subscription by id, or `null` when there is none. With an owner, only that owner's.
    */
@@ -317,6 +323,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     owner: string,
     draft: SubscriptionDraft,
     max: number,
+    grant?: RunGrant<SubscriptionIdentity>,
   ): Promise<Subscription | 'limit'> {
     const made = {
       user: owner,
@@ -346,7 +353,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     const existing = await held();
     if (existing != null) return existing;
     try {
-      const result = await createWithSlot(owner, { ...draft, madeBy: 'agent' }, max);
+      const result = await createWithSlot(owner, { ...draft, madeBy: 'agent' }, max, grant);
       return result === 'limit' ? ((await held()) ?? 'limit') : result;
     } catch (error) {
       if ((error as DuplicateKeyError)?.code !== DUPLICATE_KEY) throw error;

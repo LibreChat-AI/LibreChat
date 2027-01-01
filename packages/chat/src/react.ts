@@ -267,6 +267,7 @@ export type {
   MessageSlotProps,
   WakeupSlotProps,
   EventNoticeSlotProps,
+  ScheduleNoticeSlotProps,
   EventSubscriptionSlotProps,
   MessageBodySlotProps,
 } from './react/messages/host';

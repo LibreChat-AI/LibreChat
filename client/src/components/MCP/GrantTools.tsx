@@ -11,6 +11,8 @@ import type { RunGrantTarget, RunGrantView, ConfirmRunGrant } from 'librechat-da
 import type { LocalizeFunction } from '~/common';
 import { builtinName } from '~/components/SidePanel/Agents/Tools/items/names';
 import { useAvailableToolsQuery } from '~/data-provider/queries';
+import { readingTools } from './access';
+import EffectLabel from './EffectLabel';
 import { useLocalize } from '~/hooks';
 
 /** One box and its name. On a phone each row grows to a 44px target, clear of the one beside it. */
@@ -166,13 +168,13 @@ function startsWhole(data: RunGrantView): boolean {
 }
 
 /**
- * Whether every box starts ticked. Where a grant names its tools (`listed`) there is no whole
- * agent to start from: a new grant starts from the tools the agent has now, and so does one
- * stored for the whole agent before, unless its owner took that back.
+ * Whether every box starts ticked. Where a grant names its tools (`listed`), other people write
+ * what its runs read, so a new one starts with nothing ticked. One stored for the whole agent
+ * before starts from the tools of now, unless its owner took that back.
  */
 function startsFull(data: RunGrantView, listed: boolean): boolean {
   if (!listed) return startsWhole(data);
-  return data.revision == null || (data.everything && data.state !== 'revoked');
+  return data.revision != null && data.everything && data.state !== 'revoked';
 }
 
 /**
@@ -312,11 +314,25 @@ export interface GrantChoice {
   reset: () => void;
 }
 
-/** The owner's choice from an offer: what is ticked now, starting from what the offer says. */
-export function useGrantChoice(data: RunGrantView | undefined, listed = false): GrantChoice {
+/** The offer with nothing to start from: neither the whole agent nor what a grant allowed once. */
+const untick = (data: RunGrantView): RunGrantView => ({
+  ...data,
+  allowed: {},
+  everything: false,
+  offer: data.offer && { ...data.offer, everything: undefined },
+  tools: { ...data.tools, allowed: [], kept: [] },
+});
+
+/** What is ticked now, starting from the offer. `unticked`: only from what is allowed right now. */
+export function useGrantChoice(
+  data: RunGrantView | undefined,
+  listed = false,
+  unticked = false,
+): GrantChoice {
+  const from = data && unticked && data.state !== 'active' ? untick(data) : data;
   /** Null until the owner changes a box, so a refetch cannot overwrite a choice in progress. */
   const [edited, setEdited] = useState<Edited | null>(null);
-  const choice = data ? currentChoice(data, edited, listed) : {};
+  const choice = from ? currentChoice(from, edited, listed) : {};
   /** Null until the owner changes an "ask me first" box, with the grant it was changed against. */
   const [editedAsking, setEditedAsking] = useState<{
     revision: string | null;
@@ -345,7 +361,7 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
   const [first, setFirst] = useState<{ revision: string | null; tools: string[] } | null>(null);
   if (data && (first == null || first.revision !== data.revision))
     setFirst({ revision: data.revision, tools: offeredOther });
-  const start = data ? initialOther(data, listed, first?.tools ?? offeredOther) : [];
+  const start = from ? initialOther(from, listed, first?.tools ?? offeredOther) : [];
   const other = (
     (editedOther?.revision === data?.revision ? editedOther?.tools : undefined) ?? start
   ).filter((tool) => offeredOther.includes(tool));
@@ -362,7 +378,7 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
   const everything =
     standing &&
     ((editedWhole?.revision === data?.revision ? editedWhole?.value : undefined) ??
-      (data ? startsWhole(data) : true));
+      (from ? startsWhole(from) : true));
   /** Null until the owner changes it, with the grant it was changed against. */
   const [editedKeeps, setEditedKeeps] = useState<{
     revision: string | null;
@@ -412,11 +428,11 @@ export function useGrantChoice(data: RunGrantView | undefined, listed = false): 
       .filter(([, tools]) => tools.length > 0),
   );
   const pristine =
-    data != null &&
-    everything === (!listed && startsWhole(data)) &&
+    from != null &&
+    everything === (!listed && startsWhole(from)) &&
     keepsAsking &&
-    canonical(choice) === canonical(initialChoice(data, listed)) &&
-    canonical(asking) === canonical(data.asking) &&
+    canonical(choice) === canonical(initialChoice(from, listed)) &&
+    canonical(asking) === canonical(from.asking) &&
     canonical({ other }) === canonical({ other: start });
   return {
     choice,
@@ -515,7 +531,9 @@ export default function GrantTools({
     select: (tools) => new Map(tools.map((tool) => [tool.pluginKey, tool.name ?? tool.pluginKey])),
   });
   const toolLabel = (tool: string) => grantToolLabel(tool, data.tools, localize, listed, plugins);
-  /** Where a grant names its tools they start ticked, so the shortcut waits until one is not. */
+  const reading = readingTools(offeredOther, data.tools);
+  const offersReading = listed && reading.length > 0;
+  /** Where a grant names its tools, the shortcut is there while one is not ticked. */
   const shortcut = !standing && !(listed && other.length === offeredOther.length);
   return (
     <>
@@ -560,17 +578,27 @@ export default function GrantTools({
           </div>
         </div>
       )}
-      {choosing && shortcut && (
-        <Button
-          size="compact"
-          variant="outline"
-          className="self-start"
-          disabled={busy}
-          onClick={allowEverything}
-        >
-          {/* A listed grant holds only what is ticked; elsewhere the boxes also cover later additions. */}
-          {localize(listed ? 'com_ui_tools_mcp_select_all' : 'com_ui_schedule_consent_allow_all')}
-        </Button>
+      {choosing && (shortcut || offersReading) && (
+        <div className="flex flex-wrap gap-2">
+          {shortcut && (
+            <Button size="compact" variant="outline" disabled={busy} onClick={allowEverything}>
+              {/* A listed grant holds only what is ticked; elsewhere the boxes also cover later additions. */}
+              {localize(
+                listed ? 'com_ui_tools_mcp_select_all' : 'com_ui_schedule_consent_allow_all',
+              )}
+            </Button>
+          )}
+          {offersReading && (
+            <Button
+              size="compact"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setOther(reading)}
+            >
+              {localize('com_ui_access_only_reading', { count: reading.length })}
+            </Button>
+          )}
+        </div>
       )}
       {(!choosing || (listed && data.state === 'active')) && data.everything && (
         <p className="text-text-secondary text-sm">
@@ -701,6 +729,7 @@ export default function GrantTools({
                 >
                   {toolLabel(tool)}
                 </Label>
+                {listed && <EffectLabel tool={tool} tools={data.tools} />}
               </li>
             ))}
           </ul>

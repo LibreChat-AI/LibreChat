@@ -28,7 +28,6 @@ import type { RequestHandler } from 'express';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { ScheduleWriteDeps } from '~/schedules/write';
-import type { ScheduleToolDeps } from '~/schedules/tools';
 import type { RunHostTarget } from '~/agents/host/client';
 import type { ServerRequest } from '~/types';
 import {
@@ -225,21 +224,22 @@ async function askForSchedule(req: ServerRequest): Promise<Seen> {
   const tool = await createScheduleToolResolver({
     getRoleByName,
     checkCapability: async () => true,
-    getDeps: () =>
-      ({
+    getDeps: () => ({
+      jobs,
+      methods: db,
+      deleteSchedule: async () => 'not_found',
+      clientUrl: 'https://chat.example.test/',
+      writer: createScheduleWriter({
         methods: db,
-        clientUrl: 'https://chat.example.test/',
-        writer: createScheduleWriter({
-          methods: db,
-          getLimits: async () => ({ ...DEFAULT_SCHEDULE_LIMITS }),
-          canViewAgent: async () => true,
-          canUseProject: async () => true,
-          filterOwnedFileIds: async (ids: string[]) => ids,
-          markFilesUsed: async () => undefined,
-          isUserDeleting: async () => false,
-          preflightMCP: async () => [],
-        } as unknown as ScheduleWriteDeps),
-      }) as unknown as ScheduleToolDeps,
+        getLimits: async () => ({ ...DEFAULT_SCHEDULE_LIMITS }),
+        canViewAgent: async () => true,
+        canUseProject: async () => true,
+        filterOwnedFileIds: async (ids: string[]) => ids,
+        markFilesUsed: async () => undefined,
+        isUserDeleting: async () => false,
+        preflightMCP: async () => [],
+      } as unknown as ScheduleWriteDeps),
+    }),
   })({ tool: CREATE_SCHEDULE, req, agent: { id: AGENT }, toolRegistry })?.();
   const result = await tool?.invoke(
     {

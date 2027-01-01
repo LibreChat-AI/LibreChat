@@ -6,6 +6,7 @@ import {
   AgentCapabilities,
   followTermsSchema,
   subscribeReason,
+  toolNeedsSchema,
 } from 'librechat-data-provider';
 import type {
   Agent,
@@ -36,6 +37,7 @@ import { DEFAULT_HOOK_TIMEOUT_MS, HOOK_TIMEOUT_GRACE_MS } from '~/agents/hitl/ho
 import { getToolApprovalExecutionScope } from '~/tools/approval';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { heldTools, removeHeldTools } from '~/agents/holders';
+import { grantNeeds } from '~/agents/authority/markers';
 import { resolveScheduleToolLimits } from './settings';
 import { withTimeout } from '~/utils/promise';
 
@@ -71,6 +73,10 @@ export interface AutomationToolFamily {
       input: Record<string, unknown>;
       config: RunApprovalInput['config'];
       limits?: TAutomationLimits;
+      /** Set where the person chooses the tools with the yes. */
+      agentId?: string;
+      /** Set where the runs use all the agent has, with nothing to choose. */
+      allTools?: boolean;
     },
   ) => string;
   isOwn: (definition: Pick<LCTool, 'name' | 'description'> | undefined) => boolean;
@@ -83,12 +89,13 @@ export const SCHEDULE_FAMILY: AutomationToolFamily = {
   descriptions: SCHEDULE_TOOL_DESCRIPTIONS,
   /** The person approves an end that the server adds, so the question names it. It is counted
    *  from the approval, so it is the same when a paused run asks again. */
-  reason: (agent, { input, config, limits }) =>
+  reason: (agent, { input, config, limits, agentId, allTools }) =>
     scheduleReason(
       agent,
       input.cron != null && input.until == null
         ? resolveScheduleToolLimits(config?.schedule, limits).maxDays
         : undefined,
+      { agentId, allTools },
     ),
   isOwn: isScheduleTool,
 };
@@ -192,11 +199,13 @@ async function reviewFollow(
       if (resuming) {
         return { decision: 'deny' as const, reason: 'This follow was not reviewed. Ask again.' };
       }
+      const needs = toolNeedsSchema.safeParse(input.args.needs);
       // Preserve the approved upper bound even if an operator raises the limit during the pause.
       return {
         ...ask(subscribeReason(agent, terms.data)),
         updatedInput: {
           ...input.args,
+          ...(needs.success && { needs: grantNeeds(needs.data) }),
           days: terms.data.days,
           ...(reply && 'approvalKey' in reply && { approvalKey: reply.approvalKey }),
         },
@@ -260,6 +269,8 @@ export function createAutomationReview(
   conversationId?: string,
   replay?: ReadonlyMap<string, ToolApprovalGrantBinding | undefined>,
   proposals?: FollowProposals,
+  /** What the card of a new schedule says of tools: it asks for them, or the runs have all. */
+  tools?: 'choose' | 'all',
 ): HookCallback<'PreToolUse'> | undefined {
   const families = FAMILIES.filter((family) => asks.includes(family.asks));
   if (families.length === 0 && !preview) return undefined;
@@ -318,7 +329,15 @@ export function createAutomationReview(
         return result;
       });
     }
-    return ask(name && family.reason?.(name, { input, config, limits }));
+    const agentId = tools === 'choose' ? agent?.id : undefined;
+    const needs = toolNeedsSchema.safeParse(agentId && input.needs);
+    return {
+      ...ask(
+        name &&
+          family.reason?.(name, { input, config, limits, agentId, allTools: tools === 'all' }),
+      ),
+      ...(needs.success && { updatedInput: { ...input, needs: grantNeeds(needs.data) } }),
+    };
   };
 }
 

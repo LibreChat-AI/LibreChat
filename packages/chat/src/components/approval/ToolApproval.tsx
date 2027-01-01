@@ -13,7 +13,11 @@ import {
 import type { ComponentType, KeyboardEvent, ReactNode } from 'react';
 import type { TranslationKeys } from '@librechat/client';
 import type { Agents } from 'librechat-data-provider';
-import type { ApprovalResumeHost } from '../../react/approval';
+import type {
+  AutomationRequest,
+  ApprovalResumeHost,
+  FollowChoiceProps,
+} from '../../react/approval';
 import {
   bindingHash,
   bindingsMatch,
@@ -23,9 +27,9 @@ import {
   resolveComposerKeyDown,
 } from '../../core/shortcuts';
 import { approvalDescriptionKey, boundApprovalLabel } from '../../core/parts/approval';
+import { asksForTools, useComposerPresentsApproval } from '../../react/approval';
 import { useOptionalChatSurface } from '../../react/subagents/surface';
 import { forceResize, insertTextAtCursor } from '../../core/textarea';
-import { useComposerPresentsApproval } from '../../react/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { approvalTextAtom } from '../../react/parts/unsent';
 import { ChatContext } from '../../react/chat/context';
@@ -92,7 +96,11 @@ export default function ToolApproval({
   surface = 'thread',
   framed = surface === 'composer',
   resumeHost = null,
-}: {
+  agent,
+  subscribe,
+  schedule,
+  renderFollowChoice,
+}: AutomationRequest & {
   approval: NonNullable<Agents.ToolCall['approval']>;
   toolCallId: string;
   args: string | Record<string, unknown> | undefined;
@@ -103,6 +111,10 @@ export default function ToolApproval({
   framed?: boolean;
   /** How this view resumes the run. A transport or an `ApprovalResumeHostProvider` above wins. */
   resumeHost?: ApprovalResumeHost | null;
+  /** The agent that asks for a new automation. */
+  agent?: string;
+  /** See `MessagePartsHost.renderFollowChoice`. */
+  renderFollowChoice?: (props: FollowChoiceProps) => ReactNode;
 }): ReactNode {
   const localize = useLocalize();
   const invalidJsonId = useId();
@@ -123,6 +135,7 @@ export default function ToolApproval({
   const conversationId = useContext(ChatContext)?.conversation?.conversationId;
   const composerPresents = useComposerPresentsApproval(conversationId, actionId);
   const deferToComposer = surface === 'thread' && composerPresents;
+  const isFollow = renderFollowChoice != null && asksForTools({ subscribe, schedule });
   const canAllowAlways = approval.allow_always === true && allowedDecisions.includes('approve');
   const {
     registerToolCall,
@@ -156,6 +169,7 @@ export default function ToolApproval({
   const decisionDraft = getDecisionDraft(actionId, toolCallId) ?? {
     active: initialDecision?.decision ?? null,
     allowAlways: canAllowAlways && initialDecision?.scope === 'session',
+    access: initialDecision?.access,
     editText: notes?.[`${toolCallId}:editText`] ?? initialEditText,
     responseText:
       notes?.[`${toolCallId}:responseText`] ??
@@ -164,7 +178,7 @@ export default function ToolApproval({
       notes?.[`${toolCallId}:reason`] ??
       (initialDecision?.decision === 'reject' ? (initialDecision.reason ?? '') : ''),
   };
-  const { active, editText, responseText, reason } = decisionDraft;
+  const { active, access, editText, responseText, reason } = decisionDraft;
   const allowAlways = canAllowAlways && active === 'approve' && decisionDraft.allowAlways === true;
   const updateDecisionDraft = (updates: Partial<typeof decisionDraft>) =>
     setDecisionDraft(actionId, toolCallId, { ...decisionDraft, ...updates });
@@ -212,11 +226,18 @@ export default function ToolApproval({
       setDecision(actionId, toolCallId, null);
       return;
     }
+    /** "Always allow" answers for later calls too, so it changes no tool access. */
+    const choice = isFollow && !allowAlways ? { access } : undefined;
+    if (active === 'approve' && choice != null && access == null) {
+      setDecision(actionId, toolCallId, null);
+      return;
+    }
     if (active === 'approve') {
       setDecision(actionId, toolCallId, {
         tool_call_id: toolCallId,
         decision: 'approve',
         ...(allowAlways && { scope: 'session' }),
+        ...choice,
       });
       return;
     }
@@ -255,6 +276,8 @@ export default function ToolApproval({
     }
   }, [
     active,
+    access,
+    isFollow,
     allowAlways,
     editText,
     responseText,
@@ -419,8 +442,20 @@ export default function ToolApproval({
             )}
           </p>
         )}
-        <div className="flex flex-wrap gap-1.5">
-          {allowedDecisions.map((decision) => {
+        {isFollow &&
+          renderFollowChoice?.({
+            agent,
+            access,
+            subscribe,
+            schedule,
+            disabled: locked,
+            allowed: allowedDecisions,
+            active: allowAlways ? null : active,
+            onDecide: (decision, access) =>
+              updateDecisionDraft({ active: decision, access, allowAlways: false }),
+          })}
+        <div className="flex flex-wrap gap-1.5 empty:hidden">
+          {(isFollow ? [] : allowedDecisions).map((decision) => {
             const Icon = DECISION_ICON[decision];
             const pressed = active === decision && (decision !== 'approve' || !allowAlways);
             return (

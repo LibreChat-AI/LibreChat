@@ -10,12 +10,14 @@ import {
   CANCEL_SCHEDULE,
   PermissionTypes,
   nextRunInstants,
+  toolNeedsSchema,
   createSchedulePayloadSchema,
 } from 'librechat-data-provider';
 import type { ScheduleMethods, ISchedule } from '@librechat/data-schemas';
 import type { TCreateSchedule } from 'librechat-data-provider';
 import type { AutomationTools, Refused, Reply, ToolRun } from '~/agents/automations/toolkit';
 import type { AutomationLimits } from '~/agents/automations/settings';
+import type { ApprovalJobs } from '~/agents/automations/access';
 import type { ScheduleDeleteResult } from './types';
 import type { ScheduleWriter } from './write';
 import {
@@ -27,6 +29,7 @@ import {
 } from '~/agents/automations/toolkit';
 import { onceAt, isValidTimezone, isValidCronExpression, cadenceIntervalMinutes } from './cadence';
 import { resolveScheduleToolLimits } from '~/agents/automations/settings';
+import { openNeeds, readApproval } from '~/agents/automations/access';
 import { SCHEDULE_FAMILY } from '~/agents/automations/approval';
 import { scheduleWriteBlock } from './readiness';
 
@@ -55,6 +58,11 @@ const createSchema = z
       .enum(['new_chat', 'this_chat'])
       .optional()
       .describe('Where the results go. Default new_chat, one for each run'),
+    needs: toolNeedsSchema
+      .optional()
+      .describe(
+        'The few tools the runs need, by the names you call them by, and why in one short sentence. The person decides on the card; naming them allows nothing',
+      ),
   })
   .strict();
 const listSchema = z.object({}).strict();
@@ -67,6 +75,7 @@ export interface ScheduleToolDeps {
     'getSchedulesByUser' | 'getScheduleById' | 'getScheduleByClientRequestId'
   >;
   deleteSchedule: (id: string, userId: string) => Promise<ScheduleDeleteResult>;
+  jobs: ApprovalJobs;
   /** The address of the app, for links into Automations. */
   clientUrl?: string;
 }
@@ -211,6 +220,9 @@ const BLOCKED: Record<NonNullable<ReturnType<typeof scheduleWriteBlock>>, string
   unavailable: 'Schedules do not run on this server at the moment.',
 };
 
+const ACCESS_CHANGED =
+  'The tools or their access changed after the person was asked. Nothing was scheduled. Ask again.';
+
 /** What a refusal of the schedule service means to a person in a chat. */
 const REFUSALS: Partial<Record<string, string>> = {
   fixed_schedule_disabled: 'This server runs schedules in new chats only. Use new_chat.',
@@ -226,6 +238,10 @@ const REFUSALS: Partial<Record<string, string>> = {
   chat_limit_reached:
     'This chat has as many unfinished schedules as it may have. Cancel one first.',
   project_required: 'Schedules must go into a project here, which is chosen in Automations.',
+  consent_unavailable: ACCESS_CHANGED,
+  consent_forbidden: ACCESS_CHANGED,
+  consent_changed: ACCESS_CHANGED,
+  consent_invalid: ACCESS_CHANGED,
 };
 
 const CHANNEL_CHAT = refuse(
@@ -264,6 +280,8 @@ async function create(
 
   const timing = readTiming(args, timezone, limits);
   if ('error' in timing) return timing;
+  const access = (await readApproval(deps.jobs, run))?.access;
+  const { expectedRevision: _none, ...authorization } = typeof access === 'object' ? access : {};
   const payload = createSchedulePayloadSchema.safeParse({
     ...timing,
     timezone,
@@ -272,6 +290,7 @@ async function create(
     prompt: args.prompt,
     agent_id: agentId,
     ...(args.where === 'this_chat' && { target: 'fixed', targetConversationId: conversationId }),
+    ...(typeof access === 'object' && { authorization }),
   });
   if (!payload.success) {
     const fields = payload.error.issues.map(({ path }) => path.join('.')).join(', ');
@@ -282,6 +301,8 @@ async function create(
   const result = await deps.writer.create({ user }, payload.data, signal, {
     conversationId,
     maxPerChat,
+    needs: openNeeds(args.needs, access),
+    toolless: access === 'none',
   });
   if (!result.ok) {
     const { code, body } = result.error;
@@ -294,10 +315,17 @@ async function create(
     schedule.mcpConsent == null;
   return {
     ...answer(schedule),
-    ...(needsPermission && {
-      needs_permission:
-        'The agent may use no tools in these runs until the person allows them. Ask them to open the link and confirm.',
+    ...(access != null && {
+      in_those_runs:
+        access === 'none'
+          ? 'You can use no tools. The person chose so.'
+          : 'You can use only the tools the person allowed on the card. Tell them if the task needs more.',
     }),
+    ...(needsPermission &&
+      access == null && {
+        needs_permission:
+          'The agent may use no tools in these runs until the person allows them. Ask them to open the link and confirm.',
+      }),
   };
 }
 

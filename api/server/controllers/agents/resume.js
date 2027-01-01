@@ -999,7 +999,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     );
   }
 
-  const mapped = resolveResumeValue(pendingAction, req.body);
+  const mapped = resolveResumeValue(pendingAction, req.body, req);
   if (mapped.error) {
     return sendGenerationJson(
       res,

@@ -29,6 +29,8 @@ export interface RunGrantSnapshot<Identity extends RunGrantIdentity = ScheduledM
   enrollment: RunGrant<Identity> | null;
   /** The owner edited this schedule without ever authorizing it. */
   required?: boolean;
+  /** With no grant: the owner chose that its runs have no tools. */
+  bare?: boolean;
   codeWorkspaces?: CodeWorkspaceSelection[] | null;
   /** The grant may predate the workspaces the subject names now, so only its owner's own review renews it. */
   review?: boolean;
@@ -436,7 +438,8 @@ export function createScheduleMCPConsentStorage(
         agent_id: identity.agentId,
         ...(requireEnabled === true && { enabled: true }),
       }),
-      select: 'agent_id enabled configRevision mcpConsent mcpConsentRequired codeWorkspaces',
+      select:
+        'agent_id enabled configRevision mcpConsent mcpConsentRequired toolless codeWorkspaces',
       versions: [1, 2],
       parse: (value) => {
         const parsed = scheduledMCPEnrollmentSchema.safeParse(value);
@@ -452,6 +455,7 @@ export function createScheduleMCPConsentStorage(
         enabled: row.enabled as boolean,
         configRevision: (row.configRevision as number | undefined) ?? 0,
         required: row.mcpConsentRequired === true,
+        ...(row.toolless === true && { bare: true }),
         ...(row.codeWorkspaces !== undefined && {
           codeWorkspaces: row.codeWorkspaces as ScheduleConsentSnapshot['codeWorkspaces'],
         }),

@@ -5,12 +5,15 @@ import { Constants } from 'librechat-data-provider';
 import type {
   Agents,
   TMessage,
+  FollowAccess,
   ToolInputAnswer,
   TEphemeralAgent,
   CodeApprovalMode,
 } from 'librechat-data-provider';
 import type { Atom, WritableAtom } from 'jotai';
 import type { ReactNode } from 'react';
+import type { SubscribeRequest } from '../core/parts/subscribe';
+import type { ScheduleRequest } from '../core/parts/schedule';
 import type { Family } from './steer/family';
 import { activeGenerationCreatedAtByConvoId } from './steer/atoms';
 
@@ -115,6 +118,27 @@ export function useComposerPresentsApproval(
     pendingAction?.actionId === actionId &&
     pendingAction.payload.type === 'tool_approval'
   );
+}
+
+/** What a card asks to start later turns with: a chat that follows something, or a schedule. */
+export interface AutomationRequest {
+  subscribe?: SubscribeRequest;
+  schedule?: ScheduleRequest;
+}
+
+/** A server that names no agent offers no tool access with the yes. */
+export const asksForTools = ({ subscribe, schedule }: AutomationRequest): boolean =>
+  (subscribe ?? schedule)?.agentId != null;
+
+/** What a host needs to ask for the yes, and with which tools. */
+export interface FollowChoiceProps extends AutomationRequest {
+  agent?: string;
+  /** The decision taken so far, and the tool access taken with a yes. */
+  active: Agents.ToolApprovalDecisionType | null;
+  access?: FollowAccess;
+  allowed: readonly Agents.ToolApprovalDecisionType[];
+  disabled: boolean;
+  onDecide: (decision: Agents.ToolApprovalDecisionType | null, access?: FollowAccess) => void;
 }
 
 /** Fields the ordinary chat resume sends so the server can rebuild the paused agent. */

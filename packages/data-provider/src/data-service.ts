@@ -133,7 +133,7 @@ import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
 import type { HandoffDraft, HandoffProposal } from './handoff';
 import type { CodeWorkspaceSelection } from './code/workspace';
-import type { WatchesResponse } from './types/watches';
+import type { Watch, WatchesResponse } from './types/watches';
 import type * as mod from './marketplaceModeration';
 import type * as inst from './marketplaceInstall';
 import type { TFileConfig } from './file-config';
@@ -3388,6 +3388,10 @@ export function getAgentEventWatches(conversationId: string): Promise<WatchesRes
 export function getAgentEventSubscriptionWatches(subscription: string): Promise<WatchesResponse> {
   return request.get(endpoints.agentEventSubscriptionWatches(subscription));
 }
+export function allowAgentEventWatch(id: string): Promise<Watch> {
+  return request.patch(endpoints.agentEventWatch(id), {});
+}
+
 export function deleteAgentEventWatch(id: string): Promise<void> {
   return request.delete(endpoints.agentEventWatch(id));
 }

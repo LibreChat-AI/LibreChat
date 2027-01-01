@@ -327,12 +327,13 @@ function shownGroups(
   groups: RunGrantGroups | undefined,
   items: readonly string[],
   used: readonly string[],
-): Pick<RunGrantView['tools'], 'labels' | 'unread' | 'unclear' | 'unusedServers'> {
+): Pick<RunGrantView['tools'], 'labels' | 'effects' | 'unread' | 'unclear' | 'unusedServers'> {
   const unread = groups ? toolNames(groups.unread) : [];
   const unused = groups?.serversOf(items).filter((name) => !used.includes(name)) ?? [];
   return {
     ...(unused.length > 0 && { unusedServers: unused }),
     ...(groups && Object.keys(groups.labels).length > 0 && { labels: groups.labels }),
+    ...(groups?.effects && Object.keys(groups.effects).length > 0 && { effects: groups.effects }),
     ...(unread.length > 0 && { unread }),
     ...(groups && groups.unclear.length > 0 && { unclear: groups.unclear }),
   };

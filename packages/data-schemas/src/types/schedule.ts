@@ -9,6 +9,7 @@ import type {
   TScheduleOrigin,
   TCronCadence,
   ScheduleWaitAction,
+  ToolNeeds,
 } from 'librechat-data-provider';
 import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
@@ -98,6 +99,10 @@ export interface ISchedule {
   /** The chat an agent made the schedule from, and the place it takes among that chat's
    *  unfinished ones. */
   origin?: TScheduleOrigin & { place?: number };
+  /** The person chose no tools for its runs as they allowed it. A grant made later ends that. */
+  toolless?: boolean;
+  /** The tools its agent asked for that the person has not turned down. Asking allows nothing. */
+  needs?: ToolNeeds;
   nextRunAt?: Date;
   leaseUntil?: Date;
   leaseBy?: string;

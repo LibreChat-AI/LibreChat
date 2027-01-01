@@ -834,6 +834,20 @@ describe('watches', () => {
     expect((await queued()).some(({ envelope }) => envelope.mode === 'continue')).toBe(false);
   });
 
+  it('brings a chat events by bots where its person let them in for that item alone', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true, bots: false });
+    const watch = await follow(subscription);
+    await watches.add(OWNER, { ...watch, madeBy: 'agent', bots: true }, { max: 5, ttlMs: DAY });
+    const routed = await routeWatching()({
+      verified: { digest: DIGEST },
+      occurrences: review(set(reviewSubmitted(), 'review.user', user('helper[bot]', 7000, 'Bot'))),
+      connection,
+    });
+    expect(routed).toMatchObject({ enqueued: 1 });
+    expect((await queued())[0].envelope.mode).toBe('continue');
+  });
+
   it("holds a watch to its subscription's conditions, and starts no run in its place", async () => {
     const connection = await bind();
     const subscription = await subscribe(connection, {

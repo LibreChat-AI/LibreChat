@@ -54,14 +54,20 @@ const view: RunGrantView = {
   requireAfterMs: null,
   offer: { digest: 'a'.repeat(64), maxLifetimeHours: 24 },
 };
-function display() {
+function display(fromChat?: boolean) {
   const client = new QueryClient({
     logger: { log: console.log, warn: console.warn, error: jest.fn() },
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
     <QueryClientProvider client={client}>
-      <Consent id="schedule" name="Digest" onOpenChange={jest.fn()} triggerRef={createRef()} />
+      <Consent
+        id="schedule"
+        name="Digest"
+        fromChat={fromChat}
+        onOpenChange={jest.fn()}
+        triggerRef={createRef()}
+      />
     </QueryClientProvider>,
   );
   return client;
@@ -1249,4 +1255,47 @@ it('renders no list of tools under a server that offers only the whole of itself
   display();
   const query = await screen.findByRole('checkbox', { name: 'query' });
   expect(query.closest('fieldset')!.querySelectorAll('li')).toHaveLength(2);
+});
+
+describe('opened from a chat', () => {
+  const whole = { digest: 'a'.repeat(64), maxLifetimeHours: 24, everything: true as const };
+  const offer = { ...view, required: true, offer: whole };
+  const everything = { name: 'com_ui_schedule_consent_everything' };
+
+  it('speaks of tools as the window of a followed item does, and ticks nothing', async () => {
+    jest.mocked(dataService.getScheduleMCPConsent).mockResolvedValue(offer);
+    display(true);
+    expect(await screen.findByText('com_ui_events_grant_missing')).toBeVisible();
+    expect(screen.getByText('com_ui_events_grant_title')).toBeVisible();
+    expect(screen.getByText('com_ui_schedule_access_boundary')).toBeVisible();
+    expect(screen.getByText('com_ui_events_grant_required')).toBeVisible();
+    expect(screen.getByRole('checkbox', everything)).not.toBeChecked();
+    for (const box of screen.getAllByRole('checkbox')) expect(box).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'com_ui_schedule_consent_confirm' })).toBeDisabled();
+  });
+
+  it('ticks what is allowed now, which confirming would otherwise take away', async () => {
+    const stored = { revision: 'grant', allowed: { warehouse: ['query'] } };
+    const inForce = { ...offer, ...stored, expiresAtMs: Date.now() + 3_600_000 };
+    jest
+      .mocked(dataService.getScheduleMCPConsent)
+      .mockResolvedValue({ ...inForce, state: 'active', required: false });
+    display(true);
+    expect(await screen.findByRole('checkbox', { name: 'query' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'export' })).not.toBeChecked();
+    cleanup();
+    jest.mocked(dataService.getScheduleMCPConsent).mockResolvedValue({
+      ...inForce,
+      state: 'revoked',
+    });
+    display(true);
+    expect(await screen.findByRole('checkbox', { name: 'query' })).not.toBeChecked();
+  });
+
+  it('leaves the window on its page as it was', async () => {
+    jest.mocked(dataService.getScheduleMCPConsent).mockResolvedValue(offer);
+    display();
+    expect(await screen.findByText('com_ui_schedule_consent_title')).toBeVisible();
+    expect(screen.getByRole('checkbox', everything)).toBeChecked();
+  });
 });

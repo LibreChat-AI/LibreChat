@@ -889,6 +889,7 @@ describe('createTriggerExecutionContext', () => {
             actor: 'octocat',
             bot: false,
             text: 'Please rebase.',
+            key: 'github:pr:4242#17',
           },
         });
       });

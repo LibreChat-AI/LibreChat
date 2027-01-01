@@ -1,5 +1,5 @@
 import { SCHEDULE_PROMPT_MAX } from 'librechat-data-provider';
-import { readRepetition, readScheduleRequest } from '../schedule';
+import { readRepetition, readScheduleEnd, readScheduleRequest } from '../schedule';
 
 const base = { name: 'Check', prompt: 'Check again' };
 const read = (args: Record<string, unknown>) =>
@@ -93,5 +93,35 @@ describe('readRepetition', () => {
   test('is unknown where the expression or the zone says nothing', () => {
     expect(readRepetition({ ...daily, cron: 'daily' }, 'UTC')).toBeUndefined();
     expect(readRepetition({ ...daily, timezone: 'Mars/Base' }, 'UTC')).toBeUndefined();
+  });
+});
+
+describe('what a card that asks for tools reads', () => {
+  test('the tools the agent names, and no call whose names hide something', () => {
+    const needs = { tools: ['web_search'], why: 'To look it up' };
+    expect(read({ in_minutes: 5, needs })?.needs).toEqual(needs);
+    expect(read({ in_minutes: 5, needs: { tools: ['web\u202e_search'] } })).toBeUndefined();
+    expect(read({ in_minutes: 5, needs: { tools: [] } })).toBeUndefined();
+  });
+
+  test('when the last run is', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2099-01-01T00:00:00Z'));
+    const end = (args: Record<string, unknown>, days?: number) =>
+      readScheduleEnd({ ...read(args)!, days }, 'UTC')
+        ?.toISOString()
+        .slice(0, 16);
+    const cron = '0 9 * * *';
+    expect(end({ in_minutes: 120 })).toBe('2099-01-01T02:00');
+    expect(end({ at: '2099-02-01T09:00', timezone: 'Asia/Tokyo' })).toBe('2099-02-01T00:00');
+    expect(end({ cron })).toBeUndefined();
+    expect(end({ cron, max_runs: 3 })).toBe('2099-01-03T09:00');
+    expect(end({ cron, from: '2099-03-01T00:00', max_runs: 1 })).toBe('2099-03-01T09:00');
+    expect(end({ cron, max_runs: 9, until: '2099-01-05T00:00' })).toBe('2099-01-05T00:00');
+    expect(end({ cron }, 90)).toBe('2099-04-01T00:00');
+    expect(end({ at: 'not-a-date' })).toBeUndefined();
+    expect(end({ cron, until: 'not-a-date' })).toBeUndefined();
+    expect(end({ cron, from: 'not-a-date', max_runs: 3 })).toBeUndefined();
+    expect(end({ in_minutes: 1e15 })).toBeUndefined();
+    jest.useRealTimers();
   });
 });

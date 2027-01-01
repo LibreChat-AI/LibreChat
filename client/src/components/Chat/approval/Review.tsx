@@ -8,6 +8,7 @@ import {
 import type { ApprovalRequestRenderProps } from '@librechat/chat/components';
 import type { RefObject } from 'react';
 import { useChatApprovalHost } from '~/components/Chat/Messages/Content/ApprovalContext';
+import { renderFollowChoice } from './choice';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -36,6 +37,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
         triggerRef={triggerRef}
         localize={localize}
         renderRequest={renderRequest}
+        renderFollowChoice={renderFollowChoice}
       />
     </ApprovalResumeHostProvider>
   );

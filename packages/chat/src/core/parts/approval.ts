@@ -282,6 +282,9 @@ export function buildApprovalPreview(
     rawBody = subscribe.instructions ?? '';
   }
   const automation = schedule ?? subscribe;
+  if (automation?.needs?.why != null) {
+    automation.needs.why = revealControlCharacters(automation.needs.why);
+  }
 
   /** A write to a skill's files reads as a change to that skill, in the diff the tool call shows. */
   const diff = skillOf(target) != null && parsed != null ? changeDiff(kind, parsed) : undefined;
@@ -324,6 +327,10 @@ export function buildApprovalPreview(
   const follow = subscribe && readSubscribeReason(boundedDescription?.label);
   const agent = follow?.agent ?? reason?.agent;
   if (subscribe && follow?.terms) Object.assign(subscribe, follow.terms);
+  if (schedule && reason) {
+    const { days, agentId, allTools } = reason;
+    Object.assign(schedule, { days, agentId, allTools });
+  }
   /** From the bounded label, so the name is shown with its controls revealed like the path. */
   const skill = diff != null ? skillOf(boundedTarget?.label) : undefined;
   return {

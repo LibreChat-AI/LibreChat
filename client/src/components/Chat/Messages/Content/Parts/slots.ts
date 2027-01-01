@@ -100,7 +100,7 @@ export function getAppErrorSlots(): AppErrorSlots | null {
 /** The hooks a paused tool call or question in a message resumes the run through and shares with
  *  the composer. */
 export type AppApprovalHooks = Required<
-  Pick<MessagePartsHost, 'useApprovalResumeHost' | 'useAskAnswerMode'>
+  Pick<MessagePartsHost, 'useApprovalResumeHost' | 'useAskAnswerMode' | 'renderFollowChoice'>
 >;
 
 let appApprovalHooks: AppApprovalHooks | null = null;

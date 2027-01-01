@@ -131,6 +131,14 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
       type: Boolean,
       default: undefined,
     },
+    toolless: {
+      type: Boolean,
+      default: undefined,
+    },
+    needs: {
+      type: new Schema({ tools: { type: [String], required: true }, why: String }, { _id: false }),
+      default: undefined,
+    },
     cron: {
       type: String,
     },
