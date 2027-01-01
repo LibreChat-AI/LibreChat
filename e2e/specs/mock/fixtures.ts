@@ -1,5 +1,6 @@
 import { test as base } from '@playwright/test';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, Page, Route } from '@playwright/test';
+import { EDITOR_HOST, editorFile } from '../../setup/monaco';
 
 /**
  * Detaches every route on `context` and its pages, so a handler still running cannot fail the
@@ -56,12 +57,25 @@ export async function unroute(page: Page, ...route: Parameters<Page['unroute']>)
   await page.unroute(...route);
 }
 
+/** Answers the code editor's files from `node_modules`. What a handler throws ends the test, so a
+ *  request it has no file for fails with its address instead of waiting for the internet. */
+async function serveEditor(route: Route): Promise<void> {
+  const file = editorFile(route.request().url());
+  if ('error' in file) {
+    await route.abort();
+    throw new Error(file.error);
+  }
+  await route.fulfill(file);
+}
+
 /**
- * `test` for specs that answer requests through `route.fetch()`: the `context` fixture, and so
- * `page` and every tab opened from it, releases its routes before Playwright closes it.
+ * `test` for specs that open an artifact's code editor or answer requests through
+ * `route.fetch()`: the `context` fixture, and so `page` and every tab opened from it, serves the
+ * editor and releases its routes before Playwright closes it.
  */
 export const test = base.extend({
   context: async ({ context }, provide) => {
+    await context.route(`${EDITOR_HOST}/**`, serveEditor);
     await provide(context);
     await releaseRoutes(context);
   },

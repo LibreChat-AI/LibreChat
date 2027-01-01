@@ -1,16 +1,20 @@
 import fs from 'fs';
 import path from 'path';
 
+type Rule = { breaks: (source: string) => boolean; reason: string };
+
+const OWN_TEST: Rule = {
+  breaks: (source) => /import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*'@playwright\/test'/.test(source),
+  reason: "takes `test` from '@playwright/test', not from the fixtures",
+};
+
 /**
  * What a spec must not do itself once one of its route handlers calls `route.fetch()`, because
  * `specs/mock/fixtures.ts` does it without failing the test over a handler still running (see
  * "Route handlers that fetch" in `e2e/README.md`).
  */
-const RULES: ReadonlyArray<{ breaks: (source: string) => boolean; reason: string }> = [
-  {
-    breaks: (source) => /import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*'@playwright\/test'/.test(source),
-    reason: "takes `test` from '@playwright/test', not from the fixtures",
-  },
+const RULES: readonly Rule[] = [
+  OWN_TEST,
   {
     breaks: (source) => /\.unroute\(/.test(source),
     reason: 'removes a route with `page.unroute()`, not with `unroute()`',
@@ -25,6 +29,10 @@ const RULES: ReadonlyArray<{ breaks: (source: string) => boolean; reason: string
 ];
 
 const FETCHES = /\b\w*[rR]oute\.fetch\(/;
+/** A click on the Code tab, an artifact that has no other tab, or a mock reply that shows its
+ *  source while it arrives: each loads the code editor, which only the fixtures serve. */
+const OPENS_EDITOR =
+  /name: 'Code'[^)]*\)(?:\.click\(|;)|application\/vnd\.code|E2E_(?:HTML_ARTIFACT_REPLY|TWO_ARTIFACT_REPLY|ARTIFACT_VERSION)/;
 /** Value imports only: a type import runs none of the module it names. */
 const LOCAL_IMPORT = /(?:import|export)\s+(?!type\b)[^;]*?from\s*'(\.[^']+)'/g;
 
@@ -50,8 +58,8 @@ function modules(file: string, read: (file: string) => string): Map<string, stri
 }
 
 /**
- * One line per rule broken by a spec under `testDir` that fetches in a route handler, its own or
- * one from a helper it imports.
+ * One line per rule broken by a spec under `testDir` that fetches in a route handler or opens the
+ * code editor, itself or through a helper it imports.
  */
 export function unguardedRoutes(testDir: string): string[] {
   const sources = new Map<string, string>();
@@ -69,11 +77,10 @@ export function unguardedRoutes(testDir: string): string[] {
       const loaded = modules(spec, read);
       /** The fixtures only describe `route.fetch()`. */
       loaded.delete(path.join(testDir, 'fixtures.ts'));
-      if (![...loaded.values()].some((source) => FETCHES.test(source))) {
-        return [];
-      }
-      return RULES.filter(({ breaks }) => breaks(read(spec))).map(
-        ({ reason }) => `${file.split(path.sep).join('/')} ${reason}`,
-      );
+      const some = (pattern: RegExp) => [...loaded.values()].some((source) => pattern.test(source));
+      const editor = some(OPENS_EDITOR) ? [OWN_TEST] : [];
+      return (some(FETCHES) ? RULES : editor)
+        .filter(({ breaks }) => breaks(read(spec)))
+        .map(({ reason }) => `${file.split(path.sep).join('/')} ${reason}`);
     });
 }

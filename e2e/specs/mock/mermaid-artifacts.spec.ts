@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import type { Download, Page, Request } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
