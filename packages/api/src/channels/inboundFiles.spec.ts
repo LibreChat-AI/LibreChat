@@ -270,13 +270,18 @@ describe('createChannelInboundFileService', () => {
       .spyOn(parser, 'parsePdfInProcess')
       .mockRejectedValue(new DocumentServiceError('BUSY'));
     const unchecked = createValidPdf(2);
-    const passed = await makeDeps().service.ingest(
-      makeRun(),
-      makeRef({ filename: 'late.pdf', mediaType: 'application/pdf', bytes: unchecked.length }),
-      unchecked,
-    );
-    expect(passed.status).toBe('ingested');
-    expect(late).toHaveBeenCalledTimes(1);
+    for (const provider of [Providers.ANTHROPIC, Providers.OPENAI, Providers.GOOGLE]) {
+      const passed = await makeDeps({
+        agent: { id: 'agent-1', provider, model: 'claude-sonnet-4-5' },
+      }).service.ingest(
+        makeRun(),
+        makeRef({ filename: 'late.pdf', mediaType: 'application/pdf', bytes: unchecked.length }),
+        Buffer.from(unchecked),
+      );
+      expect(passed.status).toBe('ingested');
+      expect(late).toHaveBeenCalledTimes(1);
+      late.mockClear();
+    }
     late.mockRestore();
 
     const azureChat = makeDeps({

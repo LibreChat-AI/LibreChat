@@ -124,7 +124,9 @@ it('says that a PDF could not be checked in time instead of calling it invalid',
     .spyOn(parser, 'parsePdfInProcess')
     .mockRejectedValueOnce(new DocumentServiceError('BUSY'));
   const read = () => {
-    transport.mockResolvedValueOnce(textResponse(pdf, { 'content-type': 'application/pdf' }));
+    transport.mockResolvedValueOnce(
+      textResponse(Buffer.from(pdf), { 'content-type': 'application/pdf' }),
+    );
     return readRemoteDocument(new URL(url), req, pdf.length, () => true);
   };
   await expect(read()).rejects.toMatchObject({ status: 503, code: 'file_check_unavailable' });

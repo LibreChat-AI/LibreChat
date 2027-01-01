@@ -505,7 +505,15 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
         .mockImplementationOnce((input, limits) => parse(input, { ...limits, timeoutMs: 1 }));
 
       await expect(countPdfPages(pdf)).resolves.toBeNull();
-      await expect(countPdfPages(pdf)).resolves.toBe(2);
+      /** A turn checks the same file for each of its agents, and the next turn loads it anew. */
+      await expect(validatePdf(pdf, pdf.length, Providers.ANTHROPIC)).resolves.toEqual({
+        isValid: true,
+      });
+      await expect(validatePdf(pdf, pdf.length, Providers.OPENAI)).resolves.toEqual({
+        isValid: true,
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      await expect(countPdfPages(Buffer.from(pdf))).resolves.toBe(2);
       await expect(countPdfPages(pdf)).resolves.toBe(2);
       expect(spy).toHaveBeenCalledTimes(2);
     });
@@ -515,7 +523,7 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       const path = jest.replaceProperty(process, 'execPath', '/no/such/program');
       await expect(readPdfPages(pdf)).rejects.toMatchObject({ code: 'UNAVAILABLE' });
       path.restore();
-      await expect(readPdfPages(pdf)).resolves.toBe(3);
+      await expect(readPdfPages(Buffer.from(pdf))).resolves.toBe(3);
     });
 
     it('reads a PDF that cannot be parsed only once', async () => {
