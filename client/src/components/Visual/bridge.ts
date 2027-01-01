@@ -55,8 +55,6 @@ export interface VisualEvents {
   /** It is about to run. */
   onStart: () => void;
   onHeight: (height: number) => void;
-  /** It has answered for as long as a silent one would have been given. */
-  onSteady: () => void;
   /** It did not start, or there is nothing in it. */
   onFailed: () => void;
   /** It has stopped answering, or it has taken the focus. */
@@ -65,8 +63,8 @@ export interface VisualEvents {
 
 export interface VisualLink {
   disconnect: () => void;
-  /** Whether the whole page stood still while the visual was starting. Then it should not start by
-   *  itself again. */
+  /** Whether the whole page stood still while the visual was starting, or does so now. Then it should
+   *  not start by itself again. */
   hasStood: () => boolean;
 }
 
@@ -92,7 +90,6 @@ export function connectVisual(
   let hasHeight = false;
   /** It answers, and has drawn nothing yet. */
   let isBlank = false;
-  let isSteady = false;
   let wasStanding = false;
   let lastTick = performance.now();
   let wasVisible = false;
@@ -103,8 +100,7 @@ export function connectVisual(
 
   const isVisible = () => isSeen && document.visibilityState === 'visible';
   /** The next tick is long overdue, and it was not the browser that slowed it down. */
-  const isStanding = () =>
-    port !== undefined && !isSteady && performance.now() - lastTick > silentMs;
+  const isStanding = () => port !== undefined && performance.now() - lastTick > silentMs;
 
   const finish = (tell: () => void) => {
     if (!isDone) {
@@ -161,7 +157,7 @@ export function connectVisual(
   const tick = () => {
     const now = performance.now();
     const step = Math.min(now - lastTick, PING_MS);
-    wasStanding ||= wasVisible && isStanding();
+    wasStanding ||= steady <= silentMs && wasVisible && isStanding();
     wasVisible = isVisible();
     lastTick = now;
     if (!wasVisible) {
@@ -173,10 +169,6 @@ export function connectVisual(
     if (silent > (port ? silentMs : LOAD_MS)) {
       finish(port && (hasHeight || !isBlank) ? events.onClosed : events.onFailed);
       return;
-    }
-    if (!isSteady && steady > silentMs) {
-      isSteady = true;
-      events.onSteady();
     }
     port?.postMessage({ method: 'visual/ping' });
   };

@@ -92,7 +92,6 @@ function Drawing({
           }
           setHeight(next);
         },
-        onSteady: () => removeNote(),
         onFailed: () => setPhase('failed'),
         onClosed: () => setPhase('held'),
       },

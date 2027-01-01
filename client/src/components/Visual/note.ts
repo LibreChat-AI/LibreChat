@@ -1,6 +1,7 @@
 /**
- * Notes in this tab that a visual is starting. One whose script never ends can stop the whole tab in
- * some browsers. Its note is still there after a reload, and it then waits until a person starts it.
+ * Notes in this tab that a visual is running. One whose script never ends can stop the whole tab in
+ * some browsers, at its start or later. Its note is still there after a reload, and it then waits
+ * until a person starts it.
  */
 const PREFIX = 'visual:';
 
@@ -20,15 +21,22 @@ export const hasNote = (key: string): boolean =>
   using((storage) => storage.getItem(key) !== null) === true;
 
 /** Leaves the note, and answers with what takes it away again, unless it `isKept`. Leaving the page
- *  does so too. */
+ *  does so too. It is away while the tab is hidden, where a phone may drop the page without a word. */
 export function leaveNote(key: string, isKept: () => boolean = () => false): () => void {
-  const remove = () => {
-    window.removeEventListener('pagehide', remove);
+  const put = () => using((storage) => storage.setItem(key, '1'));
+  const take = () => {
     if (!isKept()) {
       using((storage) => storage.removeItem(key));
     }
   };
-  using((storage) => storage.setItem(key, '1'));
+  const follow = () => (document.visibilityState === 'visible' ? put() : take());
+  const remove = () => {
+    window.removeEventListener('pagehide', remove);
+    document.removeEventListener('visibilitychange', follow);
+    take();
+  };
+  put();
   window.addEventListener('pagehide', remove);
+  document.addEventListener('visibilitychange', follow);
   return remove;
 }

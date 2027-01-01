@@ -144,7 +144,7 @@ describe('a visual that the model has drawn itself', () => {
       const link = connectVisual(
         frame,
         { url: URL, html: HTML, maxHeight: 500, silentMs: 3_000 },
-        { onClosed, onStart() {}, onHeight() {}, onSteady() {}, onFailed() {} },
+        { onClosed, onStart() {}, onHeight() {}, onFailed() {} },
       );
       const { message, port, say, live } = await open(frame);
       expect(message.params.html).toBe(HTML);
@@ -280,14 +280,35 @@ describe('a visual that the model has drawn itself', () => {
     expect(button()).toBeInTheDocument();
   });
 
-  it('leaves no note once it has run for a while', async () => {
-    show();
+  it('waits for a person after a reload when the whole page stood still later on', async () => {
+    const first = show();
     const { say, live } = await open();
     say('visual/height', 200);
     live();
+    await wait(60_000);
     expect(window.sessionStorage).toHaveLength(1);
-    await wait(4_000);
-    expect(window.sessionStorage).toHaveLength(0);
+    const now = performance.now();
+    jest.spyOn(performance, 'now').mockImplementation(() => now + 20_000);
+    window.dispatchEvent(new Event('pagehide'));
+    first.unmount();
+    show();
+    expect(frames()).toHaveLength(0);
+    expect(button()).toBeInTheDocument();
+  });
+
+  it('starts by itself after a reload when only the computer slept in between', async () => {
+    const first = show();
+    const { say, live } = await open();
+    say('visual/height', 200);
+    live();
+    await wait(60_000);
+    const real = performance.now.bind(performance);
+    jest.spyOn(performance, 'now').mockImplementation(() => real() + 3_600_000);
+    await wait(1_000);
+    window.dispatchEvent(new Event('pagehide'));
+    first.unmount();
+    show();
+    expect(frames()).toHaveLength(1);
   });
 });
 
@@ -356,6 +377,21 @@ describe('the note', () => {
     expect(hasNote(noteKey('chat', 'reply', 1))).toBe(false);
     window.dispatchEvent(new Event('pagehide'));
     expect(hasNote(key)).toBe(false);
+  });
+
+  it('is not there while the tab is hidden, where a phone may drop the page', () => {
+    const state = jest.spyOn(document, 'visibilityState', 'get');
+    const turn = (next: DocumentVisibilityState) => {
+      state.mockReturnValue(next);
+      document.dispatchEvent(new Event('visibilitychange'));
+      return hasNote('one');
+    };
+    const remove = leaveNote('one');
+    expect(turn('hidden')).toBe(false);
+    expect(turn('visible')).toBe(true);
+    remove();
+    expect(turn('visible')).toBe(false);
+    state.mockRestore();
   });
 
   it('stands in nobody’s way where the browser keeps nothing', () => {
