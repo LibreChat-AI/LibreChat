@@ -25,6 +25,7 @@ interface MonacoEditorProps {
   onChange?: (value: string | undefined) => void;
   beforeMount?: (monaco: Monaco) => void;
   theme?: string;
+  options?: editor.IStandaloneEditorConstructionOptions;
 }
 
 const mockEditorProps: MonacoEditorProps = {};
@@ -138,7 +139,11 @@ type Appearance = {
 
 const defaultAppearance: Appearance = { resolvedMode: 'light', highContrast: false };
 
-const renderEditor = (initial: Artifact = artifact, initialAppearance = defaultAppearance) => {
+const renderEditor = (
+  initial: Artifact = artifact,
+  initialAppearance = defaultAppearance,
+  readOnly = false,
+) => {
   const monacoRef: React.MutableRefObject<editor.IStandaloneCodeEditor | null> = { current: null };
   let currentArtifact = initial;
   let currentAppearance = initialAppearance;
@@ -155,7 +160,7 @@ const renderEditor = (initial: Artifact = artifact, initialAppearance = defaultA
           } as React.ContextType<typeof ThemeContext>
         }
       >
-        <ArtifactCodeEditor artifact={currentArtifact} monacoRef={monacoRef} />
+        <ArtifactCodeEditor artifact={currentArtifact} monacoRef={monacoRef} readOnly={readOnly} />
       </ThemeContext.Provider>
     </QueryClientProvider>
   );
@@ -210,6 +215,7 @@ describe('ArtifactCodeEditor', () => {
     mockEditorProps.onChange = undefined;
     mockEditorProps.beforeMount = undefined;
     mockEditorProps.theme = undefined;
+    mockEditorProps.options = undefined;
     mockMutationHandlers.onMutate = undefined;
     mockMutationHandlers.onSuccess = undefined;
     mockMutationHandlers.onError = undefined;
@@ -225,6 +231,16 @@ describe('ArtifactCodeEditor', () => {
 
     expect(mockEditorProps.theme).toBe('vs-dark');
     expect(container.firstElementChild).toHaveStyle({ backgroundColor: '#1e1e1e' });
+  });
+
+  /** The editor reads any string here as on, `'off'` included. */
+  it.each([
+    [true, false],
+    [false, true],
+  ])('with readOnly %s, hover popups are %s', (readOnly, enabled) => {
+    renderEditor(artifact, defaultAppearance, readOnly);
+
+    expect(mockEditorProps.options?.hover?.enabled).toBe(enabled);
   });
 
   it('moves the Monaco theme and its loading canvas together across contrast appearances', () => {

@@ -193,6 +193,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/models', () => ({
+  findMCPServerByServerName: jest.fn().mockResolvedValue({ serverName: 'test-server' }),
   findToken: jest.fn(),
   updateToken: jest.fn(),
   createToken: jest.fn(),
@@ -5393,8 +5394,24 @@ describe('MCP Routes', () => {
     });
   });
 
+  it.each(['patch', 'delete'])('returns 404 for %s on a config-only server', async (method) => {
+    const name = 'docs + notes';
+    require('~/models').findMCPServerByServerName.mockImplementationOnce(async (key) =>
+      key === name ? null : { serverName: key },
+    );
+    mockRegistryInstance.getServerConfig.mockResolvedValue({ source: 'yaml' });
+
+    const response = await request(app)
+      [method](`/api/mcp/servers/${encodeURIComponent(name)}`)
+      .send({ config: { type: 'sse', url: 'https://example.com/sse' } });
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: 'Not Found', message: 'mcpServer not found' });
+  });
+
   describe('PATCH /servers/:serverName', () => {
-    it('should update server with valid config', async () => {
+    it('updates a stored server even when the file defines the same name', async () => {
+      mockRegistryInstance.getServerConfig.mockResolvedValue({ source: 'yaml' });
       const updatedConfig = {
         type: 'sse',
         url: 'https://updated-mcp-server.example.com/sse',
@@ -5689,7 +5706,8 @@ describe('MCP Routes', () => {
   });
 
   describe('DELETE /servers/:serverName', () => {
-    it('should delete server successfully', async () => {
+    it('deletes a stored server even when the file defines the same name', async () => {
+      mockRegistryInstance.getServerConfig.mockResolvedValue({ source: 'yaml' });
       mockRegistryInstance.removeServer.mockResolvedValue(undefined);
 
       const response = await request(app).delete('/api/mcp/servers/test-server');

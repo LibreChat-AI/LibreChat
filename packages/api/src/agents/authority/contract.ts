@@ -1,4 +1,5 @@
 import type {
+  RunGrant,
   RunGrantConsent,
   RunGrantIdentity,
   ScheduleMCPOutcome,
@@ -88,16 +89,22 @@ export type RunGrantStandingResult =
   | { readonly state: 'denied'; readonly failure: RunGrantFailure }
   | { readonly state: 'cancelled' };
 
+interface GrantCheck<Identity extends RunGrantIdentity> {
+  signal?: AbortSignal;
+  /** Only the activation probe of a new schedule, before its atomic insert. */
+  pending?: RunGrant<Identity>;
+}
+
 export interface RunGrantAuthority<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
   readonly lookupConsent: (
     identity: Identity,
     resource: RunGrantResource,
-    options: { signal?: AbortSignal },
+    options: GrantCheck<Identity>,
   ) => Promise<RunGrantLookupResult<Identity>>;
   /** Rechecks live consent, RBAC, schedule/graph binding and trusted tool policy at each stage. */
   readonly authorize: (
     request: RunGrantAuthorizationRequest<Identity>,
-    options: { signal?: AbortSignal },
+    options: GrantCheck<Identity>,
   ) => Promise<RunGrantAuthorizationResult>;
   /**
    * The live checks of `authorize` with no server to match, for a tool on a server the grant

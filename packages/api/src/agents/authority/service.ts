@@ -1370,18 +1370,29 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       : denial('binding_mismatch');
   };
 
+  function authorized(consent: RunGrantConsent<Identity>, validUntilMs: number, approval = false) {
+    return {
+      state: 'authorized' as const,
+      consentId: consent.id,
+      consentRevision: consent.revision,
+      policyRevision: consent.policyRevision,
+      validUntilMs,
+      ...(approval && { approvalRequired: true as const }),
+    };
+  }
+
   const authority: RunGrantAuthority<Identity> = {
     async lookupConsent(identity, resource, options) {
       options.signal?.throwIfAborted();
-      const row = await deps.storage.readRunGrant(identity);
-      const consent = row?.enrollment?.consents.find(
+      const enrollment = options.pending ?? (await deps.storage.readRunGrant(identity))?.enrollment;
+      const consent = enrollment?.consents.find(
         (c) => c.resource.serverName === resource.serverName,
       );
       if (!consent) return { state: 'missing' };
       return {
         state: 'found',
         consent,
-        ...(row!.enrollment!.everything === true && { everything: true as const }),
+        ...(enrollment!.everything === true && { everything: true as const }),
       };
     },
     async standing(request, options) {
@@ -1420,10 +1431,21 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         return denial('binding_mismatch');
       return { state: 'authorized' };
     },
-    async authorize(request, options) {
+    async authorize(request, check) {
+      const { pending } = check;
+      const options = pending ? { signal: check.signal } : check;
       if (options.signal?.aborted) return { state: 'cancelled' };
+      if (
+        pending &&
+        (request.stage !== 'activation' ||
+          pending.scheduleRevision !== 0 ||
+          !('scheduleId' in request.identity) ||
+          request.resource.credentialMode !== 'resource_bearer' ||
+          request.definitions != null)
+      )
+        return denial('binding_mismatch');
       const [snapshot, allowed, mcp, limits] = await Promise.all([
-        deps.storage.readRunGrant(request.identity),
+        pending ? null : deps.storage.readRunGrant(request.identity),
         deps.canUse(request.identity, options),
         deps.canUseMCP?.(request.identity, options) ?? true,
         deps.getLimits(request.identity),
@@ -1431,7 +1453,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       if (options.signal?.aborted) return { state: 'cancelled' };
       if (!limits.enabled || !deps.resolveEnrollment) return denial('provider_missing');
       if (!allowed || !mcp) return denial('rbac_denied');
-      const enrollment = snapshot?.enrollment;
+      const enrollment = pending ?? snapshot?.enrollment;
       const consent = enrollment?.consents.find(
         (c) => c.resource.serverName === request.resource.serverName,
       );
@@ -1439,7 +1461,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         // A declared server the agents took up after a grant of the whole agent was made has
         // no consent stored. The grant covers it all the same: its recipient is the one the
         // operator declares now, and the grant's own lifetime and binding are what is checked.
-        if (enrollment?.everything !== true) return denial('consent_missing');
+        if (pending || enrollment?.everything !== true) return denial('consent_missing');
         const lifetime = grantLifetime(enrollment);
         if (lifetime.revoked) return denial('consent_revoked');
         if (request.resource.credentialMode === 'browser_bearer') return denial('unsupported_mode');
@@ -1466,9 +1488,10 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       if (request.resource.credentialMode === 'browser_bearer') return denial('unsupported_mode');
       if (now() >= consent.absoluteExpiresAtMs) return denial('consent_expired');
       if (
-        (!snapshot!.enabled && request.stage !== 'activation' && request.manual !== true) ||
-        snapshot!.agentId !== request.identity.agentId ||
-        enrollment!.scheduleRevision !== snapshot!.configRevision ||
+        (!pending &&
+          ((!snapshot!.enabled && request.stage !== 'activation' && request.manual !== true) ||
+            snapshot!.agentId !== request.identity.agentId ||
+            enrollment!.scheduleRevision !== snapshot!.configRevision)) ||
         !identityMatches(consent.identity, request.identity) ||
         !sameResource(consent.resource, request.resource)
       )
@@ -1496,6 +1519,24 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         )
       )
         return denial('tool_policy_denied');
+      // The create probe has no row to admit or tool definitions to pin. The writer
+      // inserts this grant with the schedule only after all readiness checks finish.
+      if (pending) {
+        if (options.signal?.aborted) return { state: 'cancelled' };
+        const lifetime = grantLifetime(pending);
+        if (lifetime.revoked) return denial('consent_revoked');
+        let validUntilMs = lifetime.expiresAtMs;
+        for (const item of pending.consents) {
+          if (
+            item.revision !== pending.revision ||
+            !identityMatches(item.identity, request.identity)
+          )
+            return denial('binding_mismatch');
+          validUntilMs = Math.min(validUntilMs, item.absoluteExpiresAtMs);
+        }
+        if (now() >= validUntilMs) return denial('consent_expired');
+        return authorized(consent, validUntilMs);
+      }
       const live = Object.entries(request.definitions ?? {}).filter(([tool]) =>
         request.selection.tools.includes(tool),
       );
@@ -1566,16 +1607,11 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       }
       if (options.signal?.aborted) return { state: 'cancelled' };
       if (now() >= consent.absoluteExpiresAtMs) return denial('consent_expired');
-      return {
-        state: 'authorized',
-        consentId: consent.id,
-        consentRevision: consent.revision,
-        policyRevision: consent.policyRevision,
-        validUntilMs: consent.absoluteExpiresAtMs,
-        ...(live.some(([tool]) => consent.askTools?.includes(tool)) && {
-          approvalRequired: true as const,
-        }),
-      };
+      return authorized(
+        consent,
+        consent.absoluteExpiresAtMs,
+        live.some(([tool]) => consent.askTools?.includes(tool)),
+      );
     },
   };
   return {

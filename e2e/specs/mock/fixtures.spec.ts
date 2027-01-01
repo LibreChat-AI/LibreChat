@@ -160,6 +160,7 @@ const HARNESS_SERVERS = [
   `http://127.0.0.1:${port('E2E_RAG_API_PORT', '8791')}/health`,
   `http://127.0.0.1:${port('E2E_MCP_HTTP_PORT', '8765')}/`,
   `http://127.0.0.1:${port('E2E_MCP_OAUTH_PORT', '8767')}/`,
+  `https://127.0.0.1:${port('E2E_EDITOR_PORT', '8796')}/`,
   `${GIT_HOST_URL}/`,
 ];
 

@@ -1,8 +1,10 @@
 import { ResourceType, PermissionBits } from 'librechat-data-provider';
 import { logger as defaultLogger, SystemCapabilities } from '@librechat/data-schemas';
+import type { Request, RequestHandler } from 'express';
 import type { HasCapabilityFn, CapabilityUser } from '~/middleware/capabilities';
 import type { ParsedServerConfig } from '~/mcp/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { notFound } from '~/middleware/access';
 import { isUserSourced } from '~/mcp/utils';
 
 export interface EditableServersDeps {
@@ -77,5 +79,20 @@ export function createEditableServers({
       logger.warn('[MCP] The rights to edit servers were not read, so none is given', details);
     }
     return editable;
+  };
+}
+
+/** Registry entries from configuration need not have a database record to change. */
+export function requireStoredMCPServer(
+  findServer: (serverName: string) => Promise<object | null>,
+): RequestHandler {
+  return async (req: Request & { resourceAccess?: { customResourceId: string } }, res, next) => {
+    const { serverName } = req.params;
+    // The resource check already resolved the name unless the caller can manage all servers.
+    if (req.resourceAccess?.customResourceId !== serverName && !(await findServer(serverName))) {
+      res.status(404).json(notFound(ResourceType.MCPSERVER));
+      return;
+    }
+    next();
   };
 }

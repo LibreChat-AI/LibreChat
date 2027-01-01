@@ -179,6 +179,77 @@ describe('handleTransportFailure', () => {
       expect.objectContaining({ outcome: 'aborted', generationCreatedAt: 2000 }),
     );
   });
+
+  describe('when a newer run replaced this one', () => {
+    const over: StreamStatusResponse = {
+      active: false,
+      status: 'complete',
+      streamId: 'c-1',
+      createdAt: 3000,
+      generationProtocolVersion: 2,
+    };
+    const persisted = [submission.userMessage, { messageId: 'u-2' } as TMessage];
+
+    it('settles at once from history when the newer run is over too', async () => {
+      const { ctx, host, run, fetchStatus, clock } = setup();
+      fetchStatus.mockResolvedValue(over);
+      (host.cache.fetchMessages as jest.Mock).mockResolvedValue(persisted);
+
+      await handleTransportFailure(ctx, { status: 409 });
+
+      expect(fetchStatus).toHaveBeenCalledTimes(1);
+      expect(host.messages.set).toHaveBeenCalledWith(persisted);
+      expect(host.pane.setIsSubmitting).toHaveBeenLastCalledWith(false);
+      expect(host.pane.setShowStopButton).toHaveBeenLastCalledWith(false);
+      expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'completed', generationCreatedAt: 3000 }),
+      );
+      expect(host.pane.setSubmission).toHaveBeenCalledWith(null);
+      expect(run.reconnectAttempt).toBe(0);
+      clock.advance(60_000);
+      expect(host.subscribe).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['cannot be read', () => Promise.reject(new Error('SERVER_NOT_READY'))],
+      ['still names this run', () => Promise.resolve({ ...over, createdAt: 2000 })],
+      [
+        'comes from a legacy server',
+        () => Promise.resolve({ ...over, generationProtocolVersion: 1 }),
+      ],
+    ] as [string, () => Promise<StreamStatusResponse>][])(
+      'asks again when the status %s',
+      async (_case, read) => {
+        const { ctx, host, fetchStatus, clock } = setup();
+        fetchStatus.mockImplementation(read);
+
+        await handleTransportFailure(ctx, { status: 409 });
+
+        expect(host.pane.publishRunEnd).not.toHaveBeenCalled();
+        clock.advance(1000);
+        expect(host.subscribe).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
+  it('forgets the status it attached by once the run is settled past the retry ceiling', async () => {
+    const { ctx, host, run, fetchStatus } = setup();
+    run.reconnectAttempt = 5;
+    fetchStatus.mockResolvedValue({
+      active: false,
+      status: 'complete',
+      createdAt: 2000,
+      generationProtocolVersion: 2,
+    });
+
+    await handleTransportFailure(ctx, { status: 0 });
+
+    expect(host.cache.removeStreamStatus).toHaveBeenCalledWith('c-1');
+    const [removed] = (host.cache.removeStreamStatus as jest.Mock).mock.invocationCallOrder;
+    const [released] = (host.pane.setSubmission as jest.Mock).mock.invocationCallOrder;
+    expect(removed).toBeLessThan(released);
+  });
+
   describe('in a conversation the pane created, whose created frame never arrived', () => {
     const persisted = [
       submission.userMessage,

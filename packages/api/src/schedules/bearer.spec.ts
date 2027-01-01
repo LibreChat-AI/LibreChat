@@ -697,10 +697,9 @@ it.each(['credential_rejected', 'resource_permission_denied'] as const)(
     expect(f.resolveBearer).toHaveBeenCalledTimes(1);
   },
 );
-it('uses the host adapter at scheduled preflight and preserves missing-adapter diagnosis', async () => {
-  const f = await bearerFixture();
-  const deps: Parameters<typeof createScheduleMCPPreflight>[0] = {
-    scheduledBearerHost: f.host,
+
+function probeDeps(): Parameters<typeof createScheduleMCPPreflight>[0] {
+  return {
     getUser: async () => user,
     getRoleByName: async () =>
       ({ permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } } }) as IRole,
@@ -728,6 +727,82 @@ it('uses the host adapter at scheduled preflight and preserves missing-adapter d
       };
     },
   };
+}
+
+it('uses only the new schedule grant for activation and reads storage again for a run', async () => {
+  const f = await bearerFixture();
+  const grant = f.snapshot.enrollment!;
+  f.snapshot.enrollment = null;
+  const preflight = createScheduleMCPPreflight({ ...probeDeps(), scheduledBearerHost: f.host });
+  const check = (stage: 'activation' | 'invoke' | 'resume') =>
+    preflight('root', user, { scheduleId: identity.scheduleId, concurrency: 2, stage, grant });
+  await expect(check('activation')).resolves.toEqual([{ server: 'Files', status: 'ready' }]);
+  for (const stage of ['invoke', 'resume'] as const) {
+    await expect(check(stage)).rejects.toMatchObject({
+      outcomes: [expect.objectContaining({ reason: 'consent_missing' })],
+    });
+  }
+});
+
+it.each([
+  ['missing server', 'consent_missing', { consents: [] }],
+  ['withdrawn', 'consent_revoked', { revokedAtMs: Date.now() }],
+  ['expired', 'consent_expired', { absoluteExpiresAtMs: 0 }],
+  ['another revision', 'binding_mismatch', { revision: 'other' }],
+  ['edit', 'binding_mismatch', { scheduleRevision: 1 }],
+] as const)(
+  'rejects a pending grant with %s even if a stored grant would allow it',
+  async (_, reason, change) => {
+    const f = await bearerFixture();
+    const pending = Object.assign(structuredClone(f.snapshot.enrollment!), change);
+    const context = createMCPRequestContext();
+    attach(context, f.host, 'activation', { pending });
+    await expect(resolveScheduledMCPBearerConfig({ ...f.input, context })).rejects.toMatchObject({
+      failure: { reason },
+    });
+  },
+);
+
+it.each(['scheduleId', 'ownerId', 'tenantId', 'agentId'] as const)(
+  'refuses a pending consent bound to another %s',
+  async (field) => {
+    const f = await bearerFixture();
+    const pending = structuredClone(f.snapshot.enrollment!);
+    pending.consents[0].identity[field] = 'other';
+    const context = createMCPRequestContext();
+    attach(context, f.host, 'activation', { pending });
+    await expect(resolveScheduledMCPBearerConfig({ ...f.input, context })).rejects.toMatchObject({
+      failure: { reason: 'binding_mismatch' },
+    });
+  },
+);
+
+it('checks the pending tool selection and rechecks access after the resolver returns', async () => {
+  const f = await bearerFixture(config, false, ['echo', 'write']);
+  const pending = structuredClone(f.snapshot.enrollment!);
+  pending.consents[0].permittedTools = [{ agentId: 'root', tools: ['echo'] }];
+  const context = createMCPRequestContext();
+  attach(context, f.host, 'activation', { pending });
+  await expect(
+    resolveScheduledMCPBearerConfig({
+      ...f.input,
+      context,
+      selection: { agentId: 'root', tools: ['echo', 'write'] },
+    }),
+  ).rejects.toMatchObject({ failure: { reason: 'tool_policy_denied' } });
+  const ready = f.resolveBearer.getMockImplementation()!;
+  f.resolveBearer.mockImplementationOnce(async (...args) => {
+    f.deny();
+    return ready(...args);
+  });
+  await expect(resolveScheduledMCPBearerConfig({ ...f.input, context })).rejects.toMatchObject({
+    failure: { reason: 'rbac_denied' },
+  });
+});
+
+it('uses the host adapter at scheduled preflight and preserves missing-adapter diagnosis', async () => {
+  const f = await bearerFixture();
+  const deps = { ...probeDeps(), scheduledBearerHost: f.host };
   await expect(
     createScheduleMCPPreflight(deps)('root', user, { scheduleId: 'schedule', concurrency: 2 }),
   ).resolves.toEqual([{ server: 'Files', status: 'ready' }]);

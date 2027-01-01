@@ -3,6 +3,7 @@
 ## Unreleased
 
 - An answer that is complete no longer says that it stopped before it finished when the page is loaded again in the moment it ends.
+- Two queued messages that are answered quickly one after the other no longer leave the chat at "Generating a reply…". It stayed there for half a minute or longer, and a message sent from the queue waited with it.
 
 ## 0.1.0-next.26
 
