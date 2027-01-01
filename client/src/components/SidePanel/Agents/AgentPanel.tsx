@@ -319,7 +319,10 @@ export function composeAgentUpdatePayload(
   }
 
   return {
-    modelParameterSettings,
+    parameterDraft: modelParameterSettings && {
+      settings: modelParameterSettings,
+      values: currentModelParameters,
+    },
     payload: {
       name,
       artifacts,
@@ -425,7 +428,7 @@ export function computeInstructionsPromptChanged(
 export function agentChanges(
   payload: AgentUpdateParams,
   stored?: Agent,
-  settings?: ResolvedAgentParameterSettings,
+  draft?: { settings: ResolvedAgentParameterSettings; values: AgentForm['model_parameters'] },
 ): AgentUpdateParams {
   if (!stored) return payload;
   const changes = { ...payload };
@@ -441,12 +444,15 @@ export function agentChanges(
     changes.skills_scope = payload.skills_scope;
     changes.skills_enabled = payload.skills_enabled;
   }
-  // Compare under the same aliases and limits. Leave inactive saved values alone
-  // on unrelated edits, but allow an explicit reset to clear them.
+  // Compare accepted keys and aliases before applying limits. A user can edit
+  // an out-of-range value to the exact limit already displayed by the slider.
   if (
-    settings &&
+    draft &&
     'model_parameters' in changes &&
-    isEqual(payload.model_parameters, pruneAgentModelParameters(stored.model_parameters, settings))
+    isEqual(
+      pruneAgentModelParameters(draft.values, draft.settings, 'compare'),
+      pruneAgentModelParameters(stored.model_parameters, draft.settings, 'compare'),
+    )
   ) {
     delete changes.model_parameters;
   }
@@ -1214,7 +1220,7 @@ function AgentPanelBody({
           isSavedAgentOption(data.agent, agent_id) ? data.agent : undefined,
           dirtyFields.model_parameters && Object.keys(data.model_parameters ?? {}).length === 0
             ? undefined
-            : composed.modelParameterSettings,
+            : composed.parameterDraft,
         );
         if (
           data.avatar_action === 'upload' &&

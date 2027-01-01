@@ -456,14 +456,31 @@ it('uses the custom columns for opaque models on a custom endpoint named Bedrock
     webSearchAllowed: true,
   });
   const saved = { ...defaults, temperature: 0.5, max_tokens: 512, top_p: 0.8 };
-  expect(settings.parameters.map(({ key }) => key)).toEqual(
-    agentParamSettings.custom?.map(({ key }) => key),
-  );
+  const keys = settings.visibleParameters.map(({ key }) => key);
+  expect(keys).toEqual(expect.arrayContaining(['temperature', 'max_tokens', 'top_p']));
+  expect(keys.filter((key) => !settings.parameterKeys.has(key))).toEqual([]);
   expect(pruneAgentModelParameters(saved, settings)).toMatchObject({
     temperature: 0.5,
     max_tokens: 512,
     top_p: 0.8,
   });
+});
+
+it('omits the Google automatic budget on a Bedrock model that accepts only token counts', () => {
+  const settings = resolveAgentParameterSettings({
+    provider: 'Bedrock',
+    model: 'claude-sonnet-4-5',
+    endpointsConfig: {
+      Bedrock: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        customParams: { defaultParamsEndpoint: 'google' },
+      },
+    },
+    webSearchAllowed: true,
+  });
+  const budget = settings.visibleParameters.find(({ key }) => key === 'thinkingBudget');
+  expect(budget?.range?.min).toBe(0);
 });
 
 it('limits expanded overrides and carried values to the Mistral range', () => {

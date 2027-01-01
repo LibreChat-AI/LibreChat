@@ -134,11 +134,30 @@ export function resolveAgentParameterSettings({
       param.component != null &&
       !Object.prototype.hasOwnProperty.call(tConversationSchema.shape, param.key),
   );
+  const parameterKeys = new Set([
+    ...Object.keys(fields).map(canonical),
+    ...declaredExtras.map(({ key }) => key),
+  ]);
+  if (family === 'bedrock') {
+    parameterKeys.add('additionalModelRequestFields');
+  }
+  for (const key of dropParamsSet) {
+    parameterKeys.delete(key);
+  }
   const endpointParams = [...(defaultParams ?? []), ...declaredExtras].filter(
-    (param) => param != null && !dropParamsSet.has(param.key),
+    (param) => param != null && parameterKeys.has(param.key),
   );
   const applyOverride = (param: SettingDefinition) => {
     const setting = (overriddenParamsMap[param.key] as SettingDefinition) ?? param;
+    // Google columns can supply an automatic budget that another provider refuses.
+    if (
+      setting.key === 'thinkingBudget' &&
+      setting.range &&
+      setting.range.min < 0 &&
+      !fields.thinkingBudget.safeParse(setting.range.min).success
+    ) {
+      return { ...setting, range: { ...setting.range, min: 0 } };
+    }
     // A compact definition inherits the chat range, which can exceed the agent limit.
     if (setting.key !== 'temperature' || !setting.range) {
       return setting;
@@ -151,16 +170,6 @@ export function resolveAgentParameterSettings({
     return { ...setting, range: { ...setting.range, min, max } };
   };
   const parameters = endpointParams.map(applyOverride);
-  const parameterKeys = new Set([
-    ...Object.keys(fields).map(canonical),
-    ...declaredExtras.map(({ key }) => key),
-  ]);
-  if (family === 'bedrock') {
-    parameterKeys.add('additionalModelRequestFields');
-  }
-  for (const key of dropParamsSet) {
-    parameterKeys.delete(key);
-  }
   const visibleParameters = applyModelAwareDefaults(
     endpointParams,
     endpointKey,
@@ -242,7 +251,7 @@ function limitValue(value: unknown, key: string, settings: ResolvedAgentParamete
 export function pruneAgentModelParameters(
   currentParameters: AgentModelParameters | undefined,
   settings: ResolvedAgentParameterSettings,
-  mode: 'draft' | 'submit' = 'submit',
+  mode: 'draft' | 'compare' | 'submit' = 'submit',
 ): AgentModelParameters {
   const current = currentParameters ?? ({} as AgentModelParameters);
   if (!settings.schemaResolved) {
@@ -262,7 +271,7 @@ export function pruneAgentModelParameters(
       continue;
     }
 
-    const next = mode === 'draft' ? value : limitValue(value, target, settings);
+    const next = mode === 'submit' ? limitValue(value, target, settings) : value;
     if (key === target && next === value) continue;
     result ??= { ...current };
     delete result[key];

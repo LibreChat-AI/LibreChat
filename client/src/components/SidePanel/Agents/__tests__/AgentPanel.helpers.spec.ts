@@ -417,12 +417,14 @@ describe('composeAgentUpdatePayload', () => {
   );
 
   it.each(['Mistral', 'Anthropic', 'Google', 'Proxy'])(
-    'leaves settings untouched on a rename and sends accepted aliases on a %s edit',
+    'leaves settings alone on a rename and saves an explicit %s temperature edit',
     (provider) => {
       const form = createForm();
       form.provider = provider;
+      const limit = provider === 'Proxy' ? 0.6 : 1;
       const saved = {
         ...form.model_parameters,
+        temperature: 1.5,
         max_tokens: 4000,
         stop: ['END'],
         imageDetail: 'high',
@@ -444,24 +446,27 @@ describe('composeAgentUpdatePayload', () => {
         type: EModelEndpoint.custom,
         ...(provider === 'Proxy' && {
           provider: EModelEndpoint.anthropic as const,
-          customParams: { defaultParamsEndpoint: 'openAI' },
+          customParams: {
+            defaultParamsEndpoint: 'openAI',
+            paramDefinitions: [{ key: 'temperature', range: { min: 0, max: limit } }],
+          },
         }),
       };
       const save = () => {
-        const { payload, modelParameterSettings } = composeAgentUpdatePayload(
+        const { payload, parameterDraft } = composeAgentUpdatePayload(
           form,
           form.id,
           { endpointsConfig: { [provider]: config } },
           { instructionsPromptChanged: false },
         );
-        return agentChanges(payload, form.agent, modelParameterSettings);
+        return agentChanges(payload, form.agent, parameterDraft);
       };
       form.name = 'Edited';
       expect(save().model_parameters).toBeUndefined();
-      form.model_parameters.temperature = 0.6;
+      form.model_parameters.temperature = limit;
       const edited = save().model_parameters;
       expect(edited).toMatchObject({
-        temperature: 0.6,
+        temperature: limit,
         topP: 1,
         stop: ['END'],
         imageDetail: 'high',
