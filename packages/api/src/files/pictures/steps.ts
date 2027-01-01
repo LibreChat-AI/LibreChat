@@ -178,6 +178,13 @@ async function runPass(
       .png({ palette: false, adaptiveFiltering: facts.format === 'png' })
       .toBuffer();
   }
+  // Lossy WebP can merge nearly identical frames. GIF also combines exact duplicates by default.
+  if (pass.animated && pass.format === 'webp') {
+    return pipeline.webp({ lossless: true }).toBuffer();
+  }
+  if (pass.animated && pass.format === 'gif') {
+    return pipeline.gif({ keepDuplicateFrames: true }).toBuffer();
+  }
   if (pass.format) {
     pipeline = pipeline.toFormat(
       pass.format,
@@ -277,6 +284,21 @@ function hasCompleteGifStream(buffer: Buffer): boolean {
   return false;
 }
 
+/** Check the entire animation before asking the decoder to load more than one frame. */
+export function withinPictureLimits(
+  input: Buffer,
+  { upright, pages, format }: PictureFacts,
+): boolean {
+  return (
+    upright.width > 0 &&
+    upright.height > 0 &&
+    pages >= 1 &&
+    pages <= MAX_FRAMES &&
+    upright.width * upright.height * pages <= MAX_PIXELS &&
+    (format !== 'gif' || hasCompleteGifStream(input))
+  );
+}
+
 /** Decodes frames from `page` on without encoding them. A damaged one is an error. */
 async function decodeFrames(input: Buffer, page: number, pages: number): Promise<void> {
   if (pages > 0) {
@@ -335,15 +357,8 @@ export async function verifyPicture(
   }
   try {
     const facts = await inspectPicture(input);
-    const { upright, pages } = facts;
-    if (
-      !upright.width ||
-      !upright.height ||
-      pages < 1 ||
-      pages > MAX_FRAMES ||
-      upright.width * upright.height * pages > MAX_PIXELS ||
-      (facts.format === 'gif' && !hasCompleteGifStream(input))
-    ) {
+    const { pages } = facts;
+    if (!withinPictureLimits(input, facts)) {
       return null;
     }
     if (format && format !== facts.format) {

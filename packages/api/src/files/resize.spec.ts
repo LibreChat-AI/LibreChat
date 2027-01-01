@@ -266,7 +266,7 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
     ).toBeNull();
   });
 
-  it('verifyImageBuffer rejects a cut-off multi-frame GIF and a WebP with an unreadable second frame while accepting valid animations', async () => {
+  it('keeps resized animations and rejects oversized or damaged frames', async () => {
     const w = 32;
     const h = 32;
     const pages = 3;
@@ -284,6 +284,26 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
     })
       .webp({ lossless: true, delay: [100, 100, 100], loop: 0 })
       .toBuffer();
+
+    // VP8X stores the canvas dimensions minus one. Only the sum exceeds the pixel limit.
+    const oversized = Buffer.from(webp);
+    oversized.writeUIntLE(9999, 24, 3);
+    oversized.writeUIntLE(9999, 27, 3);
+    expect(await sharp(oversized).metadata()).toMatchObject({ width: 10000, height: 10000, pages });
+    await expect(resizeImageBuffer(oversized, 'high')).rejects.toMatchObject({
+      name: 'InvalidImageError',
+    });
+    for (const input of [gif, webp]) {
+      const result = await prepareGeneratedImage(input, {
+        resize: resizeImageBuffer,
+        setting: { px: 16 },
+      });
+      expect(await sharp(result.buffer).metadata()).toMatchObject({
+        pages: 3,
+        width: 16,
+        height: 16,
+      });
+    }
 
     const cutGif = gif.subarray(0, Math.floor(gif.length * 0.6));
     const badWebp = Buffer.from(webp);

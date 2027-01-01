@@ -30,6 +30,9 @@ import type { TurnCaller } from '~/agents/scope';
 import { withFileProvisioning, FileProvisionPersistenceError } from '../operations';
 import { resolveGeneratedFileDeliveryPath } from '../upload/routing';
 import { createCodeOutputPersistence } from './publication';
+import { DEFAULT_BASE_PATH } from '~/storage/constants';
+import { fitResolution } from '../resolution';
+import { resizeAnimation } from '../resize';
 
 type OutputCaller = TurnCaller & Required<Pick<TurnCaller, 'user' | 'config'>>;
 
@@ -89,7 +92,7 @@ export interface CodeOutputProcessorDeps {
       userId: string;
       buffer: Buffer;
       fileName: string;
-      basePath: string;
+      basePath: 'images' | 'uploads';
       tenantId?: string;
     }) => Promise<string>;
   };
@@ -277,27 +280,46 @@ export async function processCodeOutput(
 
       if (isImage) {
         const usage = 1;
-        const imageMimeType = `image/${appConfig.imageOutputType}`;
+        const animation = await resizeAnimation(buffer, fitResolution('high'));
+        const imageMimeType = `image/${animation?.format ?? appConfig.imageOutputType}`;
         const llmDeliveryPath = resolveGeneratedFileDeliveryPath({
           mimeType: imageMimeType,
           config: appConfig,
           endpointConfig: endpointFileConfig,
           codeInterpreterEnabled: true,
         });
-        onUploadStart();
-        const _file = await convertImage(req, buffer, 'high', `${file_id}${fileExt}`);
-        const filepath = _file.filepath;
+        let stored: Awaited<ReturnType<typeof convertImage>>;
+        if (animation) {
+          const { saveBuffer } = getStrategyFunctions(appConfig.fileStrategy);
+          if (!saveBuffer || animation.buffer.length > fileSizeLimit) {
+            return fallback();
+          }
+          onUploadStart();
+          stored = {
+            filepath: await saveBuffer({
+              userId: req.user.id,
+              tenantId: req.user.tenantId,
+              buffer: animation.buffer,
+              fileName: `${file_id}.${animation.format}`,
+              basePath: DEFAULT_BASE_PATH,
+            }),
+            width: animation.facts.width,
+            height: animation.facts.height,
+            bytes: animation.buffer.length,
+            sha256: createHash('sha256').update(animation.buffer).digest('hex'),
+          };
+        } else {
+          onUploadStart();
+          stored = await convertImage(req, buffer, 'high', `${file_id}${fileExt}`);
+        }
         const storageMetadata = getStorageMetadata({
-          filepath: _file.filepath,
+          ...stored,
           source: appConfig.fileStrategy,
-          storageKey: _file.storageKey,
-          storageRegion: _file.storageRegion,
         });
         outputPersistence.trackStored({
-          ..._file,
+          ...stored,
           ...storageMetadata,
           file_id,
-          filepath: _file.filepath,
           filename: safeName,
           type: imageMimeType,
           user: req.user.id,
@@ -306,8 +328,7 @@ export async function processCodeOutput(
           source: appConfig.fileStrategy,
         });
         const file: CodeOutputStoredFile & Pick<CodeEnvRef, 'executionProfile'> = {
-          ..._file,
-          filepath,
+          ...stored,
           ...storageMetadata,
           file_id,
           messageId,
@@ -323,7 +344,7 @@ export async function processCodeOutput(
           source: appConfig.fileStrategy,
           context: outputPersistence.context,
           llmDeliveryPath,
-          metadata: outputMetadata(_file.sha256),
+          metadata: outputMetadata(stored.sha256),
           ...(await retentionExpiryPromise),
         };
         if (!(await outputPersistence.commit(file))) {

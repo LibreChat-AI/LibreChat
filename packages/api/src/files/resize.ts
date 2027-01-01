@@ -4,15 +4,21 @@ import { promises as fs } from 'fs';
 import { logger } from '@librechat/data-schemas';
 import { FileContext } from 'librechat-data-provider';
 import type { TImageCredentialsConfig, TImageWatermarkConfig } from 'librechat-data-provider';
-import type { PictureFacts, PictureOptions, PictureSize } from './pictures';
+import type { Picture, PictureFacts, PictureOptions, PictureSize, PictureFit } from './pictures';
 import type { WatermarkedImageBuffer, WatermarkLabel } from './watermark';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
 import type { ImageGenerationResolution } from './resolution';
 import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import type { RemoteFileDownloader } from '~/storage/url';
 import type { ProviderImage } from './credentials';
+import {
+  changePicture,
+  inspectPicture,
+  isKeepable,
+  verifyPicture,
+  withinPictureLimits,
+} from './pictures';
 import { applyImageWatermark, isMcpImageToolName, shouldWatermarkImageTool } from './watermark';
-import { changePicture, inspectPicture, isKeepable, verifyPicture } from './pictures';
 import { shouldSignImageTool, signImage, warnUnsigned } from './credentials';
 import { InvalidImageError, PictureServiceError } from './upload/errors';
 import { resolveImageMimeType, sniffImageMimeType } from './mime';
@@ -434,6 +440,35 @@ export async function readImageSize(buffer: Buffer): Promise<Partial<PictureSize
   }
 }
 
+/** Generated GIF and WebP animations need a single pass in their own format. */
+export async function resizeAnimation(
+  input: Buffer,
+  fit: PictureFit,
+  options?: PictureOptions,
+): Promise<(Picture & { format: 'gif' | 'webp' }) | undefined> {
+  const type = sniffImageMimeType(input);
+  if (type !== 'image/gif' && type !== 'image/webp') {
+    return;
+  }
+  const facts = await inspectPicture(input, options);
+  if (facts.pages === 1) {
+    return;
+  }
+  const format = facts.format;
+  if ((format !== 'gif' && format !== 'webp') || !withinPictureLimits(input, facts)) {
+    throw new InvalidImageError();
+  }
+  const image = await changePicture(
+    input,
+    [{ animated: true, upright: true, fit, format }],
+    options,
+  );
+  if (image.facts.pages !== facts.pages) {
+    throw new InvalidImageError();
+  }
+  return { ...image, format };
+}
+
 /** Turns an image upright and fits it into the size that `resolution` allows, never enlarging it. */
 export async function resizeImageBuffer(
   inputBuffer: Buffer,
@@ -446,9 +481,15 @@ export async function resizeImageBuffer(
   if (inputBuffer.length === 0) {
     throw new InvalidImageError();
   }
-  const { buffer, facts } = await changePicture(inputBuffer, [{ upright: true, fit, keepExif }], {
-    wait,
-  }).catch(rethrowImageError);
+  // The watermark pass needs the still image with its EXIF intact.
+  const animation = keepExif
+    ? undefined
+    : await resizeAnimation(inputBuffer, fit, { wait }).catch(rethrowImageError);
+  const { buffer, facts } =
+    animation ??
+    (await changePicture(inputBuffer, [{ upright: true, fit, keepExif }], {
+      wait,
+    }).catch(rethrowImageError));
   return {
     buffer,
     bytes: buffer.length,

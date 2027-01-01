@@ -12,6 +12,7 @@ import { buffer as readStream } from 'node:stream/consumers';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { createMethods, fileSchema } from '@librechat/data-schemas';
 import {
+  EImageOutputType,
   FileContext,
   FileSources,
   EToolResources,
@@ -39,6 +40,7 @@ import { prepareQueuedCodeFileContext } from './queued';
 import { primeResources } from '~/agents/resources';
 import { classifyCodeArtifact } from './classify';
 import { createCodeFileDeleter } from './delete';
+import { prepareImageUpload } from '../format';
 import { processCodeOutput } from './process';
 import { selectCodeFiles } from './priming';
 import * as s3 from '~/cdn/s3';
@@ -70,7 +72,7 @@ describe('Generated file snapshots', () => {
     } as unknown as typeof req;
     const saveBuffer: NonNullable<
       ReturnType<CodeOutputProcessorDeps['getStrategyFunctions']>['saveBuffer']
-    > = (input) => saveLocalBuffer({ ...input, paths: paths(), basePath: 'uploads' });
+    > = (input) => saveLocalBuffer({ ...input, paths: paths() });
     deps = {
       fileStorage: { ...methods, recovery: createFileProvisionRecovery() },
       claimCodeFile: methods.claimCodeFile,
@@ -91,19 +93,21 @@ describe('Generated file snapshots', () => {
         conversationId: input.conversationId,
         expiresAt: input.expiresAt,
       }),
-      convertImage: async (_req, input, _detail, filename) => {
-        const buffer = await sharp(input).webp({ lossless: true }).toBuffer();
-        return {
-          filepath: await saveBuffer({
-            userId: user,
-            tenantId: req.user.tenantId,
-            buffer,
-            fileName: filename,
-            basePath: 'uploads',
-          }),
-          bytes: buffer.length,
-          sha256: createHash('sha256').update(buffer).digest('hex'),
-        };
+      convertImage: async (_req, buffer, resolution, fileName) => {
+        const image = await prepareImageUpload({
+          buffer,
+          fileName,
+          resolution,
+          outputType: req.config.imageOutputType,
+        });
+        const filepath = await saveBuffer({
+          userId: user,
+          tenantId: req.user.tenantId,
+          basePath: 'images',
+          buffer: image.buffer,
+          fileName: image.fileName,
+        });
+        return { filepath, bytes: image.buffer.length, sha256: image.sha256 };
       },
       getStrategyFunctions: () => ({ saveBuffer }),
       determineFileType: async () => undefined,
@@ -808,6 +812,37 @@ describe('Generated file snapshots', () => {
     expect(second.filename).toBe('report.txt');
   });
 
+  it.each(['gif', 'webp'] as const)(
+    'keeps all %s frames after saving and reopening',
+    async (format) => {
+      req.config.imageOutputType = EImageOutputType.PNG;
+      const delay = [100, 200, 300];
+      // A GIF can repeat a frame. Lossy WebP can merge frames that differ by one shade.
+      const raw = Buffer.concat([0, 0, 255].map((value) => Buffer.alloc(32 * 32 * 3, value)));
+      if (format === 'webp') {
+        raw[0] = 1;
+      }
+      const input = sharp(raw, { raw: { width: 32, height: 96, channels: 3, pageHeight: 32 } });
+      const buffer = await (
+        format === 'gif'
+          ? input.gif({ delay, keepDuplicateFrames: true })
+          : input.withExif({ IFD0: { Artist: 'private' } }).webp({ delay, lossless: true })
+      ).toBuffer();
+      expect((await sharp(buffer).metadata()).pages).toBe(3);
+      const saved = await emit(buffer, 'animation', `plot.${format}`);
+      const { file, bytes } = await reload(saved.file_id);
+      const metadata = await sharp(bytes).metadata();
+      expect(metadata).toMatchObject({ format, pages: 3, delay, width: 32, height: 32 });
+      expect(metadata.exif).toBeUndefined();
+      expect(saved.type).toBe(`image/${format}`);
+      expect(file.type).toBe(saved.type);
+      expect(file.filepath).toMatch(new RegExp(`[.]${format}$`));
+      expect(file.metadata?.codeOutput?.sha256).toBe(
+        createHash('sha256').update(bytes).digest('hex'),
+      );
+    },
+  );
+
   it('keeps each image generation after conversion and reload', async () => {
     const blue = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'blue' } })
       .png()
@@ -817,12 +852,8 @@ describe('Generated file snapshots', () => {
       .toBuffer();
     const first = await emit(blue, 'image-1', 'nested/chart.png');
     const second = await emit(red, 'image-2', 'nested/chart.png');
-    expect((await reload(first.file_id)).bytes).toEqual(
-      await sharp(blue).webp({ lossless: true }).toBuffer(),
-    );
-    expect((await reload(second.file_id)).bytes).toEqual(
-      await sharp(red).webp({ lossless: true }).toBuffer(),
-    );
+    expect((await reload(first.file_id)).bytes).toEqual(await sharp(blue).webp().toBuffer());
+    expect((await reload(second.file_id)).bytes).toEqual(await sharp(red).webp().toBuffer());
     expect(first.filepath).not.toBe(second.filepath);
   });
 

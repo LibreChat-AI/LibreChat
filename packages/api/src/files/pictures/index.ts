@@ -4,7 +4,7 @@ import { InvalidImageError } from '../upload/errors';
 import { runElsewhere } from './service';
 import * as steps from './steps';
 
-export { MAX_FRAMES, MAX_PIXELS, isKeepable } from './steps';
+export { MAX_FRAMES, MAX_PIXELS, isKeepable, withinPictureLimits } from './steps';
 export type { Picture, PictureFacts, PictureFit, PicturePass, PictureSize } from './steps';
 export type { PictureOptions } from './service';
 
