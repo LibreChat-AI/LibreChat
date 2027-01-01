@@ -11,6 +11,7 @@ import type {
   ChannelInboundFileRef,
   ChannelInboundFileSkipReason,
   ChannelRunActivity,
+  ChannelRunLiveTask,
   ChannelDeliveryPart,
   ChannelRunPreview,
   ChannelRunView,
@@ -202,10 +203,17 @@ export function liveStatusText(
   return `${text} ${time}`;
 }
 
-function closingTasks(stream: PreviewStream): SlackStreamChunk[] {
+/**
+ * The cards to send as a stream closes. At a pause `tasks` are the handoffs made so far and every
+ * other card stays as it is; at the end an open card without an outcome has failed.
+ */
+function closingTasks(
+  stream: Pick<PreviewStream, 'taskDisplayMode' | 'tasks' | 'planAnnounced'>,
+  tasks: readonly ChannelRunLiveTask[] = [],
+  paused = false,
+): SlackStreamChunk[] {
   if (!stream.taskDisplayMode) return [];
   const sent: NonNullable<PreviewStream['tasks']> = stream.tasks ?? new Map();
-  const tasks = stream.terminalTasks ?? [];
   const unseen = tasks.filter((task) => !sent.has(task.id));
   const kept = new Set(unseen.slice(-MAX_FINALIZE_NEW_TASKS).map((task) => task.id));
   const relevant = tasks.filter((task) => sent.has(task.id) || kept.has(task.id));
@@ -215,6 +223,7 @@ function closingTasks(stream: PreviewStream): SlackStreamChunk[] {
     stream.taskDisplayMode,
     stream.planAnnounced === true,
   );
+  if (paused) return chunks;
   // Old responses and interrupted runs can lack a final row for an open card.
   const ended = new Set(tasks.map((task) => task.id));
   for (const task of sent.values()) {
@@ -743,9 +752,11 @@ export class ChannelWorker {
       assertView(run, fence, this.config.CHANNEL_ID);
       if (grant && run.snapshot?.responseId && run.snapshot.responseId !== grant.responseId)
         throw new Error('Response projection changed');
-      if (run.tasks?.length) {
+      /** Only `advance` returns these; the run that a progress write returns has none. */
+      const { tasks } = run;
+      if (tasks?.length) {
         const stream = this.previews.stream(run.runId, Date.now());
-        if (stream) stream.terminalTasks = run.tasks;
+        if (stream) stream.terminalTasks = tasks;
       }
       if (run.plan) break;
       run = await syncProgress(run);
@@ -756,7 +767,7 @@ export class ChannelWorker {
       )
         run = await syncProgress(run);
       if (run.state !== 'delivering' || !run.snapshot) {
-        run = await this.preview(run, fence, bundle, signal, check);
+        run = await this.preview(tasks ? { ...run, tasks } : run, fence, bundle, signal, check);
         await this.liveStatus(run, bundle, signal, check);
       }
       if (run.state === 'delivering' && run.snapshot) {
@@ -1285,7 +1296,7 @@ export class ChannelWorker {
       ts: stream.ts,
       tail: finalized.tail,
       taskDisplayMode: stream.taskDisplayMode,
-      tasks: closingTasks(stream),
+      tasks: closingTasks(stream, stream.terminalTasks),
       blocks: finalized.blocks,
     };
   }
@@ -1314,24 +1325,30 @@ export class ChannelWorker {
     try {
       const session = { ...target, ...streamSession(run, bundle) };
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+      const team = run.admission.actor.teamId;
+      const own = stream?.key === key ? stream : undefined;
+      const paused = run.snapshot?.status === 'requires_action';
+      // A handoff made before a pause is sent even to another process's stream: nothing can later.
+      const mode = bundle.delivery.preview?.taskDisplayMode;
+      const closing =
+        own ?? (paused && mode && mode !== 'off' ? { taskDisplayMode: mode } : undefined);
       const tasks =
-        stream?.key === key &&
-        terminalSnapshot(run) &&
-        !this.previews.chunksRefusedBy(stream.team, now)
-          ? closingTasks(stream)
+        closing && (paused || terminalSnapshot(run)) && !this.previews.chunksRefusedBy(team, now)
+          ? closingTasks(closing, paused ? run.tasks : own?.terminalTasks, paused)
           : [];
       if (tasks.length) {
         try {
           await this.slack.finalizeStream(
             bundle.credentials.botToken,
-            { ...session, text: '', taskDisplayMode: stream?.taskDisplayMode, tasks },
+            { ...session, text: '', taskDisplayMode: closing?.taskDisplayMode, tasks },
             deadline,
           );
           return;
         } catch (error) {
-          if (!(error instanceof SlackWriteError) || !chunkRejections.has(error.platform))
-            throw error;
-          this.previews.refuseChunks(run.admission.actor.teamId, now);
+          if (!(error instanceof SlackWriteError)) throw error;
+          if (chunkRejections.has(error.platform)) this.previews.refuseChunks(team, now);
+          // How another process started its stream is unknown, so it is still only stopped.
+          else if (own) throw error;
         }
       }
       await this.slack.stopStream(bundle.credentials.botToken, session, deadline);

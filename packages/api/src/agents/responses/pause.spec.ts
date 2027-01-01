@@ -8,17 +8,18 @@ import { Run, Providers, Constants } from '@librechat/agents';
 import { FakeChatModel } from '@langchain/core/utils/testing';
 import { AIMessageChunk, HumanMessage } from '@langchain/core/messages';
 import {
-  FileSources,
-  channelConfigSchema,
-  Constants as ChatConstants,
-} from 'librechat-data-provider';
-import {
   createResponseStorage,
   tenantStorage,
   runAsSystem,
   createModels,
   createMethods,
 } from '@librechat/data-schemas';
+import {
+  FileSources,
+  channelConfigSchema,
+  channelPreviewConfigSchema,
+  Constants as ChatConstants,
+} from 'librechat-data-provider';
 import type { AppConfig, IRole, ResponseStorage } from '@librechat/data-schemas';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { Agent } from 'librechat-data-provider';
@@ -55,15 +56,16 @@ import {
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
   __resetCheckpointerForTests,
 } from '../checkpointer';
+import { buildPendingBackgroundResponse, createBackgroundResponseService } from './background';
 import { buildEffectiveToolApprovalPolicy, markToolApprovalAllowAlways } from '../hitl/allow';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createResponseResumeAdmission, createResponseResumeValidation } from './resume';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createAskUserQuestionTool } from '../hitl/askUserQuestionTool';
+import { createChannelResponseProjection } from '~/channels/responses';
 import { createResponseAccountingCollector } from './accounting';
 import { NO_CHAT_PROJECT_CONTEXT_KEY } from '~/projects/context';
 import { ContentFilterError } from '~/middleware/contentFilter';
-import { buildPendingBackgroundResponse } from './background';
 import { createResponseDecisionSubmission } from './decision';
 import { resolveToolApprovalResume } from '../hitl/resume';
 import { enrollAgentExecution } from '../remote/lifecycle';
@@ -79,6 +81,7 @@ import { createAgentRunEnvelope } from '../envelope';
 import { responsePrivateReasoning } from './types';
 import { pauseResponseForReview } from './pause';
 import { executeAgentRun } from '../remote/host';
+import { createResponseReview } from './review';
 import { createResponseTurn } from './turn';
 import { REVIEW_EXPIRED } from './expiry';
 
@@ -839,6 +842,57 @@ describe('a handoff before a pause', () => {
       jobs: manager,
       cleanupCheckpoint: cleanupResponseCheckpoint,
     });
+
+  it('shows the channel of the waiting run the switch that happened', () =>
+    scoped(async () => {
+      const record = await pausedAfterHandoff();
+      const review = createResponseReview({ jobs: manager, publicBaseURL: 'http://localhost/' });
+      const service = createBackgroundResponseService({
+        storage,
+        authorize: async () => true,
+        observe: review.observe,
+        recoverTerminal: createResponseCompletion({
+          storage,
+          cleanupCheckpoint: cleanupResponseCheckpoint,
+          confirmExecution: createResponseExecutionConfirmation(manager),
+          releaseExecution: createResponseExecutionRelease(manager),
+        }).finish,
+        enqueue: async () => {
+          throw new Error('Projection must not enqueue');
+        },
+        resolveContinuation: async () => {
+          throw new Error('Projection must not rebuild history');
+        },
+        cancel: async () => {},
+      });
+      const project = createChannelResponseProjection({
+        storage,
+        readResponse: service.retrieve,
+        cancelResponse: service.cancel,
+      });
+      const run = {
+        tenantId: owner.tenantId,
+        agentId: record.agentId,
+        runId: 'run-1',
+        receivedAt: Date.now(),
+        principal: { userId: owner.userId, channelRevision: 'revision' },
+        cancellationRequested: false,
+        execution: {
+          protocol: 'responses' as const,
+          responseId,
+          requestId: 'run-1',
+          conversationId: record.conversationId,
+          parentMessageId: record.parentMessageId,
+        },
+      } as Parameters<typeof project>[0];
+      const shown = await project(run);
+      expect(shown.snapshot.status).toBe('requires_action');
+      expect(shown.tasks).toEqual(confirmed);
+      const untitled = channelPreviewConfigSchema.parse({ taskDisplayMode: 'off' });
+      expect((await project(run, untitled)).tasks).toEqual([
+        { id: 'handoff', name: 'Agent', status: 'complete' },
+      ]);
+    }));
 
   it('keeps it when the owner stops the paused run', () =>
     scoped(async () => {

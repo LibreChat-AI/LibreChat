@@ -353,7 +353,7 @@ export interface ChannelRunView {
   signInUrl?: string;
   /** The answer so far while the run works; never stored with the run. */
   live?: ChannelRunLive;
-  /** Terminal tool-step outcomes from the final response; never stored with the run. */
+  /** Final tool-step outcomes, and at a pause the handoffs made; never stored with the run. */
   tasks?: ChannelRunLiveTask[];
   /** Latest Slack input message key already consumed in this actor's lane, for intervening-reply hydration. */
   previousExternalMessageKey?: string;

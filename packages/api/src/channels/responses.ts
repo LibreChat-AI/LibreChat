@@ -45,7 +45,7 @@ export interface ChannelResponseProjection {
   generationCreatedAt?: number;
   /** The answer so far while the response runs; for the gateway only, never stored. */
   live?: ChannelRunLive;
-  /** Terminal task outcomes for the gateway only, omitted from the run snapshot. */
+  /** Final task outcomes for the gateway only, omitted from the run snapshot. */
   tasks?: ChannelRunLiveTask[];
 }
 
@@ -178,6 +178,11 @@ function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
   }
 }
 
+/** A handoff's card names its target only while the channel shows titles. */
+function handoffTask(task: ChannelRunLiveTask, showTitles: boolean): ChannelRunLiveTask {
+  return showTitles ? task : { ...task, name: 'Agent' };
+}
+
 /**
  * Open calls are omitted from interrupted Responses. The private handoff rows survive that
  * filter, and only a recorded switch can complete a transfer, even on a successful response.
@@ -211,7 +216,7 @@ function responseTasks(response: Response, showTitles: boolean): ChannelRunLiveT
       !isFailedToolOutput(result.output);
     tasks.push({ ...identity, status: succeeded ? 'complete' : 'error' });
   }
-  for (const task of handoffs.values()) tasks.push(showTitles ? task : { ...task, name: 'Agent' });
+  for (const task of handoffs.values()) tasks.push(handoffTask(task, showTitles));
   return tasks;
 }
 
@@ -292,7 +297,11 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
         : undefined;
     const showTitles = settings?.mode !== 'off' && settings?.taskDisplayMode !== 'off';
     if (!showTitles && preview) delete preview.tasks;
-    const tasks = terminal ? responseTasks(response, showTitles) : undefined;
+    /* A run that waits reports only the switches it made: its other tasks are still open. */
+    let tasks: ChannelRunLiveTask[] | undefined;
+    if (terminal) tasks = responseTasks(response, showTitles);
+    else if (status === 'requires_action')
+      tasks = response[responseHandoffs]?.map((task) => handoffTask(task, showTitles));
     const incomplete = reachedLimit(response);
     const reason = failureReason(response);
     const skipped = leftOut(response);

@@ -98,7 +98,11 @@ function view(record: StoredResponseRecord): Response {
   const response = record.responseJSON
     ? (JSON.parse(record.responseJSON) as Response)
     : buildPendingBackgroundResponse(record);
-  if (record.channelHandoffs) response[responseHandoffs] = record.channelHandoffs;
+  /* While a run waits, the switches made before the pause are on its review checkpoint. */
+  const handoffs =
+    record.channelHandoffs ??
+    (response.required_action ? record.review?.channelHandoffs : undefined);
+  if (handoffs) response[responseHandoffs] = handoffs;
   return response;
 }
 

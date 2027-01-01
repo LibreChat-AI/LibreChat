@@ -652,7 +652,37 @@ describe('the answer so far', () => {
         mongoose.models.Agent.updateOne({ _id: agent._id }, { tenantId: 'other' }).exec(),
       );
       expect(await title()).toBe('Agent');
-      await runAsSystem(() => mongoose.models.Agent.deleteOne({ _id: agent._id }).exec());
+      /** A name the preview already showed is read again when the answer ends. */
+      const shownThenEnded = async (take: () => Promise<unknown>) => {
+        const titles = createHandoffTitles(owner, createMethods(mongoose).getRemoteAgentNames);
+        let shown!: () => void;
+        const found = new Promise<void>((resolve) => {
+          shown = resolve;
+        });
+        titles.name('child', shown);
+        await found;
+        expect(titles.name('child')).toBe('Team Writer');
+        await take();
+        const tasks = await titles.finish(new Map([['handoff', transfer('handoff')]]));
+        return tasks?.[0].name;
+      };
+      await runAsSystem(() =>
+        mongoose.models.Agent.updateOne({ _id: agent._id }, { tenantId: owner.tenantId }).exec(),
+      );
+      expect(
+        await shownThenEnded(() =>
+          mongoose.models.AclEntry.updateOne({ _id: grant._id }, { permBits: 0 }),
+        ),
+      ).toBe('Agent');
+      await mongoose.models.AclEntry.updateOne(
+        { _id: grant._id },
+        { permBits: PermissionBits.VIEW },
+      );
+      expect(
+        await shownThenEnded(() =>
+          runAsSystem(() => mongoose.models.Agent.deleteOne({ _id: agent._id }).exec()),
+        ),
+      ).toBe('Agent');
       expect(await title()).toBe('Agent');
     }));
 
