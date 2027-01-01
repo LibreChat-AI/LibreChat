@@ -3579,7 +3579,7 @@ describe('saving a subscription, and the tool access it renews', () => {
       return req;
     }
     const loads = async (req: ReturnType<typeof delivery>, detail?: object) => {
-      if (detail) req.body = { ...req.body, agentTrigger: undefined, agentEvent: { detail } };
+      if (detail) Object.assign(req.body?.agentTrigger as object, { detail });
       const input = inputFor(req);
       await place(input);
       return grantExecution(input.context)!.narrow(AGENT, ['web_search']);
