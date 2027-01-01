@@ -146,7 +146,7 @@ stay refused. The server log names the File `_id` of each. For each one:
    namespace, and verify that none remain. Do not delete the vectors of other
    files that share its `file_id`.
 3. Run `npm run recover-file-embeddings -- <File _id> <user id> <tenant id or
---no-tenant> --confirm-offline-vectors-absent`.
+   --no-tenant> --confirm-offline-vectors-absent`.
 4. To delete the account, keep LibreChat stopped, start the RAG API, and run
    `npm run delete-user <email>`. To delete only the file, start LibreChat and
    delete it before it is used in a chat again, because a new search would index
@@ -257,22 +257,7 @@ interface:
 endpoints:
   agents:
     # Preserve your existing list; remove only web_search.
-    capabilities:
-      [
-        deferred_tools,
-        execute_code,
-        file_search,
-        artifacts,
-        subagents,
-        actions,
-        context,
-        skills,
-        memory,
-        ask_user_question,
-        tools,
-        chain,
-        ocr,
-      ]
+    capabilities: [deferred_tools, execute_code, file_search, artifacts, subagents, actions, context, skills, memory, ask_user_question, tools, chain, ocr]
 ```
 
 An explicit YAML grant is reapplied on restart. After recovery, remove the field
@@ -467,7 +452,6 @@ no document rewrites, no changes to other collections, and no startup flag.
    Do not use it to skip the preceding rollout. Automatic model index creation is
    disabled in the maintenance process. Index operations run serially and use the
    existing DocumentDB index-build retry/polling helper. Run only one migrator.
-
 5. Require exit status zero. Inspect `db.mcpnames.getIndexes()`: the full unique
    `name_1_tenantId_1` index must exist and the legacy `name_1` must be absent.
    Test cross-tenant same-title creation and single/bulk deletion in staging,
