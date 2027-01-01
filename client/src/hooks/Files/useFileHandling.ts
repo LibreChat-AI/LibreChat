@@ -141,7 +141,6 @@ type UploadRecovery = UploadLifecycleCallbacks & {
   dismissWarning?: () => void;
   body?: FormData;
   controller?: AbortController;
-  composerIndex?: number;
   preserveOnError?: boolean;
   onFileSearchSuccess?: () => void;
   /** A chip from `holdFiles` whose file has not arrived yet. */
@@ -221,8 +220,8 @@ export const clearUploadRecovery = (
         const agent = agentUploadOf(recovery.body);
         if (agent) storeCanceledAgentUpload(fileId, agent);
         if (canceled) removeDraftFile(fileId);
-        const index = recovery.composerIndex ?? 0;
-        storePendingDiscardIds(index, [...new Set([...loadPendingDiscardIds(index), fileId])]);
+        /* Every mounted cleanup reads the list of the first pane, also for the side chat. */
+        storePendingDiscardIds(0, [...new Set([...loadPendingDiscardIds(0), fileId])]);
       }
       recovery.controller?.abort();
       recovery.dispose?.();
@@ -958,7 +957,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       const recovery: UploadRecovery =
         usesAssignedId && assignedRecovery
           ? assignedRecovery
-          : { ...uploadLifecycle, status: 'staged', composerIndex: index };
+          : { ...uploadLifecycle, status: 'staged' };
       recovery.filename = originalFile.name;
       uploadErrorCallbacks.set(file_id, recovery);
       let currentPreview: string | undefined;
@@ -1270,9 +1269,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     const fileList = Array.from(_files);
     const assignedFileId = lifecycle?.fileId;
     const assignedRecovery: UploadRecovery | undefined =
-      assignedFileId && lifecycle
-        ? { ...lifecycle, status: 'staged', composerIndex: index }
-        : undefined;
+      assignedFileId && lifecycle ? { ...lifecycle, status: 'staged' } : undefined;
     if (assignedFileId && assignedRecovery) {
       const previous = uploadErrorCallbacks.get(assignedFileId);
       if (previous?.held === true) {
@@ -1353,7 +1350,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const holdFiles = (pending: Pick<ExtendedFile, 'filename' | 'type' | 'size'>[]) =>
     pending.map((entry) => {
       const file_id = v4();
-      const recovery: UploadRecovery = { status: 'staged', composerIndex: index, held: true };
+      const recovery: UploadRecovery = { status: 'staged', held: true };
       const release = () =>
         deleteFileById(file_id, (current) => {
           const held = current.get(file_id);

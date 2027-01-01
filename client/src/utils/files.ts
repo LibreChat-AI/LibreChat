@@ -1109,8 +1109,12 @@ export const storeCanceledAgentUpload = (fileId: string, agent: AgentUpload): vo
   }
 };
 
-export const getCanceledAgentUpload = (fileId: string): AgentUpload | undefined =>
-  readCanceledAgentUploads()[fileId];
+/** Returns the agent and forgets it, as the record to delete names it from then on. */
+export const takeCanceledAgentUpload = (fileId: string): AgentUpload | undefined => {
+  const { [fileId]: agent, ...rest } = readCanceledAgentUploads();
+  if (agent) sessionStorage.setItem(CANCELED_AGENT_UPLOADS_KEY, JSON.stringify(rest));
+  return agent;
+};
 
 export type PasteAsFileContext = {
   /** The user's `pasteLongTextAsFile` preference. */

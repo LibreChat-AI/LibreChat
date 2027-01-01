@@ -4,6 +4,7 @@ import { renderHook, act } from '@testing-library/react';
 import type * as DataProvider from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
 import type { AgentUpload, FilesDraft, PendingFileDeletion } from '~/utils';
+import type * as FileUtils from '~/utils/files';
 import type { ExtendedFile } from '~/common';
 
 const mockNewConversation = jest.fn();
@@ -119,14 +120,9 @@ jest.mock('~/utils', () => ({
     };
   },
   takeRetainedFileDeletions: () => mockState.retainedDeletions,
-  getCanceledAgentUpload: (fileId: string) => mockState.canceledAgentUploads[fileId],
+  takeCanceledAgentUpload: (fileId: string) => mockState.canceledAgentUploads[fileId],
   groupFileDeletions: (records: PendingFileDeletion[]) =>
-    [records.filter(({ agent }) => !agent), ...records.filter(({ agent }) => agent).map((r) => [r])]
-      .filter((group) => group.length > 0)
-      .map((group) => ({
-        files: group.map(({ agent: _agent, ...file }) => file),
-        ...group[0].agent,
-      })),
+    jest.requireActual<typeof FileUtils>('~/utils/files').groupFileDeletions(records),
   claimFileDeletionRetries: (records: typeof mockState.retainedDeletions) => {
     const unique = Array.from(new Map(records.map((record) => [record.file_id, record])).values());
     mockState.retainedDeletions = unique;
@@ -1003,7 +999,7 @@ describe('useNewChat', () => {
     });
   });
 
-  it('names the agent when it removes a canceled upload of an agent', async () => {
+  it('names the agent once for all its canceled uploads', async () => {
     const { EToolResources } = jest.requireActual<typeof DataProvider>('librechat-data-provider');
     const agent = { agent_id: 'agent_1', tool_resource: EToolResources.file_search };
     const record = (id: string) => ({
@@ -1013,9 +1009,9 @@ describe('useNewChat', () => {
       source: 'local',
       embedded: true,
     });
-    mockState.persistedPendingDiscardIds = ['for-agent', 'for-chat'];
-    mockState.canceledAgentUploads = { 'for-agent': agent };
-    mockState.fileList = [record('for-agent'), record('for-chat')];
+    mockState.persistedPendingDiscardIds = ['first', 'for-chat', 'second'];
+    mockState.canceledAgentUploads = { first: agent, second: agent };
+    mockState.fileList = [record('first'), record('for-chat'), record('second')];
     await act(async () => {
       renderHook(() => useNewChat());
     });
@@ -1027,7 +1023,10 @@ describe('useNewChat', () => {
       embedded: true,
     });
     expect(mockDeleteFiles).toHaveBeenCalledTimes(2);
-    expect(mockDeleteFiles).toHaveBeenCalledWith({ files: [sent('for-agent')], ...agent });
+    expect(mockDeleteFiles).toHaveBeenCalledWith({
+      files: [sent('first'), sent('second')],
+      ...agent,
+    });
     expect(mockDeleteFiles).toHaveBeenCalledWith({ files: [sent('for-chat')] });
   });
 

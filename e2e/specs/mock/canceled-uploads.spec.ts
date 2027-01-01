@@ -11,6 +11,7 @@ import {
   selectMockEndpoint,
   uploadViaUnifiedButton,
 } from './helpers';
+import { openBeside } from './scenarios/side-chat.helpers';
 import { openAgentBuilder } from './agents.helpers';
 
 const text = (name: string) => ({ name, mimeType: 'text/markdown', content: `# ${name}\n` });
@@ -71,6 +72,27 @@ test.describe('canceled uploads', () => {
     await expect(
       page.getByTestId('composer-tray').getByRole('button', { name, exact: true }),
     ).toBeVisible();
+  });
+
+  test('leave no file behind in a chat that is open beside another', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { side } = await openBeside(page, 'canceled');
+    const name = `${uniqueName('side')}.md`;
+    const { recorded, release } = await holdAnswer(page);
+    await side.getByRole('button', { name: 'Attach and tools', exact: true }).click();
+    const chooser = page.waitForEvent('filechooser');
+    await page
+      .getByRole('dialog', { name: 'Attach and tools', exact: true })
+      .getByRole('button', { name: /^(From local computer|Upload to provider)$/ })
+      .click();
+    const { content, ...file } = text(name);
+    await (await chooser).setFiles({ ...file, buffer: Buffer.from(content) });
+    await recorded;
+    expect(await listed(page, name)).toHaveLength(1);
+
+    await side.getByRole('button', { name: 'Remove file', exact: true }).click();
+    release(false);
+    await expect.poll(() => listed(page, name), { timeout: 30_000 }).toEqual([]);
   });
 
   test('keep the file when the connection was lost', async ({ page }) => {

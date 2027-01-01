@@ -1,4 +1,5 @@
 import React from 'react';
+import { SIDE_CHAT_PANE } from '@librechat/chat/react';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import {
   megabyte,
@@ -97,12 +98,14 @@ jest.mock('~/Providers/AgentsMapContext', () => ({
   useAgentsMapContext: () => mockAgentsMap,
 }));
 
+let mockPane = 0;
 jest.mock('~/Providers/ChatContext', () => ({
   useChatContext: jest.fn(() => ({
     files: new Map(),
     setFiles: jest.fn(),
     setFilesLoading: mockSetFilesLoading,
     conversation: mockConversation,
+    index: mockPane,
   })),
 }));
 
@@ -505,6 +508,14 @@ describe('useFileHandling', () => {
       expect(utils().retainFileDeletion).toHaveBeenCalledWith(
         expect.objectContaining({ file_id: 'stored', filepath: '/uploads/stored.txt' }),
       );
+    });
+
+    it('is marked where the mounted cleanup looks when it was in the side chat', async () => {
+      mockPane = SIDE_CHAT_PANE;
+      const { result, fileId } = await upload();
+      act(() => result.current.abortUpload(fileId));
+      mockPane = 0;
+      expect(utils().storePendingDiscardIds).toHaveBeenCalledWith(0, [fileId]);
     });
 
     it('is remembered with its agent when it was for one', async () => {

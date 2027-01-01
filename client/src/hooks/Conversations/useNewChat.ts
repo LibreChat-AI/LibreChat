@@ -17,7 +17,6 @@ import {
   clearMessagesCache,
   clearRetainedFileDeletion,
   failedFileIdsFrom,
-  getCanceledAgentUpload,
   getFilesDraft,
   getNewConversationDraftId,
   collectDraftedAttachmentIds,
@@ -35,6 +34,7 @@ import {
   storePendingDiscardIds,
   subscribePendingDiscardIds,
   subscribeRetainedFileDeletions,
+  takeCanceledAgentUpload,
   takeRetainedFileDeletions,
 } from '~/utils';
 import { useGetFiles, useGetFileConfig, useDeleteFilesMutation } from '~/data-provider';
@@ -273,7 +273,7 @@ export default function useNewChat({
         }
         const deletableRecord = toDeletableRecord(record);
         if (deletableRecord != null) {
-          deletable.push({ ...deletableRecord, agent: getCanceledAgentUpload(fileId) });
+          deletable.push({ ...deletableRecord, agent: takeCanceledAgentUpload(fileId) });
         }
       }
       /** Deletions other flows retained after a failed request ride along: their payloads
