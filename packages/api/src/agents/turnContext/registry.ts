@@ -176,7 +176,7 @@ const isProviderTool = (tool: unknown) =>
  * the model, the agent's own setup (instructions, subagents, handoffs) and the
  * provider tools, which the dispatcher cannot reach.
  */
-function collectSegmentProfile({ agent }: SendSnapshot): Array<[string, string]> {
+function collectSegmentProfile({ agent, toolGroups }: SendSnapshot): Array<[string, string]> {
   const key = (name: string) => `${SEGMENT_KEY_PREFIX}${name}`;
   const entries: Array<[string, string]> = [
     [
@@ -195,6 +195,10 @@ function collectSegmentProfile({ agent }: SendSnapshot): Array<[string, string]>
     ],
     [key('provider_tools'), canonicalJson((agent.tools ?? []).filter(isProviderTool))],
   ];
+  /** A start made without its tool groups: the next turn that can read them makes it anew. */
+  if (toolGroups == null) {
+    entries.push([key('tools_unread'), 'true']);
+  }
   if (agent.provider != null) {
     const model = agent.model_parameters?.model ?? agent.model ?? null;
     entries.unshift([

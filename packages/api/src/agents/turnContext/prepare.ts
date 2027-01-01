@@ -132,7 +132,9 @@ let warnedAboutSdk = false;
 
 /**
  * The primary agent's tool groups, sampled for the turn context. Groups need the
- * agents SDK's dispatcher; without it the tools stay as loaded, with one warning.
+ * agents SDK's dispatcher; without it the tools stay as loaded, with one warning. They stay as
+ * loaded too when a read of the MCP servers fails: loading left hidden servers out already, and
+ * without groups nothing anchored or announced earlier about a server reaches the model.
  */
 export async function sampleToolGroups(
   agent: TurnContextAgent & Pick<MCPInstructionsOptions, 'requestScopedConnections'>,
@@ -161,37 +163,43 @@ export async function sampleToolGroups(
   const { requestScopedConnections } = agent;
   const options =
     requestScopedConnections != null ? { requestScopedConnections, agentId: agent.id } : undefined;
-  return collectToolGroups({
+  let failed = false;
+  const read = async <T>(what: string, load: () => Promise<T>, empty: T): Promise<T> => {
+    try {
+      return await load();
+    } catch (error) {
+      failed = true;
+      logger.error(`[turnContext] Failed to read ${what}`, getSafeErrorMetadata(error));
+      return empty;
+    }
+  };
+  const groups = await collectToolGroups({
     agent,
     getHidden: () =>
-      getHiddenServers != null
-        ? getHiddenServers(user)
-        : getHiddenMCPServerNames(resolvedRegistry, user),
-    getInstructions: async (servers) => {
-      try {
-        const configServers = await resolveMCPConfig?.();
-        if (getServerInstructions != null) {
-          return await getServerInstructions(servers, configServers, user, options);
-        }
-        if (resolvedManager != null) {
-          return await getMCPServerInstructions(
-            resolvedManager,
-            servers,
-            configServers,
-            user,
-            options,
-          );
-        }
-        return {};
-      } catch (error) {
-        logger.error(
-          '[turnContext] Failed to read MCP server instructions',
-          getSafeErrorMetadata(error),
-        );
-        throw error;
-      }
-    },
+      read<ReadonlySet<string>>(
+        'hidden MCP servers',
+        async () =>
+          getHiddenServers != null
+            ? getHiddenServers(user)
+            : getHiddenMCPServerNames(resolvedRegistry, user),
+        new Set(),
+      ),
+    getInstructions: (servers) =>
+      read<Record<string, string>>(
+        'MCP server instructions',
+        async () => {
+          const configServers = await resolveMCPConfig?.();
+          if (getServerInstructions != null) {
+            return getServerInstructions(servers, configServers, user, options);
+          }
+          return resolvedManager != null
+            ? getMCPServerInstructions(resolvedManager, servers, configServers, user, options)
+            : {};
+        },
+        {},
+      ),
   });
+  return failed ? undefined : groups;
 }
 
 /**

@@ -160,7 +160,10 @@ const summaryPart = (retainedFromMessageId?: string) => ({
 
 const last = (texts: Array<string | undefined>) => texts[texts.length - 1];
 /** The declared-reset profile every anchor records; it renders nothing. */
-const SEGMENT_KEYS = ['segment:model', 'segment:agent', 'segment:provider_tools'];
+/** No tool groups are sampled here, so each start is one without them. */
+const SEGMENT_KEYS = ['model', 'agent', 'provider_tools', 'tools_unread'].map(
+  (name) => `segment:${name}`,
+);
 
 describe('planTurnContext', () => {
   const base: State = { project: 'Quote prices in EUR.', memory: 'Likes tea.', webSearch: true };

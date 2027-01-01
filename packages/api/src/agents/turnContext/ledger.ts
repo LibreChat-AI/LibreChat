@@ -369,6 +369,12 @@ export function planTurnContext({
   const retainedKnown = new Map<string, string>(known);
   let windowStart = Math.max(segment.visibleFrom, retainedFrom ?? segment.visibleFrom);
   const withheld = getWithheldKeys(live, known.keys());
+  if (snapshot.toolGroups == null) {
+    /** Unread, not switched off: this turn says and stores nothing about them. */
+    for (const entries of [anchor, ...messages.map(({ contextUpdates }) => contextUpdates)]) {
+      entries?.forEach(({ key }) => isToolGroupKey(key) && withheld.add(key));
+    }
+  }
   const rendered = renderAnchor(anchor, withheld, snapshot.agent);
   const anchoredToolNames = collectAnchoredToolNames(anchor);
   const anchoredKeys = new Set(anchor.map(({ key }) => key));

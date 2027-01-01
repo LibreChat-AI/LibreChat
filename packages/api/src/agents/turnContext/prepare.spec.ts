@@ -1223,33 +1223,73 @@ describe('turnContext tool groups integration (#19022)', () => {
     expect(liveAgent.toolDispatch).toBeUndefined();
   });
 
-  it('propagates operational failures when sampling MCP server instructions instead of anchoring empty instructions', async () => {
-    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
-    const alpha = mcpDef('search', 'alpha');
-    const liveAgent: Record<string, unknown> = {
-      id: 'ephemeral',
-      provider: 'anthropic',
-      instructions: 'Base.',
-      toolDefinitions: [alpha],
-      toolRegistry: new Map([[alpha.name, alpha]]),
-    };
-    await expect(
-      prepareTurnContext({
-        req: request({ resolvedConversation: { contextAnchor: null } }),
-        agent: liveAgent as never,
-        messages: [{ messageId: 'u1', isCreatedByUser: true }],
-        memories: Promise.resolve(undefined),
-        readers: {
-          getServerInstructions: jest
-            .fn()
-            .mockRejectedValue(new Error('MCP registry connection timed out')),
-          getHiddenServers: async () => new Set(),
-        },
-        conversationId: 'c_mcp_err',
-        db: {},
-      }),
-    ).rejects.toThrow('MCP registry connection timed out');
-  });
+  it.each(['getServerInstructions', 'getHiddenServers'])(
+    'answers with the loaded tools when %s fails, and says nothing of what it could not read',
+    async (broken) => {
+      jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+      const [alpha, beta, gamma] = ['alpha', 'beta', 'gamma'].map((name) => mcpDef('find', name));
+      const readers = {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.', beta: 'Beta rules.' }),
+        getHiddenServers: async () => new Set<string>(),
+      };
+      const down = {
+        ...readers,
+        [broken]: async () => Promise.reject(new Error('registry timed out')),
+      };
+      const turn = async (
+        messages: ReturnType<typeof history>,
+        contextAnchor: ContextEntry[] | null,
+        tools: ReturnType<typeof mcpDef>[],
+        from: typeof readers,
+      ) => {
+        const agent = {
+          id: 'ephemeral',
+          provider: 'anthropic',
+          instructions: 'Base.',
+          toolDefinitions: tools,
+          toolRegistry: new Map(tools.map((tool) => [tool.name, tool])),
+        };
+        const context = await prepareTurnContext({
+          req: request({ resolvedConversation: { contextAnchor } }),
+          agent: agent as never,
+          messages,
+          memories: Promise.resolve(undefined),
+          readers: from,
+          conversationId: 'c1',
+          db: {},
+        });
+        const told = renderAll(context, messages);
+        applyTurnContextToAgents(context);
+        return { agent, context, told, stored: context?.plan.currentEntries };
+      };
+      const [u1, a1, u2] = history();
+      const first = await turn([u1], null, [alpha], readers);
+      const start = first.context!.pending!.anchor as ContextEntry[];
+      const second = await turn([u1, a1, u2], start, [alpha, beta], readers);
+      expect(second.told[2]).toContain('Beta rules.');
+
+      /** Both servers may have been hidden since: neither is loaded, and neither is told of. */
+      const sent = { ...u2, contextUpdates: second.stored };
+      const later = [u1, a1, sent, { ...a1, messageId: 'a2' }, { ...u2, messageId: 'u3' }];
+      const unread = await turn(later, start, [gamma], down);
+      expect(unread.agent).toMatchObject({ instructions: 'Base.', toolDefinitions: [gamma] });
+      expect(unread.told.filter(Boolean)).toEqual([]);
+      expect(unread.stored).toEqual([]);
+      expect(unread.context?.pending).toBeUndefined();
+
+      const fresh = await turn([u1], null, [alpha], down);
+      expect(fresh.agent.toolDefinitions).toEqual([alpha]);
+      const made = fresh.context!.pending!.anchor as ContextEntry[];
+      const next = await turn([u1, a1, u2], made, [alpha], readers);
+      expect(next.context?.plan.reset).toEqual(['tools_unread']);
+      expect(next.context?.pending).toMatchObject({
+        messageId: 'u2',
+        anchor: expect.arrayContaining(start),
+      });
+      expect(next.context?.pending?.anchor).toHaveLength(start.length);
+      expect(next.agent.instructions).toContain('Alpha rules.');
+    },
+  );
 
   it('previews current-turn message-scoped RAG context only once in previewLines', async () => {
     const m1 = { messageId: 'u1', isCreatedByUser: true, text: 'summarize file' };

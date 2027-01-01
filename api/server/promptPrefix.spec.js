@@ -11,13 +11,20 @@ const { mkdtemp, mkdir, rm, writeFile } = require('node:fs/promises');
 
 const secret = 'prompt-prefix-test-secret';
 const owner = new ObjectId();
+const notes = 'Look a fact up before you answer.';
 const NO_PARENT = '00000000-0000-0000-0000-000000000000';
 const [recall, remember] = ['recall_fact', 'remember_fact'].map((name) => `${name}_mcp_facts`);
 
 /** The real server in a process of its own, without a client build. */
 const serverScript = `
-  const [root, entry, config] = process.argv.slice(1);
+  const [root, entry, config, api] = process.argv.slice(1);
   require(config).dist = root;
+  const { MCPManager } = require(api);
+  const { getInstructions } = MCPManager.prototype;
+  MCPManager.prototype.getInstructions = async function (...args) {
+    if (require('node:fs').existsSync('notes-down')) throw new Error('The registry timed out');
+    return getInstructions.apply(this, args);
+  };
   const { Server } = require('node:http');
   const { listen } = Server.prototype;
   Server.prototype.listen = function (...args) {
@@ -32,6 +39,7 @@ mcpServers:
   facts:
     type: stdio
     command: node
+    serverInstructions: ${notes}
     args: [${JSON.stringify(require.resolve('../../e2e/setup/fake-mcp-server.js'))}]
 endpoints:
   allowedAddresses: ['127.0.0.1:${provider}']
@@ -47,6 +55,7 @@ endpoints:
       titleConvo: false
 interface:
   agentEvents: { use: true, create: true }
+  remoteAgents: { use: true, create: true }
 `;
 
 /** One model answer as Anthropic streams it: a signed thought, then a text or a tool call. */
@@ -99,6 +108,7 @@ function readPrefix({ tools = [], system = [], messages }) {
 describe('prompt prefix of a chat with Claude', () => {
   let root;
   let mongo;
+  let db;
   let server;
   let exit;
   let base;
@@ -198,14 +208,14 @@ describe('prompt prefix of a chat with Claude', () => {
       instance: { args: process.platform === 'win32' ? [] : ['--nounixsocket'] },
     });
     const uri = mongo.getUri('prompt-prefix');
-    const client = await MongoClient.connect(uri);
-    try {
-      const user = { _id: owner, email: 'owner@example.test', role: 'ADMIN', provider: 'local' };
-      await client.db().collection('users').insertOne(user);
-    } finally {
-      await client.close();
-    }
-    const entry = [require.resolve('./index'), require.resolve('~/config/paths')];
+    db = await MongoClient.connect(uri);
+    const user = { _id: owner, email: 'owner@example.test', role: 'ADMIN', provider: 'local' };
+    await db.db().collection('users').insertOne(user);
+    const entry = [
+      require.resolve('./index'),
+      require.resolve('~/config/paths'),
+      require.resolve('@librechat/api'),
+    ];
     server = spawn(process.execPath, ['-e', serverScript, root, ...entry], {
       cwd: root,
       env: {
@@ -265,6 +275,7 @@ describe('prompt prefix of a chat with Claude', () => {
     await exit;
     provider.closeAllConnections();
     provider.close();
+    await db?.close();
     await mongo?.stop();
     if (root) await rm(root, { recursive: true, force: true });
   });
@@ -324,6 +335,77 @@ describe('prompt prefix of a chat with Claude', () => {
     await send(chat, 'And now?', [{ text: 'Still noted' }]);
     expect(requests).toHaveLength(5);
     expect(findRewrites()).toEqual([]);
+  });
+
+  describe.each(['the web chat', 'the Responses API'])('with %s', (way) => {
+    let key;
+    const ask = async (chat, text, reply) => {
+      if (way === 'the web chat') return send(chat, text, [{ text: reply }]);
+      key ??= (await api('POST', '/api/api-keys', { name: 'Prefix' })).key;
+      script = [{ text: reply }];
+      const response = await fetch(`${base}/api/agents/v1/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: agent,
+          input: text,
+          store: true,
+          previous_response_id: chat.parent,
+        }),
+      });
+      const body = await response.json();
+      expect(JSON.stringify(body)).toContain(reply);
+      chat.parent = body.id;
+      const query = { messageId: body.id };
+      const row = await until(() => db.db().collection('messages').findOne(query));
+      chat.id = row.conversationId;
+    };
+    const readStored = async ({ id }) => {
+      const query = { conversationId: id };
+      const { contextAnchor } = await db.db().collection('conversations').findOne(query);
+      const rows = await db
+        .db()
+        .collection('messages')
+        .find(query)
+        .sort({ createdAt: 1 })
+        .toArray();
+      const sent = rows.filter((row) => row.isCreatedByUser);
+      return { start: JSON.stringify(contextAnchor), sent };
+    };
+    const without = async (run) => {
+      await writeFile(join(root, 'notes-down'), '');
+      await run().finally(() => rm(join(root, 'notes-down')));
+    };
+
+    it('answers while the notes of a server cannot be read, and keeps the stored start', async () => {
+      const chat = {};
+      await ask(chat, 'First', 'One');
+      const { start } = await readStored(chat);
+      expect(start).toContain(notes);
+      await without(() => ask(chat, 'Second', 'Two'));
+      const stored = await readStored(chat);
+      expect(stored.start).toBe(start);
+      expect(stored.sent[1].contextAnchor).toBeUndefined();
+      expect(stored.sent[1].contextUpdates ?? []).toEqual([]);
+      await ask(chat, 'Third', 'Three');
+      expect(requests).toHaveLength(3);
+      const [before, , after] = requests.map(readPrefix);
+      expect(after.blocks.slice(0, before.marked)).toEqual(before.blocks.slice(0, before.marked));
+    });
+
+    it('gives a chat that began without the notes of a server its full start next time', async () => {
+      const chat = {};
+      await without(() => ask(chat, 'First', 'One'));
+      const { start } = await readStored(chat);
+      expect(start).toContain('tools_unread');
+      expect(start).not.toContain('tool:mcp:facts');
+      await ask(chat, 'Second', 'Two');
+      await ask(chat, 'Third', 'Three');
+      expect(JSON.stringify(requests[0].system)).not.toContain(notes);
+      expect(JSON.stringify(requests[1].system)).toContain(notes);
+      expect(requests[1].tools.map(({ name }) => name)).toContain(recall);
+      expect(findRewrites().map(({ request }) => request)).toEqual([1]);
+    });
   });
 
   it('keeps what was sent when an event continues a chat and the person goes on', async () => {
