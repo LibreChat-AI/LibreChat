@@ -6,7 +6,7 @@ const {
   DEFAULT_SESSION_EXPIRY,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
 } = require('@librechat/data-schemas');
-const { ErrorTypes, errorsToString, SESSION_HINT_COOKIE } = require('librechat-data-provider');
+const { errorsToString, SESSION_HINT_COOKIE } = require('librechat-data-provider');
 const {
   math,
   isEnabled,
@@ -28,11 +28,13 @@ const {
   resolvePreAuthAppConfig,
   resetPasswordWithToken,
   sendPasswordResetNotice,
-  getSafeErrorMetadata,
   hashSecret,
   compareSecret,
-  issuePasswordReset,
-  PASSWORD_RESET_REQUEST_MESSAGE,
+  createMailWork,
+  createPasswordReset,
+  createVerificationResend,
+  VERIFICATION_REQUEST_MESSAGE,
+  registerShutdownTask,
   getOpenIDAppAccessToken,
   getOpenIDBearerAudiences,
   createLogoutUser,
@@ -72,8 +74,7 @@ const AuthTokenTypes = Object.freeze({
 });
 
 const latestAuthTokenOptions = Object.freeze({ sort: { createdAt: -1 } });
-const genericVerificationMessage = 'Please check your email to verify your email address.';
-const genericResetMessage = PASSWORD_RESET_REQUEST_MESSAGE;
+const mails = createMailWork(registerShutdownTask);
 const domainNotAllowedMessage =
   'The email address provided cannot be used. Please use a different email address.';
 const invalidEmailVerificationMessage = 'Invalid or expired email verification token';
@@ -367,72 +368,29 @@ const registerUser = createLocalRegistration({
   disableTTL: () => isEnabled(process.env.ALLOW_UNVERIFIED_EMAIL_LOGIN),
   create: (user, balance, disableTTL) => createUser(user, balance, disableTTL, true),
   emailEnabled: checkEmailConfig,
-  verifyEmail: sendVerificationEmail,
+  verifyEmail: (user) => mails.run(() => sendVerificationEmail(user)),
   markVerified: (id) => updateUser(id, { emailVerified: true }),
   remove: deleteUserById,
   logger,
   domainMessage: domainNotAllowedMessage,
-  verificationMessage: genericVerificationMessage,
+  verificationMessage: VERIFICATION_REQUEST_MESSAGE,
 });
 
-/**
- * Request password reset.
- *
- * Uses a two-phase domain check: fast-fail with the pre-auth config (librechat.yaml
- * plus the `__base__` override, cached) to block globally denied domains before user
- * lookup, then re-check with the account's config (its role's overrides, in its
- * tenant if any) after user lookup so role- and tenant-specific restrictions are
- * enforced.
- *
- * Phase 1 (base check) returns an Error (HTTP 400) — this intentionally reveals
- * that the domain is globally blocked, but fires before the user lookup so it
- * cannot confirm user existence. Phase 2 (account check) returns the generic
- * success message (HTTP 200) to prevent user-enumeration via status codes. It
- * also does so without issuing a link when the account's config cannot be read,
- * so a broader policy never decides the reset.
- *
- * @param {ServerRequest} req
- */
-const requestPasswordReset = async (req) => {
-  const { email } = req.body;
-
-  const baseConfig = await resolvePreAuthAppConfig(getAppConfig);
-  if (!isEmailDomainAllowed(email, baseConfig?.registration?.allowedDomains)) {
-    logger.warn('[requestPasswordReset] Blocked - email domain not allowed');
-    const error = new Error(ErrorTypes.AUTH_FAILED);
-    error.code = ErrorTypes.AUTH_FAILED;
-    error.message = 'Email domain not allowed';
-    return error;
-  }
-
-  const user = await findUser({ email }, 'email _id role tenantId provider');
-  let appConfig = baseConfig;
-  if (user) {
-    try {
-      appConfig = await resolveAppConfigForUser(getAppConfig, user);
-    } catch (err) {
-      logger.error(
-        "[requestPasswordReset] Failed to resolve the account's config; no link issued:",
-        getSafeErrorMetadata(err),
-      );
-      return { message: genericResetMessage };
-    }
-  }
-
-  if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
-    logger.warn("[requestPasswordReset] The account's config blocked the domain");
-    return { message: genericResetMessage };
-  }
-  return issuePasswordReset(
-    { deleteTokens, createToken, createTokenHash, sendEmail, accountIsBanned },
-    {
-      user,
-      emailEnabled: checkEmailConfig(),
-      clientUrl: domains.client,
-      appName: process.env.APP_TITLE || 'LibreChat',
-    },
-  );
-};
+const requestPasswordReset = createPasswordReset({
+  mails,
+  getPreAuthConfig: () => resolvePreAuthAppConfig(getAppConfig),
+  getAccountConfig: (user) => resolveAppConfigForUser(getAppConfig, user),
+  isAllowedDomain: isEmailDomainAllowed,
+  find: (email) => findUser({ email }, 'email _id role tenantId provider'),
+  accountIsBanned,
+  deleteTokens,
+  createToken,
+  createTokenHash,
+  sendEmail,
+  emailEnabled: checkEmailConfig,
+  clientUrl: domains.client,
+  appName: () => process.env.APP_TITLE || 'LibreChat',
+});
 
 /**
  * Reset Password
@@ -806,69 +764,12 @@ const storeOpenIDSession = async (userId, refreshToken, tenantId, previousRefres
   );
 };
 
-/**
- * Resend Verification Email
- * @param {Object} req
- * @param {Object} req.body
- * @param {String} req.body.email
- * @returns {Promise<{status: number, message: string}>}
- */
-const resendVerificationEmail = async (req) => {
-  try {
-    const { email } = req.body;
-    const user = await findUser({ email }, 'email _id name');
-
-    if (!user) {
-      logger.warn('[resendVerificationEmail] [No user found]');
-      return { status: 200, message: genericVerificationMessage };
-    }
-
-    await deleteEmailVerificationTokens(user);
-
-    const [verifyToken, hash] = await createTokenHash();
-
-    const verificationLink = `${
-      domains.client
-    }/verify?token=${verifyToken}&email=${encodeURIComponent(user.email)}`;
-
-    await sendEmail({
-      email: user.email,
-      subject: 'Verify your email',
-      payload: {
-        appName: process.env.APP_TITLE || 'LibreChat',
-        name: user.name || user.username || user.email,
-        verificationLink: verificationLink,
-        year: new Date().getFullYear(),
-      },
-      template: 'verifyEmail.handlebars',
-    });
-
-    await createToken({
-      userId: user._id,
-      email: user.email,
-      type: AuthTokenTypes.EMAIL_VERIFICATION,
-      token: hash,
-      createdAt: Date.now(),
-      expiresIn: 900,
-    });
-
-    logger.info(`[resendVerificationEmail] Verification link issued. [User ID: ${user._id}]`);
-
-    return {
-      status: 200,
-      message: genericVerificationMessage,
-    };
-  } catch (error) {
-    logger.error(
-      '[resendVerificationEmail] Error resending verification email:',
-      getSafeErrorMetadata(error),
-    );
-    return {
-      status: 200,
-      message: genericVerificationMessage,
-    };
-  }
-};
+const resendVerificationEmail = createVerificationResend({
+  mails,
+  find: (email) => findUser({ email }, 'email _id name'),
+  deleteTokens: deleteEmailVerificationTokens,
+  send: sendVerificationEmail,
+});
 
 module.exports = {
   logoutUser,

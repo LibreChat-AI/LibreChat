@@ -4,6 +4,7 @@ import type { AppConfig, BalanceConfig, NewUserData, UserRecord } from '@librech
 import type { ZodIssue } from 'zod';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { withBootstrapRole } from './bootstrap';
+import { answerAfterMinimum } from './answer';
 
 type UserId = UserRecord['_id'];
 type Input = { email: string; password: string; name?: string; username?: string };
@@ -47,19 +48,7 @@ type Dependencies = {
   verificationMessage: string;
 };
 
-const MIN_ANSWER_MS = 1000;
 const REFUSED = 403;
-
-/** Answers no sooner than the minimum time, whatever came out. Only refusals by a rule do not wait. */
-async function answer(work: () => Promise<Result>): Promise<Result> {
-  const start = performance.now();
-  const result = await work();
-  const left = start + MIN_ANSWER_MS - performance.now();
-  if (result.status !== REFUSED && left > 0) {
-    await new Promise((resolve) => setTimeout(resolve, left));
-  }
-  return result;
-}
 
 /**
  * The deadline for the first account passed while others were being created, or while the lock's
@@ -218,6 +207,9 @@ export function createLocalRegistration(
       return { status: 404, message };
     }
 
-    return answer(() => register(parsed.data, additional));
+    return answerAfterMinimum(
+      () => register(parsed.data, additional),
+      ({ status }) => status === REFUSED,
+    );
   };
 }

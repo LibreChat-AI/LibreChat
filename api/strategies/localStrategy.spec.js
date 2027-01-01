@@ -52,9 +52,18 @@ describe('localStrategy', () => {
       await store({ provider, password: hash });
 
       expect(await signIn()).toEqual(missing);
-      expect(missing).toEqual({ message: 'Email does not exist.' });
+      expect(missing).toEqual({ message: 'Incorrect email or password.' });
     },
   );
+
+  it('gives one answer to a wrong password and an unknown address', async () => {
+    await store({ provider: 'local', password: await hashSecret('another-password', 4) });
+    const wrong = await signIn();
+    await store({ email: 'someone@example.com', provider: 'local', password: hash });
+
+    expect(await signIn()).toEqual(wrong);
+    expect(wrong).toEqual({ message: 'Incorrect email or password.' });
+  });
 
   it.each([
     ['local', { provider: 'local' }],

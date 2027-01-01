@@ -24,6 +24,20 @@ export async function comparePassword(
   return deps.compare(candidatePassword, user.password);
 }
 
+/** Compared with when the account has no password of its own. */
+const NO_PASSWORD_HASH = '$2b$10$MD.7raoMqTfGS3F55zB.bOFPhQwUDs36X5KaWj.rlELdwqhFdEG0a';
+
+/** Whether this is the password of an account that signs in with one. */
+export async function checkLocalPassword(
+  user: { password?: string | null; provider?: string | null } | null | undefined,
+  candidatePassword: string,
+  deps: ComparePasswordDeps,
+): Promise<boolean> {
+  const stored = user && hasLocalPassword(user) ? user.password : null;
+  const isMatch = await deps.compare(candidatePassword, stored ?? NO_PASSWORD_HASH);
+  return stored != null && isMatch;
+}
+
 /** Whether the account signs in with a password stored here. Old records have no provider. */
 export function isLocalAccount(user: { provider?: string | null }): boolean {
   return !user.provider || user.provider === 'local';
