@@ -786,7 +786,7 @@ export namespace Agents {
     responseText?: string;
     reason?: string;
     scope?: DecisionScope;
-    /** With an approved `subscribe`: what the turns it leads to may use. */
+    /** With an approved `subscribe` or `create_schedule`: what the turns it leads to may use. */
     access?: FollowAccess;
   }
 

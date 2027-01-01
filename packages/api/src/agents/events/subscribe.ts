@@ -9,14 +9,11 @@ import {
   SUBSCRIPTION_SHAPES,
   SUBSCRIBE_INSTRUCTIONS_MAX,
   toolNeedsSchema,
-  offeredItems,
 } from 'librechat-data-provider';
 import type {
   AgentEventProvider,
   SubscriptionIdentity,
-  ToolNeeds,
   ConfirmRunGrant,
-  FollowAccess,
   Subscription,
   Connection,
   Watch,
@@ -39,7 +36,7 @@ import type { SubscribeLimits } from '~/agents/automations/settings';
 import type { PreviewFollow } from '~/agents/automations/approval';
 import type { Described, Providers, Referred } from './providers';
 import type { RunGrantService } from '~/agents/authority/service';
-import type { IJobStore } from '~/stream/interfaces/IJobStore';
+import type { ApprovalJobs } from '~/agents/automations/access';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { People, Person, Unseen } from './person';
 import type { Followed, Follows } from './provider';
@@ -55,10 +52,10 @@ import {
 } from '~/agents/automations/toolkit';
 import { DEFAULT_MAX_PER_USER, eventSettings, followLimits } from './settings';
 import { resolveSubscribeToolLimits } from '~/agents/automations/settings';
+import { openNeeds, readApproval } from '~/agents/automations/access';
 import { SUBSCRIBE_FAMILY } from '~/agents/automations/approval';
 import { RunGrantError } from '~/agents/authority/service';
 import { hasChannelName } from '~/agents/responses/person';
-import { grantNeeds } from '~/agents/authority/markers';
 import { readRunFacts } from '~/agents/automations/run';
 import { isChannelMessage } from '~/agents/chat/origin';
 import { getRunSecrets } from '~/agents/host/context';
@@ -139,7 +136,7 @@ export interface SubscribeToolDeps {
   /** The service behind Tool access, which stores what the person chose on the card. */
   grants: () => Pick<RunGrantService<SubscriptionIdentity>, 'grant' | 'view' | 'confirm'>;
   /** Where a chat's turn keeps what its person decided. */
-  jobs: { getJobStore: () => Pick<IJobStore, 'getJob'> | null | undefined };
+  jobs: ApprovalJobs;
   /** The address of the app, for links into Automations. */
   clientUrl?: string;
 }
@@ -315,29 +312,6 @@ function undelivered({ actors, when }: Subscription, bots: boolean): string | un
   return left.length === 0 ? undefined : `Events ${left.join(', and ')}.`;
 }
 
-/** The person's yes to this very call, with the tool access they chose. Never read from arguments. */
-async function readApproval(
-  { jobs }: SubscribeToolDeps,
-  { user, conversationId, toolCallId, preview }: SubscribeRun,
-): Promise<{ access?: FollowAccess } | undefined> {
-  if (preview || !conversationId || !toolCallId) return undefined;
-  const job = await jobs.getJobStore()?.getJob(conversationId);
-  if (job?.userId !== user.id) return undefined;
-  const decided = job.resolvedToolApprovals?.find((entry) => entry.toolCallId === toolCallId);
-  return decided?.approval.decision === 'approve' ? { access: decided.access } : undefined;
-}
-
-/** What the agent asked for that the person did not turn down: leaving a tool out is an answer. */
-function openNeeds(asked?: ToolNeeds, access?: FollowAccess): ToolNeeds | undefined {
-  if (!asked || access === 'none' || access === 'keep') return undefined;
-  const needs = grantNeeds(asked);
-  const chosen = access?.tools;
-  const tools = chosen
-    ? offeredItems(needs.tools, chosen).filter((tool) => chosen.includes(tool))
-    : needs.tools;
-  return tools.length > 0 ? { ...needs, tools } : undefined;
-}
-
 const sameTools = (left: readonly string[], right: readonly string[]): boolean =>
   new Set(left).size === new Set(right).size && left.every((tool) => right.includes(tool));
 
@@ -478,7 +452,7 @@ async function subscribe(
     );
   }
   const { connection, found } = match;
-  const approval = await readApproval(deps, run);
+  const approval = await readApproval(deps.jobs, run);
   const mayAddBots = SUBSCRIPTION_SHAPES[named.provider].bots && args.bots === true;
   const days = Math.min(args.days ?? allowed.maxDays, allowed.maxDays);
   const draft = {

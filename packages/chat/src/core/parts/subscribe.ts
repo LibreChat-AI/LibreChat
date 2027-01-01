@@ -18,6 +18,14 @@ const MAX_EVENTS = 20;
 const isPlain = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length <= max && /^[ -~]+$/.test(value);
 
+/** Reads what tools a call asks for, or nothing where a name holds more than it shows. */
+export function readNeeds(value: unknown): ToolNeeds | undefined {
+  const asked = toolNeedsSchema.safeParse(value);
+  return asked.success && asked.data.tools.every((tool) => isPlain(tool, 256))
+    ? asked.data
+    : undefined;
+}
+
 /**
  * Reads the call, or nothing where a person would be shown less than it holds: another tool of
  * this name, a field this does not know, or a value of the wrong kind or longer than the server
@@ -63,9 +71,8 @@ export function readSubscribeRequest(
     request.bots = bots;
   }
   if (needs != null) {
-    const asked = toolNeedsSchema.safeParse(needs);
-    if (!asked.success || !asked.data.tools.every((tool) => isPlain(tool, 256))) return undefined;
-    request.needs = asked.data;
+    request.needs = readNeeds(needs);
+    if (!request.needs) return undefined;
   }
   return request;
 }

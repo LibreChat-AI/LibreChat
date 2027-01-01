@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CodeWorkspaceSelection } from '../code/workspace';
+import type { ToolNeeds } from './subscriptions';
 import type { Agents } from './agents';
 import {
   scheduleAuthorizationSchema,
@@ -16,24 +17,36 @@ export const CANCEL_SCHEDULE = 'cancel_schedule';
 /** Starts the description of a `create_schedule` approval, before the name of the agent. The
  *  agent reads it too, as the answer to a call that the person refused. */
 export const SCHEDULE_AGENT_LABEL = 'Created only with approval. Agent: ';
-const SCHEDULE_REASON = /^Created only with approval\. (?:Ends within (\d+) days?\. )?Agent: /;
+const SCHEDULE_REASON =
+  /^Created only with approval\. (?:Ends within (\d+) days?\. )?(?:(Runs may use all tools)\. )?(?:Id: ([\w-]+)\. )?Agent: /;
 
 /** The description of a `create_schedule` approval. `days` is for a repeating schedule that names
- *  no end where the server ends it, which its arguments do not say. */
-export function scheduleReason(agent: string, days?: number): string {
-  if (days == null) return `${SCHEDULE_AGENT_LABEL}${agent}`;
-  const end = `Ends within ${days} ${days === 1 ? 'day' : 'days'}. `;
-  return `${SCHEDULE_AGENT_LABEL.replace('Agent: ', `${end}Agent: `)}${agent}`;
+ *  no end where the server ends it, which its arguments do not say. `agentId` is for a reader who
+ *  can choose the tools of the runs with the yes, `allTools` for one who has nothing to choose. */
+export function scheduleReason(
+  agent: string,
+  days?: number,
+  { agentId, allTools }: { agentId?: string; allTools?: boolean } = {},
+): string {
+  const end = days == null ? '' : `Ends within ${days} ${days === 1 ? 'day' : 'days'}. `;
+  const id = agentId != null && /^[\w-]+$/.test(agentId) ? `Id: ${agentId}. ` : '';
+  const all = allTools ? 'Runs may use all tools. ' : '';
+  return `${SCHEDULE_AGENT_LABEL.replace('Agent: ', () => `${end}${all}${id}Agent: `)}${agent}`;
 }
 
 /** Reads what `scheduleReason` wrote, or nothing for any other text. */
 export function readScheduleReason(
   text: string | undefined,
-): { agent: string; days?: number } | undefined {
+): { agent: string; days?: number; agentId?: string; allTools?: boolean } | undefined {
   const match = text == null ? null : SCHEDULE_REASON.exec(text);
   if (text == null || match == null) return undefined;
   const agent = text.slice(match[0].length);
-  return match[1] == null ? { agent } : { agent, days: Number(match[1]) };
+  return {
+    agent,
+    ...(match[1] != null && { days: Number(match[1]) }),
+    ...(match[2] != null && { allTools: true }),
+    ...(match[3] != null && { agentId: match[3] }),
+  };
 }
 
 /** Cadences the dialog builds from structured pickers (hour, minute, weekday). */
@@ -340,6 +353,8 @@ export type TSchedule = {
   finishedAt?: string;
   /** Where the schedule was made, when an agent made it from a chat. */
   origin?: TScheduleOrigin;
+  /** The tools its agent asked for that the person has not turned down. */
+  needs?: ToolNeeds;
   nextRunAt?: string;
   /** Set while the run due at `nextRunAt` has not started, by the server's clock. */
   waiting?: true;

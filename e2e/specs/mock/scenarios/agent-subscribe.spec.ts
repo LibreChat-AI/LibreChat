@@ -214,7 +214,11 @@ test.describe('subscriptions an agent makes in a chat', () => {
     };
 
     await ask(60, named, 3);
-    await expect(panel.getByTestId('follow-choice')).toContainText('slow_echo on e2e-memory');
+    const choice = panel.getByTestId('follow-choice');
+    await expect(choice).toContainText('slow_echo on e2e-memory');
+    await choice.getByRole('button', { name: 'Choose tools' }).click();
+    await expect(choice.getByRole('checkbox').first()).toBeInViewport({ ratio: 1 });
+    await expect(choice.getByRole('button', { name: 'Select all' })).toBeInViewport({ ratio: 1 });
     await answer(page, 'Don’t follow');
     await expect(panel).toBeHidden({ timeout: 30_000 });
 

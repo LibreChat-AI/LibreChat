@@ -80,6 +80,8 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   /** Trusted admission provenance retained through credential/session preparation. */
   readonly manual?: boolean;
   readonly enrolled: boolean;
+  /** No tool is loaded: the owner chose none, so a call that would be refused is never made. */
+  readonly bare?: boolean;
   /** Why the grant, as read when this run was admitted, no longer covers a server. */
   readonly lapsed?: (serverName: string) => 'consent_revoked' | 'consent_expired' | undefined;
   /** The grant snapshot fenced at admission, when the caller requires a live revision. */
@@ -458,6 +460,9 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       throw new RunGrantPolicyError('binding_mismatch', '');
     }
     const enrolled = snapshot.enrollment != null;
+    const bare =
+      options.bare === true ||
+      (!enrolled && snapshot.bare === true && (await deps.requiresGrant?.(identity)) === true);
     if (enrolled && options.legacy === true) throw new RunGrantPolicyError('binding_mismatch', '');
     const capturedIdentity = Object.freeze({ ...identity });
     const principal = options.principal && Object.freeze({ ...options.principal });
@@ -733,6 +738,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       stage,
       ...(manual && { manual: true }),
       enrolled,
+      ...(bare && { bare }),
       lapsed: (serverName: string) => {
         const grant = snapshot.enrollment;
         if (!grant) return undefined;
@@ -778,7 +784,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
           )
         )
           withhold();
-        return enrolled || deps.scoped === true
+        return enrolled || deps.scoped === true || bare
           ? [
               ...new Set(
                 toolKeys.flatMap((key) => (loads(agentId, key) ? [key] : singles(agentId, key))),

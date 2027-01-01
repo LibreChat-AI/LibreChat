@@ -28,6 +28,7 @@ const copy: GrantCopy = {
 /** What runs an event subscription starts may use, as its owner allows them. */
 export default function EventGrant({
   canConfirm,
+  fromChat = false,
   subscription,
   workspaces,
   name,
@@ -37,6 +38,7 @@ export default function EventGrant({
 }: {
   /** Without it the grant is shown and can be revoked, but not made or renewed. */
   canConfirm: boolean;
+  fromChat?: boolean;
   subscription: Subscription;
   workspaces: boolean;
   name: string;
@@ -84,6 +86,7 @@ export default function EventGrant({
       subjectKey={`${id}:${current.revision}`}
       longest
       listed
+      unticked={fromChat}
       source={{ query, confirm, revoke }}
       copy={copy}
       name={name}

@@ -13,20 +13,13 @@ import {
   useEventGrantMutations,
   useEventSubscriptions,
 } from '~/data-provider/Events';
-import {
-  accessEnd,
-  accessRequest,
-  accessTime,
-  hoursUntil,
-  readAsked,
-} from '~/components/MCP/access';
+import { accessRequest, hoursUntil, readAsked } from '~/components/MCP/access';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { ChatContext, useChatContext } from '~/Providers/ChatContext';
 import { subscriptionTitle } from '~/components/Automations/items';
-import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
+import AccessNotice, { isLatestTurn } from './AccessNotice';
 import { useHasAccess, useLocalize } from '~/hooks';
-import ToolNames from '~/components/MCP/ToolNames';
 import useEventsOffered from './useEventsOffered';
 
 /** Who can start the turns of this item, in the words of the card that asked to follow it. */
@@ -41,12 +34,11 @@ function sendersOf({ actors, bots }: Subscription, watch?: Watch): TranslationKe
 /** Mounted for the latest event turn alone, so a long chat asks about one grant. */
 function Notice({ subscription, messageId }: { subscription: Subscription; messageId: string }) {
   const localize = useLocalize();
-  const { ask, isSubmitting, conversation, getMessages } = useChatContext();
+  const { conversation, getMessages } = useChatContext();
   const canConfirm = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.CREATE,
   });
-  const agents = useAgentsMapContext();
   const grant = useEventGrant(subscription.id);
   const [open, setOpen] = useState(false);
   /** Set once this turn was seen to lack tools, so allowing them offers to go on with it. */
@@ -67,12 +59,6 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
   const workspaces =
     connections.data?.find((item) => item.id === subscription.connection)?.shape?.codeWorkspaces ===
     true;
-  /** Sent beside the composer: what is typed or staged there stays for the user's own message. */
-  const goOn = () =>
-    ask(
-      { text: localize('com_ui_events_notice_continue_text') },
-      { overrideFiles: [], overrideQuotes: [], overrideManualSkills: [], overrideReasoning: null },
-    );
   const lack = grant.data != null ? grantWarning(grant.data) : undefined;
   const { held, missing } = readAsked(grant.data, watch?.needs?.tools);
   const isShort = lack == null && missing.length > 0;
@@ -96,39 +82,35 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
   else if (isWithout) says = 'com_ui_events_notice_without';
   else if (isShort) says = 'com_ui_events_notice_short';
   return (
-    <div
-      role="status"
-      className="border-border-light text-text-secondary mt-1 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs"
-    >
-      <p className="min-w-0 flex-1 basis-48">{localize(says)}</p>
-      {asksTools && (
-        <div className="flex w-full flex-col gap-2">
-          {watch?.needs?.why && (
-            <p className="wrap-anywhere">
-              {localize('com_ui_follow_why', {
-                why: watch.needs.why,
-                agent: agents?.[subscription.agentId]?.name ?? localize('com_ui_agent'),
-              })}
-            </p>
-          )}
-          <ToolNames whole items={missing} tools={grant.data.tools} />
-          <p>
-            {localize('com_ui_access_who', { who: localize(sendersOf(subscription, watch)) })}{' '}
-            {localize('com_ui_access_until', { time: accessTime(accessEnd(grant.data, wanted)) })}
-          </p>
-        </div>
-      )}
-      {(confirm.isError || allow.isError) && !isBusy && (
-        <p role="alert" className="text-status-warning w-full">
-          {localize('com_ui_events_error_grant')}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2 empty:hidden">
-        {asksTools && (
-          <Button type="button" variant="outline" size="xs" disabled={isBusy} onClick={allowAsked}>
-            {localize('com_ui_events_notice_allow', { count: missing.length })}
-          </Button>
-        )}
+    <>
+      <AccessNotice
+        says={says}
+        isBusy={isBusy}
+        triggerRef={trigger}
+        hasFailed={confirm.isError || allow.isError}
+        continueText={allowed ? 'com_ui_events_notice_continue_text' : undefined}
+        onChoose={
+          !allowed && canConfirm
+            ? () => {
+                setAsked(true);
+                setOpen(true);
+              }
+            : undefined
+        }
+        ask={
+          asksTools
+            ? {
+                wanted,
+                missing,
+                view: grant.data,
+                why: watch?.needs?.why,
+                agentId: subscription.agentId,
+                who: sendersOf(subscription, watch),
+                onAllow: allowAsked,
+              }
+            : undefined
+        }
+      >
         {isWithout && canConfirm && (
           <Button
             type="button"
@@ -143,28 +125,10 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
             {localize('com_ui_events_notice_use')}
           </Button>
         )}
-        {allowed && (
-          <Button type="button" variant="outline" size="xs" disabled={isSubmitting} onClick={goOn}>
-            {localize('com_ui_events_notice_continue')}
-          </Button>
-        )}
-        {!allowed && canConfirm && (
-          <Button
-            ref={trigger}
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => {
-              setAsked(true);
-              setOpen(true);
-            }}
-          >
-            {localize('com_ui_events_notice_choose')}
-          </Button>
-        )}
-      </div>
+      </AccessNotice>
       {open && (
         <EventGrant
+          fromChat
           canConfirm={canConfirm}
           subscription={subscription}
           workspaces={workspaces}
@@ -173,7 +137,7 @@ function Notice({ subscription, messageId }: { subscription: Subscription; messa
           triggerRef={trigger}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -201,13 +165,7 @@ function Latest({
  */
 export default function EventNotice({ subscription, agentId, messageId }: EventNoticeSlotProps) {
   const chat = useContext(ChatContext);
-  if (!agentId || chat?.latestMessageId == null || chat.getMessages == null) return null;
-  const { latestMessageId, getMessages } = chat;
-  const latest =
-    latestMessageId === messageId ||
-    getMessages()?.find((message) => message.messageId === latestMessageId)?.parentMessageId ===
-      messageId;
-  return latest ? (
+  return agentId && isLatestTurn(chat, messageId) ? (
     <Latest subscription={subscription} agentId={agentId} messageId={messageId} />
   ) : null;
 }

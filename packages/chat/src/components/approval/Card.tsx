@@ -177,11 +177,14 @@ function ScheduleTerms({
   schedule,
   agent,
   days,
+  asksTools,
   localize,
 }: {
   schedule: ScheduleRequest;
   days?: number;
   agent?: string;
+  /** The question below names the agent. */
+  asksTools: boolean;
   localize: ApprovalReviewCopy;
 }): ReactElement {
   const { maxRuns } = schedule;
@@ -192,7 +195,8 @@ function ScheduleTerms({
   return (
     <Terms
       testId="approval-schedule"
-      agent={agent}
+      isCompact={asksTools}
+      agent={asksTools ? undefined : agent}
       localize={localize}
       rows={[
         ['com_ui_approval_schedule_when', scheduleTime(schedule, localize)],
@@ -425,8 +429,14 @@ export default function ApprovalCard({
           schedule={preview.schedule}
           agent={preview.agent}
           days={preview.days}
+          asksTools={asksTools}
           localize={localize}
         />
+      )}
+      {preview.schedule?.allTools && preview.agent != null && (
+        <p className="text-text-primary px-3 pb-3 text-sm wrap-anywhere">
+          {localize('com_ui_schedule_all_tools', { agent: preview.agent })}
+        </p>
       )}
       {preview.subscribe != null && (
         <SubscribeTerms

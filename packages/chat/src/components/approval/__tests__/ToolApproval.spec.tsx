@@ -821,7 +821,7 @@ describe('the yes to follow something', () => {
   });
   const renderFollowChoice = ({ subscribe, agent, onDecide }: FollowChoiceProps) => (
     <div>
-      <p>{`${agent} asks for ${subscribe.needs?.tools.join()}`}</p>
+      <p>{`${agent} asks for ${subscribe?.needs?.tools.join()}`}</p>
       <button onClick={() => onDecide('approve')}>Only yes</button>
       <button onClick={() => onDecide('approve', 'none')}>Without tools</button>
       <button onClick={() => onDecide('reject')}>No</button>

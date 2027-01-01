@@ -13,6 +13,7 @@ import type {
 import type { Atom, WritableAtom } from 'jotai';
 import type { ReactNode } from 'react';
 import type { SubscribeRequest } from '../core/parts/subscribe';
+import type { ScheduleRequest } from '../core/parts/schedule';
 import type { Family } from './steer/family';
 import { activeGenerationCreatedAtByConvoId } from './steer/atoms';
 
@@ -119,9 +120,18 @@ export function useComposerPresentsApproval(
   );
 }
 
-/** What a host needs to ask whether a chat follows something, and with which tools. */
-export interface FollowChoiceProps {
-  subscribe: SubscribeRequest;
+/** What a card asks to start later turns with: a chat that follows something, or a schedule. */
+export interface AutomationRequest {
+  subscribe?: SubscribeRequest;
+  schedule?: ScheduleRequest;
+}
+
+/** A server that names no agent offers no tool access with the yes. */
+export const asksForTools = ({ subscribe, schedule }: AutomationRequest): boolean =>
+  (subscribe ?? schedule)?.agentId != null;
+
+/** What a host needs to ask for the yes, and with which tools. */
+export interface FollowChoiceProps extends AutomationRequest {
   agent?: string;
   /** The decision taken so far, and the tool access taken with a yes. */
   active: Agents.ToolApprovalDecisionType | null;

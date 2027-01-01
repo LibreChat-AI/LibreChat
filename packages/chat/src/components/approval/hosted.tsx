@@ -1,5 +1,5 @@
 import { useMemo, useContext } from 'react';
-import { SUBSCRIBE, getPendingToolInput } from 'librechat-data-provider';
+import { SUBSCRIBE, CREATE_SCHEDULE, getPendingToolInput } from 'librechat-data-provider';
 import type { ComponentProps, ReactNode } from 'react';
 import type { Agents } from 'librechat-data-provider';
 import type { PausedQuestionProps } from '../parts/ask/Paused';
@@ -58,7 +58,7 @@ export function HostedToolApproval({
   const { description } = approval;
   const preview = useMemo(
     () =>
-      name === SUBSCRIBE
+      name === SUBSCRIBE || name === CREATE_SCHEDULE
         ? buildApprovalPreview({ name, arguments: args, tool_call_id: toolCallId, description })
         : undefined,
     [name, args, toolCallId, description],
@@ -68,6 +68,7 @@ export function HostedToolApproval({
       {...props}
       agent={preview?.agent}
       subscribe={preview?.subscribe}
+      schedule={preview?.schedule}
       resumeHost={resumeHost}
       renderFollowChoice={renderFollowChoice}
     />

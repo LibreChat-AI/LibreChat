@@ -8,7 +8,11 @@ import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPreview } from '../../core/parts/approval';
 import type { MessagePartsHost } from '../../react/host';
 import type { ApprovalReviewCopy } from './Card';
-import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../react/approval';
+import {
+  asksForTools,
+  approvalPanelOpenFamily,
+  pendingApprovalActionFamily,
+} from '../../react/approval';
 import { buildApprovalPreviews } from '../../core/parts/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { useComposerOverlay } from '../../react/overlay';
@@ -24,8 +28,9 @@ export type ApprovalRequestRenderProps = {
   approval: NonNullable<Agents.ToolCall['approval']>;
   toolCallId: string;
   args: Agents.ToolApprovalRequest['arguments'];
-  /** What a `subscribe` call asks for, and the agent that asks. */
+  /** What a call asks for that starts later turns, and the agent that asks. */
   subscribe?: ApprovalPreview['subscribe'];
+  schedule?: ApprovalPreview['schedule'];
   agent?: string;
   renderFollowChoice?: MessagePartsHost['renderFollowChoice'];
 };
@@ -200,7 +205,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
               toolCallId={request.tool_call_id}
               toolName={request.name}
               preview={preview}
-              asksTools={renderFollowChoice != null && preview.subscribe?.agentId != null}
+              asksTools={renderFollowChoice != null && asksForTools(preview)}
               localize={localize}
               index={batch ? index : undefined}
             >
@@ -217,6 +222,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
                   toolCallId: request.tool_call_id,
                   args: request.arguments,
                   subscribe: preview.subscribe,
+                  schedule: preview.schedule,
                   agent: preview.agent,
                   renderFollowChoice,
                 })

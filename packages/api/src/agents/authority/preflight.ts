@@ -300,19 +300,20 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
     const listed = new Map(
       (options.grant?.tools ?? []).map(({ agentId: owner, tools }) => [owner, new Set(tools)]),
     );
-    const grants: RunGrantExecution<Identity>['grants'] | undefined = execution?.enrolled
-      ? execution.grants
-      : pending &&
-        ((owner, server, tool) =>
-          options.grant?.everything === true ||
-          pending.get(server)?.get(owner)?.has(tool) === true ||
-          listedMCPKeys(server, tool).some((key) => listed.get(owner)?.has(key) === true) ||
-          // Asked for the server as a whole, as a run is: it is needed for any tool named there.
-          (tool === Constants.mcp_all &&
-            listedSingles(
-              listed.get(owner) ?? [],
-              `${Constants.mcp_all}${Constants.mcp_delimiter}${server}`,
-            ).length > 0));
+    const grants: RunGrantExecution<Identity>['grants'] | undefined =
+      execution?.enrolled || execution?.bare
+        ? execution.grants
+        : pending &&
+          ((owner, server, tool) =>
+            options.grant?.everything === true ||
+            pending.get(server)?.get(owner)?.has(tool) === true ||
+            listedMCPKeys(server, tool).some((key) => listed.get(owner)?.has(key) === true) ||
+            // Asked for the server as a whole, as a run is: it is needed for any tool named there.
+            (tool === Constants.mcp_all &&
+              listedSingles(
+                listed.get(owner) ?? [],
+                `${Constants.mcp_all}${Constants.mcp_delimiter}${server}`,
+              ).length > 0));
     // A run under a grant needs the permission only for the MCP tools the grant allows, so
     // it is held to it below, once the tools the owner left out are set aside.
     if (!permitted && !grants) refuse();

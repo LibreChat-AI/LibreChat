@@ -330,6 +330,23 @@ describe('tool access sent with a decision', () => {
     expect(resolveResumeValue({ payload }, { decisions })).toMatchObject({ status: 403 });
   });
 
+  it('is taken for a new schedule too, which has nothing to keep yet', () => {
+    const schedule: Agents.ToolApprovalInterruptPayload = {
+      ...buildToolApprovalPayload([
+        { name: 'create_schedule', arguments: '{}', tool_call_id: 'a' },
+      ]),
+    };
+    const answer = (access: 'none' | 'keep', triggered = false) =>
+      resolveResumeValue(
+        { payload: schedule },
+        { decisions: [{ tool_call_id: 'a', decision: 'approve', access }] },
+        sent(triggered),
+      );
+    expect(answer('none')).toHaveProperty('resumeValue');
+    expect(answer('keep')).toMatchObject({ status: 400 });
+    expect(answer('none', true)).toMatchObject({ status: 403 });
+  });
+
   it('leaves a decision without it to whoever may answer', () => {
     const plain = [{ tool_call_id: 'a', decision: 'approve' as const }];
     expect(resolveResumeValue({ payload }, { decisions: plain }, sent(true))).toHaveProperty(

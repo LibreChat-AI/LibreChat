@@ -8,3 +8,11 @@ export function areSchedulesConfigured(
   if (schedules == null || schedules === false) return false;
   return schedules === true || schedules.use !== false;
 }
+
+/** Whether a schedule's runs are held to what its owner allowed. Elsewhere there is nothing to choose. */
+export function hasScheduleConsent(
+  config: Pick<AppConfig, 'interfaceConfig'> | undefined,
+): boolean {
+  const schedules = config?.interfaceConfig?.schedules;
+  return typeof schedules === 'object' && schedules?.mcpConsent?.enabled === true;
+}
