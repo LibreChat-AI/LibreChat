@@ -172,15 +172,15 @@ describe('prompt prefix of a chat with Claude', () => {
     });
     await settle(chat);
   };
-  const expectSharedPrefixes = (count) => {
-    expect(requests).toHaveLength(count);
-    const prefixes = requests.map(readPrefix);
-    for (let i = 1; i < count; i++) {
-      const { blocks, marked } = prefixes[i - 1];
-      expect(marked).toBeGreaterThan(0);
-      expect(prefixes[i].blocks.slice(0, marked)).toEqual(blocks.slice(0, marked));
-    }
-  };
+  /** Each request that does not start with all that the one before it had marked for the cache. */
+  const findRewrites = () =>
+    requests.map(readPrefix).flatMap(({ blocks }, i, prefixes) => {
+      if (i === 0) return [];
+      const { blocks: sent, marked } = prefixes[i - 1];
+      const at = sent.slice(0, marked).findIndex((block, index) => block !== blocks[index]);
+      if (marked > 0 && at === -1) return [];
+      return [{ request: i, block: at, was: sent[at], now: blocks[at] }];
+    });
 
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'prompt-prefix-'));
@@ -267,7 +267,8 @@ describe('prompt prefix of a chat with Claude', () => {
     await send(chat, 'First', [{ call: [recall, {}] }, { text: 'One' }]);
     await send(chat, 'Second', [{ call: [recall, {}] }, { text: 'Two' }]);
     await send(chat, 'Third', [{ text: 'Three' }]);
-    expectSharedPrefixes(5);
+    expect(requests).toHaveLength(5);
+    expect(findRewrites()).toEqual([]);
   });
 
   it('keeps what was sent when a turn finds a tool, asks the person and goes on', async () => {
@@ -282,6 +283,7 @@ describe('prompt prefix of a chat with Claude', () => {
     await decide(chat, [{ call: ['call_tool', fact] }, { text: 'Noted' }]);
     expect(JSON.stringify(requests.at(-1).messages)).toContain('noted: Water is wet');
     await send(chat, 'And now?', [{ text: 'Still noted' }]);
-    expectSharedPrefixes(5);
+    expect(requests).toHaveLength(5);
+    expect(findRewrites()).toEqual([]);
   });
 });
