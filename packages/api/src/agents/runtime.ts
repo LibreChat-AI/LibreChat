@@ -17,7 +17,7 @@ export interface AgentExecutionContext {
   requestBody: RequestBody;
   /** Server-captured logical turn start time used by prompt variables. */
   turnStartedAt: number;
-  /** Server-captured conversation creation time; prompt variables use it with `stableContext`. */
+  /** Server-captured conversation creation time; prompt variables use it. */
   conversationCreatedAt?: string;
   /** Conversation already resolved by ingress. Presence distinguishes "not read" from absent. */
   resolvedConversation?: Partial<ConversationRecord> | null;

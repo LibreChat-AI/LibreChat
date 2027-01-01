@@ -319,42 +319,85 @@ describe('planTurnContext', () => {
     const entry = (key: string, value: string, date = '2026-03-09') =>
       `[${date}]. ["key": "${key}"]. ["value": "${value}"]`;
 
-    it('announces added, changed and removed entries by key and stores the diff, not the memory', () => {
+    it('announces added entries and stores the diff, not the memory', () => {
       const convo = new Conversation();
-      const initial = formatted(entry('color', 'blue'), entry('city', 'Oslo'), entry('pet', 'cat'));
-      convo.send({ ...base, memory: initial }, minutes(0));
-      const next = formatted(
-        entry('color', 'green', '2026-03-10'),
-        entry('pet', 'cat'),
-        entry('job', 'pilot', '2026-03-10'),
+      const first = convo.send({ ...base, memory: formatted(entry('pet', 'cat')) }, minutes(0));
+      const job = entry('job', 'pilot', '2026-03-10');
+      const added = convo.send(
+        { ...base, memory: formatted(entry('pet', 'cat'), job) },
+        minutes(1),
       );
-      const changed = convo.send({ ...base, memory: next }, minutes(1));
-      expect(changed.plan.currentEntries).toEqual([
-        {
-          key: 'memory',
-          value: JSON.stringify({
-            added: [entry('job', 'pilot', '2026-03-10')],
-            changed: [entry('color', 'green', '2026-03-10')],
-            removed: [entry('city', 'Oslo')],
-          }),
-        },
+      expect(added.plan.currentEntries).toEqual([
+        { key: 'memory', value: JSON.stringify({ added: [job], changed: [], removed: [] }) },
       ]);
-      expect(last(changed.texts)).toBe(
-        `<context_update>\nMemory about the user changed:\nAdded:\n${entry('job', 'pilot', '2026-03-10')}\nChanged:\n${entry('color', 'green', '2026-03-10')}\nRemoved:\n${entry('city', 'Oslo')}\n</context_update>`,
+      expect(added.plan.block).toBe(first.plan.block);
+      expect(last(added.texts)).toBe(
+        `<context_update>\nMemory about the user changed:\nAdded:\n${job}\n</context_update>`,
       );
+    });
+
+    it.each([
+      ['deleted', []],
+      ['changed', [entry('color', 'green', '2026-03-10')]],
+    ])('sends nothing of a memory that was %s, from the next turn on', (_label, color) => {
+      const blue = entry('color', 'blue');
+      const pet = entry('pet', 'cat');
+      const text = ({ plan, texts }: ReturnType<Conversation['send']>) =>
+        [plan.block, ...texts].join('\n');
+
+      for (const anchored of [true, false]) {
+        const convo = new Conversation();
+        convo.send({ ...base, memory: formatted(pet, ...(anchored ? [blue] : [])) }, minutes(0));
+        const told = convo.send({ ...base, memory: formatted(pet, blue) }, minutes(1));
+        expect(text(told)).toContain('blue');
+
+        const memory = formatted(pet, ...color);
+        const next = convo.send({ ...base, memory }, minutes(2));
+        expect(text(next)).not.toContain('blue');
+        expect(text(next)).not.toContain('Removed');
+        expect(next.plan.reset).toEqual(['memory']);
+        for (const kept of [pet, ...color]) expect(next.plan.block).toContain(kept);
+
+        /** The cache is rewritten once: the turn after it starts with the same prompt. */
+        const later = convo.send({ ...base, memory }, minutes(3));
+        expect(later.plan.reset).toBeUndefined();
+        expect(later.plan.block).toBe(next.plan.block);
+        expect(text(later)).not.toContain('blue');
+      }
+    });
+
+    it('sends nothing of a deleted memory when an answer is made again', () => {
+      const convo = new Conversation();
+      const pet = entry('pet', 'cat');
+      const city = entry('city', 'Oslo');
+      convo.send({ ...base, memory: formatted(pet, city) }, minutes(0));
+      const agent = { contextParts: { [ContextPartKeys.project]: 'Quote prices in EUR.' } };
+      const plan = planTurnContext({
+        messages: convo.rows,
+        conversationAnchor: convo.anchor,
+        regenerates: true,
+        snapshot: { agent, memory: formatted(pet) },
+      });
+      const lines = convo.rows.flatMap((row, i) => plan.lines(row, i) ?? []);
+      expect([plan.block, ...lines].join('\n')).not.toContain('Oslo');
+      expect(plan.block).toContain(pet);
+      /** The next message of the person stores the new start. */
+      expect(plan.anchorTarget).toBeUndefined();
+      expect(plan.opened).toBe(true);
     });
 
     it('withholds memory everywhere while it is off, and records nothing', () => {
       const convo = new Conversation();
       convo.send(base, minutes(0));
-      convo.send({ ...base, memory: 'Likes coffee.' }, minutes(1));
+      const more = `${base.memory}\nLikes coffee.`;
+      convo.send({ ...base, memory: more }, minutes(1));
       const off = convo.send({ ...base, memory: undefined }, minutes(2));
       expect(off.plan.block).not.toContain('Likes');
       expect(off.texts.join('')).not.toContain('Likes');
       expect(off.plan.currentEntries).toEqual([]);
       expect(off.plan.memoryTexts).toEqual([]);
 
-      const back = convo.send({ ...base, memory: 'Likes coffee.' }, minutes(3));
+      const back = convo.send({ ...base, memory: more }, minutes(3));
       expect(back.plan.currentEntries).toEqual([]);
       expect(back.texts.join('')).toContain('Likes coffee.');
       expect(back.plan.block).toContain('Likes tea.');
@@ -483,7 +526,7 @@ describe('applyTurnContext', () => {
   it('leaves nothing for the SDK to move when the provider moves the dynamic part', () => {
     const agent = initialized();
     applyTurnContext(agent, { block: 'Anchored block.' });
-    expect(assembleSystemPrompt(agent, { stableContext: true, conversationBlock: true })).toEqual({
+    expect(assembleSystemPrompt(agent, { conversationBlock: true })).toEqual({
       instructions: 'Search instructions.\nBase.',
       conversation_instructions: 'Own guidance.\n\nAgent files.\n\nAnchored block.',
       additional_instructions: '',

@@ -4543,7 +4543,6 @@
   "com_ui_context_cost_response": "Letzte Antwort",
   "com_ui_context_cost_so_far": "Bisherige Kosten",
   "com_ui_context_reclaimable": "≈{{0}} Token zurückgewinnen",
-  "com_ui_context_reloaded": "Der frühere Kontext wurde neu geladen. Die nächste Antwort kann länger dauern.",
   "com_ui_context_turn_usage": "Nutzung pro Turn",
   "com_ui_conversation_configuration": "Modell und Einstellungen",
   "com_ui_conversation_context_limit": "Kontextlimit",

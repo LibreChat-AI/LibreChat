@@ -14,7 +14,6 @@ import {
   responseContextMeta,
   responseForwards,
   responseInputs,
-  responseCacheReset,
   responseUsageRecord,
   responsePrivateReasoning,
 } from './types';
@@ -34,7 +33,6 @@ export interface ResponseTurnProjectionState {
   contextMeta?: IAgentEventActorContextMeta;
   signatures?: GoogleThoughtSignatures;
   usage?: UsageRecord;
-  cacheReset?: string[];
 }
 const maxRounds = 4096;
 const maxIdLength = 512;
@@ -73,7 +71,6 @@ export function captureResponseProjectionState(
   const contextMeta = response[responseContextMeta];
   const signatures = response[responseSignatures];
   const usage = response[responseUsageRecord];
-  const cacheReset = response[responseCacheReset];
   const kept = {
     ...(summary && { summary }),
     ...(subagents?.length && { subagents }),
@@ -84,7 +81,6 @@ export function captureResponseProjectionState(
     ...(contextMeta && { contextMeta }),
     ...(signatures && fitsSignatures(signatures) && { signatures }),
     ...(usage && { usage }),
-    ...(cacheReset && { cacheReset }),
   };
   const rounds: NonNullable<ResponseTurnProjectionState['rounds']> = [];
   let roundChars = 0;
@@ -129,7 +125,6 @@ export function readResponseProjectionState(
     inputs = [],
     signatures,
     usage,
-    cacheReset,
   } = state;
   const contextMeta = normalizeContextMeta(state.contextMeta);
   if (
@@ -147,7 +142,6 @@ export function readResponseProjectionState(
     inputs.some((entry) => !entry?.[0] || !Array.isArray(entry[1])) ||
     (signatures !== undefined && (signatures === null || typeof signatures !== 'object')) ||
     (usage !== undefined && (usage === null || typeof usage !== 'object')) ||
-    (cacheReset !== undefined && !Array.isArray(cacheReset)) ||
     !Array.isArray(subagents) ||
     subagents.some((entry) => !entry?.[0] || !Array.isArray(entry[1]?.contentParts))
   )
@@ -202,7 +196,6 @@ export function readResponseProjectionState(
   if (contextMeta) response[responseContextMeta] = contextMeta;
   if (signatures) response[responseSignatures] = signatures;
   if (usage) response[responseUsageRecord] = usage;
-  if (cacheReset) response[responseCacheReset] = cacheReset;
   return reasoning;
 }
 

@@ -134,16 +134,12 @@ async function captureRun(options: {
   user: string;
   /** A caller whose user came from a lean query carries only the document id. */
   leanUser?: boolean;
-  stableContext?: boolean;
   conversationId?: string;
   messages?: HumanMessage[];
 }): Promise<CapturedAgent[]> {
   const createMock = Run.create as jest.Mock;
   createMock.mockClear();
   await createRun({
-    appConfig: {
-      endpoints: { agents: { promptCache: { stableContext: options.stableContext } } },
-    } as never,
     agents: [options.agent] as never,
     signal: new AbortController().signal,
     conversationId: options.conversationId,
@@ -253,51 +249,43 @@ describe('run-level prompt cache identity', () => {
 });
 
 describe('instructions for visuals', () => {
-  it.each([false, true])(
-    'reach the agent a person talks to, and none of its subagents (stable context: %s)',
-    async (stableContext) => {
-      const told = (overrides: Partial<TestAgent> = {}) => {
-        const agent = makeAgent({ instructions: 'Plan.', ...overrides });
-        contributeContext(agent, ContextPartKeys.visuals, visualsPrompt);
-        contributeContext(agent, ContextPartKeys.skills, 'The skills.');
-        return agent;
-      };
-      const child = told({ id: 'agent-child' });
-      const agent = told({ subagents: { enabled: true }, subagentAgentConfigs: [child] });
-      const [root] = await captureRun({ agent, user: 'user-a', stableContext });
-      const textOf = (inputs: AgentInputs) =>
-        [
-          inputs.instructions,
-          inputs.conversation_instructions,
-          inputs.additional_instructions,
-        ].join('|');
-      expect(textOf(root)).toContain(visualsPrompt);
-      const inputs = (root.subagentConfigs ?? []).map(
-        (config) => config.agentInputs as AgentInputs,
+  it('reach the agent a person talks to, and none of its subagents', async () => {
+    const told = (overrides: Partial<TestAgent> = {}) => {
+      const agent = makeAgent({ instructions: 'Plan.', ...overrides });
+      contributeContext(agent, ContextPartKeys.visuals, visualsPrompt);
+      contributeContext(agent, ContextPartKeys.skills, 'The skills.');
+      return agent;
+    };
+    const child = told({ id: 'agent-child' });
+    const agent = told({ subagents: { enabled: true }, subagentAgentConfigs: [child] });
+    const [root] = await captureRun({ agent, user: 'user-a' });
+    const textOf = (inputs: AgentInputs) =>
+      [inputs.instructions, inputs.conversation_instructions, inputs.additional_instructions].join(
+        '|',
       );
-      expect(inputs).toHaveLength(2);
-      for (const input of inputs) {
-        expect(textOf(input)).toContain('The skills.');
-        expect(textOf(input)).not.toContain('# Visuals');
-      }
-    },
-  );
+    expect(textOf(root)).toContain(visualsPrompt);
+    const inputs = (root.subagentConfigs ?? []).map((config) => config.agentInputs as AgentInputs);
+    expect(inputs).toHaveLength(2);
+    for (const input of inputs) {
+      expect(textOf(input)).toContain('The skills.');
+      expect(textOf(input)).not.toContain('# Visuals');
+    }
+  });
 });
 
 describe('GPT-5.6 Responses prefix without a turn ledger', () => {
   it.each([
-    { stableContext: false, promptCacheKeyEnabled: true, model: 'gpt-5.6' },
-    { stableContext: true, promptCacheKeyEnabled: false, model: 'gpt-5.6' },
-    { stableContext: true, promptCacheKeyEnabled: true, model: 'gpt-5.5' },
+    { promptCacheKeyEnabled: false, model: 'gpt-5.6' },
+    { promptCacheKeyEnabled: true, model: 'gpt-5.5' },
   ])(
-    'preserves the original order outside the opt-in path ($model, $stableContext, $promptCacheKeyEnabled)',
-    async ({ stableContext, promptCacheKeyEnabled, model }) => {
+    'preserves the original order for a model without the marker or without a key ($model, $promptCacheKeyEnabled)',
+    async ({ promptCacheKeyEnabled, model }) => {
       const agent = makeAgent({
         model_parameters: { ...realOpenAIModelParameters(), model, promptCacheKeyEnabled },
         dynamicToolContextMap: { web_search: 'Date' },
       });
       contributeContext(agent, ContextPartKeys.skills, 'Skills');
-      const [input] = await captureRun({ agent, user: 'user-a', stableContext });
+      const [input] = await captureRun({ agent, user: 'user-a' });
       expect(input.clientOptions).not.toHaveProperty('promptCacheBreakpoint');
       expect(
         [input.conversation_instructions, input.additional_instructions].filter(Boolean).join('\n'),
@@ -309,7 +297,7 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
     const agent = makeAgent({
       model_parameters: realOpenAIModelParameters({ dropParams: ['prompt_cache_breakpoint'] }),
     });
-    const [input] = await captureRun({ agent, user: 'user-a', stableContext: true });
+    const [input] = await captureRun({ agent, user: 'user-a' });
     expect(cacheKey(input)).toMatch(/^librechat:/);
     expect(input.clientOptions).not.toHaveProperty('promptCacheBreakpoint');
   });
@@ -375,7 +363,6 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
         const run = await createRun({
           appConfig: {
             endpoints: {
-              agents: { promptCache: { stableContext: true } },
               azureOpenAI: {
                 modelGroupMap: { 'gpt-5.6': { group: 'test' } },
                 groupMap: { test: { models: { 'gpt-5.6': { deploymentType } } } },

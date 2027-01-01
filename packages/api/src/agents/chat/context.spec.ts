@@ -315,7 +315,6 @@ describe('createResumeContext', () => {
           ...turn,
           config: {
             ...remembering,
-            endpoints: { agents: { promptCache: { stableContext: true } } },
           },
         },
         primary,
@@ -381,7 +380,6 @@ describe('createResumeContext', () => {
         user,
         config: {
           ...remembering,
-          endpoints: { agents: { promptCache: { stableContext: true } } },
         },
       },
       primary,
@@ -435,7 +433,6 @@ describe('createResumeContext', () => {
         user,
         config: {
           ...remembering,
-          endpoints: { agents: { promptCache: { stableContext: true } } },
           memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
         },
       },

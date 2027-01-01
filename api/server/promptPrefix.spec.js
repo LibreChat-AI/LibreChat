@@ -37,7 +37,6 @@ endpoints:
   allowedAddresses: ['127.0.0.1:${provider}']
   agents:
     capabilities: [deferred_tools, ask_user_question, tools, artifacts]
-    promptCache: { stableContext: true }
     events: { enabled: true }
   custom:
     - name: Claude
@@ -104,6 +103,7 @@ describe('prompt prefix of a chat with Claude', () => {
   let exit;
   let base;
   let agent;
+  let diary;
   let script = [];
   let requests = [];
 
@@ -156,7 +156,7 @@ describe('prompt prefix of a chat with Claude', () => {
     const { conversationId } = await api('POST', '/api/agents/chat/agents', {
       text,
       endpoint: 'agents',
-      agent_id: agent,
+      agent_id: chat.agent ?? agent,
       messageId: randomUUID(),
       conversationId: chat.id ?? null,
       parentMessageId: chat.parent ?? NO_PARENT,
@@ -251,6 +251,9 @@ describe('prompt prefix of a chat with Claude', () => {
       tool_options: { [remember]: { defer_loading: true } },
     });
     agent = created.id;
+    const dated = { name: 'Diary', provider: 'Claude', model: 'claude-opus-5-6' };
+    const instructions = 'You keep a diary. It is {{current_datetime}}.';
+    diary = (await api('POST', '/api/agents', { ...dated, instructions })).id;
   }, 90_000);
 
   beforeEach(() => {
@@ -272,6 +275,38 @@ describe('prompt prefix of a chat with Claude', () => {
     await send(chat, 'Second', [{ call: [recall, {}] }, { text: 'Two' }]);
     await send(chat, 'Third', [{ text: 'Three' }]);
     expect(requests).toHaveLength(5);
+    expect(findRewrites()).toEqual([]);
+  });
+
+  it('keeps the time a chat began at, and says with each message when it was sent', async () => {
+    const chat = { agent: diary };
+    await send(chat, 'First', [{ text: 'One' }]);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await send(chat, 'Second', [{ text: 'Two' }]);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await send(chat, 'Third', [{ text: 'Three' }]);
+    expect(requests).toHaveLength(3);
+    expect(findRewrites()).toEqual([]);
+    const TIME = /\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/;
+    const began = JSON.stringify(requests[2].system).match(TIME)[0];
+    const sent = requests[2].messages
+      .filter(({ role }) => role === 'user')
+      .map(({ content }) => JSON.stringify(content).match(`Message sent: (${TIME.source})`)[1]);
+    expect(sent).toHaveLength(3);
+    expect(sent[0]).toBe(began);
+    expect(new Set(sent).size).toBe(3);
+  });
+
+  it('checks the arguments of a tool called through call_tool before the tool gets them', async () => {
+    const chat = {};
+    await send(chat, 'Note it', [
+      { call: ['call_tool', { name: remember, arguments: { fact: 42 } }] },
+      { text: 'That failed' },
+    ]);
+    const told = JSON.stringify(requests.at(-1).messages);
+    expect(told).toContain('input failed schema validation. Invalid field types: fact');
+    expect(told).not.toContain('noted:');
+    await send(chat, 'Again', [{ text: 'Later' }]);
     expect(findRewrites()).toEqual([]);
   });
 

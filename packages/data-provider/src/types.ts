@@ -919,7 +919,7 @@ export type TConfig = {
     /** Approval modes the endpoint policy permits the client to offer. */
     approvalModes?: CodeApprovalMode[];
   };
-  /** `endpoints.agents.promptCache.stableContext`: the server resolves prompt date variables. */
+  /** Always sent, for tabs that still run the page of the last release. */
   stableContext?: boolean;
   /** Effective subagents-per-agent cap served from `endpoints.agents.maxSubagents`. */
   maxSubagents?: number;

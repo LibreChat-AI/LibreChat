@@ -857,8 +857,7 @@ describe('initializeAgent: ChatProject context', () => {
     expect(text).not.toContain('How to draw a visual');
   });
 
-  /** Inline snapshot recorded on upstream/dev d316b5cf9, where the run context was one string. */
-  it('builds the system prompt fields exactly as upstream without stableContext', async () => {
+  it('builds the system prompt fields of a request without a conversation', async () => {
     const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
       generateArtifactsPrompt: jest.Mock;
     };
@@ -2670,11 +2669,14 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     jest.clearAllMocks();
   });
 
-  it('moves instructions with temporal special vars into the dynamic tail using the turn start', async () => {
+  it.each([
+    ['a request without a conversation', undefined, false],
+    ['an agent that does not see when messages were sent', '2026-08-25T10:00:00.000Z', true],
+  ])('dates the instructions of %s by the turn', async (_label, startedAt, datedByTurn) => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.instructions =
       'Today is {{current_date}}. The turn began at {{current_datetime}} ({{iso_datetime}}).';
-    req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
+    req.conversationCreatedAt = startedAt;
     req.turnStartedAt = new Date('2026-08-31T06:20:00.000Z').getTime();
     req.body = { timezone: 'UTC' };
 
@@ -2687,6 +2689,7 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
         endpointOption: { endpoint: EModelEndpoint.agents },
         allowedProviders: new Set([Providers.OPENAI]),
         isInitialAgent: true,
+        datedByTurn,
       },
       db,
     );
@@ -2697,7 +2700,7 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     );
   });
 
-  it('builds the instruction fields exactly as upstream without stableContext', async () => {
+  it('builds the instruction fields of a request without a conversation', async () => {
     const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
       generateArtifactsPrompt: jest.Mock;
     };
@@ -2713,7 +2716,6 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     agent.instructions = 'Today is {{current_date}}, at {{current_datetime}}.';
     agent.additional_instructions = 'Agent context';
     agent.artifacts = 'enabled' as never;
-    req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
     req.turnStartedAt = new Date('2026-08-31T06:20:00.000Z').getTime();
     req.body = { timezone: 'Europe/Moscow' };
 
@@ -2753,11 +2755,10 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     `);
   });
 
-  it('anchors temporal special vars to the conversation start with stableContext', async () => {
+  it('anchors temporal special vars to the conversation start', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.instructions = 'Today is {{current_date}}.';
     agent.additional_instructions = 'Agent context';
-    req.config = { endpoints: { agents: { promptCache: { stableContext: true } } } } as never;
     req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
     req.turnStartedAt = new Date('2026-08-31T06:20:00.000Z').getTime();
     req.body = { timezone: 'UTC' };
@@ -2782,6 +2783,29 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     });
   });
 
+  it.each([
+    ['{{current_date}}', false],
+    ['{{current_datetime}}', true],
+    ['{{iso_datetime}}', true],
+  ])('tells whether instructions with %s state the time of day: %s', async (variable, expected) => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.instructions = `Since ${variable}.`;
+    req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
+    const params = {
+      req,
+      res,
+      loadTools,
+      endpointOption: { endpoint: EModelEndpoint.agents },
+      allowedProviders: new Set([Providers.OPENAI]),
+      isInitialAgent: true,
+    };
+    const result = await initializeAgent({ ...params, agent }, db);
+    expect(result.statesTime).toBe(expected);
+    /** Also when an agent that was set up already is set up again. */
+    const again = await initializeAgent({ ...params, agent: result }, db);
+    expect(again.statesTime).toBe(expected);
+  });
+
   it('checks resolved temporal instructions against the agent instruction policy', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.instructions = 'Today is {{current_date}}.';
@@ -2789,7 +2813,6 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
       conversationCreatedAt: '2026-08-25T10:00:00.000Z',
       body: { timezone: 'UTC' },
       config: {
-        endpoints: { agents: { promptCache: { stableContext: true } } },
         filters: {
           agentInstructions: {
             pii: {

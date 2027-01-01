@@ -60,7 +60,6 @@ import {
   responseSubagents,
   responseSignatures,
   responseUsageRecord,
-  responseCacheReset,
   responseContextMeta,
 } from '../responses/types';
 import {
@@ -116,7 +115,6 @@ import { waitForAgentExecutionWrites } from './lifecycle';
 import { SubmissionRefusedError } from '../hooks/refusal';
 import { admitRemoteMessage, withNotes } from './message';
 import { announceReply } from '~/conversations/announce';
-import { isStableContextEnabled } from '../promptCache';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -574,7 +572,6 @@ export async function runRemoteResponse(
               userId: principal.userId,
               previousResponseId: previousMessageId,
               ownBranch,
-              withContext: isStableContextEnabled(appConfig),
             },
             { getMessages: deps.db.getMessages },
           )
@@ -1100,9 +1097,6 @@ export async function runRemoteResponse(
               ...(forwards.size > 0 && { [responseForwards]: forwards }),
               ...(summary && { [responseSummary]: summary }),
               ...(contextMeta && { [responseContextMeta]: contextMeta }),
-              ...(turnContext?.promptCacheReset && {
-                [responseCacheReset]: turnContext.promptCacheReset,
-              }),
               ...(signatures && { [responseSignatures]: signatures }),
               ...(usageRecord && { [responseUsageRecord]: usageRecord }),
               ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),

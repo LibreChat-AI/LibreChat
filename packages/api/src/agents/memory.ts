@@ -86,7 +86,7 @@ export interface MemoryConfig {
 /**
  * Extracts the resolved custom instructions for a memory agent after `initializeAgent`.
  * Instructions with temporal special variables are moved out of `agent.instructions` into
- * `dynamicToolContextMap` (with `stableContext`) or `contextParts.temporal` (without it),
+ * `dynamicToolContextMap` (in a conversation) or `contextParts.temporal` (without one),
  * so reading only those sources recovers the custom prompt without pulling unrelated
  * `additional_instructions` parts into memory runs.
  */

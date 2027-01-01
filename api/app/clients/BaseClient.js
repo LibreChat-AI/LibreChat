@@ -50,7 +50,6 @@ const {
   skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
-  isStableContextEnabled,
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
@@ -449,7 +448,6 @@ class BaseClient {
       opts.responseMessageId ?? opts.preallocatedResponseMessageId ?? crypto.randomUUID();
     let head = isEdited ? responseMessageId : parentMessageId;
     const reusedUserMessage = selectReusedUserMessage(
-      this.options?.req?.config,
       user,
       userMessageId,
       overrideUserMessageId,
@@ -1253,7 +1251,6 @@ class BaseClient {
       parentMessageId,
       request: this.options?.req,
       reusedUserMessage,
-      turnContext: isStableContextEnabled(this.options?.req?.config),
     });
     /** A client that reads beyond the walk below (which stops at a checkpoint
      *  summary) receives every row of the branch here, back to its root; the rest keep nothing. */

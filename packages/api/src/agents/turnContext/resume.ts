@@ -15,7 +15,6 @@ import type { ToolPlan } from './tools';
 import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
 import { hydrateMissingMCPAccess, sampleToolGroups } from './prepare';
-import { isStableContextEnabled } from '../promptCache';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isToolGroupKey, planTools } from './tools';
 import { ContextPartKeys } from '../systemParts';
@@ -104,8 +103,7 @@ function assertPinnedMemoryUpdatesAllowed(
  * Reads the anchor a paused turn rendered its system prompt from, as the pause pinned it on the
  * job: from the pin itself when the turn opened the segment, else from the conversation the
  * resume already read or the summary message (at most one read). Memory switched off at the pause
- * stays withheld. Undefined, leaving the prompt live, without a pin or when the anchor is gone;
- * synchronously without the setting.
+ * stays withheld. Undefined, leaving the prompt live, without a pin or when the anchor is gone.
  */
 export function prepareResumedTurnContext({
   req,
@@ -135,21 +133,6 @@ export function prepareResumedTurnContext({
   }
   const memoryUpdates = getPinnedMemoryUpdates(pin);
   const hasMemoryUpdates = pin.hasMemoryUpdates === true || memoryUpdates.length > 0;
-  if (!isStableContextEnabled(req.config)) {
-    if (!hasMemoryUpdates) {
-      return undefined;
-    }
-    return (async () => {
-      if (canUseMemories != null) {
-        const allowed = await checkResumeMemoryAccess(canUseMemories);
-        if (!allowed) {
-          throw new ResumeMemoryAccessError();
-        }
-      }
-      assertPinnedMemoryUpdatesAllowed(req, memoryUpdates, onTraversalFailure);
-      return undefined;
-    })();
-  }
   return readPinnedContext({
     req,
     agent,

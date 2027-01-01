@@ -2940,6 +2940,7 @@ class AgentClient extends BaseClient {
         codeEnvAvailable: memoryCodeEnabled && memoryToolGrants?.runCode === true,
         statefulSessionsAvailable: memoryCapabilities.has(AgentCapabilities.stateful_code_sessions),
         useChatProjectContext: false,
+        datedByTurn: true,
         /** A saved memory agent may itself link its instructions to a native
          *  prompt group; without a resolver `initializeAgent` falls back to
          *  empty instructions for it. This path never counts a generation —
@@ -3207,7 +3208,6 @@ class AgentClient extends BaseClient {
      *   thoughtSignatures?: import('@librechat/api').GoogleThoughtSignatures,
      *   contextUsage?: import('librechat-data-provider').TContextUsageEvent,
      *   usage?: import('librechat-data-provider').TResponseUsage,
-     *   promptCacheReset?: string[],
      *   mcpRefused?: string[],
      *   pdfImageLimit?: import('@librechat/api').PdfImageLimitFile[],
      * }} */
@@ -3230,7 +3230,6 @@ class AgentClient extends BaseClient {
     );
     Object.assign(
       metadata,
-      this.turnContextMetadata,
       getMCPNote(this.options?.req),
       resolvePdfImageLimitNote(
         this.pdfImageLimitMetadata,
@@ -4074,7 +4073,7 @@ class AgentClient extends BaseClient {
       };
       const formatOptions = {
         ...messageFormatOptions,
-        ...getReasoningReplayFormatOptions(this.options.req?.config, this.options.agent),
+        ...getReasoningReplayFormatOptions(this.options.agent),
         compactionSemanticIndex: {
           ...(this.eventActorContinuation === 'warm' && this.compactionSemanticIndexSnapshot != null
             ? { baseSnapshot: this.compactionSemanticIndexSnapshot }

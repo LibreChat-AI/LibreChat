@@ -1,4 +1,4 @@
-const { isEnabled, withContextAnchorSelect } = require('@librechat/api');
+const { isEnabled } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { Constants, ViolationTypes, Time } = require('librechat-data-provider');
 const denyRequest = require('~/server/middleware/denyRequest');
@@ -100,12 +100,7 @@ const validateConvoAccess = (req, res, next) =>
 
 /** Chat ingress: the turn context anchor is read with the conversation, not in a read of its own. */
 const validateChatConvoAccess = (req, res, next) =>
-  checkConvoAccess(
-    req,
-    res,
-    next,
-    withContextAnchorSelect(req.config, '-messages +sessionStarted'),
-  );
+  checkConvoAccess(req, res, next, '-messages +sessionStarted +contextAnchor');
 
 module.exports = validateConvoAccess;
 module.exports.validateChatConvoAccess = validateChatConvoAccess;

@@ -578,15 +578,11 @@ export const responseSignatures: unique symbol = Symbol('responseSignatures');
  *  serialization: a caller gets its usage in the fields of the protocol. */
 export const responseUsageRecord: unique symbol = Symbol('responseUsageRecord');
 
-/** Why the provider's prompt cache starts over with this answer; the chat says so beside it. */
-export const responseCacheReset: unique symbol = Symbol('responseCacheReset');
-
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
   [responseContextMeta]?: IAgentEventActorContextMeta;
   [responseSignatures]?: GoogleThoughtSignatures;
   [responseUsageRecord]?: UsageRecord;
-  [responseCacheReset]?: string[];
   [responseSummary]?: RunSummary;
   [responseSubagents]?: ReadonlyMap<string, SubagentBuffer>;
   [responseCauses]?: ReadonlyMap<string, ToolCause>;

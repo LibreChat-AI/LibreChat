@@ -5,8 +5,6 @@ import type { ContextEntry } from './registry';
 import {
   scopeRunContext,
   prepareTurnContext,
-  withContextAnchorSelect,
-  withContextAnchorRead,
   applyTurnContextToAgents,
   storePendingContextAnchor,
 } from './prepare';
@@ -21,7 +19,6 @@ import { readConversationAnchor } from './anchor';
 import { asTurn } from '../chat/turn.helper';
 import * as toolGroupTools from './tools';
 
-const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 const ANCHOR: ContextEntry[] = [{ key: 'project', value: 'Anchored project.' }];
 
 const history = (extra: Record<string, unknown> = {}) => [
@@ -32,7 +29,6 @@ const history = (extra: Record<string, unknown> = {}) => [
 
 const request = (overrides: Partial<TurnContextRequest> = {}): TurnContextRequest => ({
   user: { id: 'user-1' },
-  config: ON,
   ...overrides,
 });
 
@@ -250,14 +246,12 @@ describe('prepareTurnContext', () => {
     expect(prepared?.pin.hasMemoryUpdates).toBe(true);
   });
 
-  it('prepares nothing, synchronously and reading no anchor, without stableContext or for a warm actor', () => {
+  it('prepares nothing, synchronously and reading no anchor, for a warm actor', () => {
     const getConvoContextAnchor = jest.fn();
-    const off = run(request({ config: {} }), {}, history(), { db: { getConvoContextAnchor } });
     const warm = run(request(), {}, history(), {
       db: { getConvoContextAnchor },
       continuation: 'warm',
     });
-    expect(off).toBeUndefined();
     expect(warm).toBeUndefined();
     expect(getConvoContextAnchor).not.toHaveBeenCalled();
   });
@@ -282,7 +276,7 @@ describe('prepareTurnContext memory', () => {
       ...(inlineTools ? { memoryToolsRegistered: true } : {}),
     };
     const prepared = await prepareTurnContext({
-      req: { ...request({ config: ON }), ...asTurn({ reader }) },
+      req: { ...request(), ...asTurn({ reader }) },
       agent: primary,
       messages: history(),
       memories: Promise.resolve(memories),
@@ -347,25 +341,6 @@ describe('readConversationAnchor', () => {
     });
     expect(anchor).toEqual(ANCHOR);
     expect(getConvoContextAnchor).not.toHaveBeenCalled();
-  });
-});
-
-describe('withContextAnchorSelect', () => {
-  it('adds the anchor to a conversation read only with stableContext', () => {
-    expect(withContextAnchorSelect(ON, '-messages')).toBe('-messages +contextAnchor');
-    expect(withContextAnchorSelect(ON)).toBe('+contextAnchor');
-    expect(withContextAnchorSelect({}, '-messages')).toBe('-messages');
-    expect(withContextAnchorSelect(undefined)).toBeUndefined();
-  });
-});
-
-describe('withContextAnchorRead', () => {
-  it('adds the anchor to the getConvo options only with stableContext', () => {
-    const options = { omitMessages: true };
-    expect(withContextAnchorRead(ON, options)).toEqual({ omitMessages: true, contextAnchor: true });
-    expect(withContextAnchorRead(ON)).toEqual({ contextAnchor: true });
-    expect(withContextAnchorRead({}, options)).toBe(options);
-    expect(withContextAnchorRead(undefined)).toBeUndefined();
   });
 });
 
@@ -483,13 +458,9 @@ describe('prepareResumedTurnContext', () => {
       starterPatterns: [],
       customPatterns: [{ id: 'secret', label: 'secret', regex: 'secret-delta' }],
     };
-    const memoryAnchor: ContextEntry[] = [
-      ...ANCHOR,
-      { key: 'memory', value: 'Existing memory:\n- harmless' },
-    ];
+    const memoryAnchor: ContextEntry[] = [...ANCHOR, { key: 'memory', value: 'harmless' }];
     const req = request({
       config: {
-        ...ON,
         memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
       },
     });
@@ -513,7 +484,7 @@ describe('prepareResumedTurnContext', () => {
 
     const stricterReq = {
       ...request(),
-      config: { ...ON, filters: { memories: { pii } } },
+      config: { filters: { memories: { pii } } },
     };
     await expect(
       prepareResumedTurnContext({
@@ -526,7 +497,7 @@ describe('prepareResumedTurnContext', () => {
       }),
     ).rejects.toMatchObject({ name: 'ContentFilterError' });
 
-    /** Still enforced when the anchor is gone or stableContext was disabled while paused. */
+    /** Still enforced when the anchor is gone. */
     await expect(
       prepareResumedTurnContext({
         req: { ...request(), config: { filters: { memories: { pii } } } },
@@ -570,7 +541,6 @@ describe('prepareResumedTurnContext', () => {
     ];
     const req = request({
       config: {
-        ...ON,
         memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
       },
     });
@@ -598,10 +568,7 @@ describe('prepareResumedTurnContext', () => {
   });
 
   it('counts deferred stored RAG updates before computing retained history so pruned updates are restated', async () => {
-    const memoryAnchor: ContextEntry[] = [
-      ...ANCHOR,
-      { key: 'memory', value: 'Existing memory:\n- initial' },
-    ];
+    const memoryAnchor: ContextEntry[] = [...ANCHOR, { key: 'memory', value: 'initial' }];
     const largeRag = 'R'.repeat(600);
     const msgs = [
       { messageId: 'u0', isCreatedByUser: true, text: 'hi' },
@@ -610,7 +577,7 @@ describe('prepareResumedTurnContext', () => {
         messageId: 'u1',
         isCreatedByUser: true,
         text: 'save',
-        contextUpdates: [{ key: 'memory', value: '+Remember Mars' }],
+        contextUpdates: [{ key: 'memory', value: JSON.stringify({ added: ['Remember Mars'] }) }],
       },
       { messageId: 'a1', isCreatedByUser: false, text: 'saved' },
       {
@@ -624,7 +591,6 @@ describe('prepareResumedTurnContext', () => {
     ];
     const req = request({
       config: {
-        ...ON,
         memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
       },
     });
@@ -641,7 +607,7 @@ describe('prepareResumedTurnContext', () => {
     const countTokens = (message: { content: string | unknown[] }) =>
       typeof message.content === 'string' ? Math.ceil(message.content.length / 8) : 0;
     const historyPrompt = createHistoryPrompt({
-      req: { config: req.config },
+      req: {},
       messages: msgs,
       agents: [],
       encoding: 'o200k_base' as never,
@@ -685,11 +651,8 @@ describe('prepareResumedTurnContext', () => {
     expect(applyResumedTurnContext(undefined, request())).toBeUndefined();
   });
 
-  it('leaves the prompt live without a pin or stableContext', async () => {
+  it('leaves the prompt live without a pin', async () => {
     expect(await resume(undefined, {})).toBeUndefined();
-    expect(
-      await resume({ messageId: null, withheld: [], anchor: ANCHOR }, {}, request({ config: {} })),
-    ).toBeUndefined();
   });
 });
 
@@ -818,7 +781,7 @@ describe('turnContext tool groups integration (#19022)', () => {
     const updateLines = ctx2!.ledger.lines(m2, 2) ?? [];
     applyTurnContextToAgents(ctx2);
 
-    expect(ctx2!.metadata).toBeUndefined();
+    expect(ctx2!.plan.reset).toBeUndefined();
     expect(agent2.instructions).toContain('Alpha server rules.');
     expect(agent2.instructions).not.toContain('Beta server rules.');
     expect(
@@ -836,7 +799,7 @@ describe('turnContext tool groups integration (#19022)', () => {
     expect(toolGroupTools.getToolDispatch(agent2 as never)?.canDispatch?.(beta.name)).toBe(true);
     expect(toolGroupTools.getToolDispatch(agent2 as never)?.canDispatch?.(alpha.name)).toBe(false);
 
-    // Turn 3: alpha removed / access revoked -> re-anchors segment with promptCacheReset and drops alpha
+    // Turn 3: alpha removed / access revoked -> re-anchors segment and drops alpha
     readers.getAccessibleServers.mockResolvedValueOnce(new Set(['beta']));
     const agent3: Record<string, unknown> = {
       id: 'ephemeral',
@@ -865,7 +828,7 @@ describe('turnContext tool groups integration (#19022)', () => {
     ctx3!.ledger.lines(m3, 4);
     applyTurnContextToAgents(ctx3);
 
-    expect(ctx3!.metadata).toEqual({ promptCacheReset: ['mcp_hidden'] });
+    expect(ctx3!.plan.reset).toEqual(['mcp_hidden']);
     expect(ctx3!.pending?.messageId).toBe('u3');
     expect(agent3.instructions).not.toContain('Alpha server rules.');
     expect(agent3.toolDefinitions).toEqual([]);
@@ -984,7 +947,7 @@ describe('turnContext tool groups integration (#19022)', () => {
 
     // Must hydrate full registry access (including db_srv) and keep segment stable without mcp_hidden reset.
     expect(getAccessibleServers).toHaveBeenCalledTimes(1);
-    expect(ctx2!.metadata).toBeUndefined();
+    expect(ctx2!.plan.reset).toBeUndefined();
     expect(turn2Lines?.join('\n')).toContain('call_tool');
     expect(turn2Lines?.join('\n')).toContain(lateServer.name);
 
@@ -1202,7 +1165,7 @@ describe('turnContext tool groups integration (#19022)', () => {
     const countTokens = (message: { content: string | unknown[] }) =>
       typeof message.content === 'string' ? Math.ceil(message.content.length / 8) : 0;
     const historyPrompt = createHistoryPrompt({
-      req: { config: ON },
+      req: {},
       messages: turn3Msgs,
       agents: [],
       encoding: 'o200k_base' as never,

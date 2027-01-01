@@ -57,7 +57,6 @@ const {
   attachConversationCreatedAt,
   getConversationWriteContext,
   isExistingEventProjectTurn,
-  getPromptAnchorMetadata,
   getAgentStartupTelemetry,
   acceptAgentStartupTelemetry,
   isSteerPreemptSupported,
@@ -95,7 +94,6 @@ const {
   saveTerminalUserMessage,
   persistPausedUserMessage,
   getTurnSaveMetadata,
-  withContextAnchorRead,
   withInputModel,
   inputForStream,
   savePrivateTextErrorTurn,
@@ -215,7 +213,7 @@ function resolveConversationCreatedAt({
     loadConversation: () =>
       conversation !== undefined
         ? Promise.resolve(conversation)
-        : getConvo(userId, conversationId, withContextAnchorRead(config, { omitMessages: true })),
+        : getConvo(userId, conversationId, { omitMessages: true, contextAnchor: true }),
     onLoadError: (error) => {
       logger.warn('[AgentController] Failed to resolve conversation timestamp anchor', {
         conversationId,
@@ -1913,7 +1911,7 @@ async function continueRequest({
       }),
       initialMetadata: {
         runTicketId: getRunTicketId(),
-        ...getPromptAnchorMetadata(req.config, anchor.createdAt),
+        conversationCreatedAt: anchor.createdAt,
         ...assistantBatchJob(req.config),
         messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
         conversationId,

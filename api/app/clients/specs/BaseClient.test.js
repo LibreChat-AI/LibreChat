@@ -502,7 +502,7 @@ describe('BaseClient', () => {
         });
       const wholeConversationQuery = [
         { conversationId, user: 'user-1' },
-        '+privateTextTokens +trigger +providerItems',
+        '+privateTextTokens +trigger +providerItems +contextUpdates +contextAnchor',
       ];
       const messageIds = (messages) => messages.map((message) => message.messageId);
 
@@ -517,7 +517,9 @@ describe('BaseClient', () => {
         const [filter, select] = getMessages.mock.calls[0];
         expect(filter).toMatchObject({ conversationId, user: 'user-1' });
         expect([...filter.messageId.$in].sort()).toEqual(['a1', 'a2b', 'u1', 'u2b']);
-        expect(select).toBe('+privateTextTokens +trigger +providerItems');
+        expect(select).toBe(
+          '+privateTextTokens +trigger +providerItems +contextUpdates +contextAnchor',
+        );
         expect(messageIds(result)).toEqual(['u1', 'a1', 'u2b', 'a2b']);
         expect(messageIds(client.onHistoryLoaded.mock.calls[0][0])).toEqual([
           'u1',
@@ -1856,20 +1858,10 @@ describe('BaseClient', () => {
 
       expect(getMessages).toHaveBeenCalledWith(
         { conversationId, user },
-        '+privateTextTokens +trigger +providerItems',
+        '+privateTextTokens +trigger +providerItems +contextUpdates +contextAnchor',
       );
       expect(chatMessages).toHaveLength(1);
       expect(chatMessages[0].text).toBe('Hello');
-
-      getMessages.mockResolvedValueOnce([]);
-      TestClient.options.req = {
-        config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
-      };
-      await TestClient.loadHistory(conversationId, '1');
-      expect(getMessages).toHaveBeenLastCalledWith(
-        { conversationId, user },
-        expect.stringMatching(/ \+contextUpdates \+contextAnchor$/),
-      );
     });
 
     /* Most of the new sendMessage logic revolving around edited/continued AI messages
@@ -2903,7 +2895,6 @@ describe('BaseClient', () => {
         user,
         body: {},
         turnStartedAt,
-        config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
       };
       saveMessage.mockReset().mockResolvedValue({ messageId: 'msg-1' });
       saveConvo.mockReset().mockResolvedValue({ conversationId: 'convo-id' });
@@ -2923,18 +2914,6 @@ describe('BaseClient', () => {
 
       await TestClient.saveMessageToDatabase(
         { messageId: 'response-1', conversationId: 'convo-id', text: 'reply' },
-        { endpoint: 'openai' },
-        user,
-      );
-      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('createdAtOnInsert');
-
-      TestClient = initializeFakeClient(
-        apiKey,
-        { ...options, endpoint: 'openai', req: { ...req, config: {} } },
-        [],
-      );
-      await TestClient.saveMessageToDatabase(
-        { messageId: 'msg-2', conversationId: 'convo-id', isCreatedByUser: true, text: 'hi' },
         { endpoint: 'openai' },
         user,
       );

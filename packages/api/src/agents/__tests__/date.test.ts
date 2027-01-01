@@ -1,15 +1,12 @@
-import { Providers } from '@librechat/agents';
+import { Providers, Run } from '@librechat/agents';
 import { ChatOpenAI } from '@librechat/agents/llm/openai';
 import { ChatGenerationChunk } from '@langchain/core/outputs';
 import { AIMessage, HumanMessage, AIMessageChunk } from '@librechat/agents/langchain/messages';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { SubagentConfig } from '@librechat/agents';
 import { createHistoryContextNote } from '../contextUpdates';
 import { createRun } from '../run';
 
-const appConfig = {
-  endpoints: { agents: { promptCache: { stableContext: true } } },
-} as AppConfig;
 const anchor = '2026-03-09T20:00:00.000Z';
 const clock = {
   conversationCreatedAt: anchor,
@@ -47,7 +44,7 @@ it('keeps the current date when the provider window drops the historical date no
     { isCreatedByUser: true },
   ];
   const note = createHistoryContextNote({
-    req: { ...clock, config: appConfig },
+    req: clock,
     messages: rows,
     agents: [agent],
   });
@@ -64,7 +61,6 @@ it('keeps the current date when the provider window drops the historical date no
     agents: [agent],
     signal: new AbortController().signal,
     messages,
-    appConfig,
     promptClock: clock,
     summarizationConfig: { enabled: false },
     tokenCounter: (message: BaseMessage) => Math.ceil(String(message.content).length / 4) + 3,
@@ -94,4 +90,35 @@ it('keeps the current date when the provider window drops the historical date no
   expect(text).not.toContain('Current date changed to:');
   expect(text).toContain('What date should I search for?');
   expect(text).toContain('Current date for this run: 2026-03-10 (Tuesday)');
+});
+
+it('gives a subagent and a copy of the agent the time of the run, as they see no message times', async () => {
+  const statesTime = {
+    dynamicToolContextMap: { agent_temporal_instructions: 'It is 2026-03-09 20:00.' },
+    statesTime: true,
+  };
+  const create = jest.spyOn(Run, 'create');
+  await createRun({
+    agents: [
+      {
+        ...agent,
+        ...statesTime,
+        subagents: { enabled: true },
+        subagentAgentConfigs: [{ ...agent, ...statesTime, id: 'agent_child' }],
+      },
+    ],
+    signal: new AbortController().signal,
+    messages: [new HumanMessage('Plan my day')],
+    promptClock: clock,
+  });
+  const { graphConfig } = create.mock.calls[0][0];
+  create.mockRestore();
+  const [root] = 'agents' in graphConfig ? graphConfig.agents : [];
+  const time = 'Current date and time for this run: 2026-03-10 12:00:00 +00:00 (Tuesday)';
+  const told = (root.subagentConfigs ?? []).map(
+    ({ agentInputs }: SubagentConfig) => agentInputs?.additional_instructions,
+  );
+  expect(told).toEqual([expect.stringContaining(time), expect.stringContaining(time)]);
+  /** The agent the person talks to reads it with each message. */
+  expect(root.additional_instructions).not.toContain(time);
 });

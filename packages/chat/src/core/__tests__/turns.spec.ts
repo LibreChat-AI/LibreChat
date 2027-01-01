@@ -8,7 +8,6 @@ import {
   describeSubmittedTurn,
   failedTurnMessages,
   prepareSubmittedTurn,
-  resolvePayloadPromptPrefix,
 } from '../turns';
 import { formatPastedText } from '../files';
 
@@ -74,36 +73,16 @@ const input = (overrides: Partial<BuildTurnInput> = {}): BuildTurnInput => ({
   ...overrides,
 });
 
-describe('resolvePayloadPromptPrefix', () => {
-  it.each([
-    [true, 'Hello {{current_user}}'],
-    [false, 'Hello Ada'],
-    [undefined, 'Hello Ada'],
-  ] as const)(
-    'uses stableContext=%s to choose where the template resolves',
-    (stableContext, expected) => {
-      expect(
-        resolvePayloadPromptPrefix({
-          promptPrefix: 'Hello {{current_user}}',
-          user: {
-            id: 'ada',
-            username: 'ada',
-            email: 'ada@example.test',
-            name: 'Ada',
-            avatar: '',
-            role: 'USER',
-            provider: 'local',
-            createdAt: '',
-            updatedAt: '',
-          },
-          stableContext,
-        }),
-      ).toBe(expected);
-    },
-  );
-});
-
 describe('buildTurn', () => {
+  it('sends the variables of a prompt as they are, for the server to resolve', () => {
+    const endpoint = EModelEndpoint.openAI;
+    const promptPrefix = 'Hi {{current_user}}, it is {{current_datetime}}.';
+    const { submission } = buildTurn(
+      input({ conversation: conversation({ endpoint, promptPrefix }) }),
+    );
+    expect(createPayload(submission).payload).toMatchObject({ promptPrefix });
+  });
+
   it.each(['response-1', 'response-1_', 'response-1__', 'a'.repeat(256)])(
     'keeps the compaction placeholder distinct from the saved leaf %s',
     (messageId) => {

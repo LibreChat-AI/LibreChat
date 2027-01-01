@@ -11,7 +11,6 @@ import type { GetConvoContextAnchor, TurnContextMessage } from './anchor';
 import type { AnchorStoreDb, PendingContextAnchor } from './store';
 import type { AgentRunContext, AgentWithTools } from '../context';
 import type { ReusedUserMessage } from '~/messages/history';
-import type { PromptCacheConfig } from '../promptCache';
 import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
 import {
@@ -26,7 +25,6 @@ import {
   TOOL_GROUP_PREFIX,
 } from './tools';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
-import { hasProviderPromptCache, isStableContextEnabled } from '../promptCache';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { findSegment, planTurnContext } from './ledger';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -37,11 +35,10 @@ import { extractMCPServers } from '../context';
 /** The request fields the turn context reads and writes. */
 export interface TurnContextRequest extends SnapshotRequest {
   user?: MCPLookupUser | null;
-  config?: SnapshotRequest['config'] &
-    PromptCacheConfig & {
-      summarization?: { reserveRatio?: number } | null;
-    };
-  /** The conversation as the ingress read it, with its anchor when `stableContext` is on. */
+  config?: SnapshotRequest['config'] & {
+    summarization?: { reserveRatio?: number } | null;
+  };
+  /** The conversation as the ingress read it, with its anchor. */
   resolvedConversation?: { contextAnchor?: readonly ContextEntry[] | null } | null;
   /** Set here for the user message this turn sends, stored with it by the save. */
   turnContextUpdates?: TurnContextUpdates;
@@ -112,7 +109,7 @@ export interface TurnContextDb extends AnchorStoreDb {
   getConvoContextAnchor?: GetConvoContextAnchor;
 }
 
-/** A turn's context with `promptCache.stableContext`, prepared by `prepareTurnContext`. */
+/** A turn's context, prepared by `prepareTurnContext`. */
 export interface TurnContext {
   plan: TurnPlan & { memoryBlock: string; block: string };
   /** The history pass renders the message updates through it (`createHistoryPrompt`). */
@@ -126,8 +123,6 @@ export interface TurnContext {
   keepLiveMemory: boolean;
   /** A handoff target on the primary agent's memory reads the anchored memory, not a live copy. */
   sharesMemory: (agent: RunAgent) => boolean;
-  /** Fields for the response message: why the turn re-anchored, when the user can lose a cache. */
-  metadata?: { promptCacheReset: string[] };
   /** The primary agent's tool plan, once the history pass rendered the branch. */
   tools: () => ToolPlan | undefined;
 }
@@ -232,24 +227,6 @@ export async function hydrateMissingMCPAccess(
   }
 }
 
-/** `select` for a conversation read that also feeds the turn context. */
-export function withContextAnchorSelect(
-  config: PromptCacheConfig | null | undefined,
-  select?: string,
-): string | undefined {
-  return isStableContextEnabled(config) ? `${select ?? ''} +contextAnchor`.trim() : select;
-}
-
-/** `getConvo` options for a conversation read that also feeds the turn context. */
-export function withContextAnchorRead<T extends { omitMessages?: boolean }>(
-  config: PromptCacheConfig | null | undefined,
-  options?: T,
-): (T & { contextAnchor?: boolean }) | undefined {
-  return isStableContextEnabled(config)
-    ? ({ ...options, contextAnchor: true } as T & { contextAnchor: boolean })
-    : options;
-}
-
 interface TurnContextParams {
   req: TurnContextRequest;
   agent: RunAgent | null | undefined;
@@ -317,14 +294,13 @@ function computeRetainedFrom({
  * repeats and writes nothing. With `deferCurrent` the sent message's update waits for the
  * retrieved context (`createHistoryPrompt().complete`).
  *
- * Returns undefined synchronously, leaving the prompt and its timing as without the setting, when
- * `promptCache.stableContext` is off or the run continues a warm event actor checkpoint.
+ * Returns undefined synchronously when the run continues a warm event actor checkpoint.
  */
 export function prepareTurnContext(
   params: TurnContextParams,
 ): Promise<TurnContext | undefined> | undefined {
-  const { req, agent, continuation } = params;
-  if (agent == null || continuation === 'warm' || !isStableContextEnabled(req.config)) {
+  const { agent, continuation } = params;
+  if (agent == null || continuation === 'warm') {
     return undefined;
   }
   return planTurn({ ...params, agent });
@@ -334,7 +310,6 @@ export function prepareTurnContext(
 export interface TurnContextHolder {
   pendingContextAnchor?: PendingContextAnchor;
   turnContextPin?: TurnContextPin;
-  turnContextMetadata?: { promptCacheReset: string[] };
 }
 
 /**
@@ -351,7 +326,6 @@ export function resolveTurnContext(
     if (target != null) {
       target.pendingContextAnchor = turnContext?.pending;
       target.turnContextPin = turnContext?.pin;
-      target.turnContextMetadata = turnContext?.metadata;
     }
     return turnContext;
   })();
@@ -392,7 +366,7 @@ async function planTurn({
     regenerates && reusedUserMessage?.id === current?.messageId
       ? reusedUserMessage?.contextUpdates
       : undefined;
-  /** A row stored without updates (a warm actor turn, or sent before `stableContext`) is planned
+  /** A row stored without updates (a warm actor turn, or an older one) is planned
    *  like a sent message, so its retrieved context and queued files are not lost; only a send
    *  stores the updates. */
   const plansCurrent =
@@ -416,14 +390,19 @@ async function planTurn({
    */
   const keepLiveMemory = peerAgents.some((other) => !matchesPrimaryMemory(other));
 
+  const reusedAnchor =
+    current?.isCreatedByUser === true && current.messageId === reusedUserMessage?.id
+      ? (current.contextAnchor ?? reusedUserMessage?.contextAnchor)
+      : current?.contextAnchor;
   const resolvedMessages =
-    reusedUserMessage?.contextAnchor != null &&
-    current?.isCreatedByUser === true &&
-    current.messageId === reusedUserMessage.id &&
-    current.contextAnchor == null
+    reusedAnchor !== current?.contextAnchor || repeated != null
       ? [
           ...messages.slice(0, index),
-          { ...current, contextAnchor: reusedUserMessage.contextAnchor },
+          {
+            ...current,
+            contextAnchor: reusedAnchor,
+            ...(repeated != null && { contextUpdates: repeated }),
+          },
           ...messages.slice(index + 1),
         ]
       : messages;
@@ -446,6 +425,10 @@ async function planTurn({
       toolGroups,
     }),
   });
+
+  if (plan.reset != null) {
+    logger.debug('[turnContext] The prompt starts over', { conversationId, reasons: plan.reset });
+  }
 
   const conversationAgents = new Set<object>([agent, ...peerAgents]);
   const { carrier } = plan.segment;
@@ -515,8 +498,6 @@ async function planTurn({
         ? { ...plan.anchorTarget, conversationId, anchor: plan.anchor }
         : undefined,
     pin,
-    ...(plan.reset != null &&
-      hasProviderPromptCache(agent) && { metadata: { promptCacheReset: plan.reset } }),
     primary: agent,
     tools: plan.planTools,
     conversationAgents,

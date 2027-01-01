@@ -644,7 +644,7 @@ describe('definitions.ts', () => {
         });
       });
 
-      it('orders tools of an mcp_all placeholder by name with stableContext', async () => {
+      it('orders tools of an mcp_all placeholder by name', async () => {
         const names = ['zeta_mcp_warehouse', 'alpha_mcp_warehouse', 'mid_mcp_warehouse'];
         const load = async (order: string[]) => {
           const catalog = Object.fromEntries(
@@ -664,7 +664,6 @@ describe('definitions.ts', () => {
               userId: 'user-123',
               agentId: 'agent-123',
               tools: ['sys__all__sys_mcp_warehouse'],
-              config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
             },
             {
               getOrFetchMCPServerTools: jest.fn().mockResolvedValue(catalog),
@@ -678,28 +677,6 @@ describe('definitions.ts', () => {
         const reversed = await load([...names].reverse());
         expect(forward).toEqual(['alpha_mcp_warehouse', 'mid_mcp_warehouse', 'zeta_mcp_warehouse']);
         expect(reversed).toEqual(forward);
-      });
-
-      it('keeps the catalog order of an mcp_all placeholder without stableContext', async () => {
-        const catalog = Object.fromEntries(
-          ['zeta_mcp_warehouse', 'alpha_mcp_warehouse'].map((name) => [
-            name,
-            {
-              function: { name, description: name, parameters: { type: 'object', properties: {} } },
-            },
-          ]),
-        );
-        const result = await loadToolDefinitions(
-          { userId: 'user-123', agentId: 'agent-123', tools: ['sys__all__sys_mcp_warehouse'] },
-          {
-            getOrFetchMCPServerTools: jest.fn().mockResolvedValue(catalog),
-            isBuiltInTool: mockIsBuiltInTool,
-          },
-        );
-        expect(result.toolDefinitions.map((d) => d.name)).toEqual([
-          'zeta_mcp_warehouse',
-          'alpha_mcp_warehouse',
-        ]);
       });
 
       it('refreshes a non-empty server catalog once when the selected tool is missing', async () => {
@@ -1713,8 +1690,8 @@ describe('definitions.ts', () => {
 
         expect(toolNames(result)).toEqual([
           'search_mcp_alpha',
-          'list_mcp_beta',
           'get_mcp_beta',
+          'list_mcp_beta',
           'getWeather_action_weather_com',
           'sendMail_action_mail_example_com',
           'calculator',

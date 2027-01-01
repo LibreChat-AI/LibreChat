@@ -316,7 +316,6 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
-  withContextAnchorRead: jest.requireActual('@librechat/api').withContextAnchorRead,
   withInputModel: jest.requireActual('@librechat/api').withInputModel,
   inputForStream: jest.requireActual('@librechat/api').inputForStream,
   savePrivateTextErrorTurn: (...args) =>
@@ -380,7 +379,6 @@ jest.mock('@librechat/api', () => ({
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
-  getPromptAnchorMetadata: jest.requireActual('@librechat/api').getPromptAnchorMetadata,
   attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
   AttachmentStorageError: jest.requireActual('@librechat/api').AttachmentStorageError,
@@ -1495,6 +1493,7 @@ describe('ResumableAgentController resume metadata', () => {
           endpoint: 'agents',
           iconURL: 'https://example.com/spec-icon.png',
           model: 'gpt-3.5-turbo',
+          conversationCreatedAt: '2026-06-07T00:00:00.000Z',
           /** The OWNING replica's seal capability, read by the steer route. */
           preemptCapable: true,
           steerQuotesCapable: true,
@@ -1551,7 +1550,7 @@ describe('ResumableAgentController resume metadata', () => {
           endpointOption: { endpoint: 'agents' },
         },
         ...(source === 'ingress' ? { resolvedConversation: { conversationId, createdAt } } : {}),
-        config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+        config: {},
       };
       const initializeClient = jest.fn().mockRejectedValue(new Error('stop before tool loading'));
 
@@ -4205,7 +4204,7 @@ describe('ResumableAgentController resume metadata', () => {
         conversationId: 'conversation-123',
         endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
       },
-      config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      config: {},
     };
 
     await AgentController(
@@ -4277,7 +4276,7 @@ describe('ResumableAgentController resume metadata', () => {
         conversationId: 'conversation-123',
         endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
       },
-      config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      config: {},
     };
 
     await AgentController(
@@ -7040,14 +7039,7 @@ describe('ResumableAgentController resume metadata', () => {
     },
   );
 
-  it.each([
-    [
-      'with stableContext on',
-      { endpoints: { agents: { promptCache: { stableContext: true } } } },
-      { omitMessages: true, contextAnchor: true },
-    ],
-    ['with stableContext off', {}, { omitMessages: true }],
-  ])('reads the stored conversation %s', async (_label, config, expectedOptions) => {
+  it('reads the stored conversation with its context anchor', async () => {
     mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
     const storedConversation = {
       conversationId: 'conversation-123',
@@ -7065,7 +7057,7 @@ describe('ResumableAgentController resume metadata', () => {
         conversationId: 'conversation-123',
         endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
       },
-      config,
+      config: {},
     };
     const res = {
       headersSent: true,
@@ -7082,7 +7074,10 @@ describe('ResumableAgentController resume metadata', () => {
       null,
     );
 
-    expect(mockGetConvo).toHaveBeenCalledWith('user-123', 'conversation-123', expectedOptions);
+    expect(mockGetConvo).toHaveBeenCalledWith('user-123', 'conversation-123', {
+      omitMessages: true,
+      contextAnchor: true,
+    });
     expect(req.resolvedConversation).toBe(storedConversation);
     expect(req.conversationCreatedAt).toBe('2026-06-07T00:00:00.000Z');
   });

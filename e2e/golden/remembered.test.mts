@@ -12,7 +12,7 @@ import { Chat } from './chat.mts';
  * has changed since. A turn does that the same way whether it comes from the browser or through
  * the Responses API, also when one goes on from the other.
  */
-const harness = setup({ replicated: true, stable: true, timed: true, filtered: true });
+const harness = setup({ replicated: true, timed: true, filtered: true });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
 const timeout = 120_000;

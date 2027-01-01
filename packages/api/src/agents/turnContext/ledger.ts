@@ -11,6 +11,7 @@ import {
 } from './registry';
 import { collectAnchoredToolNames, findToolResets, isToolGroupKey, planTools } from './tools';
 import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
+import { applyMemoryDiff, diffMemory, retractsMemory } from './memory';
 import { summarySegmentAt } from '../contextUpdates';
 import { ContextPartKeys } from '../systemParts';
 
@@ -152,6 +153,33 @@ function findResets(
   return toolGroups != null ? [...reasons, ...findToolResets(anchor, toolGroups)] : reasons;
 }
 
+/**
+ * Whether the segment tells the model a memory that was deleted or changed since. An update could
+ * only say so next to the old text, so the segment starts over from the live memory.
+ */
+function statesOldMemory(
+  anchor: readonly ContextEntry[],
+  updates: readonly TurnContextMessage[],
+  live: string | undefined,
+): boolean {
+  if (live == null) {
+    return false;
+  }
+  const isMemory = ({ key }: ContextEntry) => key === ContextPartKeys.memory;
+  let known = anchor.find(isMemory)?.value ?? null;
+  for (const { contextUpdates } of updates) {
+    const stored = contextUpdates?.find(isMemory)?.value;
+    if (stored == null) {
+      continue;
+    }
+    if (retractsMemory(stored)) {
+      return true;
+    }
+    known = applyMemoryDiff(known, stored);
+  }
+  return retractsMemory(diffMemory(known, live));
+}
+
 const hasToolGroups = (entries: readonly ContextEntry[] | null | undefined) =>
   entries?.some(({ key }) => isToolGroupKey(key)) === true;
 
@@ -267,7 +295,9 @@ function renderEntry(
  * before anchors existed. A sent message whose live state breaks the prefix
  * anyway (another model, agent setup or provider tools, a tool group the
  * dispatcher cannot reach, or a hidden/removed MCP server) re-anchors the
- * segment on itself the same way, and the plan reports why. The anchor renders
+ * segment on itself the same way, and the plan reports why. A deleted or changed
+ * memory does so too; a turn that sends no message then starts over without
+ * storing it, which the next message does. The anchor renders
  * here; the message updates render in the caller's history pass (`lines`).
  */
 export function planTurnContext({
@@ -301,13 +331,23 @@ export function planTurnContext({
     storedAnchor != null && currentIndex != null && !regenerates
       ? findResets(storedAnchor, live, snapshot.toolGroups)
       : [];
-  const currentId = currentIndex != null ? messages[currentIndex]?.messageId : undefined;
-  if (storedAnchor != null && resets.length > 0 && typeof currentId === 'string' && currentId) {
+  const oldMemory =
+    storedAnchor != null &&
+    statesOldMemory(
+      storedAnchor,
+      messages.slice(segment.eventsFrom),
+      live.get(ContextPartKeys.memory),
+    );
+  const sentId = currentIndex != null && !regenerates && messages[currentIndex]?.messageId;
+  if (storedAnchor != null && (resets.length > 0 || oldMemory) && sentId) {
     anchor = reanchor(storedAnchor, live);
-    anchorTarget = { messageId: currentId };
-    reset = resets;
+    anchorTarget = { messageId: sentId };
+    reset = oldMemory ? [...resets, ContextPartKeys.memory] : resets;
     carrier = currentIndex as number;
     segment = { ...segment, carrier, eventsFrom: carrier };
+  } else if (storedAnchor != null && oldMemory) {
+    anchor = reanchor(storedAnchor, live);
+    segment = { ...segment, eventsFrom: messages.length };
   } else if (storedAnchor != null) {
     anchor = storedAnchor;
   } else if (carrier < 0) {
@@ -354,7 +394,7 @@ export function planTurnContext({
   const plan: TurnPlan & RenderedAnchor = {
     ...rendered,
     anchor,
-    opened: anchorTarget != null || stored == null,
+    opened: anchor !== storedAnchor,
     anchorTarget,
     reset,
     segment,

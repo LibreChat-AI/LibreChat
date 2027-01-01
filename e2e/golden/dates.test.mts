@@ -10,7 +10,7 @@ import { at, text } from './json.mts';
  * the provider can reuse what it has cached. The turns here are more than a second apart, which
  * the time would show.
  */
-const harness = setup({ replicated: true, stable: true });
+const harness = setup({ replicated: true });
 const remote = new Remote(harness);
 const timeout = 120_000;
 const later = () => new Promise((resolve) => setTimeout(resolve, 1_500));

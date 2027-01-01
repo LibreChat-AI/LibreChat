@@ -543,14 +543,8 @@ describe('createRun instructions with prompt caching', () => {
     runSpy.mockRestore();
   });
 
-  async function agentInput(
-    provider: string,
-    promptCache: boolean,
-    agent: object,
-    stableContext = true,
-  ) {
+  async function agentInput(provider: string, promptCache: boolean, agent: object) {
     await createRun({
-      appConfig: { endpoints: { agents: { promptCache: { stableContext } } } } as never,
       agents: [
         {
           id: 'agent_1',
@@ -596,11 +590,6 @@ describe('createRun instructions with prompt caching', () => {
     expect((await agentInput(Providers.ANTHROPIC, true, make())).conversation_instructions).toBe(
       '',
     );
-  });
-
-  it('passes no conversation block without stableContext', async () => {
-    const input = await agentInput(Providers.ANTHROPIC, true, { dynamicToolContextMap: {} }, false);
-    expect(input.conversation_instructions).toBeUndefined();
   });
 
   it.each([

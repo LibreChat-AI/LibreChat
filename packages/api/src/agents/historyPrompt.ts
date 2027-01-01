@@ -21,7 +21,6 @@ import { createHistoryContextNote } from './contextUpdates';
 import { partitionRequestAttachments } from './attachments';
 import { dropUnusableSummaryParts } from './compaction';
 import { filterPluginNotes } from './hooks/submission';
-import { isStableContextEnabled } from './promptCache';
 import { describeToolFiles } from '~/files/context';
 import { sentFileIds } from '~/files/encode/utils';
 import { readTextPolicy } from './policy';
@@ -188,7 +187,7 @@ export function createHistoryPrompt({
   ) => number;
 } {
   const policy = readTextPolicy(req?.config);
-  const deferAll = ledger == null && isStableContextEnabled(req?.config);
+  const deferAll = ledger == null;
   const note = deferAll ? undefined : createHistoryContextNote({ req, messages, agents, ledger });
   const deferred = ledger?.deferredIndex;
   const deferredIndices = new Set<number>(deferred != null ? [deferred] : []);

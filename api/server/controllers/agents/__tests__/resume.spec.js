@@ -2134,9 +2134,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         const jobAnchor = '2026-03-09T20:00:00.000Z';
         const storedAnchor = '2026-03-09T20:00:01.000Z';
         requestConfigOverrides = {
-          endpoints: {
-            agents: { checkpointer: { type: 'mongo' }, promptCache: { stableContext: true } },
-          },
+          endpoints: { agents: { checkpointer: { type: 'mongo' } } },
         };
         mockGetConvo.mockResolvedValue({
           conversationId: CONVO_ID,

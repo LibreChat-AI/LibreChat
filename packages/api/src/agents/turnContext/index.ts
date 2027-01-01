@@ -6,8 +6,6 @@ export {
   prepareTurnContext,
   resolveTurnContext,
   createLocalToolSearch,
-  withContextAnchorRead,
-  withContextAnchorSelect,
   applyTurnContextToAgents,
   storePendingContextAnchor,
 } from './prepare';

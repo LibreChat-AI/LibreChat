@@ -11,6 +11,7 @@ import { createKeylessText, createTestText } from '~/protection/private/keys.hel
 import { buildResponseInputChain } from '../responses/persistence';
 import { convertInputToMessages } from '../responses/service';
 import { prepareStoredResponseFileTurn } from './fileReplay';
+import { TURN_CONTEXT_SELECT } from '~/messages/history';
 
 jest.mock('node-fetch', () => ({
   ...jest.requireActual('node-fetch'),
@@ -162,7 +163,10 @@ it('reads the private sources of the continued branch only', async () => {
     { getMessages },
   );
   expect(getMessages).toHaveBeenCalledTimes(2);
-  expect(getMessages.mock.calls[0]).toEqual([{ conversationId: 'conversation', user: 'owner' }]);
+  expect(getMessages.mock.calls[0]).toEqual([
+    { conversationId: 'conversation', user: 'owner' },
+    TURN_CONTEXT_SELECT,
+  ]);
   expect(getMessages.mock.calls[1][0].messageId).toEqual({ $in: ['msg_root', 'msg_left'] });
   expect(history.map((row) => row.messageId)).toEqual([
     'msg_root',

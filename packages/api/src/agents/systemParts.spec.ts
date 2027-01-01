@@ -36,19 +36,14 @@ describe('normalizeAdditionalInstructions', () => {
 });
 
 describe('assembleSystemPrompt', () => {
-  const stableContext = true;
-
-  it('puts tool instructions before the agent instructions, the dated runtime context in the conversation block and the rest after the tail with stableContext', () => {
+  it('puts tool instructions before the agent instructions, the dated runtime context in the conversation block and the rest after the tail', () => {
     expect(
-      assembleSystemPrompt(
-        {
-          instructions: 'Base',
-          additional_instructions: 'Artifacts',
-          toolContextMap: { web_search: 'Search instructions', empty: '' },
-          dynamicToolContextMap: { web_search: 'Started at', execute_code: 'Files' },
-        },
-        { stableContext },
-      ),
+      assembleSystemPrompt({
+        instructions: 'Base',
+        additional_instructions: 'Artifacts',
+        toolContextMap: { web_search: 'Search instructions', empty: '' },
+        dynamicToolContextMap: { web_search: 'Started at', execute_code: 'Files' },
+      }),
     ).toEqual({
       instructions: 'Search instructions\nBase',
       conversation_instructions: 'Started at',
@@ -65,12 +60,12 @@ describe('assembleSystemPrompt', () => {
     contributeContext(agent, ContextPartKeys.agentFiles, 'Files');
     contributeContext(agent, ContextPartKeys.memory, 'Memory');
     contributeContext(agent, ContextPartKeys.rag, 'Retrieved\n');
-    expect(assembleSystemPrompt(agent, { stableContext, conversationBlock: true })).toEqual({
+    expect(assembleSystemPrompt(agent, { conversationBlock: true })).toEqual({
       instructions: 'Base',
       conversation_instructions: 'Artifacts\n\nFiles\nStarted at',
       additional_instructions: 'Retrieved\n\n\nMemory\n\nQueued',
     });
-    expect(assembleSystemPrompt(agent, { stableContext }).additional_instructions).toBe(
+    expect(assembleSystemPrompt(agent).additional_instructions).toBe(
       'Artifacts\n\nRetrieved\n\n\nMemory\n\nFiles\nQueued',
     );
   });
@@ -79,20 +74,20 @@ describe('assembleSystemPrompt', () => {
     const agent: ContextAgent = {};
     contributeContext(agent, ContextPartKeys.rag, 'Passage');
     contributeContext(agent, ContextPartKeys.agentFiles, 'Reference');
-    expect(assembleSystemPrompt(agent, { stableContext, staticFirst: true })).toEqual({
+    expect(assembleSystemPrompt(agent, { staticFirst: true })).toEqual({
       instructions: '',
       conversation_instructions: '',
       additional_instructions: 'Reference\n\nPassage',
     });
-    expect(assembleSystemPrompt(agent, { stableContext }).additional_instructions).toBe(
-      'Passage\n\nReference',
-    );
+    expect(assembleSystemPrompt(agent).additional_instructions).toBe('Passage\n\nReference');
   });
 
   it('passes an empty conversation block when there is no context', () => {
-    expect(
-      assembleSystemPrompt({ instructions: 'Base' }, { stableContext, conversationBlock: true }),
-    ).toEqual({ instructions: 'Base', conversation_instructions: '', additional_instructions: '' });
+    expect(assembleSystemPrompt({ instructions: 'Base' }, { conversationBlock: true })).toEqual({
+      instructions: 'Base',
+      conversation_instructions: '',
+      additional_instructions: '',
+    });
   });
 });
 

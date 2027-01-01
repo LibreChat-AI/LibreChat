@@ -37,7 +37,7 @@ interface ResumeContextInput
   req: TurnCaller;
   /** The run's first agent. */
   primary: AgentWithTools;
-  /** Pinned turn context of a paused `stableContext` turn, when pre-resolved by caller. */
+  /** Pinned turn context of a paused turn, when pre-resolved by caller. */
   resumedTurnContext?: Promise<ResumedTurnContext | undefined>;
   /** Conversation id and pause pin used to prepare the resumed turn context when not pre-resolved. */
   conversationId?: string;
