@@ -130,6 +130,10 @@ export function useResumeOnLoad(
   /** The run whose history read took longer than a heartbeat: it is attached to without it. */
   const [overdueGap, setOverdueGap] = useState<string | null>(null);
   useEffect(() => () => clearTimeout(gapTimerRef.current), []);
+  /** The run whose history read for the rest of its answer is under way. */
+  const restRef = useRef<string | null>(null);
+  /** The run whose first such read is over, or took longer than a heartbeat. */
+  const [restSettled, setRestSettled] = useState<string | null>(null);
   const restoreResumeBranch = useCallback(
     (resumeState: Agents.ResumeState, messages: TMessage[], activeConversationId: string) => {
       const targetMessageId = getResumeBranchTargetMessageId(resumeState, messages);
@@ -549,13 +553,41 @@ export function useResumeOnLoad(
     attachedGenerationCreatedAt,
   });
 
-  /** A part of a complete answer is not its end: the read that brings the rest is on its way. */
+  /**
+   * A part of a complete answer is not its end while the read for the rest is on its way. That
+   * read may fail or hang: the wait is over with it, and a heartbeat later at the latest.
+   */
   const terminal = streamStatus?.terminalOutcome;
-  const awaitsReply =
-    !!conversationId &&
-    isReplyOutdated(terminal, getMessages()) &&
-    (!messagesLoaded ||
-      !hasDrawn(cache, drawnRef.current.get(conversationId), conversationId, terminal?.createdAt));
+  const rest =
+    conversationId && isReplyOutdated(terminal, getMessages())
+      ? `${conversationId}:${terminal?.createdAt}`
+      : null;
+  const drawn = conversationId ? drawnRef.current.get(conversationId) : undefined;
+  const awaitsRest =
+    rest != null &&
+    restSettled !== rest &&
+    (!messagesLoaded || !hasDrawn(cache, drawn, conversationId ?? '', terminal?.createdAt));
+
+  useEffect(() => {
+    if (rest == null) {
+      return;
+    }
+    const timer = setTimeout(() => setRestSettled(rest), ACTIVE_JOB_REARM_INTERVAL_MS);
+    return () => clearTimeout(timer);
+  }, [rest]);
+
+  useEffect(() => {
+    if (messagesLoaded) {
+      if (rest != null && restRef.current === rest) {
+        setRestSettled(rest);
+      }
+      restRef.current = null;
+      return;
+    }
+    /** A read that was under way before this run's own one was asked for does not count. */
+    const asked = conversationId ? drawnRef.current.get(conversationId) : undefined;
+    restRef.current = asked != null && asked.createdAt === terminal?.createdAt ? rest : null;
+  }, [rest, messagesLoaded, conversationId, terminal?.createdAt]);
 
   return (
     resumableEnabled &&
@@ -563,7 +595,7 @@ export function useResumeOnLoad(
     conversationId !== Constants.NEW_CONVO &&
     !isSubmitting &&
     (attachedGenerationCreatedAt != null ||
-      awaitsReply ||
+      awaitsRest ||
       (!hasActiveSubmissionForThisConvo &&
         processedConvoRef.current !== conversationId &&
         (isFetching ||

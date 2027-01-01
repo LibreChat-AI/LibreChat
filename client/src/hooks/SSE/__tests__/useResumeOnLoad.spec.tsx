@@ -2623,6 +2623,105 @@ describe('useResumeOnLoad', () => {
     jest.useRealTimers();
   });
 
+  /** The real history query, wired to the hook as the session wires it. */
+  describe('the wait for the rest of a complete answer', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const question = buildUserMessage(CONVERSATION_ID);
+    const whole = {
+      ...question,
+      messageId: RESPONSE_MESSAGE_ID,
+      parentMessageId: USER_MESSAGE_ID,
+      isCreatedByUser: false,
+      unfinished: false,
+    };
+    const early = [question, { ...whole, unfinished: true }];
+    const key = [QueryKeys.messages, CONVERSATION_ID];
+    const elapse = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+
+    const arrive = async (read: () => Promise<TMessage[]>) => {
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: false,
+          terminalOutcome: {
+            createdAt: 7_000,
+            status: 'complete',
+            userMessageId: USER_MESSAGE_ID,
+            responseMessageId: RESPONSE_MESSAGE_ID,
+          },
+        },
+      });
+      const history = jest.fn(read);
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      client.setQueryData(key, early);
+      const observer = new QueryObserver(client, {
+        queryKey: key,
+        queryFn: history,
+        staleTime: Infinity,
+      });
+      const rows = () => client.getQueryData<TMessage[]>(key);
+      const { rerender, result, queryClient, unmount } = renderUseResumeOnLoad({
+        getMessages: rows,
+        seedQueryClient: (seeded) => {
+          seeded.invalidateQueries = client.invalidateQueries.bind(client);
+        },
+      });
+      const stop = observer.subscribe(({ isFetching }) =>
+        act(() => rerender({ conversationId: CONVERSATION_ID, messagesLoaded: !isFetching })),
+      );
+      await elapse(0);
+      return {
+        rows,
+        history,
+        isPending: () => result.current,
+        end: () => {
+          stop();
+          unmount();
+          client.clear();
+          queryClient.clear();
+        },
+      };
+    };
+
+    it('ends as soon as the read fails', async () => {
+      const { history, isPending, rows, end } = await arrive(
+        () => new Promise((_, reject) => setTimeout(() => reject(new Error('HTTP 503')), 300)),
+      );
+      await elapse(290);
+      expect(isPending()).toBe(true);
+      await elapse(20);
+      expect(history).toHaveBeenCalledTimes(1);
+      expect(rows()).toEqual(early);
+      expect(isPending()).toBe(false);
+      end();
+    });
+
+    it('ends within a heartbeat when the read never answers', async () => {
+      const { isPending, end } = await arrive(() => new Promise<TMessage[]>(() => undefined));
+      await elapse(4_900);
+      expect(isPending()).toBe(true);
+      await elapse(200);
+      expect(isPending()).toBe(false);
+      end();
+    });
+
+    it('still takes the whole answer from a read that comes after it', async () => {
+      const { isPending, rows, end } = await arrive(
+        () => new Promise((resolve) => setTimeout(() => resolve([question, whole]), 8_000)),
+      );
+      await elapse(7_900);
+      expect(rows()).toEqual(early);
+      expect(isPending()).toBe(false);
+      await elapse(200);
+      expect(rows()).toEqual([question, whole]);
+      expect(isPending()).toBe(false);
+      end();
+    });
+  });
+
   /** The real history query with the app's retries, wired to the hook as the session wires it. */
   describe('a run that answers a message the history lacks', () => {
     beforeEach(() => jest.useFakeTimers());
