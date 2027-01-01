@@ -8,6 +8,7 @@ import { formatContextUpdate } from '../contextUpdates';
 import { formatMemoryContext } from '../memory';
 import { applyTurnContext } from './anchor';
 import { planTurnContext } from './ledger';
+import { storeOwned } from './registry';
 
 const START = '2026-03-09T20:00:00.000Z';
 const minutes = (n: number) => new Date(Date.parse(START) + n * 60_000).toISOString();
@@ -21,13 +22,18 @@ interface State {
   artifacts?: boolean;
   visuals?: boolean | string;
   project?: string;
+  /** Which project it is. */
+  projectId?: string;
   skills?: string;
   guard?: string;
   memory?: string;
   webSearch?: boolean;
   files?: string;
+  images?: string;
   queued?: string;
   rag?: string;
+  /** The files the passages were looked for in. */
+  ragFiles?: string[];
 }
 
 function buildAgent(state: State): TurnContextAgent {
@@ -59,13 +65,15 @@ function buildAgent(state: State): TurnContextAgent {
   agent.dynamicToolContextMap = {
     ...(state.webSearch ? { web_search: WEB_SEARCH_RUNTIME } : {}),
     ...(state.files ? { execute_code: state.files } : {}),
+    ...(state.images ? { image_edit_oai: state.images } : {}),
     ...(state.queued ? { queued_code_files: state.queued } : {}),
   };
   return agent;
 }
 
 function snapshotOf(state: State): SendSnapshot {
-  return { agent: buildAgent(state), memory: state.memory };
+  const projectId = state.project ? (state.projectId ?? 'p1') : undefined;
+  return { agent: buildAgent(state), memory: state.memory, projectId };
 }
 
 /** What the history pass prepends to each message: one call per visible user message, in order. */
@@ -124,7 +132,7 @@ class Conversation {
       snapshot: snapshotOf(state),
       currentIndex: messages.length - 1,
     });
-    plan.setRetrievedContext(state.rag);
+    plan.setRetrievedContext(state.rag, state.ragFiles);
     const texts = renderUpdates(plan, messages);
     this.store(plan, user);
     const reply: Row = {
@@ -294,7 +302,7 @@ describe('planTurnContext', () => {
       );
       expect(plan.anchorTarget).toEqual({ messageId: carrier });
       expect(plan.anchor.filter(({ key }) => !SEGMENT_KEYS.includes(key))).toEqual([
-        { key: 'project', value: 'P2' },
+        { key: 'project', value: storeOwned('P2', ['p1']) },
         { key: 'runtime:web_search', value: WEB_SEARCH_RUNTIME },
         { key: 'artifacts', value: 'default' },
         { key: 'skills', value: 'S' },
@@ -379,7 +387,7 @@ describe('planTurnContext', () => {
         messages: convo.rows,
         conversationAnchor: convo.anchor,
         regenerates: true,
-        snapshot: { agent, memory: formatted(pet) },
+        snapshot: { agent, memory: formatted(pet), projectId: 'p1' },
       });
       const lines = convo.rows.flatMap((row, i) => plan.lines(row, i) ?? []);
       expect([plan.block, ...lines].join('\n')).not.toContain('Oslo');
@@ -421,31 +429,90 @@ describe('planTurnContext', () => {
       expect(last(turn3.texts)).toBeUndefined();
     });
 
-    it('announces when a revoked skill leaves or empties the skills catalog without rewriting the anchor', () => {
+    const catalog = (...names: string[]) =>
+      ['## Available Skills\n', ...names.map((name) => `- ${name}: How to ${name}`)].join('\n');
+    const PROJECT = 'Quote prices in EUR.';
+    const list = (...names: string[]) =>
+      ['- Note: Files:', ...names.map((name) => `\t- ${name}`)].join('\n');
+
+    it.each([
+      ['a project', { project: PROJECT }, {}, PROJECT],
+      ['another project', { project: PROJECT }, { project: 'Be kind.', projectId: 'p2' }, PROJECT],
+      ['a skill', { skills: catalog('bake', 'cook') }, { skills: catalog('cook') }, 'bake'],
+      ['all skills', { skills: catalog('bake') }, {}, 'bake'],
+      ['a file', { files: list('a.csv', 'b.csv') }, { files: list('b.csv') }, 'a.csv'],
+    ])('sends nothing of %s that is gone, told at the start or later', (_, had, has, text) => {
+      const { project: _project, ...plain } = base;
+      for (const before of [[], [plain]]) {
+        const convo = new Conversation();
+        [...before, { ...plain, ...had }].forEach((state) => convo.send(state, minutes(0)));
+        const gone = convo.send({ ...plain, ...has }, minutes(1));
+        const later = convo.send({ ...plain, ...has }, minutes(2));
+        for (const turn of [gone, later]) {
+          expect([turn.plan.block, ...turn.texts].join('\n')).not.toContain(text);
+        }
+        expect(later.plan.block).toBe(gone.plan.block);
+        expect(later.plan.reset).toBeUndefined();
+
+        /** It comes back: told again, once. */
+        const times = (told: string) => told.split(text).length - 1;
+        const first = new Conversation().send({ ...plain, ...had }, minutes(0));
+        for (const at of [3, 4]) {
+          const { plan, texts } = convo.send({ ...plain, ...had }, minutes(at));
+          expect(times([plan.block, ...texts].join('\n'))).toBe(times(first.plan.block));
+        }
+      }
+    });
+
+    it('tells a change in a note and keeps the start', () => {
       const convo = new Conversation();
+      const had = { ...base, skills: catalog('bake'), files: list('a.csv') };
+      const first = convo.send(had, minutes(0));
+      const has = {
+        ...base,
+        project: 'Quote prices in USD.',
+        skills: `${catalog('bake')} well\n- cook: How to cook`,
+        files: list('a.csv', 'b.csv'),
+      };
+      const changed = convo.send(has, minutes(1));
+      expect(changed.plan.reset).toBeUndefined();
+      expect(changed.plan.block).toBe(first.plan.block);
+      for (const text of ['in USD', 'bake well', 'cook: ', 'b.csv']) {
+        expect(last(changed.texts)).toContain(text);
+      }
+    });
+
+    it('keeps the start when a preview is ready and when other images are sent', () => {
+      const convo = new Conversation();
+      const images = (...ids: string[]) => ({ ...base, images: list(...ids) });
       const first = convo.send(
-        { ...base, skills: '<skill name="alpha"/><skill name="beta"/>' },
+        { ...images('i1'), files: list('a.docx (preview not yet generated)') },
         minutes(0),
       );
-      const narrowed = convo.send({ ...base, skills: '<skill name="alpha"/>' }, minutes(1));
-      expect(narrowed.plan.block).toBe(first.plan.block);
-      expect(last(narrowed.texts)).toBe(
-        '<context_update>\nSkills catalog (replaces any earlier version):\n<skill name="alpha"/>\n</context_update>',
-      );
+      const next = convo.send({ ...images('i2'), files: list('a.docx') }, minutes(1));
+      expect(next.plan.reset).toBeUndefined();
+      expect(next.plan.block).toBe(first.plan.block);
+    });
 
-      const revokedAll = convo.send({ ...base, skills: undefined }, minutes(2));
-      expect(revokedAll.plan.block).toBe(first.plan.block);
-      expect(revokedAll.texts[2]).toBe(last(narrowed.texts));
-      expect(last(revokedAll.texts)).toBe(
-        '<context_update>\nSkills catalog no longer applies.\n</context_update>',
-      );
+    it('sends nothing that another agent was given when an answer is made again', () => {
+      const convo = new Conversation();
+      convo.send(base, minutes(0));
+      const agent = { ...buildAgent({ webSearch: true }), instructions: 'Another agent.' };
+      const plan = planTurnContext({
+        messages: convo.rows,
+        conversationAnchor: convo.anchor,
+        regenerates: true,
+        snapshot: { agent },
+      });
+      expect(plan.block).toBe(WEB_SEARCH_RUNTIME);
+      expect(plan.anchorTarget).toBeUndefined();
     });
   });
 
   it('drops stored entries of sources it no longer has, such as the dates of earlier versions', () => {
     const convo = new Conversation();
     convo.anchor = [
-      { key: 'project', value: 'Quote prices in EUR.' },
+      { key: 'project', value: storeOwned('Quote prices in EUR.', ['p1']) },
       { key: 'date', value: '2026-03-09 (Monday)' },
     ];
     convo.rows.push(
@@ -461,7 +528,7 @@ describe('planTurnContext', () => {
       { messageId: 'old-reply', parentMessageId: 'old', isCreatedByUser: false },
     );
     const { plan, texts } = convo.send({ project: 'Quote prices in EUR.' }, minutes(0));
-    expect(plan.anchor).toEqual([{ key: 'project', value: 'Quote prices in EUR.' }]);
+    expect(plan.anchor).toEqual([convo.anchor[0]]);
     expect(plan.block).toBe('Quote prices in EUR.');
     expect(texts).toStrictEqual([undefined, undefined, undefined]);
   });
@@ -481,9 +548,12 @@ describe('planTurnContext', () => {
     it('binds it to the message it was retrieved for, stores it and replays it', () => {
       const convo = new Conversation();
       convo.send(base, minutes(0));
-      const turn2 = convo.send({ ...base, rag: 'Passage 7919 from report.pdf\n' }, minutes(1));
+      const turn2 = convo.send(
+        { ...base, rag: 'Passage 7919 from report.pdf\n', ragFiles: ['report'] },
+        minutes(1),
+      );
       expect(turn2.plan.currentEntries).toEqual([
-        { key: 'rag', value: 'Passage 7919 from report.pdf' },
+        { key: 'rag', value: storeOwned('Passage 7919 from report.pdf', ['report']) },
       ]);
       expect(last(turn2.texts)).toBe(
         '<context_update>\nPassage 7919 from report.pdf\n</context_update>',
@@ -491,10 +561,18 @@ describe('planTurnContext', () => {
       expect(turn2.plan.block).not.toContain('Passage');
       expect(turn2.plan.ragTexts).toEqual(['Passage 7919 from report.pdf']);
 
-      const turn3 = convo.send({ ...base, rag: 'Passage 104729' }, minutes(2));
+      const turn3 = convo.send(
+        { ...base, rag: 'Passage 104729', ragFiles: ['report', 'plan'] },
+        minutes(2),
+      );
       expect(turn3.texts[2]).toBe(last(turn2.texts));
       expect(last(turn3.texts)).toBe('<context_update>\nPassage 104729\n</context_update>');
       expect(turn3.plan.block).toBe(turn2.plan.block);
+
+      /** The report was deleted, and the search finds nothing in what is left. */
+      const turn4 = convo.send({ ...base, ragFiles: ['plan'] }, minutes(3));
+      expect(turn4.texts.join('\n')).not.toContain('Passage');
+      expect(turn4.plan.block).toBe(turn2.plan.block);
     });
   });
 });

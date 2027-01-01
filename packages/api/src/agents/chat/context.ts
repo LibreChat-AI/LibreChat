@@ -32,7 +32,7 @@ type MemoryDeps = Pick<AllMethods, 'getRoleByName' | 'getUserMemories' | 'getFor
 
 interface ResumeContextInput
   extends MemoryDeps,
-    Partial<ResumeDb>,
+    Partial<Omit<ResumeDb, 'getRoleByName'>>,
     Pick<RunInstructions, 'mcpManager' | 'resolveMCPConfig'> {
   req: TurnCaller;
   /** The run's first agent. */
@@ -175,7 +175,7 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
       agent: primary,
       conversationId,
       pin: turnContextPin,
-      db: { getConvoContextAnchor, getMessages },
+      db: { getConvoContextAnchor, getMessages, getRoleByName },
       resolveMCPConfig,
       readers: { mcpManager, mcpRegistry: input.mcpRegistry, getMCPRegistry: input.getMCPRegistry },
       canUseMemories: async () => !withdrawn && (await mayRemember()),

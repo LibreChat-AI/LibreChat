@@ -189,6 +189,8 @@ export function createHistoryPrompt({
     counts: Record<number, number>,
     rag?: string,
     lateLedger?: HistoryLedger,
+    /** The files that `rag` was looked for in. */
+    ragFiles?: readonly string[],
   ) => number;
 } {
   const policy = readTextPolicy(req?.config);
@@ -299,7 +301,7 @@ export function createHistoryPrompt({
         }),
       );
     },
-    complete(prompt, counts, rag, lateLedger) {
+    complete(prompt, counts, rag, lateLedger, ragFiles) {
       if (deferredIndices.size === 0) {
         return 0;
       }
@@ -311,7 +313,7 @@ export function createHistoryPrompt({
       if (activeNote == null) {
         return 0;
       }
-      activeLedger?.setRetrievedContext?.(rag);
+      activeLedger?.setRetrievedContext?.(rag, ragFiles);
       const notes = renderHistoryNotes({
         req,
         messages,

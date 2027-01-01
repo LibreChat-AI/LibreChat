@@ -2647,6 +2647,7 @@ class AgentClient extends BaseClient {
       indexTokenCountMap,
       augmentedPrompt,
       turnContext?.ledger,
+      this.contextHandlers?.fileIds,
     );
     const memoryPayload = history.memory(payload, this.processMemory != null);
     if (memoryPayload != null) {

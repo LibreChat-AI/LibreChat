@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { Tools } from 'librechat-data-provider';
 import { isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { MemoryAccess } from 'librechat-data-provider';
@@ -44,6 +45,7 @@ export interface SendSnapshot {
   memory?: string;
   /** Tool groups sampled for this turn; undefined when tool groups are inactive. */
   toolGroups?: LiveToolGroups;
+  projectId?: string;
 }
 
 /**
@@ -60,6 +62,11 @@ export interface ContextSource {
   key: string;
   kind: 'state' | 'message';
   whenOff?: 'announce' | 'withhold';
+  /**
+   * What a value tells of that a person can lose or remove (`findGone`). Omitted where the text
+   * is LibreChat's own.
+   */
+  items?: (value: string, key: string) => readonly string[];
   /** Preserve the order `collect` emitted keys in rather than sorting by key name. */
   keepOrder?: boolean;
   /** A change in this source breaks the cached prefix and re-anchors the segment instead of emitting an update. */
@@ -94,6 +101,7 @@ export interface ContextSource {
 
 /** The request fields a send-time snapshot reads. */
 export interface SnapshotRequest {
+  chatProjectContext?: { projectId: string } | null;
   config?: { memory?: Parameters<typeof isMemoryAgentEnabled>[0] } | null;
 }
 
@@ -124,6 +132,7 @@ export function createSendSnapshot({
           })
         : undefined,
     toolGroups,
+    projectId: req.chatProjectContext?.projectId,
   };
 }
 
@@ -228,6 +237,28 @@ const toolGroupSource: ContextSource = {
 
 const VISUALS_ON = 'on';
 
+/** A text stored with what it comes from: its project, or the files it was found in. */
+export const storeOwned = (text: string, owners?: readonly string[]): string =>
+  JSON.stringify({ owners, text });
+
+/** Without known owners only the same text counts as the same. */
+export function readOwned(value: string): { owners: readonly string[]; text: string } {
+  try {
+    return { owners: [value], ...(JSON.parse(value) as { owners?: string[]; text: string }) };
+  } catch {
+    return { owners: [value], text: value };
+  }
+}
+
+const isTemporal = (key: string) => runtimeName(key) === AGENT_TEMPORAL_INSTRUCTIONS_KEY;
+
+/** The texts that list files by name. Images are listed by id, and only those of one request. */
+const FILE_LISTS = new Set(
+  [Tools.execute_code, Tools.file_search].map((name) => `${ContextPartKeys.runtimePrefix}${name}`),
+);
+/** One file, without the state of its preview. */
+const LISTED_FILE = /^\t- .+?(?= \(preview |$)/gm;
+
 /** Registry order is the order of lines in an update and of parts in a new anchor. */
 const SOURCES: ContextSource[] = [
   toolGroupSource,
@@ -265,6 +296,8 @@ const SOURCES: ContextSource[] = [
   {
     key: ContextPartKeys.skills,
     kind: 'state',
+    /** By name: a new description is a change. */
+    items: (catalog) => catalog.match(/^- [^:\n]+/gm) ?? [],
     collect: contributedPart(ContextPartKeys.skills),
     renderAnchor: identity,
     renderUpdate: describeText(() => 'Skills catalog'),
@@ -272,13 +305,20 @@ const SOURCES: ContextSource[] = [
   {
     key: ContextPartKeys.project,
     kind: 'state',
-    collect: contributedPart(ContextPartKeys.project),
-    renderAnchor: identity,
+    items: (value) => readOwned(value).owners,
+    collect: ({ agent, projectId }) => {
+      const text = agent.contextParts?.[ContextPartKeys.project];
+      const owners = projectId ? [projectId] : undefined;
+      return text ? [[ContextPartKeys.project, storeOwned(text, owners)]] : [];
+    },
+    renderAnchor: (_key, value) => readOwned(value).text,
     renderUpdate: describeText(() => 'Project guidance'),
   },
   {
     key: ContextPartKeys.runtimePrefix,
     kind: 'state',
+    items: (value, key) =>
+      isTemporal(key) ? [key] : (FILE_LISTS.has(key) && value.match(LISTED_FILE)) || [],
     collect: ({ agent }) =>
       Object.entries(agent.dynamicToolContextMap ?? {}).flatMap(
         ([name, text]): Array<[string, string]> =>
@@ -288,7 +328,7 @@ const SOURCES: ContextSource[] = [
       ),
     renderAnchor: identity,
     renderUpdate: describeText((key) =>
-      runtimeName(key) === AGENT_TEMPORAL_INSTRUCTIONS_KEY
+      isTemporal(key)
         ? 'Agent instructions'
         : `Runtime context for the \`${runtimeName(key)}\` tool`,
     ),
@@ -314,7 +354,7 @@ const SOURCES: ContextSource[] = [
     kind: 'message',
     /** Retrieval finishes after the history pass; the plan adds it (`setRetrievedContext`). */
     collect: () => [],
-    renderUpdate: (_key, value) => value ?? '',
+    renderUpdate: (_key, value) => (value ? readOwned(value).text : ''),
   },
   {
     key: QUEUED_CODE_FILES_CONTEXT_KEY,
@@ -330,6 +370,8 @@ const SOURCES: ContextSource[] = [
     kind: 'state',
     keepOrder: true,
     resets: true,
+    /** What one agent was given is not for another, also when an answer is made again. */
+    items: (value, key) => (key === `${SEGMENT_KEY_PREFIX}agent` ? [value] : []),
     collect: collectSegmentProfile,
     renderAnchor: () => '',
     renderUpdate: () => '',
@@ -366,6 +408,20 @@ export function collectLiveContext(snapshot: SendSnapshot): Map<string, string> 
     }
   }
   return live;
+}
+
+/** Keys of the states in `told` that tell of something which is not there any more. */
+export function findGone(
+  told: readonly ContextEntry[],
+  live: ReadonlyMap<string, string>,
+): Set<string> {
+  const isGone = ({ key, value }: ContextEntry) => {
+    const items = (text?: string | null) =>
+      text != null ? (findContextSource(key)?.items?.(text, key) ?? []) : [];
+    const left = new Set(items(live.get(key)));
+    return items(value).some((item) => !left.has(item));
+  };
+  return new Set(told.filter(isGone).map(({ key }) => key));
 }
 
 /** System prompt text of an anchored value; empty for sources the anchor states elsewhere. */

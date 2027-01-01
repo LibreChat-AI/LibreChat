@@ -41,6 +41,7 @@ export const isToolGroupKey = (key: string): boolean => key.startsWith(TOOL_GROU
 
 const groupKey = (kind: string, name: string) => `${TOOL_GROUP_PREFIX}${kind}:${name}`;
 const isBuiltinKey = (key: string) => key.startsWith(groupKey(GroupKinds.builtin, ''));
+const ACTION_PREFIX = groupKey(GroupKinds.action, '');
 export const isMcpKey = (key: string): boolean => key.startsWith(groupKey(GroupKinds.mcp, ''));
 const builtinName = (key: string) => key.slice(groupKey(GroupKinds.builtin, '').length);
 
@@ -239,7 +240,8 @@ export function isInaccessibleMCPGroup(
   rawServerNames?: string | readonly string[],
 ): boolean {
   if (toolGroups == null || !isMcpKey(key)) {
-    return false;
+    /** An action needs no connection: one that is not loaded was removed or is not allowed. */
+    return toolGroups?.groups.has(key) === false && key.startsWith(ACTION_PREFIX);
   }
   const names = normalizeRawServerNames(rawServerNames);
   if (names != null && names.length > 0 && toolGroups.rawServers != null) {
@@ -314,14 +316,13 @@ export function hasMissingAnchoredMCPGroup(
   return false;
 }
 
-/** Keys of the MCP groups in `told` that come from a server the acting user may not use. */
+/** Keys of the groups in `told` whose server or action the acting user may not use. */
 export function findHiddenGroups(
   told: readonly IContextEntry[],
   toolGroups: LiveToolGroups,
 ): string[] {
   const isHidden = ({ key, value }: IContextEntry) =>
     value != null &&
-    isMcpKey(key) &&
     toolGroups.groups.get(key)?.value !== value &&
     isInaccessibleMCPGroup(key, toolGroups, anchoredServerNames(readGroupValue(value)));
   return told.filter(isHidden).map(({ key }) => key);

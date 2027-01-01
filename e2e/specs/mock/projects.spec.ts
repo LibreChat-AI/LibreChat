@@ -241,7 +241,7 @@ test.describe('chat projects', () => {
     await updatedDialog.getByRole('button', { name: 'Save' }).click();
     await expect(updatedDialog).toBeHidden();
     await page.goto(conversationUrl, { timeout: 10000 });
-    await sendMessage(page, `E2E_ASSERT_PROJECT_CONTEXT:${updatedGuidance} ${guidance}`);
+    await sendMessage(page, `E2E_ASSERT_PROJECT_CONTEXT:${updatedGuidance}`);
     await expect(
       transcript.getByText(`E2E project context assertion passed: ${updatedGuidance}`),
     ).toBeVisible({ timeout: 20000 });

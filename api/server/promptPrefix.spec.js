@@ -51,7 +51,7 @@ mcpServers:
 endpoints:
   allowedAddresses: ['127.0.0.1:${provider}']
   agents:
-    capabilities: [deferred_tools, ask_user_question, tools, artifacts]
+    capabilities: [deferred_tools, ask_user_question, tools, artifacts, file_search]
     events: { enabled: true }
   custom:
     - name: Claude
@@ -117,6 +117,7 @@ describe('prompt prefix of a chat with Claude', () => {
   let mongo;
   let db;
   let remote;
+  let search;
   let server;
   let exit;
   let base;
@@ -169,7 +170,7 @@ describe('prompt prefix of a chat with Claude', () => {
     });
     chat.parent = reply.messageId;
   };
-  const send = async (chat, text, answers) => {
+  const send = async (chat, text, answers, rest) => {
     script = answers;
     const { conversationId } = await api('POST', '/api/agents/chat/agents', {
       text,
@@ -178,6 +179,7 @@ describe('prompt prefix of a chat with Claude', () => {
       messageId: randomUUID(),
       conversationId: chat.id ?? null,
       parentMessageId: chat.parent ?? NO_PARENT,
+      ...rest,
     });
     chat.id = conversationId;
     await settle(chat);
@@ -207,15 +209,24 @@ describe('prompt prefix of a chat with Claude', () => {
     root = await mkdtemp(join(tmpdir(), 'prompt-prefix-'));
     provider.listen(0, '127.0.0.1');
     await once(provider, 'listening');
-    const free = createServer().listen(0, '127.0.0.1');
-    await once(free, 'listening');
-    const { port: remotePort } = free.address();
-    free.close();
-    remote = spawn(process.execPath, [require.resolve('../../e2e/setup/fake-mcp-http-server.js')], {
-      env: { ...process.env, E2E_MCP_HTTP_PORT: `${remotePort}` },
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    await once(remote.stdout, 'data');
+    const start = async (script, variable) => {
+      const free = createServer().listen(0, '127.0.0.1');
+      await once(free, 'listening');
+      const { port } = free.address();
+      free.close();
+      const child = spawn(process.execPath, [require.resolve(script)], {
+        env: { ...process.env, [variable]: `${port}` },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      await once(child.stdout, 'data');
+      return [child, port];
+    };
+    let remotePort;
+    let searchPort;
+    [[remote, remotePort], [search, searchPort]] = await Promise.all([
+      start('../../e2e/setup/fake-mcp-http-server.js', 'E2E_MCP_HTTP_PORT'),
+      start('../../e2e/setup/fake-rag-server.js', 'E2E_RAG_API_PORT'),
+    ]);
     await mkdir(join(root, 'logs'));
     await Promise.all([
       writeFile(join(root, 'index.html'), '<html><head></head><body></body></html>'),
@@ -242,6 +253,7 @@ describe('prompt prefix of a chat with Claude', () => {
         CONFIG_PATH: join(root, 'librechat.yaml'),
         LIBRECHAT_LOG_DIR: join(root, 'logs'),
         JWT_SECRET: secret,
+        RAG_API_URL: `http://127.0.0.1:${searchPort}`,
         HOST: '127.0.0.1',
         PORT: '0',
         DOMAIN_CLIENT: 'http://127.0.0.1',
@@ -289,6 +301,7 @@ describe('prompt prefix of a chat with Claude', () => {
 
   afterAll(async () => {
     remote?.kill('SIGKILL');
+    search?.kill('SIGKILL');
     server?.kill('SIGKILL');
     await exit;
     provider.closeAllConnections();
@@ -353,6 +366,82 @@ describe('prompt prefix of a chat with Claude', () => {
     await send(chat, 'And now?', [{ text: 'Still noted' }]);
     expect(requests).toHaveLength(5);
     expect(findRewrites()).toEqual([]);
+  });
+
+  const quote = 'Quote prices in EUR.';
+  const createProject = async () =>
+    (await api('POST', '/api/projects', { name: 'Prices', instructions: quote }))._id;
+  const moveTo = (chat, projectId) =>
+    api('PUT', `/api/projects/conversations/${chat.id}`, { projectId });
+  const allowProjects = (USE) =>
+    api('PATCH', '/api/admin/roles/ADMIN/permissions', { permissions: { PROJECTS: { USE } } });
+  /** Each way a project is not there for the person any more, and the way back where there is one. */
+  const LOSSES = {
+    'the right to projects is taken away': [() => allowProjects(false), () => allowProjects(true)],
+    'the project is deleted': [(_, id) => api('DELETE', `/api/projects/${id}`)],
+    'the chat is moved out': [(chat) => moveTo(chat, null), moveTo],
+    'its instructions are emptied': [
+      (_, id) => api('PATCH', `/api/projects/${id}`, { instructions: '' }),
+      (_, id) => api('PATCH', `/api/projects/${id}`, { instructions: quote }),
+    ],
+  };
+  const countQuotes = () =>
+    requests.map((request) => JSON.stringify(request).split(quote).length - 1);
+
+  it('sends nothing of a project that is gone while a run waits for the person', async () => {
+    const chat = {};
+    const id = await createProject();
+    const question = { id: 'go', question: 'Go on?' };
+    const call = ['ask_user_question', { questions: [question] }];
+    await send(chat, 'First', [{ call }], { chatProjectId: id });
+    expect(countQuotes()).toEqual([1]);
+    await api('DELETE', `/api/projects/${id}`);
+    await expect(decide(chat, [])).rejects.toThrow('PROJECT_CONTEXT_CHANGED');
+    chat.parent = (await api('GET', `/api/messages/${chat.id}`)).at(-1).messageId;
+    await send(chat, 'Second', [{ text: 'Two' }]);
+    await send(chat, 'Third', [{ text: 'Three' }]);
+    expect(countQuotes()).toEqual([1, 0, 0]);
+    expect(findRewrites().map(({ request }) => request)).toEqual([1]);
+  });
+
+  it('keeps what was sent while files are added, and lists none that was left out', async () => {
+    const reader = { name: 'Reader', provider: 'Claude', model: 'claude-opus-5-6' };
+    const made = await api('POST', '/api/agents', { ...reader, tools: ['file_search'] });
+    const chat = { agent: made.id };
+    const upload = async (name) => {
+      const form = new FormData();
+      const fields = { endpoint: 'agents', tool_resource: 'file_search', message_file: 'true' };
+      Object.entries({ ...fields, file_id: randomUUID() }).forEach(([k, v]) => form.append(k, v));
+      form.append('file', new Blob([`All about ${name}`], { type: 'text/plain' }), name);
+      const { 'content-type': _type, ...auth } = headers;
+      const response = await fetch(`${base}/api/files`, {
+        method: 'POST',
+        headers: auth,
+        body: form,
+      });
+      const body = await response.json();
+      expect(body).toMatchObject({ file_id: expect.any(String), embedded: true });
+      const { file_id, filepath, type, filename } = body;
+      return { file_id, filepath, type, filename };
+    };
+    const plan = await upload('plan.txt');
+    await send(chat, 'First', [{ text: 'One' }], { files: [plan] });
+    await send(chat, 'Second', [{ text: 'Two' }]);
+    await send(chat, 'Third', [{ text: 'Three' }], { files: [await upload('offer.txt')] });
+    await send(chat, 'Fourth', [{ text: 'Four' }]);
+    const listed = (request) =>
+      [...JSON.stringify(request).matchAll(/\\t- (\w+\.txt)/g)].map(([, name]) => name);
+    expect(listed(requests[0])).toEqual(['plan.txt']);
+    expect(listed(requests[3]).sort()).toEqual(['offer.txt', 'plan.txt', 'plan.txt']);
+    expect(findRewrites()).toEqual([]);
+    await api('POST', `/api/convos/${chat.id}/files/exclusion`, {
+      fileIds: [plan.file_id],
+      excluded: true,
+    });
+    await send(chat, 'Fifth', [{ text: 'Five' }]);
+    await send(chat, 'Sixth', [{ text: 'Six' }]);
+    expect(requests.slice(4).map(listed)).toEqual([['offer.txt'], ['offer.txt']]);
+    expect(findRewrites().map(({ request }) => request)).toEqual([4]);
   });
 
   describe.each(['the web chat', 'the Responses API'])('with %s', (way) => {
@@ -435,6 +524,39 @@ describe('prompt prefix of a chat with Claude', () => {
         expect(JSON.stringify(request)).not.toMatch(/http_ping|Ping before|`remote`/);
       }
       expect(findRewrites().map(({ request }) => request)).toEqual([2]);
+    });
+
+    it.each(Object.keys(LOSSES))('sends nothing of a project once %s', async (name) => {
+      const [lose, regain] = LOSSES[name];
+      const chat = {};
+      const id = await createProject();
+      await ask(chat, 'First', 'One');
+      await moveTo(chat, id);
+      await ask(chat, 'Second', 'Two');
+      await lose(chat, id);
+      await ask(chat, 'Third', 'Three');
+      await ask(chat, 'Fourth', 'Four');
+      if (regain) {
+        await regain(chat, id);
+        await ask(chat, 'Fifth', 'Five');
+        await ask(chat, 'Sixth', 'Six');
+      }
+      expect(countQuotes()).toEqual(regain ? [0, 1, 0, 0, 1, 1] : [0, 1, 0, 0]);
+      expect(findRewrites().map(({ request }) => request)).toEqual([2]);
+    });
+
+    it('tells changed instructions of a project in a note and keeps the start', async () => {
+      const chat = {};
+      const id = await createProject();
+      await ask(chat, 'First', 'One');
+      await moveTo(chat, id);
+      await ask(chat, 'Second', 'Two');
+      await api('PATCH', `/api/projects/${id}`, { instructions: 'Quote prices in USD.' });
+      await ask(chat, 'Third', 'Three');
+      await ask(chat, 'Fourth', 'Four');
+      const told = requests.map(({ messages }) => JSON.stringify(messages));
+      expect(told.map((text) => text.split('prices in USD').length - 1)).toEqual([0, 0, 1, 1]);
+      expect(findRewrites()).toEqual([]);
     });
 
     it('gives a chat that began without the notes of a server its full start next time', async () => {

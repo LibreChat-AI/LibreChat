@@ -14,6 +14,7 @@ import type { TurnContextPin } from './pin';
 import type { ToolPlan } from './tools';
 import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
 import { findHiddenGroups, isMcpKey, isToolGroupKey, planTools } from './tools';
+import { collectLiveContext, createSendSnapshot, findGone } from './registry';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
 import { hydrateMissingMCPAccess, sampleToolGroups } from './prepare';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '../errors';
@@ -37,7 +38,7 @@ export interface ResumeRequest extends TurnContextRequest {
 }
 
 /** The database methods a resume uses. */
-export interface ResumeDb extends Pick<TurnContextDb, 'getConvoContextAnchor'> {
+export interface ResumeDb extends Pick<TurnContextDb, 'getConvoContextAnchor' | 'getRoleByName'> {
   getMessages?: (
     filter: { conversationId: string; user: string; messageId: string },
     select: string,
@@ -217,19 +218,27 @@ async function readPinnedContext({
       withheld.add(ContextPartKeys.memory);
     }
   }
-  const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);
-  const updates = readEntries(pin.toolUpdates);
+  const updates = readEntries(pin.updates);
   const groups = await hydrateMissingMCPAccess(
     [...entries, ...updates],
     await toolGroupsPromise,
     resolveMCPConfig,
     readers,
     req.user,
+    db.getRoleByName,
   );
+  /** The project was compared before the run was claimed, and files are looked up again later. */
+  const live = collectLiveContext(createSendSnapshot({ agent, req }));
+  const isSkills = ({ key }: ContextEntry) => key === ContextPartKeys.skills;
+  const tellsOfGone = (told: ContextEntry[]) => findGone(told.filter(isSkills), live).size > 0;
   /** As with memory: the checkpointed messages cannot be changed any more. */
-  if (groups && findHiddenGroups(updates, groups).length > 0) {
-    throw new Error('Access to an MCP server was revoked while this run was paused');
+  if (tellsOfGone(updates) || (groups && findHiddenGroups(updates, groups).length > 0)) {
+    throw new Error('Access to something this run was told of was revoked while it was paused');
   }
+  if (tellsOfGone(entries)) {
+    withheld.add(ContextPartKeys.skills);
+  }
+  const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);
   if (!groups && updates.some(({ key, value }) => value != null && isMcpKey(key))) {
     throw Object.assign(
       new Error('Access to the MCP servers of this run could not be checked. Try again.'),

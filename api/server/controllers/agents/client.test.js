@@ -9670,6 +9670,8 @@ describe('AgentClient - titleConvo', () => {
           tools: [],
         });
 
+        const owned = (text, ...owners) => JSON.stringify({ owners, text });
+
         beforeEach(() => {
           mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
           mockAgent.dynamicToolContextMap = { web_search: WEB_SEARCH };
@@ -9685,6 +9687,7 @@ describe('AgentClient - titleConvo', () => {
 
         it('anchors a conversation without an anchor to this turn and keeps it for the next save', async () => {
           models().getConvoContextAnchor.mockResolvedValue(null);
+          mockReq.chatProjectContext = { projectId: 'p1' };
           api().contributeContext(mockAgent, 'project', PROJECT);
 
           const result = await client.buildMessages(history(), 'msg-3', {});
@@ -9693,7 +9696,7 @@ describe('AgentClient - titleConvo', () => {
             messageId: null,
             conversationId: 'convo-123',
             anchor: [
-              { key: 'project', value: PROJECT },
+              { key: 'project', value: owned(PROJECT, 'p1') },
               { key: 'runtime:web_search', value: WEB_SEARCH },
               { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
               { key: 'segment:agent', value: expect.any(String) },
@@ -9710,10 +9713,10 @@ describe('AgentClient - titleConvo', () => {
         });
 
         it('keeps the anchored system prompt and announces toggles in the sent message', async () => {
-          models().getConvoContextAnchor.mockResolvedValue([
-            { key: 'project', value: PROJECT },
-            ...ANCHOR,
-          ]);
+          const project = { key: 'project', value: owned(PROJECT, 'p1') };
+          models().getConvoContextAnchor.mockResolvedValue([project, ...ANCHOR]);
+          mockReq.chatProjectContext = { projectId: 'p1' };
+          api().contributeContext(mockAgent, 'project', PROJECT);
           const artifactsPrompt = toggleArtifacts();
 
           const result = await client.buildMessages(history(), 'msg-3', {});
@@ -9721,11 +9724,10 @@ describe('AgentClient - titleConvo', () => {
           expect(mockAgent.additional_instructions).toContain(PROJECT);
           expect(mockAgent.additional_instructions).not.toContain(artifactsPrompt);
           expect(promptText(result.prompt[2])).toBe(
-            `<context_update>\nArtifacts instructions:\n${artifactsPrompt}\nProject guidance no longer applies.\n</context_update>\n\nNext question`,
+            `<context_update>\nArtifacts instructions:\n${artifactsPrompt}\n</context_update>\n\nNext question`,
           );
           expect(mockReq.turnContextUpdates.entries).toEqual([
             { key: 'artifacts', value: 'default' },
-            { key: 'project', value: null },
           ]);
           expect(client.indexTokenCountMap[2]).toBe(90);
           expect(result.tokenCountMap['msg-3']).toBe(10);
@@ -9757,6 +9759,7 @@ describe('AgentClient - titleConvo', () => {
 
         it('keeps the anchor of the first turn when the first message is regenerated', async () => {
           models().getConvoContextAnchor.mockResolvedValue(null);
+          mockReq.chatProjectContext = { projectId: 'p1' };
           api().contributeContext(mockAgent, 'project', PROJECT);
           const first = history().slice(0, 1);
           await client.buildMessages(first, 'msg-1', {});
@@ -9863,12 +9866,17 @@ describe('AgentClient - titleConvo', () => {
         });
 
         it('binds the retrieved context to the sent message, counted once, for every agent reading the conversation', async () => {
-          client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+          client.contextHandlers = {
+            createContext: jest.fn().mockResolvedValue('Passage 7919'),
+            fileIds: ['f1'],
+          };
           const handoffAgent = handoff();
           client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
 
           const result = await client.buildMessages(
-            conversationHistory({ firstUpdates: [{ key: 'rag', value: 'Passage 1' }] }),
+            conversationHistory({
+              firstUpdates: [{ key: 'rag', value: owned('Passage 1', 'f1') }],
+            }),
             'msg-3',
             {},
           );
@@ -9881,7 +9889,7 @@ describe('AgentClient - titleConvo', () => {
           );
           expect(client.indexTokenCountMap[2]).toBe(90);
           expect(mockReq.turnContextUpdates.entries).toEqual([
-            { key: 'rag', value: 'Passage 7919' },
+            { key: 'rag', value: owned('Passage 7919', 'f1') },
           ]);
           for (const agent of [mockAgent, handoffAgent]) {
             expect(agent.additional_instructions ?? '').not.toContain('Passage');

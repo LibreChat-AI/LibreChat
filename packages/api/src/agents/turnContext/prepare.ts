@@ -1,6 +1,7 @@
-import { normalizeServerName } from 'librechat-data-provider';
 import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
+import { normalizeServerName, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { MemoryAccess, MemoryScope } from 'librechat-data-provider';
+import type { AllMethods } from '@librechat/data-schemas';
 import type { LCToolRegistry } from '@librechat/agents';
 import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { ContextEntry, SnapshotRequest, TurnContextAgent } from './registry';
@@ -28,6 +29,7 @@ import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from
 import { findSegment, planTurnContext, readTold } from './ledger';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { checkAccess } from '~/middleware/access';
 import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
 import { extractMCPServers } from '../context';
@@ -107,6 +109,7 @@ type RunAgent = TurnContextAgent &
 /** The database methods the turn context uses. */
 export interface TurnContextDb extends AnchorStoreDb {
   getConvoContextAnchor?: GetConvoContextAnchor;
+  getRoleByName?: AllMethods['getRoleByName'];
 }
 
 /** A turn's context, prepared by `prepareTurnContext`. */
@@ -215,6 +218,7 @@ export async function hydrateMissingMCPAccess(
   resolveMCPConfig: ResolveMCPConfig | undefined,
   { mcpRegistry, getMCPRegistry, getAccessibleServers }: ToolGroupReaders,
   user?: MCPLookupUser | null,
+  getRoleByName?: AllMethods['getRoleByName'],
 ): Promise<LiveToolGroups | undefined> {
   if (!toolGroups || toolGroups.accessible || !hasMissingAnchoredMCPGroup(told, toolGroups)) {
     return toolGroups;
@@ -225,6 +229,11 @@ export async function hydrateMissingMCPAccess(
     accessible = await (getAccessibleServers != null
       ? getAccessibleServers(user, configServers)
       : getAccessibleMCPServerNames(mcpRegistry ?? getMCPRegistry?.(), user, configServers));
+    const right = { permissionType: PermissionTypes.MCP_SERVERS, permissions: [Permissions.USE] };
+    const person = { id: user?.id ?? '', role: user?.role ?? '' };
+    if (getRoleByName && !(await checkAccess({ ...right, user: person, getRoleByName }))) {
+      accessible = new Set();
+    }
   } catch (error) {
     logger.error('[turnContext] Failed to read MCP server access', getSafeErrorMetadata(error));
     return undefined;
@@ -259,7 +268,7 @@ interface TurnContextParams {
   deferCurrent?: boolean;
   /** Context window budget used to estimate which historical updates survive SDK pruning. */
   maxContextTokens?: number;
-  db: Pick<TurnContextDb, 'getConvoContextAnchor'>;
+  db: Pick<TurnContextDb, 'getConvoContextAnchor' | 'getRoleByName'>;
 }
 
 const DEFAULT_RESERVE_RATIO = 0.05;
@@ -427,6 +436,7 @@ async function planTurn({
     resolveMCPConfig,
     readers,
     req.user,
+    db.getRoleByName,
   );
 
   const currentIndex = plansCurrent ? index : undefined;
@@ -504,8 +514,8 @@ async function planTurn({
           pin.hasMemoryUpdates = true;
           pin.memoryUpdates = [...plan.memoryUpdateTexts];
         }
-        if (plan.toolUpdates.length > 0) {
-          pin.toolUpdates = plan.toolUpdates;
+        if (plan.updates.length > 0) {
+          pin.updates = plan.updates;
         }
         const entries = i === currentIndex ? plan.currentEntries : undefined;
         if (sends && entries != null && current?.messageId) {

@@ -73,6 +73,7 @@ function searching(input: Partial<Search> = {}) {
       return {
         processFile: async (file) => void files.push(file.file_id),
         createContext: async () => `Found in ${files.join(' and ')}`,
+        fileIds: files,
       };
     },
     ...input,
@@ -162,6 +163,7 @@ describe('createResumeContext', () => {
       createHandlers: () => ({
         processFile: async () => undefined,
         createContext: () => Promise.reject(new Error('search is down')),
+        fileIds: [],
       }),
     });
     const log = jest.spyOn(logger, 'error').mockImplementation(() => logger);

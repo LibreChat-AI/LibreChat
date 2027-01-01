@@ -15,8 +15,8 @@ export interface TurnContextPin {
   keepLiveMemory?: boolean;
   /** True when the paused turn enabled the SDK tool dispatcher for its segment. */
   dispatch?: boolean;
-  /** The changes of tool groups that checkpointed messages tell of. */
-  toolUpdates?: IContextEntry[];
+  /** The changes of tool groups and skills that checkpointed messages tell of. */
+  updates?: IContextEntry[];
 }
 
 /** What outlives the prompt of a run that does not go through web chat's client. */

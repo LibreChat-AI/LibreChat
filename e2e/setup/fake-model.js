@@ -752,16 +752,33 @@ function contextTokensReportResponses(graph) {
   return { responses: [`E2E context tokens: ${JSON.stringify(report)}`] };
 }
 
-function collectSystemPromptText(messages) {
+/** The note LibreChat puts before the first text of a user message (`prependContextText`). */
+const CONTEXT_NOTE = /^<context_update>\n([\s\S]*?)\n<\/context_update>\n\n/;
+
+function getContextNote({ content }) {
+  const text = Array.isArray(content)
+    ? content.find((part) => part?.type === 'text')?.text
+    : content;
+  return CONTEXT_NOTE.exec(text ?? '')?.[1] ?? '';
+}
+
+/** What LibreChat tells the model: the system messages and the notes in user messages. */
+function collectContextText(messages) {
   return (messages ?? [])
-    .filter((message) => messageType(message) === 'system')
-    .map((message) => getContentText(message.content))
+    .map((message) => {
+      const type = messageType(message);
+      if (type === 'system') {
+        return getContentText(message.content);
+      }
+      return type === 'human' || type === 'user' ? getContextNote(message) : '';
+    })
+    .filter(Boolean)
     .join('\n');
 }
 
 /**
- * Project probes deliberately inspect only system messages. The user marker
- * itself and prior human/history messages must never satisfy this assertion.
+ * Project probes deliberately inspect only what LibreChat tells the model. The user marker
+ * itself and what a person wrote earlier must never satisfy this assertion.
  * An optional second token asserts that a value is absent after a detach/move.
  */
 function projectContextAssertionResponses({ messages, text }) {
@@ -773,9 +790,9 @@ function projectContextAssertionResponses({ messages, text }) {
     .slice(markerIndex + ASSERT_PROJECT_CONTEXT_MARKER.length)
     .trim()
     .split(/\s+/, 2);
-  const systemText = collectSystemPromptText(messages);
-  const foundExpected = expected === '-' || (Boolean(expected) && systemText.includes(expected));
-  const foundAbsent = Boolean(absent) && systemText.includes(absent);
+  const contextText = collectContextText(messages);
+  const foundExpected = expected === '-' || (Boolean(expected) && contextText.includes(expected));
+  const foundAbsent = Boolean(absent) && contextText.includes(absent);
   if (foundExpected && !foundAbsent) {
     return {
       responses: [`${PROJECT_CONTEXT_ASSERTION_FINAL_TEXT}: ${expected || 'absent check'}`],
@@ -785,7 +802,7 @@ function projectContextAssertionResponses({ messages, text }) {
     responses: [
       `E2E project context assertion failed: expected ${expected || 'a marker'}${
         absent ? ` without ${absent}` : ''
-      }; saw ${systemText || 'no system context'}`,
+      }; saw ${contextText || 'no context'}`,
     ],
   };
 }
