@@ -44,6 +44,7 @@ function serve() {
   };
   const saves: HeldSave[] = [];
   const restores: unknown[] = [];
+  const deletions: Array<() => void> = [];
 
   const answer = (config: InternalAxiosRequestConfig, data: unknown, status = 200) =>
     ({ config, data, status, statusText: '', headers: {} }) as AxiosResponse;
@@ -72,6 +73,14 @@ function serve() {
       restores.push(JSON.parse(config.data));
       return reply(agents[id]);
     }
+    if (config.method === 'delete') {
+      return new Promise((resolve) => {
+        deletions.push(() => {
+          delete agents[id];
+          resolve(answer(config, {}));
+        });
+      });
+    }
     if (config.method !== 'patch') return reply(agents[id]);
 
     return new Promise((resolve, reject) => {
@@ -89,7 +98,7 @@ function serve() {
   };
 
   axios.defaults.adapter = adapter;
-  return { saves, restores };
+  return { saves, restores, deletions };
 }
 
 const name = () => screen.getByRole('textbox', { name: 'Agent name' });
@@ -202,6 +211,21 @@ describe('agent builder replacing unsaved edits', () => {
     await screen.findAllByText(/There was an error updating your agent/);
     expect(name()).toHaveValue('Beta');
     expect(reloadAsks()).toBe(false);
+  });
+
+  it('keeps the edits of an agent opened while another one was being deleted', async () => {
+    await openAlpha();
+    press('Delete agent');
+    press('Delete');
+    await waitFor(() => expect(server.deletions).toHaveLength(1));
+    await pick('Beta');
+    await shows('Beta');
+    type('Renamed');
+
+    act(() => server.deletions[0]());
+    await screen.findAllByText(/Successfully deleted agent/);
+    expect(name()).toHaveValue('Renamed');
+    expect(leaving()).not.toBeInTheDocument();
   });
 
   it('asks before a restored version replaces the edits', async () => {
