@@ -36,8 +36,8 @@ export default function Leaving({
     },
     [hold],
   );
-  useUnloadGuard(isUnsaved);
   const guardId = useRegisterLeaveGuard(isUnsaved, guard);
+  useUnloadGuard(isUnsaved, guardId);
   return (
     <>
       <LeaveHistoryGuard guardId={guardId} />

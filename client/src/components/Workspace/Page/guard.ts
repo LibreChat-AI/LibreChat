@@ -13,6 +13,7 @@ type LeaveGuard = (
   go: (drop?: () => void) => void,
   onCancel?: () => void,
   reason?: 'restore',
+  provider?: Set<symbol>,
 ) => void;
 
 interface GuardEntry {
@@ -95,21 +96,39 @@ export function useSaveShortcut(
   }, [busy, enabled, focusOnly, form, scope]);
 }
 
-/** Lets the browser ask before a reload or a closed tab would drop unsaved edits. */
-export function useUnloadGuard(active: boolean) {
-  useEffect(() => {
-    if (!active) {
-      return;
+// Each registered editor consumes its own approval on the first unload.
+// Dialogs without a leave guard always keep the browser's question.
+let approved = new Set<symbol>();
+
+export function leaveForProvider(url: string, guard: LeaveGuard | null) {
+  const asked = new Set<symbol>();
+  const go = () => {
+    approved = asked;
+    setTimeout(() => asked.clear(), 1000);
+    try {
+      window.location.assign(url);
+    } catch (error) {
+      asked.clear();
+      throw error;
     }
+  };
+  if (guard) guard(go, undefined, undefined, asked);
+  else go();
+}
+
+export function useUnloadGuard(active: boolean, guardId?: symbol) {
+  useEffect(() => {
+    if (!active) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (request.isAuthRedirectInProgress?.()) {
-        return;
-      }
-      event.preventDefault();
+      if (guardId && approved.delete(guardId)) return;
+      if (!request.isAuthRedirectInProgress?.()) event.preventDefault();
     };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [active]);
+    return () => {
+      if (guardId) approved.delete(guardId);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [active, guardId]);
 }
 
 const leaveGuardStackAtom = atom<GuardEntry[]>([]);
@@ -130,7 +149,7 @@ function composeGuardList(guards: readonly LeaveGuard[]): LeaveGuard | null {
   if (guards.length === 0) {
     return null;
   }
-  return (go, onCancel, reason) => {
+  return (go, onCancel, reason, provider) => {
     const drops: Array<() => void> = [];
     const run = (index: number) => {
       if (index < 0) {
@@ -147,6 +166,7 @@ function composeGuardList(guards: readonly LeaveGuard[]): LeaveGuard | null {
         },
         onCancel,
         reason,
+        provider,
       );
     };
     run(guards.length - 1);
@@ -154,7 +174,12 @@ function composeGuardList(guards: readonly LeaveGuard[]): LeaveGuard | null {
 }
 
 function composeGuards(entries: readonly GuardEntry[]): LeaveGuard | null {
-  return composeGuardList(entries.map((entry) => entry.guard));
+  const ask = composeGuardList(entries.map((entry) => entry.guard));
+  if (!ask) return null;
+  return (go, cancel, reason, provider) => {
+    if (provider) for (const entry of entries) provider.add(entry.id);
+    ask(go, cancel, reason, provider);
+  };
 }
 
 type LeaveGuardUpdate = LeaveGuard | null | ((prev: LeaveGuard | null) => LeaveGuard | null);

@@ -51,11 +51,11 @@ export function useEventSubscriptions(agentId?: string) {
  * Every event subscription the caller owns, across their agents, with what the deployment says
  * of them (the actor rules it can decide, whether it fills in placeholders).
  */
-export function useAllEventSubscriptions(enabled = true) {
+export function useAllEventSubscriptions(enabled = true, refetchOnWindowFocus = false) {
   return useQuery<SubscriptionsResponse>(
     [QueryKeys.agentEventSubscriptions, null],
     () => dataService.getAgentEventSubscriptions(),
-    { enabled, retry: false, refetchOnWindowFocus: false },
+    { enabled, retry: false, refetchOnWindowFocus },
   );
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import isEqual from 'lodash/isEqual';
 import {
   AGENT_EVENT_TYPES,
+  SUBSCRIPTION_SHAPES,
   SUBSCRIPTION_WINDOW_MAX_MS,
   refusedPlaceholders,
   subscriptionActors,
@@ -41,6 +42,7 @@ import {
 import { draftFrom, whenFrom } from '~/components/SidePanel/Agents/Events/Conditions';
 import { useConnectionText } from '~/components/Events/Provider';
 import { useGrantChoice } from '~/components/MCP/GrantTools';
+import { splitRepositories } from './repositories';
 import { useProjectsAccess } from '~/hooks/Roles';
 import { useLiveAnnouncer } from '~/Providers';
 import { useLocalize } from '~/hooks';
@@ -92,6 +94,13 @@ export function filtersFrom(
     if (values.length) filters[key] = values;
   }
   return Object.keys(filters).length ? filters : null;
+}
+
+function withRepos(base: SubscriptionFilters | null, next: string[]): SubscriptionFilters | null {
+  if (next.length > 0) return { ...base, repositories: next };
+  if (!base?.repositories) return base;
+  const { repositories: _drop, ...rest } = base;
+  return Object.keys(rest).length ? rest : null;
 }
 
 /** A stored window as its field shows it, in seconds: 1500 ms reads `1.5`. */
@@ -172,6 +181,7 @@ export function afterFrom(
   subscription?: Pick<Subscription, 'after'>,
 ): SubscriptionAction[] | null | undefined {
   if (offered !== true) return undefined;
+  if (subscription && reply === replying(subscription.after)) return subscription.after;
   const kept = (subscription?.after ?? []).filter((action) => action.kind !== 'reply');
   const actions: SubscriptionAction[] = reply ? [...kept, { kind: 'reply' }] : kept;
   return actions.length > 0 ? actions : null;
@@ -231,7 +241,7 @@ export function changes(current: Subscription, next: EventFields): Partial<Event
   if (current.bots !== next.bots) patch.bots = next.bots;
   if (current.watch !== next.watch) patch.watch = next.watch;
   if (!same(ordered(current.filters), ordered(next.filters))) patch.filters = next.filters;
-  if (!same(current.window, next.window)) patch.window = next.window;
+  if (!isEqual(current.window ?? null, next.window)) patch.window = next.window;
   if (next.codeWorkspaces !== undefined && !same(current.codeWorkspaces, next.codeWorkspaces)) {
     patch.codeWorkspaces = next.codeWorkspaces;
   }
@@ -240,7 +250,11 @@ export function changes(current: Subscription, next: EventFields): Partial<Event
   }
   if (!same(canonical(current.when), canonical(next.when))) patch.when = next.when;
   const grouped = current.group ?? { by: 'event' };
-  if (next.group != null && !same(grouped, next.group)) patch.group = next.group;
+  if (
+    next.group &&
+    (grouped.by !== next.group.by || Boolean(grouped.only) !== Boolean(next.group.only))
+  )
+    patch.group = next.group;
   if (next.after !== undefined && !same(current.after ?? null, next.after))
     patch.after = next.after;
   return Object.keys(patch).length ? patch : null;
@@ -314,6 +328,7 @@ export function conditionsSummary({
 }
 
 export interface UseEventFormArgs {
+  page?: boolean;
   /** Stored subscription when editing, or undefined when creating. */
   subscription?: Subscription;
   /** Live subscription from query cache (for current revision/enabled state). */
@@ -341,6 +356,7 @@ export interface UseEventFormArgs {
  * event subscription editors.
  */
 export function useEventForm({
+  page = false,
   subscription,
   live,
   initialProvider,
@@ -368,14 +384,15 @@ export function useEventForm({
 
   const replacing = current?.connectionRemoved === true;
   const availableConnections = useMemo(() => {
+    if (replacing && !current.events.every((event) => event.startsWith('github.'))) return [];
     if (replacing)
       return connections.filter((item) => item.kind === 'github_token' && item.status === 'active');
     if (!isNew || initialProvider == null) {
       return connections;
     }
     const matching = connections.filter((choice) => choice.provider === initialProvider);
-    return matching.length > 0 ? matching : connections;
-  }, [isNew, initialProvider, connections, replacing]);
+    return page || matching.length > 0 ? matching : connections;
+  }, [isNew, initialProvider, connections, replacing, page, current]);
 
   const [initialAgent] = useState(() => subscription?.agentId ?? initialAgentId ?? '');
   const [initialConnection] = useState(() => {
@@ -414,8 +431,12 @@ export function useEventForm({
         subscriptionFilterKeys.map((key) => [key, shown(subscription?.filters?.[key])]),
       ) as FilterText,
   );
+  const [repos, setRepos] = useState<string[]>(() => subscription?.filters?.repositories ?? []);
+  const [repoText, setRepoText] = useState('');
+  const [repoError, setRepoError] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const latestRevisionRef = useRef<number>(subscription?.revision ?? 0);
+  const stale = page && current != null && current.revision !== latestRevisionRef.current;
 
   const mutationAgentId = subscription?.agentId ?? (agentId || undefined);
   const { create, update } = useEventSubscriptionMutations(mutationAgentId);
@@ -429,8 +450,57 @@ export function useEventForm({
     () => connections.find((option) => option.id === connection),
     [connections, connection],
   );
-  const provider: ConnectionProvider = choice?.provider ?? initialProvider ?? 'github';
-  const shape = choice?.shape ?? ASSUMED;
+  const inferred = subscription?.events[0]?.split('.')[0];
+  const provider: ConnectionProvider =
+    choice?.provider ??
+    initialProvider ??
+    (inferred === 'linear' || inferred === 'webhook' ? inferred : 'github');
+  const shape = choice?.shape ?? (page && !choice ? SUBSCRIPTION_SHAPES[provider] : ASSUMED);
+  const hasRepoField = page && shape.filters.includes('repositories');
+  const pendingRepos = useMemo(
+    () => (hasRepoField ? splitRepositories(repoText, repos) : { added: [], rejected: [] }),
+    [hasRepoField, repoText, repos],
+  );
+  const effectiveRepos = useMemo(
+    () => (pendingRepos.added.length > 0 ? [...repos, ...pendingRepos.added] : repos),
+    [repos, pendingRepos.added],
+  );
+  const hasInvalidRepo = hasRepoField && pendingRepos.rejected.length > 0;
+  const repoValues = useMemo(
+    () => (hasRepoField ? effectiveRepos : list(filters.repositories)),
+    [hasRepoField, effectiveRepos, filters.repositories],
+  );
+
+  const commitRepos = useCallback(
+    (raw = repoText) => {
+      const result = splitRepositories(raw, repos);
+      if (result.added.length > 0) setRepos((prev) => [...prev, ...result.added]);
+      setRepoText(result.rejected.join(', '));
+      setRepoError(result.rejected.length > 0);
+      return result;
+    },
+    [repoText, repos],
+  );
+
+  const updateRepoText = useCallback(
+    (next: string) => {
+      if (
+        next.length > repoText.length &&
+        /[,\s]/.test(next) &&
+        (/[,\s]$/.test(next) || next.length > repoText.length + 1)
+      ) {
+        commitRepos(next);
+        return;
+      }
+      setRepoText(next);
+      setRepoError(false);
+    },
+    [commitRepos, repoText.length],
+  );
+
+  const removeRepo = useCallback((index: number) => {
+    setRepos((prev) => prev.filter((_, i) => i !== index));
+  }, []);
   const canSelectProject = shape.projectSelection === true && canUseProjects;
   const offersProject = canSelectProject || subscription?.chatProjectId != null;
 
@@ -494,16 +564,17 @@ export function useEventForm({
   const after = afterFrom(shape.reply, !groupWindow && reply, subscription);
 
   const nextFields: EventFields | null = useMemo(() => {
-    if (span === undefined || when === undefined) {
+    if (span === undefined || when === undefined || hasInvalidRepo) {
       return null;
     }
+    const baseFilters = filtersFrom(filters, shape.filters, subscription?.filters);
     return {
       events,
-      prompt: prompt.trim(),
+      prompt: prompt === subscription?.prompt ? prompt : prompt.trim(),
       actors,
       bots: shape.bots ? bots : (subscription?.bots ?? false),
       watch: shape.watch ? watch : (subscription?.watch ?? false),
-      filters: filtersFrom(filters, shape.filters, subscription?.filters),
+      filters: hasRepoField ? withRepos(baseFilters, effectiveRepos) : baseFilters,
       window: span,
       ...(shape.codeWorkspaces === true && { codeWorkspaces: workspaces }),
       ...(offersProject && { chatProjectId: project }),
@@ -522,6 +593,9 @@ export function useEventForm({
     bots,
     watch,
     filters,
+    hasRepoField,
+    hasInvalidRepo,
+    effectiveRepos,
     span,
     workspaces,
     offersProject,
@@ -549,8 +623,12 @@ export function useEventForm({
   }, [baseline, nextFields, replacing, connection]);
 
   const hasFilterInput = useMemo(
-    () => shape.filters.some((key) => (filters[key] ?? '').trim() !== ''),
-    [shape.filters, filters],
+    () =>
+      (hasRepoField && (effectiveRepos.length > 0 || repoText.trim() !== '')) ||
+      shape.filters.some(
+        (key) => (!hasRepoField || key !== 'repositories') && (filters[key] ?? '').trim() !== '',
+      ),
+    [hasRepoField, effectiveRepos.length, repoText, shape.filters, filters],
   );
 
   /** What a new trigger's runs may use, none of the agent's tools until the owner ticks some. */
@@ -622,7 +700,12 @@ export function useEventForm({
     tools.pristine,
   ]);
 
+  const following = current?.madeBy === 'agent' && current.group?.only === true;
+  const needsRepository = !following && choice?.kind === 'github_token' && repoValues.length === 0;
   const valid =
+    !stale &&
+    !hasInvalidRepo &&
+    (!page || (!needsRepository && (!isNew || choice?.status === 'active'))) &&
     connection !== '' &&
     (!replacing || availableConnections.some((item) => item.id === connection)) &&
     agentId !== '' &&
@@ -649,8 +732,11 @@ export function useEventForm({
     valid && (isNew || isDirty || lapsed) && !reading && !mutation.isLoading && !toggling;
 
   const activeFilterCount = useMemo(
-    () => shape.filters.filter((key) => list(filters[key] ?? '').length > 0).length,
-    [shape.filters, filters],
+    () =>
+      shape.filters.filter(
+        (key) => (key === 'repositories' ? repoValues : list(filters[key] ?? '')).length > 0,
+      ).length,
+    [shape.filters, repoValues, filters],
   );
   const activeRuleCount = conditions.rules.length + conditions.kept.length;
 
@@ -702,6 +788,13 @@ export function useEventForm({
   ]);
 
   const submit = useCallback(() => {
+    if (hasRepoField && repoText.trim() !== '') {
+      const result = commitRepos(repoText);
+      if (result.rejected.length > 0) {
+        onFailed?.();
+        return;
+      }
+    }
     if (!valid || nextFields == null || reading || mutation.isLoading || toggling) {
       onFailed?.();
       return;
@@ -738,7 +831,6 @@ export function useEventForm({
       );
       return;
     }
-    const chosenFilters = filtersFrom(filters, shape.filters);
     create.mutate(
       {
         events: nextFields.events,
@@ -748,7 +840,7 @@ export function useEventForm({
         watch: nextFields.watch,
         connection,
         agentId,
-        ...(chosenFilters && { filters: chosenFilters }),
+        ...(nextFields.filters && { filters: nextFields.filters }),
         ...(span && { window: span }),
         ...(roots != null && { codeWorkspaces: roots }),
         ...(offersProject && project != null && { chatProjectId: project }),
@@ -769,6 +861,9 @@ export function useEventForm({
       },
     );
   }, [
+    hasRepoField,
+    repoText,
+    commitRepos,
     valid,
     nextFields,
     mutation.isLoading,
@@ -784,8 +879,6 @@ export function useEventForm({
     current,
     update,
     create,
-    filters,
-    shape.filters,
     connection,
     agentId,
     span,
@@ -869,6 +962,8 @@ export function useEventForm({
   );
 
   return {
+    stale,
+    needsRepository,
     isNew,
     replacing,
     current,
@@ -888,6 +983,12 @@ export function useEventForm({
     actors,
     rules,
     undecided,
+    hasFilters:
+      activeRuleCount > 0 ||
+      undecided ||
+      actors !== firstRule(accepted) ||
+      bots ||
+      shape.filters.some((key) => key !== 'repositories' && filters[key]?.trim()),
     setPicked,
     bots,
     setBots,
@@ -924,6 +1025,12 @@ export function useEventForm({
     setReply,
     filters,
     setFilters,
+    repositories: repos,
+    repoText,
+    repoError: hasInvalidRepo && repoError,
+    setRepoText: updateRepoText,
+    commitRepos,
+    removeRepo,
     refused,
     valid,
     isDirty,

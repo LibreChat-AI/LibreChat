@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { buildLoginRedirectUrl } from 'librechat-data-provider';
 import { Alert, ErrorCard, Spinner, useToastContext } from '@librechat/client';
-import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useHref, useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { AdminConnection } from 'librechat-data-provider';
 import type { Pending } from '~/components/Events/pending';
 import { isProvider, providerLabels, returnPath, take } from '~/components/Events/pending';
@@ -32,6 +32,7 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
   const location = useLocation();
   const { isAuthenticated, isAuthReady } = useAuthContext();
   const navigate = useNavigate();
+  const base = useHref('/').replace(/\/?$/, '/');
   const { showToast } = useToastContext();
   const access = useEventSetupAccess(isAuthReady && isAuthenticated);
   const accessFailure = useQueryFailure(access);
@@ -72,6 +73,18 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
         status: active ? 'success' : 'warning',
         duration: 8000,
       });
+      const url = back && new URL(back, window.location.origin);
+      if (url && url.pathname.startsWith(base) && url.searchParams.has('subscription')) {
+        navigate(
+          {
+            pathname: '/' + url.pathname.slice(base.length).replace(/^\/+/, ''),
+            search: url.search,
+            hash: url.hash,
+          },
+          { replace: true },
+        );
+        return;
+      }
       navigate(activityHref(`tab=connections&provider=${provider}`), { replace: true });
     }
     return (

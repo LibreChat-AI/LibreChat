@@ -30,9 +30,9 @@ import {
 } from './Accounts';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useEventSetupMutations, useEventSetupConnections } from '~/data-provider/Events';
+import { leaveGuardAtom, leaveForProvider } from '~/components/Workspace/Page/guard';
 import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useIntegrationsQuery } from '~/data-provider/Integrations';
-import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { Part, recovery } from '~/components/Nav/Settings/Place';
 import { usePullRequestConnectionQuery } from '~/data-provider';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
@@ -167,10 +167,8 @@ export default function Detail({
     if (leaveGuard != null) {
       onOpenChange(false);
       setSettingsOpen(false);
-      leaveGuard(() => window.location.assign(url));
-      return;
     }
-    window.location.assign(url);
+    leaveForProvider(url, leaveGuard);
   };
 
   /** Installs the app, or (`authorize`) binds an installation that already exists. */

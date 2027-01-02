@@ -1,8 +1,8 @@
 import { useAtomValue } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { act, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { leaveGuardAtom } from '../guard';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { leaveGuardAtom, leaveForProvider, useUnloadGuard } from '../guard';
 import Back from '../Back';
 
 jest.mock('~/hooks', () => ({
@@ -57,6 +57,40 @@ describe('Back leave guard', () => {
     );
     expect(go).toHaveBeenCalledTimes(1);
     expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it.each(['first unload', 'blocked navigation'])(
+    'asks the schedule editor again after %s',
+    async (outcome) => {
+      mount(true);
+      const unload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+      expect(unload()).toBe(false);
+      act(() => leaveForProvider('#install', guard));
+      const discard = await screen.findByRole('button', {
+        name: 'com_agents_editor_leave_discard',
+      });
+      jest.useFakeTimers();
+      try {
+        act(() => discard.click());
+        if (outcome === 'first unload') expect(unload()).toBe(true);
+        else act(() => jest.advanceTimersByTime(1100));
+        expect(unload()).toBe(false);
+      } finally {
+        jest.useRealTimers();
+        history.replaceState(null, '', location.pathname);
+      }
+    },
+  );
+
+  it('keeps the browser question for a dirty dialog outside the leave stack', async () => {
+    mount(true);
+    renderHook(() => useUnloadGuard(true));
+    act(() => leaveForProvider('#install', guard));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_discard' }),
+    );
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+    history.replaceState(null, '', location.pathname);
   });
 
   it('saves first and hands the outside move to the save', async () => {

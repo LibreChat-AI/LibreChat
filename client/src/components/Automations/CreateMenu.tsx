@@ -52,7 +52,7 @@ interface CreateMenuProps {
   eventsNotice?: string;
   triggerRef?: Ref<HTMLButtonElement>;
   onPick: (trigger: CreateTrigger) => void;
-  onConnect: (provider: ConnectionProvider) => void;
+  onConnect?: (provider: ConnectionProvider) => void;
 }
 
 /**
@@ -107,7 +107,7 @@ export default function CreateMenu({
       connections,
       hideUnconnected,
     })) {
-      const connected = connectedProviders.has(provider);
+      const connected = !onConnect || connectedProviders.has(provider);
       const providerName = localize(sourceLabels[provider]);
       const eventLabel = addLabel
         ? localize('com_ui_automations_event_provider', { 0: providerName })
