@@ -511,6 +511,11 @@ $Tests.override_of_backup = {
     Invoke-Lc @('restore', $x, '--yes', '--use-backup-override'); Assert-Exit 0; Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') "$files.yaml" 'the file of the backup'
     Invoke-Lc @('restore', $A, '--yes'); Assert-Exit 0; Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') "$files.yaml" 'the other file stays'
     Invoke-Lc @('restore', $A, '--yes', '--use-backup-override'); Assert-Exit 0; Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') "$files.yml" 'the file of the first backup'
+    # No override file at all: only its own entry goes. The ones of the user stay, and so do the separators.
+    New-Repack $x { param($Dir) Edit-Text "$Dir/env" '^COMPOSE_FILE=.*$' 'COMPOSE_FILE=docker-compose.yml;docker-compose.override.yaml:my-docker-compose.override.yaml;my.yml' }
+    Invoke-Lc @('restore', $x, '--yes'); Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') 'docker-compose.yml;docker-compose.override.yml:my-docker-compose.override.yaml;my.yml' 'only the whole name'
+    Remove-Any "$D/docker-compose.override.yml"
+    Invoke-Lc @('restore', $x, '--yes'); Assert-Exit 0; Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') 'docker-compose.yml:my-docker-compose.override.yaml;my.yml' 'no override file'
 }
 function Set-ApiSetting { param([string]$Text) Write-Text "$D/docker-compose.override.yml" "services:`n  api:`n$Text`n" } # lines of the service api
 $External = "    environment:`n      `"MONGO\x5fURI`": mongodb://user:hidden@db.example.com/LibreChat"

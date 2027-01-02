@@ -1179,17 +1179,17 @@ function Assert-InstalledFile {
 }
 
 # Installs an .env and keeps the values that belong to this computer and install. The override file can
-# have another name than in Source, and plain "docker compose" reads COMPOSE_FILE.
+# have another name than in Source or be missing, and plain "docker compose" reads COMPOSE_FILE.
 function Install-EnvFile {
     param([string]$Source)
     $keep = [ordered]@{ COMPOSE_PROJECT_NAME = $Lc.Project }
     foreach ($k in @('UID', 'GID')) { $val = Read-EnvValue (InFolder '.env') $k; $keep[$k] = if ($val) { $val } else { '1000' } }
     $have = Get-OverrideFile
     $was = Read-EnvValue $Source 'COMPOSE_FILE'
-    if ($have -and $was) {
-        $files = $was -creplace 'docker-compose\.override\.ya?ml', (Split-Path -Leaf $have)
-        if ($files -cne $was) { $keep.COMPOSE_FILE = $files }
-    }
+    # Every entry is read together with the separator before it, so the other ones stay as they are.
+    $name = if ($have) { '$1' + (Split-Path -Leaf $have) } else { '' }
+    $files = ";$was" -creplace '([:;])docker-compose\.override\.ya?ml(?=[:;]|$)', $name -replace '^[:;]'
+    if ($files -cne $was) { $keep.COMPOSE_FILE = $files }
     Set-EnvValue $Source (InFolder '.env') $keep
 }
 
