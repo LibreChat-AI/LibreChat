@@ -1,5 +1,6 @@
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
+import { HumanMessage } from '@langchain/core/messages';
 import {
   GraphEvents,
   executeHooks,
@@ -15,7 +16,6 @@ import type { ToolExecuteOptions } from '../handlers';
 import type { InitializedAgent } from '../initialize';
 import type { TurnScope } from '../scope';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
-import { contributeContext, ContextPartKeys } from '../systemParts';
 import { readChatTurnState, updateChatTurnState } from './state';
 import { createToolExecuteHandler } from '../handlers';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
@@ -194,8 +194,9 @@ export function createPromptSearch(
   };
 }
 
-function withoutTools(graph: RunGraph, found: string, config?: AppConfig): RunGraph {
-  const context = `The files of this conversation were searched with the user's message as the query. The search returned:
+/** The start of the chat still names the tool, and stays as it is for the turn that can use it. */
+function withoutTools(graph: RunGraph, found: string, config?: AppConfig): RunGraph | undefined {
+  const context = `You have no tools here, also where this conversation names some. Its files were searched for you, with the user's message as the query. The search returned:
 
 <context>
 ${found}
@@ -212,12 +213,32 @@ ${RAG_GUIDELINES}`;
     tools: [],
     toolDefinitions: [],
     toolRegistry: undefined,
+    toolDispatch: undefined,
+    liveTools: undefined,
     toolContextMap: undefined,
     dynamicToolContextMap: undefined,
   };
-  contributeContext(agent, ContextPartKeys.rag, context);
+  /** At the start of the prompt, each new result would have the model read the whole chat again. */
+  const messages = [...(graph.messages ?? [])];
+  let at = messages.length - 1;
+  while (at >= 0 && messages[at].getType() !== 'human') at--;
+  if (at < 0) return undefined;
+  const { id, name, content, additional_kwargs } = messages[at];
+  messages[at] = new HumanMessage({
+    id,
+    name,
+    additional_kwargs,
+    content:
+      typeof content === 'string'
+        ? `${context}\n\n${content}`
+        : [{ type: 'text', text: context }, ...content],
+  });
+  const counts = graph.indexTokenCountMap;
+  const added = graph.tokenCounter?.(new HumanMessage(context)) ?? 0;
   return {
     ...graph,
+    messages,
+    indexTokenCountMap: { ...counts, [at]: (counts?.[at] ?? 0) + added },
     agents: [agent],
     /** Nothing can pause a run without tools, and the ones a run adds by itself would be refused. */
     hitlCapable: false,

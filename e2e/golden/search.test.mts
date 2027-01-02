@@ -135,3 +135,54 @@ test('the tool: nor does what it found in a file deleted during the pause', asyn
   assert.deepEqual(await ending(tool), GONE);
   assert.equal(tool.search.asked.length, 1);
 });
+
+/** The model of this case, which is known to take no tools once it has said so. */
+const plain: Json = { ...model, model: MODELS.other, ephemeralAgent: {} };
+const REFUSED: Turn = { refuse: { status: 400, message: 'golden-other does not support tools' } };
+
+test('no tools: what was found is in the newest message only, and nothing before it changes', async () => {
+  const { provider, search, store } = tool;
+  const chat = new Chat(tool);
+  provider.clear();
+  search.asked.length = 0;
+  new Case(tool).script('other', DONE, REFUSED, DONE, DONE, DONE);
+  const file = await upload(tool);
+  let extra: Json = {};
+  for (const question of ['Hello', 'Which paint?', 'Which wall?', 'Which door?']) {
+    const files = question === 'Which paint?' ? { files: [file] } : {};
+    const { agent_id: _saved, ...turn } = chat.turn('', question, { ...plain, ...extra, ...files });
+    const started = await chat.start(turn, `/api/agents/chat/${encodeURIComponent(PROVIDER)}`);
+    await (
+      await chat.follow(started)
+    ).ended;
+    const { reply } = await chat.last(started.conversation);
+    extra = { conversationId: started.conversation, parentMessageId: reply };
+  }
+
+  const [, refused, ...answered] = provider.attempts;
+  assert.deepEqual(provider.left(), []);
+  assert.ok(refused.tools.includes('call_tool'));
+  assert.deepEqual(
+    answered.map(({ tools }) => tools),
+    [[], [], []],
+  );
+  assert.equal(search.asked.length, 3, 'one search for each message');
+  const found = `Text of ${String(file.file_id)}`;
+  answered.forEach(({ messages }, i) => {
+    assert.ok(JSON.stringify(messages.at(-1)).includes(found));
+    assert.ok(!JSON.stringify(messages.slice(0, -1)).includes(found));
+    const before = (i === 0 ? refused : answered[i - 1]).messages.slice(0, -1);
+    assert.deepEqual(messages.slice(0, before.length), before);
+  });
+
+  const query = { conversationId: extra.conversationId };
+  const stored = [
+    await store.db.collection('conversations').findOne(query),
+    ...(await store.db.collection('messages').find(query).toArray()),
+  ];
+  assert.ok(!JSON.stringify(stored).includes(found), 'what was found is not stored');
+  assert.ok(
+    stored.every((row, i) => i === 0 || row?.contextAnchor == null),
+    'one start',
+  );
+});

@@ -31,11 +31,12 @@ export interface RunLoop {
   /** The built graph, or the one that took over from it. */
   run: Run;
   /**
-   * Starts or resumes the run and waits for its end. `settle` is called once, however it ended,
-   * after the agents that ran are counted. An error of the run still reaches the caller.
+   * Starts or resumes the run and waits for its end. `start` also gets the messages of a graph that
+   * took the place of the one given. `settle` is called once, however it ended, after the agents
+   * that ran are counted. An error of the run still reaches the caller.
    */
   execute: (
-    start: (run: Run) => Promise<unknown>,
+    start: (run: Run, messages?: RunGraph['messages']) => Promise<unknown>,
     settle?: (outcome: RunOutcome) => void,
   ) => Promise<void>;
 }
@@ -59,9 +60,10 @@ export async function createRunLoop(
   const first = await build(graph);
   /** Read now, because a run that ends lets go of them. */
   const hooks = first.Graph?.hookRegistry;
+  let revised: RunGraph | undefined;
   /** A stop ends the wait at once, and nothing starts after it. */
   const replace = async (error?: unknown): Promise<Run | undefined> => {
-    const revised = await detachOnAbort(revise?.(graph, hooks, error), signal);
+    revised = await detachOnAbort(revise?.(graph, hooks, error), signal);
     const run = revised && (await build(revised));
     signal?.throwIfAborted();
     return run;
@@ -72,12 +74,12 @@ export async function createRunLoop(
     execute: async (start, settle) => {
       let outcome: RunOutcome = 'failed';
       try {
-        await start(loop.run).catch(async (error: unknown) => {
+        await start(loop.run, revised?.messages).catch(async (error: unknown) => {
           const second = known || signal?.aborted ? undefined : await replace(error);
           if (!second) throw error;
           loop.run = second;
           follow?.(second);
-          await start(second);
+          await start(second, revised?.messages);
         });
         outcome = 'completed';
       } catch (error) {

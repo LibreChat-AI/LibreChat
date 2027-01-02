@@ -3089,6 +3089,11 @@ describe('AgentClient - startup telemetry', () => {
     client.conversationId = 'refused-tools';
     client.responseMessageId = 'refused-tools-response';
     client.branchRows = [{ text: 'How long is the notice period?' }];
+    const { HumanMessage } = require('@librechat/agents/langchain/messages');
+    mockFormatAgentMessages.mockReturnValueOnce({
+      messages: [new HumanMessage('How long is the notice period?')],
+      indexTokenCountMap: { 0: 8 },
+    });
 
     await client.chatCompletion({ payload: [] });
 
@@ -3096,11 +3101,10 @@ describe('AgentClient - startup telemetry', () => {
       query: 'How long is the notice period?',
     });
     expect(second.processStream).toHaveBeenCalledTimes(1);
-    expect(second.processStream.mock.calls[0][0].messages).toEqual([]);
-    expect(mockCreateRun.mock.lastCall[0].agents[0]).toMatchObject({
-      toolDefinitions: [],
-      additional_instructions: expect.stringContaining('40 days'),
-    });
+    const { messages } = second.processStream.mock.calls[0][0];
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toMatch(/40 days[^]*How long is the notice period\?$/);
+    expect(mockCreateRun.mock.lastCall[0].agents[0]).toMatchObject({ toolDefinitions: [] });
     expect(client.run).toBe(second);
     expect(setGraph.mock.lastCall[1]).toBe(second.Graph);
     expect(contentParts).toEqual([]);

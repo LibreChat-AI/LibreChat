@@ -4497,8 +4497,8 @@ class AgentClient extends BaseClient {
             () => run.graphRunnable.getState(config),
           );
           /** A copy for each start, which adds to it what plugins say. */
-          await loop.execute((built) =>
-            processAssistantStream(built, { messages: [...invocationMessages] }, config, {
+          await loop.execute((built, own = invocationMessages) =>
+            processAssistantStream(built, { messages: [...own] }, config, {
               callbacks: {
                 [Callback.TOOL_ERROR]: logToolError,
               },

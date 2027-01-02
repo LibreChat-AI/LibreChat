@@ -103,7 +103,7 @@ function setup({
   refusals?: ReturnType<typeof createRefusals>;
   prepare?: () => Promise<undefined>;
   /** Told how many tools each run is built with. */
-  build?: (tools: number) => void;
+  build?: (tools: number, counts?: object) => unknown;
   find?: (query: string) => Promise<string>;
 } = {}) {
   const { port } = server.address() as AddressInfo;
@@ -176,6 +176,8 @@ function setup({
         runId: 'response-1',
         signal: controller.signal,
         agents: [agent],
+        messages,
+        indexTokenCountMap: { [messages.length - 1]: 1 },
         hitlCapable: true,
         conversationId: 'conversation-1',
         tokenCounter: (message: BaseMessage) => String(message.content).length,
@@ -218,14 +220,14 @@ function setup({
           getModelError: observer.getUpstreamModelError,
         }),
         createRun: (graph) => {
-          build?.(graph.agents[0].toolDefinitions?.length ?? 0);
+          build?.(graph.agents[0].toolDefinitions?.length ?? 0, graph.indexTokenCountMap);
           return createRun(graph);
         },
       },
     );
     await loop.execute(
-      (run) =>
-        run.processStream({ messages: [...messages] }, {
+      (run, own = messages) =>
+        run.processStream({ messages: [...own] }, {
           configurable: { thread_id: 'conversation-1' },
           version: 'v2',
         } as never),
@@ -282,6 +284,20 @@ describe('a direct chat whose model refuses tools', () => {
     expect(offered()).toEqual([[]]);
     expect(JSON.stringify(requests[0].messages)).toContain('40 days');
     expect(text.join('')).toBe('Forty days.');
+  });
+
+  it('puts what was found beside a picture, and counts it there', async () => {
+    const counts: unknown[] = [];
+    const { turn } = setup({ build: (_tools, map) => counts.push(map) });
+    const picture = { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } };
+    const asked = new HumanMessage({ content: [{ type: 'text', text: QUESTION }, picture] });
+    await turn([new HumanMessage('Hello'), new AIMessage('Hi'), asked]);
+    const [refused, answered] = requests.map(({ messages }) => messages as { content: unknown }[]);
+    const [found, ...rest] = answered[answered.length - 1].content as { text: string }[];
+    expect(found.text).toContain('40 days');
+    expect(rest).toEqual(refused[refused.length - 1].content);
+    expect(answered.slice(1, -1)).toEqual(refused.slice(1, -1));
+    expect(counts).toEqual([{ 2: 1 }, { 2: 1 + found.text.length }]);
   });
 
   it('tells the model when the files cannot be searched', async () => {
