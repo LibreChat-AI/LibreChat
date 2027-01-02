@@ -26,6 +26,7 @@ import {
   getCachedImageDimensions,
 } from '../../core/dimensions';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
+import { toFragmentHref, fragmentLinkProps } from './anchor';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
 import { triggerDownload } from '../../core/download';
@@ -141,12 +142,18 @@ codeNoExecution.displayName = 'MarkdownCodeNoExecution';
 const noDownload = (): Promise<undefined> => Promise.resolve(undefined);
 const useNoDownload = (): (() => Promise<undefined>) => noDownload;
 
-type TAnchorProps = {
-  href: string;
-  children: React.ReactNode;
+type TAnchorProps = React.AnchorHTMLAttributes<HTMLAnchorElement> & {
+  node?: Element;
 };
 
-export const a: React.ElementType = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
+export const a: React.ElementType = memo(function MarkdownAnchor({
+  href,
+  children,
+  node: _node,
+  target: _target,
+  onClick: _onClick,
+  ...rest
+}: TAnchorProps) {
   const {
     useUser,
     useToast,
@@ -162,6 +169,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const conversationFiles = useContext(ConversationFilesContext);
   const base = useMediaBase();
   const canLoadProtectedImage = useContext(ProtectedImageContext) != null;
+  const fragment = toFragmentHref(href);
   const sandbox = resolveSandboxLink(href, filesByName, conversationFiles, messageId);
 
   const {
@@ -169,6 +177,9 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
     filename = '',
     filepath,
   } = useMemo(() => {
+    if (fragment != null) {
+      return { file_id: '', filename: '', filepath: '' };
+    }
     const pattern = new RegExp(`(?:files|outputs)/${user?.id}/([^\\s]+)`);
     const match = (href ?? '').match(pattern);
     if (match && match[0]) {
@@ -179,7 +190,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       return { file_id, filename: name, filepath: path };
     }
     return { file_id: '', filename: '', filepath: '' };
-  }, [user?.id, href]);
+  }, [user?.id, href, fragment]);
 
   const downloadFile = useFileDownload(file_id);
   // A linked image can render a consent button. Keep that button outside the link
@@ -243,6 +254,14 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
     ) : (
       link
     );
+  if (fragment != null) {
+    return wrapLink(
+      <a {...rest} {...fragmentLinkProps(fragment)}>
+        {linkText}
+      </a>,
+    );
+  }
+
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
 
   /** `/mnt/data/...` exists only inside the sandbox, so the browser would request
@@ -266,7 +285,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       return wrapLink(customLink);
     }
     return wrapLink(
-      <a href={toAbsoluteFilePath(link.href, base)} rel="noopener noreferrer" {...props}>
+      <a {...rest} href={toAbsoluteFilePath(link.href, base)} rel="noopener noreferrer" {...props}>
         {linkText}
       </a>,
     );
@@ -274,7 +293,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   if (!file_id || !filename || useFileDownload === useNoDownload) {
     return wrapLink(
-      <a href={href ? toAbsoluteLinkPath(href, base) : href} {...props}>
+      <a {...rest} href={href ? toAbsoluteLinkPath(href, base) : href} {...props}>
         {linkText}
       </a>,
     );
@@ -305,6 +324,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   return wrapLink(
     <a
+      {...rest}
       href={
         filepath?.startsWith('files/')
           ? `${domainServerBaseUrl}/${filepath}`

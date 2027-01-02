@@ -5,6 +5,7 @@ import { createContext, useContext } from 'react';
 import { Provider, createStore } from 'jotai';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
+import type { ReactNode, SetStateAction } from 'react';
 import type { MessageScrollingInput } from '../useMessageScrolling';
 
 type MockScrollToBottom = jest.Mock & {
@@ -36,6 +37,7 @@ jest.mock('../messageLayout', () => ({
 import useMessageScrolling from '../useMessageScrolling';
 import { announceLate } from '../late';
 import { reconcileMessageContentLayout } from '../messageLayout';
+import { jumpToAnchor } from '../../../core/markdown/anchor';
 import { heldActionsAtom } from '../../seats';
 import { setMoving } from '../../travel';
 
@@ -139,7 +141,13 @@ let cancelGlide: () => void = () => undefined;
 let isGliding: () => boolean = () => false;
 let followBottom: (behavior?: ScrollBehavior) => void = () => undefined;
 
-function ScrollingHarness({ messagesTree }: { messagesTree?: TMessage[] | null }) {
+function ScrollingHarness({
+  messagesTree,
+  children,
+}: {
+  messagesTree?: TMessage[] | null;
+  children?: ReactNode;
+}) {
   const inputs = useContext(ScrollingInputsContext);
   const scrolling = useMessageScrolling({ ...inputs, messagesTree });
   const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll } = scrolling;
@@ -151,6 +159,7 @@ function ScrollingHarness({ messagesTree }: { messagesTree?: TMessage[] | null }
   return (
     <div ref={scrollableRef} onScroll={debouncedHandleScroll} data-testid="scrollable">
       <div ref={contentRef} data-testid="content">
+        {children}
         <div ref={messagesEndRef} data-testid="end" />
       </div>
     </div>
@@ -160,13 +169,15 @@ function ScrollingHarness({ messagesTree }: { messagesTree?: TMessage[] | null }
 function renderScrolling({
   contextOverrides,
   messagesTree,
+  children,
 }: {
   contextOverrides?: Partial<ScrollingInputs>;
   messagesTree?: TMessage[] | null;
+  children?: ReactNode;
 } = {}) {
   return render(
     <ScrollingInputsContext.Provider value={createContextValue(contextOverrides)}>
-      <ScrollingHarness messagesTree={messagesTree} />
+      <ScrollingHarness messagesTree={messagesTree}>{children}</ScrollingHarness>
     </ScrollingInputsContext.Provider>,
   );
 }
@@ -1301,6 +1312,379 @@ describe('useMessageScrolling resize reconciliation', () => {
 
     expect(scrollable.scrollTop).toBe(700);
     expect(mockScrollToBottom).not.toHaveBeenCalled();
+  });
+
+  describe('in-page anchor jumps while streaming', () => {
+    function mountScrollable(
+      el: HTMLElement,
+      {
+        scrollHeight,
+        clientHeight,
+        scrollTop,
+        rect,
+      }: {
+        scrollHeight: number;
+        clientHeight: number;
+        scrollTop: number;
+        rect?: Partial<DOMRect>;
+      },
+    ) {
+      el.style.overflowY = 'auto';
+      Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true });
+      Object.defineProperty(el, 'clientHeight', { value: clientHeight, configurable: true });
+      el.scrollTop = scrollTop;
+      setRect(el, rect ?? { top: 0, bottom: clientHeight, height: clientHeight });
+      el.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
+        const next = typeof options === 'number' ? (y ?? 0) : (options?.top ?? 0);
+        el.scrollTop = next;
+        fireEvent.scroll(el);
+        fireEvent(el, new Event('scrollend'));
+      }) as typeof el.scrollTo;
+    }
+
+    function grow(scrollable: HTMLElement, height: number) {
+      Object.defineProperty(scrollable, 'scrollHeight', { value: height, configurable: true });
+      act(() => MockResizeObserver.last()?.trigger());
+    }
+
+    it('stays where the reader jumped up when the streaming answer grows', () => {
+      renderScrolling({
+        children: (
+          <div className="markdown">
+            <h2 id="top-heading">Top Heading</h2>
+            <a href="#top-heading" data-testid="jump-up">
+              Top
+            </a>
+          </div>
+        ),
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+      setRect(document.getElementById('top-heading') as HTMLElement, {
+        top: -800,
+        bottom: -776,
+        height: 24,
+      });
+
+      act(() => {
+        jumpToAnchor(screen.getByTestId('jump-up') as HTMLAnchorElement, '#top-heading');
+      });
+      expect(scrollable.scrollTop).toBe(0);
+
+      grow(scrollable, 1120);
+      grow(scrollable, 1300);
+      expect(scrollable.scrollTop).toBe(0);
+    });
+
+    it('keeps following after jumping down to a footnote at the end while streaming', () => {
+      renderScrolling({
+        children: (
+          <div className="markdown">
+            <a href="#user-content-fn-1" data-testid="fn-ref">
+              1
+            </a>
+            <ol>
+              <li id="user-content-fn-1">Footnote detail</li>
+            </ol>
+          </div>
+        ),
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+      fireEvent.scroll(scrollable);
+      fireEvent.wheel(scrollable, { deltaY: -120 });
+      scrollable.scrollTop = 100;
+      fireEvent.scroll(scrollable);
+
+      setRect(document.getElementById('user-content-fn-1') as HTMLElement, {
+        top: 860,
+        bottom: 884,
+        height: 24,
+      });
+      let finishJump: (() => void) | undefined;
+      scrollable.scrollTo = ((options?: ScrollToOptions | number) => {
+        const next = typeof options === 'number' ? 0 : (options?.top ?? 0);
+        finishJump = () => {
+          scrollable.scrollTop = next;
+          fireEvent.scroll(scrollable);
+          fireEvent(scrollable, new Event('scrollend'));
+        };
+      }) as typeof scrollable.scrollTo;
+
+      act(() => {
+        jumpToAnchor(screen.getByTestId('fn-ref') as HTMLAnchorElement, '#user-content-fn-1');
+      });
+      /* Answer grows while the smooth jump is still travelling down to the footnote. */
+      grow(scrollable, 1080);
+      act(() => finishJump?.());
+      expect(scrollable.scrollTop).toBe(880);
+
+      grow(scrollable, 1200);
+      expect(scrollable.scrollTop).toBe(1000);
+    });
+
+    it('keeps following when the target is already in view or the answer does not overflow yet', () => {
+      renderScrolling({
+        children: (
+          <div className="markdown">
+            <a href="#user-content-fn-1" data-testid="fn-ref">
+              1
+            </a>
+            <ol>
+              <li id="user-content-fn-1">Footnote detail</li>
+            </ol>
+          </div>
+        ),
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      const link = screen.getByTestId('fn-ref') as HTMLAnchorElement;
+      const target = document.getElementById('user-content-fn-1') as HTMLElement;
+
+      /* Short streaming answer with no overflow yet. */
+      mountScrollable(scrollable, { scrollHeight: 150, clientHeight: 200, scrollTop: 0 });
+      setRect(target, { top: 100, bottom: 124, height: 24 });
+      act(() => {
+        jumpToAnchor(link, '#user-content-fn-1');
+      });
+      grow(scrollable, 400);
+      expect(scrollable.scrollTop).toBe(200);
+
+      /* Longer answer where the footnote is already visible at the end. */
+      grow(scrollable, 1000);
+      expect(scrollable.scrollTop).toBe(800);
+      setRect(target, { top: 140, bottom: 164, height: 24 });
+      act(() => {
+        jumpToAnchor(link, '#user-content-fn-1');
+      });
+      grow(scrollable, 1200);
+      expect(scrollable.scrollTop).toBe(1000);
+    });
+
+    it('keeps a send glide alive when an anchor jump moves nothing during it', () => {
+      const view = renderScrolling({
+        contextOverrides: { isSubmitting: false },
+        messagesTree: [message],
+        children: (
+          <div className="markdown">
+            <a href="#in-view" data-testid="noop-link">
+              Here
+            </a>
+            <h2 id="in-view">Here</h2>
+          </div>
+        ),
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 0 });
+      let targetTop = 0;
+      scrollable.scrollTo = ((options?: ScrollToOptions | number) => {
+        targetTop = typeof options === 'number' ? 0 : (options?.top ?? 0);
+      }) as typeof scrollable.scrollTo;
+
+      view.rerender(
+        <ScrollingInputsContext.Provider value={createContextValue({ isSubmitting: true })}>
+          <ScrollingHarness messagesTree={[message]}>
+            <div className="markdown">
+              <a href="#in-view" data-testid="noop-link">
+                Here
+              </a>
+              <h2 id="in-view">Here</h2>
+            </div>
+          </ScrollingHarness>
+        </ScrollingInputsContext.Provider>,
+      );
+
+      scrollable.scrollTop = 300;
+      setRect(document.getElementById('in-view') as HTMLElement, {
+        top: 60,
+        bottom: 84,
+        height: 24,
+      });
+      act(() => {
+        jumpToAnchor(screen.getByTestId('noop-link') as HTMLAnchorElement, '#in-view');
+      });
+
+      scrollable.scrollTop = targetTop;
+      act(() => {
+        fireEvent(scrollable, new Event('scrollend'));
+      });
+      grow(scrollable, 1200);
+      expect(scrollable.scrollTop).toBe(1000);
+    });
+
+    it('keeps the main chat following when an anchor jump scrolls an inner card', () => {
+      renderScrolling({
+        children: (
+          <div data-testid="wakeup-panel">
+            <div data-testid="card-scroll">
+              <div className="markdown">
+                <h2 id="card-top">Card Top</h2>
+                <a href="#card-top" data-testid="card-link">
+                  Top
+                </a>
+              </div>
+            </div>
+          </div>
+        ),
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      const card = screen.getByTestId('card-scroll');
+      mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+      mountScrollable(card, {
+        scrollHeight: 600,
+        clientHeight: 120,
+        scrollTop: 480,
+        rect: { top: 40, bottom: 160, height: 120 },
+      });
+      setRect(document.getElementById('card-top') as HTMLElement, {
+        top: -400,
+        bottom: -376,
+        height: 24,
+      });
+
+      act(() => {
+        jumpToAnchor(screen.getByTestId('card-link') as HTMLAnchorElement, '#card-top');
+      });
+      expect(card.scrollTop).toBe(0);
+
+      grow(scrollable, 1200);
+      expect(scrollable.scrollTop).toBe(1000);
+    });
+
+    it('clears a late abort flag on a zero-delta follow scroll so a post-answer footer stays in view', () => {
+      let abortScroll = false;
+      const setAbortScroll = jest.fn((next: SetStateAction<boolean>) => {
+        abortScroll = typeof next === 'function' ? next(abortScroll) : next;
+      });
+      const renderTree = (isSubmitting: boolean, msg = message) => (
+        <ScrollingInputsContext.Provider
+          value={createContextValue({ isSubmitting, abortScroll, setAbortScroll })}
+        >
+          <ScrollingHarness messagesTree={[msg]} />
+        </ScrollingInputsContext.Provider>
+      );
+
+      const view = render(renderTree(true));
+      const scrollable = screen.getByTestId('scrollable');
+      mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+      grow(scrollable, 1020);
+      expect(scrollable.scrollTop).toBe(820);
+
+      /* Reader wheels down at the end, then useMessageProcess's 500ms trailing throttle raises abortScroll. */
+      fireEvent.wheel(scrollable, { deltaY: 120 });
+      abortScroll = true;
+      view.rerender(renderTree(true));
+
+      /* Follow writes scrollTop and lastScrollTopRef; its browser scroll event has zero delta. */
+      grow(scrollable, 1060);
+      expect(scrollable.scrollTop).toBe(860);
+      fireEvent.scroll(scrollable);
+      view.rerender(renderTree(true));
+
+      /* Answer ends and a footer/notice grows the thread: end must stay in view. */
+      view.rerender(renderTree(false, { ...message, unfinished: true }));
+      grow(scrollable, 1124);
+      expect(scrollable.scrollTop).toBe(924);
+    });
+
+    it('stays detached when a zero-delta scroll event fires after an upward instant jump', () => {
+      const originalMatchMedia = window.matchMedia;
+      window.matchMedia = jest.fn().mockReturnValue({ matches: true }) as typeof window.matchMedia;
+      try {
+        renderScrolling({
+          children: (
+            <div className="markdown">
+              <h2 id="nearby-heading">Nearby</h2>
+              <a href="#nearby-heading" data-testid="jump-nearby">
+                Nearby
+              </a>
+            </div>
+          ),
+        });
+        const scrollable = screen.getByTestId('scrollable');
+        mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+        setRect(document.getElementById('nearby-heading') as HTMLElement, {
+          top: -12,
+          bottom: 12,
+          height: 24,
+        });
+
+        act(() => {
+          jumpToAnchor(screen.getByTestId('jump-nearby') as HTMLAnchorElement, '#nearby-heading');
+        });
+        expect(scrollable.scrollTop).toBe(700);
+
+        fireEvent.scroll(scrollable);
+        grow(scrollable, 1200);
+        expect(scrollable.scrollTop).toBe(700);
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it('stops a running smooth anchor jump when a second click targets an element already in view', () => {
+      renderScrolling({
+        children: (
+          <div className="markdown">
+            <h2 id="top-heading">Top</h2>
+            <h2 id="mid-heading">Mid</h2>
+            <a href="#top-heading" data-testid="jump-top">
+              Top
+            </a>
+            <a href="#mid-heading" data-testid="jump-mid">
+              Mid
+            </a>
+          </div>
+        ),
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+      let smoothCancelled = false;
+      let currentTop = 800;
+      let runningTarget: number | null = null;
+      Object.defineProperty(scrollable, 'scrollTop', {
+        configurable: true,
+        get: () => currentTop,
+        set: (value: number) => {
+          currentTop = value;
+          if (runningTarget != null) {
+            smoothCancelled = true;
+            runningTarget = null;
+          }
+        },
+      });
+      scrollable.scrollTo = ((options?: ScrollToOptions | number) => {
+        runningTarget = typeof options === 'number' ? 0 : (options?.top ?? 0);
+      }) as typeof scrollable.scrollTo;
+
+      setRect(document.getElementById('top-heading') as HTMLElement, {
+        top: -800,
+        bottom: -776,
+        height: 24,
+      });
+      act(() => {
+        jumpToAnchor(screen.getByTestId('jump-top') as HTMLAnchorElement, '#top-heading');
+      });
+
+      currentTop = 300;
+      setRect(document.getElementById('mid-heading') as HTMLElement, {
+        top: 60,
+        bottom: 84,
+        height: 24,
+      });
+      act(() => {
+        jumpToAnchor(screen.getByTestId('jump-mid') as HTMLAnchorElement, '#mid-heading');
+      });
+
+      if (!smoothCancelled && runningTarget != null) {
+        currentTop = runningTarget;
+        fireEvent.scroll(scrollable);
+        fireEvent(scrollable, new Event('scrollend'));
+      }
+      expect(scrollable.scrollTop).toBe(300);
+
+      grow(scrollable, 1200);
+      expect(scrollable.scrollTop).toBe(300);
+    });
   });
 });
 

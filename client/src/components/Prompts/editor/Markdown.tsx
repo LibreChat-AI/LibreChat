@@ -1,4 +1,6 @@
 import React from 'react';
+import { toFragmentHref, fragmentLinkProps } from '@librechat/chat/components';
+import type { AnchorHTMLAttributes } from 'react';
 
 const variableRegex = /{{(.*?)}}/g;
 
@@ -53,4 +55,25 @@ export const PromptVariableGfm = ({
   children: React.ReactNode & React.ReactNode[];
 }) => {
   return <p>{processChildren(children)}</p>;
+};
+
+export const PromptMarkdownLink = ({
+  node: _node,
+  href,
+  children,
+  ...props
+}: AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => {
+  const fragment = toFragmentHref(href);
+  if (fragment != null) {
+    return (
+      <a {...props} {...fragmentLinkProps(fragment)}>
+        {children}
+      </a>
+    );
+  }
+  return (
+    <a {...props} href={href}>
+      {children}
+    </a>
+  );
 };
