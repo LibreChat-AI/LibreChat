@@ -12,6 +12,7 @@ import {
   InfoHoverCard,
 } from '@librechat/client';
 import type { ConnectionHook, ConnectionHookError } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useEventTokenMutations } from '~/data-provider/Events';
 import { setupErrorLabel } from './errors';
@@ -30,7 +31,10 @@ const hookErrors: Record<ConnectionHookError, TranslationKeys> = {
  * Adding a GitHub token connection of the caller's own. The token is typed, sent once and
  * cleared from the field and the mutation as soon as the server answers; it is never shown back.
  */
-export default function Tokens() {
+export default function Tokens({
+  cancel,
+  onAdded,
+}: { cancel?: ReactNode; onAdded?: () => void } = {}) {
   const localize = useLocalize();
   const id = useId();
   const { create, forget } = useEventTokenMutations();
@@ -51,6 +55,7 @@ export default function Tokens() {
           setToken('');
           setName('');
           setAdded(connection.account.name);
+          onAdded?.();
         },
         onError: (error) => setFailure(error),
         // Whatever the answer, the token is not kept in the mutation once it settles.
@@ -116,6 +121,7 @@ export default function Tokens() {
           onChange={(event) => setName(event.target.value)}
         />
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          {cancel && <fieldset disabled={create.isLoading}>{cancel}</fieldset>}
           <Button
             variant="submit"
             className="ms-auto"
@@ -123,7 +129,7 @@ export default function Tokens() {
             disabled={create.isLoading || token.trim() === ''}
           >
             {create.isLoading && <Spinner className="size-4" aria-hidden />}
-            {localize('com_ui_events_token_add')}
+            {localize(cancel ? 'com_ui_github_add_token' : 'com_ui_events_token_add')}
           </Button>
         </div>
       </form>
