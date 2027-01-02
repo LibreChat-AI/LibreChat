@@ -1,4 +1,6 @@
-import type { Request, Response } from 'express';
+import express from 'express';
+import request from 'supertest';
+import type { Request, RequestHandler, Response } from 'express';
 import type { IntegrationService } from './service';
 import {
   OAUTH_CSRF_COOKIE,
@@ -6,7 +8,7 @@ import {
   OAUTH_MISMATCH_COOKIE,
   generateOAuthCsrfToken,
 } from '~/oauth/csrf';
-import { createIntegrationHandlers } from './routes';
+import { createIntegrationHandlers, createIntegrationRouter } from './routes';
 import { AccountMismatchError } from './service';
 
 describe('integration sign-in callback', () => {
@@ -124,5 +126,29 @@ describe('integration sign-in callback', () => {
         [OAUTH_SESSION_COOKIE]: generateOAuthCsrfToken('u2'),
       }),
     ).toEqual([204, undefined]);
+  });
+
+  it('does not spend the sign-in callback limiter on mismatch lookups', async () => {
+    let remaining = 1;
+    const callbackLimiter: RequestHandler = (_req, res, next) => {
+      if (remaining-- <= 0) return void res.status(429).end();
+      next();
+    };
+    const app = express();
+    app.use(
+      createIntegrationRouter({
+        service: { verifyState: () => null } as unknown as IntegrationService,
+        env: { JWT_SECRET: 'integration-callback-secret' },
+        getAppConfig: jest.fn(),
+        getUserById: jest.fn(),
+        requireJwtAuth: (_req, _res, next) => next(),
+        markNavigation: (_req, _res, next) => next(),
+        callbackLimiter,
+      }),
+    );
+    expect((await request(app).get('/oauth/mismatch?flow=f1')).status).toBe(204);
+    expect((await request(app).get('/oauth/mismatch?flow=f1')).status).toBe(204);
+    expect((await request(app).get('/oauth/callback')).status).toBe(302);
+    expect((await request(app).get('/oauth/callback')).status).toBe(429);
   });
 });

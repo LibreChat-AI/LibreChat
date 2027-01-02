@@ -430,7 +430,8 @@ export function createIntegrationRouter(deps: {
     handler as unknown as RequestHandler;
   const termsGate = createTermsRouteGate({ getAppConfig: deps.getAppConfig });
   router.get('/oauth/callback', deps.markNavigation, deps.callbackLimiter, handlers.callback);
-  router.get('/oauth/mismatch', deps.callbackLimiter, handlers.mismatch);
+  /** Signed HttpOnly mismatch + session cookies turn away all other requests before any DB read. */
+  router.get('/oauth/mismatch', handlers.mismatch);
   router.get('/', deps.requireJwtAuth, authed(handlers.list));
   router.delete('/notice', deps.requireJwtAuth, authed(handlers.clearNotice));
   router.get(
