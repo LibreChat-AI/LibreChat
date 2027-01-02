@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { ImageAuthorizationDeps } from './authorization';
@@ -465,6 +466,58 @@ describe('createImageAuthorizationMiddleware', () => {
     await middleware(request, response, next);
 
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a legacy OpenID identity cookie when the session belongs to another user', async () => {
+    const refreshToken = 'legacy-refresh-token';
+    const signedUserId = signUser(VIEWER_ID);
+    (deps.isOpenIdReuseEnabled as jest.Mock).mockReturnValue(true);
+    const request = {
+      ...createRequest(
+        `/images/${VIEWER_ID}/profile.png`,
+        `refreshToken=${refreshToken}; token_provider=openid; openid_user_id=${signedUserId}`,
+      ),
+      session: { openidTokens: { refreshToken, appUserId: OWNER_ID } },
+    } as unknown as Request;
+    const middleware = createImageAuthorizationMiddleware({}, deps);
+
+    await middleware(request, response, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(403);
+  });
+
+  it('warns without the marker when OpenID marker verification throws, and not on hash mismatch', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    (deps.isOpenIdReuseEnabled as jest.Mock).mockReturnValue(true);
+    const middleware = createImageAuthorizationMiddleware({}, deps);
+
+    const badMarker = 'not-a-valid-openid-marker-value';
+    await middleware(
+      createRequest(
+        `/images/${VIEWER_ID}/profile.png`,
+        `refreshToken=rt-1; token_provider=openid; openid_user_id=${badMarker}`,
+      ),
+      response,
+      next,
+    );
+    expect(warn).toHaveBeenCalledWith(
+      '[imageAuthorization] Invalid signed OpenID user token',
+      expect.any(String),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(badMarker);
+
+    warn.mockClear();
+    const mismatched = signOpenIdUser(VIEWER_ID, 'other-refresh-token');
+    await middleware(
+      createRequest(
+        `/images/${VIEWER_ID}/profile.png`,
+        `refreshToken=rt-1; token_provider=openid; openid_user_id=${mismatched}`,
+      ),
+      createResponse(),
+      jest.fn(),
+    );
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('uses the disabled fallback for an image path without an owner layout', async () => {

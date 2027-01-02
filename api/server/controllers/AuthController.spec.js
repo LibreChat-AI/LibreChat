@@ -3104,20 +3104,24 @@ describe('refreshController – LibreChat path', () => {
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
   });
 
-  it('refuses a stale refresh credential even on the CI shortcut', async () => {
+  it('still requires a live session and rejects stale credentials when NODE_ENV is CI', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'CI';
-    getUserById.mockResolvedValue({
-      _id: 'local-user-id',
-      provider: 'local',
-      twoFactorEnabled: true,
-      twoFactorEnrolledAt: new Date(Date.now() + 60_000),
-    });
+    try {
+      getUserById.mockResolvedValue({
+        _id: 'local-user-id',
+        provider: 'local',
+        twoFactorEnabled: true,
+        twoFactorEnrolledAt: new Date(Date.now() + 60_000),
+      });
 
-    await refreshController(req, res);
+      await refreshController(req, res);
 
-    process.env.NODE_ENV = 'test';
-    expect(setAuthTokens).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(401);
+      expect(setAuthTokens).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
   });
 
   it('accepts a refresh credential minted after enrollment', async () => {
@@ -3258,48 +3262,25 @@ describe('refreshController – LibreChat path', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('preserves CI refresh compatibility without session lookup', async () => {
+  it('does not skip session lookup or enrollment checks when NODE_ENV is CI', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'CI';
-    getUserById.mockResolvedValue({
-      _id: 'local-user-id',
-      provider: 'local',
-      twoFactorEnabled: false,
-    });
-    isTwoFactorEnrollmentRequired.mockReturnValue(true);
-
-    await refreshController(req, res);
-
-    expect(findSession).not.toHaveBeenCalled();
-    expect(generateTwoFactorSetupToken).not.toHaveBeenCalled();
-    expect(setAuthTokens).toHaveBeenCalledWith('local-user-id', res, null, req);
-  });
-
-  it('sanitizes user documents before returning CI refresh responses', async () => {
-    process.env.NODE_ENV = 'CI';
-    getUserById.mockResolvedValue({
-      toObject: () => ({
+    try {
+      getUserById.mockResolvedValue({
         _id: 'local-user-id',
-        email: 'local@example.com',
-        password: 'hashed-password',
-        __v: 1,
-        totpSecret: 'totp-secret',
-        backupCodes: ['backup-code'],
-        federatedTokens: { access_token: 'do-not-return' },
-      }),
-    });
+        provider: 'local',
+        twoFactorEnabled: false,
+      });
+      isTwoFactorEnrollmentRequired.mockReturnValue(true);
 
-    await refreshController(req, res);
+      await refreshController(req, res);
 
-    const sentPayload = res.send.mock.calls[0][0];
-    expect(findSession).not.toHaveBeenCalled();
-    expect(setAuthTokens).toHaveBeenCalledWith('local-user-id', res, null, req);
-    expect(sentPayload).toEqual({
-      token: 'local-app-token',
-      user: {
-        _id: 'local-user-id',
-        email: 'local@example.com',
-      },
-    });
+      expect(findSession).toHaveBeenCalled();
+      expect(generateTwoFactorSetupToken).toHaveBeenCalled();
+      expect(setAuthTokens).not.toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
   });
 });
 
