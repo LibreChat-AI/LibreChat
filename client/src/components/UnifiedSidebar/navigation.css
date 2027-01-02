@@ -39,6 +39,14 @@
   padding-block: 0;
 }
 
+/* The page layout's entries share the lines of the chats under them: icons after the row's
+ * padding, texts after the icon and its gap. */
+[data-sidebar-labels][data-sidebar-pages] [data-testid^='nav-panel-'],
+[data-sidebar-labels][data-sidebar-pages] [data-testid='new-chat-button'],
+[data-sidebar-labels][data-sidebar-pages] [data-testid='nav-agents-marketplace-button'] {
+  padding-inline: 0.5rem;
+}
+
 /* The usage card and the collapsed ring share one slot. The card holds its labeled
  * width and is clipped by the rail, so its text never reflows while the width animates;
  * the slot grows to the card with the rail and both faces fade like the labels. */
@@ -86,6 +94,20 @@
   opacity: 1;
   visibility: visible;
   transition-delay: 80ms;
+}
+
+/* The chats keep the labeled width and are clipped by the rail, so no title is cut anew on each
+ * frame. They are mounted with the labels, so the fade in is an entrance; collapsing removes them
+ * at once, like the labels. */
+[data-sidebar-labels] [data-sidebar-recents] {
+  width: calc(var(--sidebar-labeled-width) - 1.0625rem);
+  transition: opacity 180ms ease 80ms;
+}
+
+@starting-style {
+  [data-sidebar-labels] [data-sidebar-recents] {
+    opacity: 0;
+  }
 }
 
 [data-sidebar-labels] [data-testid='nav-user'] {
@@ -159,6 +181,7 @@
 [data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage],
 [data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage-card],
 [data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage-ring],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-recents],
 [data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-brand],
 [data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-navigation-label] {
   transition: none;
@@ -171,6 +194,7 @@
   [data-sidebar-usage],
   [data-sidebar-usage-card],
   [data-sidebar-usage-ring],
+  [data-sidebar-recents],
   [data-sidebar-brand],
   [data-sidebar-navigation-label] {
     transition: none;

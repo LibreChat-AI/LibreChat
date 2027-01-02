@@ -33,6 +33,7 @@ import { CONVERSATION_DRAG_TYPE } from './dnd';
 import ActivityDate from './ActivityDate';
 import ProjectBadge from './ProjectBadge';
 import ConvoActions from './ConvoActions';
+import { rowEndClasses } from './rowEnd';
 import UnpinButton from './UnpinButton';
 import RenameForm from './RenameForm';
 import SlackMark from './SlackMark';
@@ -60,6 +61,9 @@ interface ConversationProps {
   showProjectBadge?: boolean;
   /** The date a workspace page row shows at its end, already formatted by the list. */
   date?: { raw: string; label: string };
+  /** For the page layout's menu: the row stands on the lines of the menu's entries, its title has
+   *  the full width, and a pinned row is unpinned from its menu. */
+  compact?: boolean;
 }
 
 function Conversation({
@@ -74,6 +78,7 @@ function Conversation({
   keyShortcuts,
   showProjectBadge = false,
   date,
+  compact = false,
 }: ConversationProps) {
   const params = useParams();
   const workspace = useWorkspace();
@@ -126,6 +131,7 @@ function Conversation({
 
   const previousTitle = useRef(title);
   const containerRef = useRef<HTMLDivElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
 
   const onRenamingChangeRef = useRef(onRenamingChange);
   onRenamingChangeRef.current = onRenamingChange;
@@ -368,7 +374,21 @@ function Conversation({
         actionTransitionClassName,
       );
 
-  const actions = (
+  const menu = !renaming && <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />;
+  const actions = compact ? (
+    <div
+      ref={actionsRef}
+      className={cn(
+        rowEndClasses({
+          isSelected: isActiveConvo || isPopoverActive,
+          isOpen: isPopoverActive || shiftWide,
+        }),
+        renaming && 'hidden',
+      )}
+    >
+      <div className={cn('flex items-center justify-center', actionWidthClassName)}>{menu}</div>
+    </div>
+  ) : (
     <div
       className={cn(
         'relative z-10 me-1 flex shrink-0 items-center justify-center self-stretch',
@@ -376,7 +396,7 @@ function Conversation({
         actionVisibilityClassName,
       )}
     >
-      {!renaming && <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />}
+      {menu}
     </div>
   );
 
@@ -423,7 +443,9 @@ function Conversation({
       ref={containerRef}
       data-conversation-id={conversationId}
       className={cn(
-        'group focus-visible:ring-text-primary relative flex h-12 w-full items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset md:h-9',
+        'group relative flex h-12 w-full items-center rounded-lg outline-hidden md:h-9',
+        /* Around the whole row, over its marks and actions, when the link in it has the focus. */
+        'after:ring-text-primary after:pointer-events-none after:absolute after:inset-0 after:z-20 after:rounded-lg has-[[data-conversation-link]:focus-visible]:after:ring-2 has-[[data-conversation-link]:focus-visible]:after:ring-inset',
         workspace && 'h-11 md:h-11',
         workspace &&
           (isActiveConvo || isPopoverActive ? 'bg-surface-hover' : 'hover:bg-surface-hover'),
@@ -432,6 +454,10 @@ function Conversation({
           (isActiveConvo || isPopoverActive
             ? 'bg-surface-nav-selected before:bg-text-primary before:pointer-events-none before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:z-10 before:w-0.5 before:rounded-full'
             : 'hover:bg-surface-nav-hover'),
+        /* Focus brings up the actions too, which lie on the row's fill. */
+        compact &&
+          !(isActiveConvo || isPopoverActive) &&
+          'no-touch:focus-within:bg-surface-nav-hover',
       )}
       onPointerEnter={(event) => {
         if (event.pointerType === 'mouse') {
@@ -490,6 +516,8 @@ function Conversation({
           isWaiting={isWaiting}
           title={displayTitle}
           tile={workspace}
+          compact={compact}
+          coverRef={compact ? actionsRef : undefined}
           reserveStatusGutter={!showIcon}
           onRename={handleRename}
           isSmallScreen={isSmallScreen}
@@ -566,7 +594,10 @@ function Conversation({
           {!showIcon && isWaiting && (
             <span
               aria-hidden="true"
-              className="bg-status-warning pointer-events-none absolute inset-s-1 top-1/2 size-2 -translate-y-1/2 rounded-full"
+              className={cn(
+                'bg-status-warning pointer-events-none absolute top-1/2 size-2 -translate-y-1/2 rounded-full',
+                compact ? 'inset-s-3.5' : 'inset-s-1',
+              )}
             />
           )}
           {!showIcon && (isGenerating || (isWorking && !isUnseen)) && !isWaiting && (
@@ -574,29 +605,57 @@ function Conversation({
               size={12}
               strokeWidth={3.3}
               bgOpacity={0.14}
-              className="pointer-events-none absolute inset-s-0.5 top-1/2 size-3 -translate-y-1/2"
+              className={cn(
+                'pointer-events-none absolute top-1/2 size-3 -translate-y-1/2',
+                compact ? 'inset-s-3' : 'inset-s-0.5',
+              )}
             />
           )}
           {!showIcon && isUnseen && !isGenerating && !isWaiting && (
             /* `ConvoLink`'s aria-label carries the text equivalent of the dot. */
             <span
               aria-hidden="true"
-              className="bg-status-info pointer-events-none absolute inset-s-1 top-1/2 size-2 -translate-y-1/2 rounded-full"
+              className={cn(
+                'bg-status-info pointer-events-none absolute top-1/2 size-2 -translate-y-1/2 rounded-full',
+                compact ? 'inset-s-3.5' : 'inset-s-1',
+              )}
             />
           )}
         </ConvoLink>
       )}
       {workspace && leading}
-      {!workspace && sharedBadge}
-      {!workspace && conversation.channel && (
-        <span className="me-1 flex shrink-0 items-center">
-          <SlackMark channel={conversation.channel} labelId={slackLabelId} />
+      {!workspace && (sharedBadge != null || conversation.channel != null) && (
+        <span
+          className={cn(
+            'flex shrink-0 items-center',
+            /* They give way to the actions, which lie over this end of the row. */
+            compact &&
+              'no-touch:transition-opacity no-touch:duration-150 no-touch:ease-out no-touch:group-focus-within:opacity-0 no-touch:group-hover:opacity-0 motion-reduce:transition-none',
+            compact && (isPopoverActive || shiftWide) && 'no-touch:opacity-0',
+          )}
+        >
+          {sharedBadge}
+          {conversation.channel && (
+            <span className="me-1 flex shrink-0 items-center">
+              <SlackMark channel={conversation.channel} labelId={slackLabelId} />
+            </span>
+          )}
         </span>
       )}
-      {conversation.pinned === true && !workspace && (
+      {conversation.pinned === true && !workspace && !compact && (
         <UnpinButton {...unpinProps} className="me-1" />
       )}
-      {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
+      {!workspace && (
+        <span
+          className={cn(
+            'flex shrink-0 items-center',
+            /* A button of its own, so the actions stand beside it instead of over it. */
+            compact && pullRequestDescribed && 'no-touch:relative no-touch:z-20 no-touch:me-7',
+          )}
+        >
+          {pullRequest}
+        </span>
+      )}
       {workspace ? (
         /* The date and the row's menu share the end of the row. Where a pointer can hover, the
            menu takes the date's place immediately while the row is hovered or focused, so neither

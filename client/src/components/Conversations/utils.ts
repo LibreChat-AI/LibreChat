@@ -11,6 +11,8 @@ export type ConversationRenderProps = {
   showProjectBadge?: boolean;
   /** The date a workspace page row shows, already formatted for the list's clock. */
   date?: { raw: string; label: string };
+  /** Whether the row is laid out for the page layout's menu. */
+  compact?: boolean;
 };
 
 export function areConversationIconFieldsEqual(
@@ -72,6 +74,7 @@ export function areConversationRenderPropsEqual(
     prevProps.isWaiting === nextProps.isWaiting &&
     prevProps.keyShortcuts === nextProps.keyShortcuts &&
     prevProps.showProjectBadge === nextProps.showProjectBadge &&
+    prevProps.compact === nextProps.compact &&
     prevProps.date?.raw === nextProps.date?.raw &&
     prevProps.date?.label === nextProps.date?.label
   );

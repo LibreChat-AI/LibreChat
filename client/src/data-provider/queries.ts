@@ -186,6 +186,7 @@ export const useConversationsInfiniteQuery = (
   config?: UseInfiniteQueryOptions<ConversationListResponse, unknown>,
 ) => {
   const {
+    limit,
     isArchived,
     sortBy,
     sortDirection,
@@ -207,6 +208,7 @@ export const useConversationsInfiniteQuery = (
     queryKey: [
       isArchived ? QueryKeys.archivedConversations : QueryKeys.allConversations,
       {
+        limit,
         isArchived,
         sortBy,
         sortDirection,
@@ -223,6 +225,7 @@ export const useConversationsInfiniteQuery = (
     ],
     queryFn: async ({ pageParam }) => {
       const page = await dataService.listConversations({
+        limit,
         isArchived,
         sortBy,
         sortDirection,

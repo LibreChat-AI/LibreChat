@@ -14,7 +14,6 @@ import {
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
 import { useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
-import useConversationTitles from '~/hooks/Conversations/useTitles';
 import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import { useConversationsInfiniteQuery } from '~/data-provider';
@@ -31,7 +30,6 @@ const tabIcon = (Icon: LucideIcon) => (
 export default function Chats() {
   const localize = useLocalize();
   const { isAuthenticated } = useAuthContext();
-  useConversationTitles(isAuthenticated);
   useFreshLocalDay();
   /** The server searches chats, and only where the deployment has set that up. */
   const canSearch = useSearchEnabledStatus() !== 'disabled';

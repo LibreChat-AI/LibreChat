@@ -1,5 +1,7 @@
 export const COLLAPSED_WIDTH = 52;
 export const LABELED_WIDTH = 224;
+/** The page layout's menu also lists chats, whose titles need more room than a section's name. */
+export const PAGES_WIDTH = 256;
 export const EXPANDED_MIN = 362;
 
 /**

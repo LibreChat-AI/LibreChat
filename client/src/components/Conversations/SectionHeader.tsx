@@ -12,20 +12,35 @@ interface SectionHeaderProps {
   trailing?: ReactNode;
   /** Drop-target affordance while a conversation is dragged over the section. */
   highlight?: boolean;
+  /** Starts the title on the line of the icons under it, in the page layout's menu. */
+  compact?: boolean;
 }
 
 /** The heading of a list of chats in the sidebar, which folds the list away. */
-function SectionHeader({ title, isExpanded, onToggle, trailing, highlight }: SectionHeaderProps) {
+function SectionHeader({
+  title,
+  isExpanded,
+  onToggle,
+  trailing,
+  highlight,
+  compact = false,
+}: SectionHeaderProps) {
   return (
     <div
       className={cn(
         'flex h-8 w-full items-center pe-1',
+        /* In line with the rows' actions, which are wider on a phone. */
+        compact && 'max-md:pe-2',
         highlight && 'bg-surface-nav-selected rounded-lg',
       )}
     >
       <button
         onClick={onToggle}
-        className={cn(buttonVariants({ variant: 'section-header' }), 'group min-w-0 flex-1')}
+        className={cn(
+          buttonVariants({ variant: 'section-header' }),
+          'group min-w-0 flex-1',
+          compact && 'px-2',
+        )}
         type="button"
         aria-expanded={isExpanded}
       >

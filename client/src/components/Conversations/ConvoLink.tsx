@@ -23,6 +23,10 @@ interface ConvoLinkProps {
   caption?: React.ReactNode;
   /** Lays the link out as the body of a workspace page row. */
   tile?: boolean;
+  /** Lays the link out for the page layout's menu, on the lines of its other entries. */
+  compact?: boolean;
+  /** What lies over the row's end while it is hovered, so a long title travels clear of it. */
+  coverRef?: React.RefObject<HTMLElement>;
   /** Reserves a compact leading gutter when conversation icons are hidden so
    *  unread/generating status overlays never shift titles sideways. */
   reserveStatusGutter?: boolean;
@@ -54,6 +58,23 @@ const observeMediaQuery = (query: MediaQueryList, onChange: () => void) => {
   return () => query.removeListener(onChange);
 };
 
+/** How much of a title's own end the row's actions lie over. */
+const coveredEnd = (
+  viewport: HTMLElement,
+  cover: HTMLElement | null | undefined,
+  isRtl: boolean,
+) => {
+  if (!cover) {
+    return 0;
+  }
+  const title = viewport.getBoundingClientRect();
+  const over = cover.getBoundingClientRect();
+  if (isRtl) {
+    return over.left <= title.left ? Math.max(0, over.right - title.left) : 0;
+  }
+  return over.right >= title.right ? Math.max(0, title.right - over.left) : 0;
+};
+
 const ConvoLink: React.FC<ConvoLinkProps> = ({
   isActiveConvo,
   isPopoverActive,
@@ -68,6 +89,8 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
   subtitle,
   caption,
   tile = false,
+  compact = false,
+  coverRef,
   reserveStatusGutter = false,
   onRename,
   isSmallScreen,
@@ -124,10 +147,12 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
         return;
       }
 
-      const direction = getComputedStyle(viewport).direction === 'rtl' ? 1 : -1;
-      const travelDuration = (overflow / TITLE_SPEED_PX_PER_SECOND) * 1000;
+      const isRtl = getComputedStyle(viewport).direction === 'rtl';
+      const direction = isRtl ? 1 : -1;
+      const travel = overflow + coveredEnd(viewport, coverRef?.current, isRtl);
+      const travelDuration = (travel / TITLE_SPEED_PX_PER_SECOND) * 1000;
       const duration = travelDuration + TITLE_HOLD_MS;
-      const end = `translateX(${direction * overflow}px)`;
+      const end = `translateX(${direction * travel}px)`;
       const timing: KeyframeAnimationOptions = {
         duration,
         delay: TITLE_START_DELAY_MS,
@@ -182,7 +207,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
       textAnimation?.cancel();
       fadeAnimation?.cancel();
     };
-  }, [isHovered, isSmallScreen, displayTitle, subtitle]);
+  }, [isHovered, isSmallScreen, displayTitle, subtitle, coverRef]);
 
   const isSelected = isActiveConvo || isPopoverActive;
   let fadeSurfaceClass = isSelected
@@ -197,6 +222,9 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
   let spacingClass = tile ? 'gap-3 px-3' : 'gap-2 px-2';
   if (reserveStatusGutter) {
     spacingClass = tile ? 'gap-3 ps-3.5 pe-3' : 'gap-2 ps-3.5 pe-2';
+  }
+  if (compact) {
+    spacingClass = reserveStatusGutter ? 'ps-10 pe-2' : 'gap-3 px-2';
   }
 
   return (
@@ -216,7 +244,8 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
           draggable={false}
           data-conversation-link=""
           className={cn(
-            'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+            /* The row draws the focus ring, around its marks and actions as well. */
+            'relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:outline-hidden',
             'items-center rounded-lg',
             /* A project's chats are list items, where `li a` styles a link as inline text. */
             'text-text-primary font-normal no-underline',
@@ -256,10 +285,13 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
           <span className={cn('min-w-0 flex-1', caption != null && 'flex items-center gap-2')}>
             <span
               ref={titleRef}
+              /* A title is cut at its own end, whatever the app's direction, and starts on the
+                 list's line all the same. */
+              dir="auto"
               className={cn(
                 (isWaiting || (isUnseen && !isGenerating)) && 'font-semibold',
                 tile && 'text-sm',
-                'relative block min-w-0 overflow-hidden [text-align:start] whitespace-nowrap',
+                'relative block min-w-0 overflow-hidden text-left whitespace-nowrap [[dir=rtl]_&]:text-right',
                 caption == null && 'flex-1',
               )}
               onDoubleClick={(e) => {
@@ -278,7 +310,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
                 ref={fadeRef}
                 aria-hidden="true"
                 className={cn(
-                  'pointer-events-none absolute inset-y-0 inset-e-0 w-6 bg-gradient-to-l to-transparent rtl:bg-gradient-to-r',
+                  'pointer-events-none absolute inset-y-0 inset-e-0 w-6 bg-gradient-to-l to-transparent [&:dir(ltr)]:bg-gradient-to-l [&:dir(rtl)]:bg-gradient-to-r',
                   fadeSurfaceClass,
                   !isOverflowing && 'hidden',
                 )}

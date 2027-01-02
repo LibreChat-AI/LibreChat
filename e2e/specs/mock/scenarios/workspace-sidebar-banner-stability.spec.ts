@@ -183,7 +183,7 @@ test.describe('workspace sidebar startup hydration', () => {
         (window as unknown as Record<string, { widths: number[]; asideShiftValue: number }>)
           .__SIDEBAR_TRACKER__,
     );
-    expect(tracker.widths).toEqual([224]);
+    expect(tracker.widths).toEqual([256]);
     expect(tracker.asideShiftValue).toBe(0);
     /** Enforced sidebarLabels hides WorkspaceToggle from frame 0. */
     await expect(page.getByTestId('open-sidebar-button')).toHaveCount(0);

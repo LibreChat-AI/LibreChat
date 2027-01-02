@@ -920,10 +920,13 @@ const BookmarkFacet = () => {
  * - `panel`, the side panel's Chats section: everything.
  * - `page`, the Chats page: its tabs choose between active and archived chats, and it lists
  *   project chats with the rest. The trigger is a bordered square in the search bar.
+ * - `recents`, the short list in the page layout's menu: always the newest active chats, so
+ *   only what they must match.
  */
-const ChatFilterMenu = ({ surface = 'panel' }: { surface?: 'panel' | 'page' }) => {
+const ChatFilterMenu = ({ surface = 'panel' }: { surface?: 'panel' | 'page' | 'recents' }) => {
   const field = surface === 'page';
   const showStatus = surface === 'panel';
+  const showSort = surface !== 'recents';
   const localize = useLocalize();
   const menuId = useId();
   const zIndex = usePopoverZIndex();
@@ -1002,7 +1005,9 @@ const ChatFilterMenu = ({ surface = 'panel' }: { surface?: 'panel' | 'page' }) =
    *  with the rest. */
   const isSorted =
     sort.field !== DEFAULT_CHAT_SORT.field || sort.direction !== DEFAULT_CHAT_SORT.direction;
-  const totalCount = showStatus ? listCount + facetCount : narrowingCount + (isSorted ? 1 : 0);
+  const totalCount = showStatus
+    ? listCount + facetCount
+    : narrowingCount + (showSort && isSorted ? 1 : 0);
 
   /** The header's Reset undoes the whole menu, sort and view included; the one inside
    *  Filter clears only what that submenu owns. */
@@ -1013,24 +1018,25 @@ const ChatFilterMenu = ({ surface = 'panel' }: { surface?: 'panel' | 'page' }) =
       return;
     }
     setTags([]);
-    setSort(DEFAULT_CHAT_SORT);
-  }, [resetAllFacets, resetFilters, setSort, setTags, showStatus]);
+    if (showSort) {
+      setSort(DEFAULT_CHAT_SORT);
+    }
+  }, [resetAllFacets, resetFilters, setSort, setTags, showSort, showStatus]);
 
+  const menuLabel = localize(showSort ? 'com_ui_filter_and_sort_chats' : 'com_ui_filter_chats');
   const triggerLabel =
-    totalCount > 0
-      ? localize('com_ui_filters_active', { count: totalCount })
-      : localize('com_ui_filter_and_sort_chats');
+    totalCount > 0 ? localize('com_ui_filters_active', { count: totalCount }) : menuLabel;
 
   return (
     <Ariakit.MenuProvider store={menuStore}>
       <TooltipAnchor
-        description={localize('com_ui_filter_and_sort_chats')}
+        description={menuLabel}
         render={
           <Ariakit.MenuButton
             id={`chat-filter-menu-button-${surface}`}
             aria-label={triggerLabel}
             aria-pressed={totalCount > 0}
-            data-testid="chat-filter-menu"
+            data-testid={showSort ? 'chat-filter-menu' : 'recents-filter-menu'}
             /** Matches the Projects heading's actions — it sits beside a section heading too. */
             className={cn(
               field
@@ -1061,117 +1067,124 @@ const ChatFilterMenu = ({ surface = 'panel' }: { surface?: 'panel' | 'page' }) =
         unmountOnHide={true}
         onFocus={handleMenuFocus}
         hideOnEscape={handleMenuEscape}
-        aria-label={localize('com_ui_filter_and_sort_chats')}
+        aria-label={menuLabel}
+        initialFocus={showSort ? undefined : facetSearchRef}
         className="popover-ui pointer-events-auto max-w-80 min-w-60"
         /** Portaled beside modal dialog layers, which disable pointer events on body. */
         style={{ zIndex }}
       >
-        <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1.5">
-          <span className="text-text-secondary text-xs font-medium">
-            {localize('com_ui_chat_list')}
-          </span>
-          <Ariakit.MenuItem
-            hideOnClick={false}
-            disabled={totalCount === 0}
-            onClick={resetAll}
-            data-testid="chat-filter-reset-all"
-            className={cn(
-              buttonVariants({ variant: 'ghost', size: 'xs' }),
-              'text-text-secondary cursor-pointer font-medium outline-hidden',
-              'aria-disabled:hover:text-text-secondary aria-disabled:opacity-50',
-              'theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
-              'data-[active-item]:bg-surface-hover data-[active-item]:text-text-primary',
-            )}
-          >
-            {localize('com_ui_reset')}
-          </Ariakit.MenuItem>
-        </div>
-
-        {showStatus && (
-          <PropertyRow
-            icon={<MessagesSquare className="size-4" />}
-            label={localize('com_ui_show')}
-            value={statusOption ? localize(statusOption.label) : ''}
-            testId="chat-filter-show"
-          >
-            <Ariakit.MenuGroup>
-              <Ariakit.MenuGroupLabel className={groupLabelClassName}>
-                {localize('com_ui_show')}
-              </Ariakit.MenuGroupLabel>
-              {STATUS_OPTIONS.map((option) => (
-                <Choice
-                  key={option.value}
-                  label={localize(option.label)}
-                  icon={option.icon}
-                  checked={status === option.value}
-                  onSelect={() => setStatus(option.value)}
-                />
-              ))}
-            </Ariakit.MenuGroup>
-          </PropertyRow>
-        )}
-
-        <PropertyRow
-          icon={<ArrowUpDown className="size-4" />}
-          label={localize('com_ui_sort')}
-          value={localize(SORT_OPTIONS[sort.field].label)}
-          valueIcon={<DirectionGlyph direction={sort.direction} />}
-          testId="chat-filter-sort"
-        >
-          <Ariakit.MenuGroup>
-            <Ariakit.MenuGroupLabel className={groupLabelClassName}>
-              {localize('com_ui_sort_chats_by')}
-            </Ariakit.MenuGroupLabel>
-            {sortFieldsFor(status).map((field) => (
-              <Choice
-                key={field}
-                label={localize(SORT_OPTIONS[field].label)}
-                icon={SORT_OPTIONS[field].icon}
-                checked={sort.field === field}
-                onSelect={() => selectField(field)}
-              />
-            ))}
-          </Ariakit.MenuGroup>
-
-          <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
-
-          <Ariakit.MenuGroup>
-            <Ariakit.MenuGroupLabel className={groupLabelClassName}>
-              {localize('com_ui_sort_order')}
-            </Ariakit.MenuGroupLabel>
-            {directionOptions.map((option) => (
-              <Choice
-                key={option.value}
-                label={option.label}
-                icon={<DirectionGlyph direction={option.value} />}
-                checked={sort.direction === option.value}
-                onSelect={() => setSort({ field: sort.field, direction: option.value })}
-              />
-            ))}
-          </Ariakit.MenuGroup>
-        </PropertyRow>
-
-        <PropertyRow
-          icon={<SlidersHorizontal className="size-4" />}
-          label={localize('com_ui_filter')}
-          value={filterValue}
-          testId="chat-filter-facets"
-          initialFocus={facetSearchRef}
-        >
-          <FilterFacets showBookmarks={hasAccessToBookmarks} searchRef={facetSearchRef} />
-        </PropertyRow>
-
-        {/* The archive and search already list every chat, project or not. */}
-        {showStatus && status === 'active' && canUseProjects && (
+        {showSort ? (
           <>
-            <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
-            <Toggle
-              label={localize('com_ui_show_project_chats')}
-              icon={<Folder className="size-4" />}
-              checked={showProjectChats}
-              onSelect={() => setShowProjectChats(!showProjectChats)}
-            />
+            <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1.5">
+              <span className="text-text-secondary text-xs font-medium">
+                {localize('com_ui_chat_list')}
+              </span>
+              <Ariakit.MenuItem
+                hideOnClick={false}
+                disabled={totalCount === 0}
+                onClick={resetAll}
+                data-testid="chat-filter-reset-all"
+                className={cn(
+                  buttonVariants({ variant: 'ghost', size: 'xs' }),
+                  'text-text-secondary cursor-pointer font-medium outline-hidden',
+                  'aria-disabled:hover:text-text-secondary aria-disabled:opacity-50',
+                  'theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
+                  'data-[active-item]:bg-surface-hover data-[active-item]:text-text-primary',
+                )}
+              >
+                {localize('com_ui_reset')}
+              </Ariakit.MenuItem>
+            </div>
+
+            {showStatus && (
+              <PropertyRow
+                icon={<MessagesSquare className="size-4" />}
+                label={localize('com_ui_show')}
+                value={statusOption ? localize(statusOption.label) : ''}
+                testId="chat-filter-show"
+              >
+                <Ariakit.MenuGroup>
+                  <Ariakit.MenuGroupLabel className={groupLabelClassName}>
+                    {localize('com_ui_show')}
+                  </Ariakit.MenuGroupLabel>
+                  {STATUS_OPTIONS.map((option) => (
+                    <Choice
+                      key={option.value}
+                      label={localize(option.label)}
+                      icon={option.icon}
+                      checked={status === option.value}
+                      onSelect={() => setStatus(option.value)}
+                    />
+                  ))}
+                </Ariakit.MenuGroup>
+              </PropertyRow>
+            )}
+
+            <PropertyRow
+              icon={<ArrowUpDown className="size-4" />}
+              label={localize('com_ui_sort')}
+              value={localize(SORT_OPTIONS[sort.field].label)}
+              valueIcon={<DirectionGlyph direction={sort.direction} />}
+              testId="chat-filter-sort"
+            >
+              <Ariakit.MenuGroup>
+                <Ariakit.MenuGroupLabel className={groupLabelClassName}>
+                  {localize('com_ui_sort_chats_by')}
+                </Ariakit.MenuGroupLabel>
+                {sortFieldsFor(status).map((field) => (
+                  <Choice
+                    key={field}
+                    label={localize(SORT_OPTIONS[field].label)}
+                    icon={SORT_OPTIONS[field].icon}
+                    checked={sort.field === field}
+                    onSelect={() => selectField(field)}
+                  />
+                ))}
+              </Ariakit.MenuGroup>
+
+              <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
+
+              <Ariakit.MenuGroup>
+                <Ariakit.MenuGroupLabel className={groupLabelClassName}>
+                  {localize('com_ui_sort_order')}
+                </Ariakit.MenuGroupLabel>
+                {directionOptions.map((option) => (
+                  <Choice
+                    key={option.value}
+                    label={option.label}
+                    icon={<DirectionGlyph direction={option.value} />}
+                    checked={sort.direction === option.value}
+                    onSelect={() => setSort({ field: sort.field, direction: option.value })}
+                  />
+                ))}
+              </Ariakit.MenuGroup>
+            </PropertyRow>
+
+            <PropertyRow
+              icon={<SlidersHorizontal className="size-4" />}
+              label={localize('com_ui_filter')}
+              value={filterValue}
+              testId="chat-filter-facets"
+              initialFocus={facetSearchRef}
+            >
+              <FilterFacets showBookmarks={hasAccessToBookmarks} searchRef={facetSearchRef} />
+            </PropertyRow>
+
+            {/* The archive and search already list every chat, project or not. */}
+            {showStatus && status === 'active' && canUseProjects && (
+              <>
+                <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
+                <Toggle
+                  label={localize('com_ui_show_project_chats')}
+                  icon={<Folder className="size-4" />}
+                  checked={showProjectChats}
+                  onSelect={() => setShowProjectChats(!showProjectChats)}
+                />
+              </>
+            )}
           </>
+        ) : (
+          <FilterFacets showBookmarks={hasAccessToBookmarks} searchRef={facetSearchRef} />
         )}
       </Ariakit.Menu>
     </Ariakit.MenuProvider>
