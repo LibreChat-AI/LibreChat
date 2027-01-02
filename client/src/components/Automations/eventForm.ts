@@ -461,9 +461,7 @@ export function useEventForm({
   const hadRepositories = (subscription?.filters?.repositories?.length ?? 0) > 0;
   const following = current?.madeBy === 'agent' && current.group?.only === true;
   const requiresRepositories =
-    !following &&
-    hasRepoField &&
-    (isNew || hadRepositories || (page && choice?.kind === 'github_token'));
+    !following && hasRepoField && (isNew || hadRepositories || choice?.kind === 'github_token');
   const pendingRepos = useMemo(
     () => (hasRepoField ? splitRepositories(repoText, repos) : { added: [], rejected: [] }),
     [hasRepoField, repoText, repos],
