@@ -90,23 +90,23 @@ def database_of(files, folder):
     return found
 
 
-def signup_of(files, folder):
-    """ALLOW_REGISTRATION as LibreChat gets it: "environment" of the service api wins over an env_file, and that over
+def signup_of(files, folder, name="ALLOW_REGISTRATION"):
+    """This setting as LibreChat gets it: "environment" of the service api wins over an env_file, and that over
     .env, which it reads when its container is made."""
     found, named, service = None, None, None
-    for name in files:
-        for line in open(name, encoding="utf-8").read().splitlines():
+    for file in files:
+        for line in open(file, encoding="utf-8").read().splitlines():
             if re.match(r"^  \S", line):
                 service = line.strip().rstrip(":")
-            match = re.match(r"""^      (?:- )?ALLOW_REGISTRATION[:=] *["']?([^"']*)""", line)
+            match = re.match(r"""^      (?:- )?%s[:=] *["']?([^"']*)""" % name, line)
             if service == "api" and match:
                 found = match.group(1)
             if service == "api" and re.match(r"^    env_file:", line):
                 for own in re.findall(r"[^\s,\[\]]+", line.split(":")[1]):
                     text = open(os.path.join(folder, own), encoding="utf-8", errors="replace").read()
-                    named = (re.findall(r"(?m)^ALLOW_REGISTRATION=(.*)$", text) or [named])[-1]
+                    named = (re.findall(r"(?m)^%s=(.*)$" % name, text) or [named])[-1]
     found = named if found is None else found
-    own = re.findall(r"""(?m)^\s*(?:export\s+)?ALLOW_REGISTRATION\s*=\s*["']?([A-Za-z]*)""", open(os.path.join(folder, ".env"), encoding="utf-8", errors="replace").read())
+    own = re.findall(r"""(?m)^\s*(?:export\s+)?%s\s*=\s*["']?([A-Za-z]*)""" % name, open(os.path.join(folder, ".env"), encoding="utf-8", errors="replace").read())
     return found, (found if found is not None else (own or [""])[-1]).lower() == "true"
 
 
@@ -217,9 +217,10 @@ def compose(args):
         print("name: x\nservices:\n  api:\n    environment:\n      HOST: 0.0.0.0")
         if found["uri"] is not None:
             print("      MONGO_URI: " + found["uri"])
-        signup = signup_of(files, folder)[0]
-        if signup is not None:
-            print('      ALLOW_REGISTRATION: "%s"' % signup)
+        for name in ("ALLOW_REGISTRATION", "ALLOW_SOCIAL_REGISTRATION"):
+            value = signup_of(files, folder, name)[0]
+            if value is not None:
+                print('      %s: "%s"' % (name, value))
         print("\n".join(["    extra_hosts:"] + ["      - " + h for h in found["hosts"]]))
         for service in known:
             print("  %s:\n    volumes:" % service if service != "api" else "    volumes:") if service in ("api", "librechat-folders") else None

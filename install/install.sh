@@ -1389,31 +1389,31 @@ other_signup() {
   re='"openidLoginEnabled":true'; ! [[ "$1" =~ $re ]] || out="$out, OpenID"
   re='"samlLoginEnabled":true'; ! [[ "$1" =~ $re ]] || out="$out, SAML"
   re='"socialLoginEnabled":true'
-  if [[ "$1" =~ $re ]] && [ "$(signup_word "$(read_env_value "$INSTALL_DIR/.env" ALLOW_SOCIAL_REGISTRATION)")" = open ]; then out="$out, social login"; fi
+  if [[ "$1" =~ $re ]] && [ "$(signup_next ALLOW_SOCIAL_REGISTRATION)" = open ]; then out="$out, social login"; fi
   printf '%s' "${out#, }"
 }
 
 # LibreChat takes only the word "true", in any case, as yes.
 signup_word() { if [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = true ]; then printf open; else printf closed; fi; }
 
-# ALLOW_REGISTRATION as the Compose files set it, with a "=" before it, because an empty value counts too. It wins over
-# the .env that LibreChat reads.
+# signup_fixed NAME: this setting as the Compose files set it, with a "=" before it, because an empty value counts too.
+# It wins over the .env that LibreChat reads.
 signup_fixed() {
   local out
   out="$(compose config 2>/dev/null)" || return 1
-  printf '%s\n' "$out" | awk '
+  printf '%s\n' "$out" | awk -v name="$1" '
     /^[^ ]/ { top = $0 }
     /^  [^ ]/ { service = $0 }
     /^    [^ -]/ { key = $0; next }
-    top == "services:" && service == "  api:" && key == "    environment:" && sub(/^      ALLOW_REGISTRATION: /, "") {
+    top == "services:" && service == "  api:" && key == "    environment:" && sub("^      " name ": ", "") {
       gsub(/^["\047]|["\047]$/, ""); if ($0 != "null") print "=" $0 }'
 }
 
-# What the settings say, for the next start: open or closed.
+# signup_next NAME: what the settings say, for the next start: open or closed.
 signup_next() {
   local fixed
-  fixed="$(signup_fixed)" || fixed=""
-  fixed="${fixed:-=$(read_env_value "$INSTALL_DIR/.env" ALLOW_REGISTRATION)}"
+  fixed="$(signup_fixed "$1")" || fixed=""
+  fixed="${fixed:-=$(read_env_value "$INSTALL_DIR/.env" "$1")}"
   signup_word "${fixed#=}"
 }
 
@@ -3154,7 +3154,7 @@ cmd_signup() {
   { [ ! -L "$file" ] && [ -O "$file" ]; } || die "$file is a link or belongs to another user. Nothing was changed. Set ALLOW_REGISTRATION=$value there yourself."
   id="$(container_ids api)" || die "Could not ask Docker about the LibreChat container. Nothing was changed."
   if [ -n "$id" ]; then config="$(public_config)" || config=""; now="$(signup_state "$config")"; fi
-  if [ "$(signup_next)" = "$want" ] && [ "$now" = "$want" ]; then say_signup "$want" "$config"; return 0; fi
+  if [ "$(signup_next ALLOW_REGISTRATION)" = "$want" ] && [ "$now" = "$want" ]; then say_signup "$want" "$config"; return 0; fi
 
   if [ "$want" = closed ] && [ "$now" != closed ]; then
     case "$(accounts)" in
@@ -3177,7 +3177,7 @@ cmd_signup() {
   mv -f "$WORK/env.next" "$file" || { SIGNUP_OLD=""; die "Could not write the new .env. Nothing was changed."; }
   flush_path "$INSTALL_DIR"
   # Asked with the new file in its place, because an env_file can be this .env too.
-  if ! fixed="$(signup_fixed)"; then refusal="Docker Compose cannot read the settings. Nothing was changed."
+  if ! fixed="$(signup_fixed ALLOW_REGISTRATION)"; then refusal="Docker Compose cannot read the settings. Nothing was changed."
   elif [ -n "$fixed" ] && [ "$(signup_word "${fixed#=}")" != "$want" ]; then
     fixed="$(override_file)"
     refusal="Your ${fixed##*/} sets ALLOW_REGISTRATION, and that wins over .env. Nothing was changed. $(signup_now "$now") Change it there."
@@ -3244,7 +3244,7 @@ show_signup() {
   local now next config
   require_install_dir
   check_docker_ready
-  next="$(signup_next)"
+  next="$(signup_next ALLOW_REGISTRATION)"
   if [ -z "$(container_ids api)" ]; then log_info "LibreChat is not running. Sign-up is $next from the next start."; return 0; fi
   config="$(public_config)" || config=""
   now="$(signup_state "$config")"
@@ -3511,7 +3511,7 @@ cmd_home() {
       relay "${out:-Error: This folder is a copy of $(short_path "$COPY_OF"). Use the original.}"
     else
       id="$(container_ids api)" || id=""
-      next="$(signup_next)"
+      next="$(signup_next ALLOW_REGISTRATION)"
       if [ -z "$id" ]; then
         home_title "$version" off "stopped"
       elif [ -z "$port" ] || ! is_ready; then

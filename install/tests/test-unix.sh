@@ -1172,6 +1172,7 @@ t_signup() {
   local line want
   while IFS='|' read -r line want; do
     fresh; echo 2 > "$S/accounts"
+    # shellcheck disable=SC2016
     { grep -v ALLOW_REGISTRATION "$D/.env"; printf 'ALLOW_REGISTRATION=no\n# caf\351 \\ $x\n'; } > "$ROOT/e"
     { cat "$ROOT/e"; printf '%b' "$line"; } > "$D/.env"; { cat "$ROOT/e"; printf '%b' "$want"; } > "$ROOT/want"
     chmod 640 "$D/.env"; : > "$S/docker.log"
@@ -1211,6 +1212,11 @@ t_signup_refusals() {
   # Closed already, so nothing starts again, but the other ways are still open.
   fresh; echo '{"registrationEnabled":false,"ldap":{"enabled":true},"openidLoginEnabled":true}' > "$S/config"
   for _ in 1 2; do lc signup closed; eq "$RC" 0 "closed already"; has "through: LDAP, OpenID"; done
+  # The override file wins over .env here too.
+  echo '{"registrationEnabled":false,"socialLoginEnabled":true}' > "$S/config"
+  printf 'services:\n  api:\n    environment:\n      ALLOW_SOCIAL_REGISTRATION: "true"\n' > "$D/docker-compose.override.yml"
+  lc signup closed; has "through: social login"
+  rm "$D/docker-compose.override.yml"; lc signup closed; hasnt "social login"
 }
 t_signup_goes_back() {
   local before once="[ -e '$S/once' ] && : > '$S/sick' || { touch '$S/once';"
