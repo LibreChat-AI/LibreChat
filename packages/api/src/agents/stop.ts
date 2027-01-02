@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { v5 as uuidv5 } from 'uuid';
 import { ContentTypes } from 'librechat-data-provider';
 import { logger, bindGenerationWrites, withGenerationWrites } from '@librechat/data-schemas';
 import type {
@@ -130,10 +130,6 @@ export type StopGenerationResult =
   | { ok: false; error: { code: 'already_settled'; terminalStatus?: string } };
 
 export const NEW_CONVERSATION_IDEMPOTENCY_NAMESPACE = 'd7f2518c-94b8-4fe8-97ad-2d4bdb2c9f43';
-const NEW_CONVO_NS_BYTES = Buffer.from(
-  NEW_CONVERSATION_IDEMPOTENCY_NAMESPACE.replace(/-/g, ''),
-  'hex',
-);
 const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
 
 export const isValidClientRequestId = (value: unknown): value is string =>
@@ -141,14 +137,7 @@ export const isValidClientRequestId = (value: unknown): value is string =>
 
 /** Deterministic RFC 4122 UUID v5 matching the start controller's new-chat id derivation. */
 export function deriveNewConversationId(userId: string, clientRequestId: string): string {
-  const hash = createHash('sha1')
-    .update(NEW_CONVO_NS_BYTES)
-    .update(`${userId}:${clientRequestId}`, 'utf8')
-    .digest();
-  hash[6] = (hash[6] & 0x0f) | 0x50;
-  hash[8] = (hash[8] & 0x3f) | 0x80;
-  const hex = hash.subarray(0, 16).toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  return uuidv5(`${userId}:${clientRequestId}`, NEW_CONVERSATION_IDEMPOTENCY_NAMESPACE);
 }
 
 export type NewChatAbortTargetResult =

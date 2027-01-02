@@ -402,6 +402,7 @@ function Recovery({
   );
   const [refreshing] = useState(createFlag);
   const [failed, setFailed] = useState(false);
+  const [stopFailed, setStopFailed] = useState(false);
   const [problem, setProblem] = useState<Problem>();
   /** Why the saved messages could not be read again, and why the last turn or attachment failed. */
   const [unread, setUnread] = useState<ChatFailureCause>();
@@ -417,8 +418,8 @@ function Recovery({
     let began = true;
     /** Whether the reader stopped the turn sent last. */
     let halted = false;
-    /** Whether a new-chat stop is still confirming with the server before settling the turn. */
-    let settlingStop = false;
+    /** Whether a stop attempt was not confirmed by the server, so the run may still be going. */
+    let stopUnconfirmed = false;
     /** Whether the current turn's HTTP start request has been handed to `backend.sendMessages`. */
     let posted = false;
     /** LibreChat's code for the last failure, if it has one. */
@@ -483,7 +484,7 @@ function Recovery({
         );
       }
     }
-    async function reconcile(probingReplacement = false, targetId?: string) {
+    async function reconcile(probingReplacement = false, targetId?: string, keepOnError = false) {
       const conversation = targetId ?? follow.conversationId;
       if (disposed || conversation === Constants.NEW_CONVO) return;
       refreshing.set(true);
@@ -510,11 +511,11 @@ function Recovery({
               await follow.setMessages(persisted);
               if (disposed) return false;
               follow.clearError();
-              if (refreshedWithoutStream) recall(false);
+              if (refreshedWithoutStream || (began && mayBeUnsaved)) recall(false);
               return true;
             }
           }
-          if (!shows) await withdraw();
+          if (!shows && !keepOnError) await withdraw();
           setUnread(causeBehind(result.error));
           setUnreadError(result.error);
           setFailed(true);
@@ -523,7 +524,10 @@ function Recovery({
         const known = new Set(persisted.map(({ messageId }) => messageId));
         const ran = result.data.some(({ messageId }) => !known.has(messageId));
         persisted = result.data;
-        if (persisted.length > 0) identify();
+        if (persisted.length > 0) {
+          if (targetId) follow.adoptConversation(targetId);
+          identify();
+        }
         /* Nothing new was saved, so the reader is back on the answer they left. */
         if (!ran && opened) restored.current = opened.shown;
         opened = undefined;
@@ -531,7 +535,7 @@ function Recovery({
         if (disposed) return false;
         /* The saved messages say nothing of a rerun the server turned down, so its notice stays. */
         if (trouble !== 'rerun') follow.clearError();
-        if (ran || refreshedWithoutStream) recall(ran);
+        if (ran || refreshedWithoutStream || (began && mayBeUnsaved)) recall(ran);
         return true;
       } catch (err) {
         if (!disposed) {
@@ -540,6 +544,40 @@ function Recovery({
         }
       } finally {
         if (!disposed) refreshing.set(false);
+      }
+    }
+    /**
+     * Settles a confirmed stop on a new chat. Text returns to the composer only when it is
+     * certain nothing runs and nothing was saved; otherwise the panel keeps the chat id and
+     * leaves the draft out of the box.
+     */
+    async function settleStoppedNewChat(stoppedId?: string) {
+      stopUnconfirmed = false;
+      setStopFailed(false);
+      if (!stoppedId) {
+        await withdraw();
+        follow.clearError();
+        if (!began || outcome.current === TAKEN) conclude(STOPPED);
+        return;
+      }
+      mayBeUnsaved = true;
+      const ok = await reconcile(false, stoppedId, true);
+      if (disposed) return;
+      if (ok && persisted.length > 0) {
+        follow.adoptConversation(stoppedId);
+        identify();
+        if (!began || outcome.current === TAKEN) {
+          conclude({ accepted: true, conversationId: stoppedId });
+        }
+      } else if (ok) {
+        await withdraw();
+        follow.clearError();
+        if (!began || outcome.current === TAKEN) conclude(STOPPED);
+      } else {
+        follow.adoptConversation(stoppedId);
+        identify();
+        setRetry(() => () => void reconcile(false, stoppedId, true));
+        if (!began) conclude(TAKEN);
       }
     }
     const state: ChatState = {
@@ -657,9 +695,11 @@ function Recovery({
           refreshedWithoutStream = false;
           began = false;
           halted = false;
+          stopUnconfirmed = false;
           posted = false;
           why = undefined;
           setFailed(false);
+          setStopFailed(false);
           setUnread(undefined);
           setUnreadError(undefined);
           setCause(undefined);
@@ -884,28 +924,55 @@ function Recovery({
         }
       },
       onFinish(result) {
-        const { isSettled, isDisconnect, isError, reconcileReason } = result;
+        const { isAbort, isSettled, isDisconnect, isError, reconcileReason } = result;
         /* A run can end with no last frame. Words still waiting on a page frame are drawn now, so
            they cannot land later on top of the saved reply. */
         applier.flush();
         tools.reset();
-        if (settlingStop) {
+        if (follow.conversationId === Constants.NEW_CONVO && isAbort && !isError && !shows) {
           reply.end(result, receivedTerminal, code);
           trouble = undefined;
           setProblem(undefined);
           setCause(undefined);
+          stopUnconfirmed = false;
+          setStopFailed(false);
+          /* If `halt.current` is running, it calls `settleStoppedNewChat` right after `stop()`.
+             Otherwise a deferred stop (older server 404 -> stopped on start) ended the turn here. */
+          if (!halting.current) {
+            const settling = settleStoppedNewChat(result.conversationId).finally(() => {
+              if (halting.current === settling) halting.current = undefined;
+            });
+            halting.current = settling;
+          }
           return;
         }
+        if (!isError) {
+          stopUnconfirmed = false;
+          setStopFailed(false);
+        }
+        const isNewChat = follow.conversationId === Constants.NEW_CONVO;
+        const unconfirmedStop =
+          isError && outcome.current === UNCONFIRMED && (stopUnconfirmed || (halted && isNewChat));
         /* A settled start ran without a frame, and its answer is read below. */
-        if (!shows && !isSettled) void withdraw();
+        if (!shows && !isSettled && !unconfirmedStop) void withdraw();
         if (!began) {
           if (outcome.current.accepted) identify();
-          /* Without an answer the core calls the connection lost. The reader knows better. */
-          if (halted && outcome.current === UNCONFIRMED) outcome.current = QUIT;
+          if (unconfirmedStop) {
+            /* Stop was never confirmed and the start is unconfirmed: never return the text. */
+            outcome.current = TAKEN;
+            stopUnconfirmed = true;
+            setStopFailed(true);
+          } else if (halted && outcome.current === UNCONFIRMED) {
+            /* Saved chat stopped before server answer: keep dev behavior. */
+            outcome.current = QUIT;
+          } else if (isError && outcome.current === REFUSED) {
+            stopUnconfirmed = false;
+            setStopFailed(false);
+          }
           conclude(outcome.current);
         }
         reply.end(result, receivedTerminal, code);
-        trouble = problemOf(result);
+        trouble = unconfirmedStop ? undefined : problemOf(result);
         setProblem(trouble);
         setCause(isError ? why : undefined);
         if (isError && !isDisconnect && !foreign && turn?.agentId) {
@@ -934,39 +1001,28 @@ function Recovery({
       halted = true;
       const stoppingNew = follow.conversationId === Constants.NEW_CONVO;
       if (stoppingNew) {
-        settlingStop = true;
         refreshing.set(true);
       }
-      const withdrawNew = async (result: TurnResult) => {
-        await withdraw();
-        follow.clearError();
-        if (!began) conclude(result);
-      };
       const run = (async () => {
         try {
           const result = await follow.stop();
           if (disposed) return;
+          stopUnconfirmed = false;
+          setStopFailed(false);
           const { abort, getStatus } = backend;
           const chatId = follow.conversationId;
           if (stoppingNew) {
-            const stoppedId =
-              (result.status === 'stopped' ? result.conversationId : undefined) ??
-              (chatId !== Constants.NEW_CONVO ? chatId : undefined);
-            if (stoppedId) {
-              mayBeUnsaved = true;
-              const ok = await reconcile(false, stoppedId);
-              if (disposed) return;
-              if (ok && persisted.length > 0) {
-                identify();
-                if (!began) conclude({ accepted: true, conversationId: stoppedId });
-              } else if (ok) {
-                await withdrawNew(STOPPED);
-              } else if (!began) {
-                conclude(QUIT);
+            if (result.status === 'stopped') {
+              const stoppedId =
+                result.conversationId ?? (chatId !== Constants.NEW_CONVO ? chatId : undefined);
+              await settleStoppedNewChat(stoppedId);
+            } else {
+              stopUnconfirmed = true;
+              setStopFailed(true);
+              if (!began && follow.status !== 'submitted' && follow.status !== 'streaming') {
+                conclude(TAKEN);
               }
-              return;
             }
-            await withdrawNew(result.status === 'stopped' ? STOPPED : QUIT);
             return;
           }
           if (result.status !== 'unaddressable' || !abort || chatId === Constants.NEW_CONVO) return;
@@ -976,13 +1032,16 @@ function Recovery({
             { chatId, endpoint: turn?.endpoint ?? EModelEndpoint.agents },
           ).catch(() => undefined);
           await reconcile();
-        } catch {
-          if (!disposed && stoppingNew && follow.conversationId === Constants.NEW_CONVO) {
-            await withdrawNew(QUIT);
+        } catch (error) {
+          if (disposed) return;
+          stopUnconfirmed = true;
+          setStopFailed(true);
+          setCause(causeBehind(error));
+          if (!began && follow.status !== 'submitted' && follow.status !== 'streaming') {
+            conclude(TAKEN);
           }
         }
       })().finally(() => {
-        settlingStop = false;
         if (halting.current === run) halting.current = undefined;
         if (!disposed) refreshing.set(false);
       });
@@ -1082,6 +1141,7 @@ function Recovery({
       attachments={attachments}
       refreshing={refreshing}
       failed={failed}
+      stopFailed={stopFailed}
       unreadError={unreadError}
       problem={problem}
       cause={failed ? unread : cause}
@@ -1143,6 +1203,7 @@ function Live({
   attachments,
   refreshing,
   failed,
+  stopFailed,
   unreadError,
   problem,
   cause,
@@ -1167,6 +1228,7 @@ function Live({
   attachments: ReadonlyMap<string, TAttachment[]>;
   refreshing: Flag;
   failed: boolean;
+  stopFailed: boolean;
   unreadError?: unknown;
   problem?: Problem;
   cause?: ChatFailureCause;
@@ -1237,7 +1299,32 @@ function Live({
           />
         </Notice>
       )}
-      {chat && !reconcileFailure.visible && status === 'error' && problem && (
+      {chat && !reconcileFailure.visible && stopFailed && (
+        <Notice>
+          <p role="alert">{localize(cause ? causeKeys[cause] : 'com_ui_chat_stop_failed')}</p>
+          {!running && (
+            <Button
+              type="button"
+              disabled={reloading}
+              onClick={() => {
+                if (chat.conversationId !== Constants.NEW_CONVO) {
+                  chat.clearError();
+                  void chat.resumeStream();
+                } else {
+                  stop?.();
+                }
+              }}
+            >
+              {localize(
+                chat.conversationId !== Constants.NEW_CONVO
+                  ? 'com_ui_retry'
+                  : 'com_nav_stop_generating',
+              )}
+            </Button>
+          )}
+        </Notice>
+      )}
+      {chat && !reconcileFailure.visible && !stopFailed && status === 'error' && problem && (
         <Notice>
           <p role="alert">{localize(cause ? causeKeys[cause] : NOTICES[problem])}</p>
           <Button

@@ -366,4 +366,113 @@ describe('a message the server does not run', () => {
     expect(chat.getSnapshot().conversationId).toBe('fresh');
     await act(async () => answer.open());
   });
+
+  it('keeps the draft out of the box with one notice when new-chat Stop fails with 500, and lets Stop succeed on retry', async () => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started('fresh'), held: answer.held };
+    routes['POST /api/agents/chat/abort'] = { status: 500 };
+
+    const chat = await open();
+    send('Hello');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_stop_failed');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(field()).toHaveValue('');
+    expect(landing()).toBeNull();
+    expect(chat.getSnapshot().conversationId).toBeNull();
+
+    routes['POST /api/agents/chat/abort'] = {
+      body: { success: true, fenced: true, generationProtocolVersion: 2 },
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+    await waitFor(() => expect(field()).toHaveValue('Hello'));
+    await waitFor(() => expect(texts()).toEqual([]));
+    expect(landing()).toBeVisible();
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+    const aborts = server.calls.filter(({ route }) => route === 'POST /api/agents/chat/abort');
+    expect(aborts).toHaveLength(2);
+    await act(async () => answer.open());
+  });
+
+  it('treats 404 on clientRequestId from an older server as unconfirmed and cancels once the start answers', async () => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started('fresh'), held: answer.held };
+    routes['POST /api/agents/chat/abort'] = { status: 404 };
+    routes['GET /api/messages/fresh'] = { status: 404 };
+
+    await open();
+    send('Hello');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_stop_failed');
+    expect(field()).toHaveValue('');
+    expect(landing()).toBeNull();
+
+    routes['POST /api/agents/chat/abort'] = {
+      body: { success: true, aborted: 'fresh' },
+    };
+    await act(async () => answer.open());
+    await waitFor(() => expect(field()).toHaveValue('Hello'));
+    await waitFor(() => expect(texts()).toEqual([]));
+    expect(landing()).toBeVisible();
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+    const aborts = server.calls.filter(({ route }) => route === 'POST /api/agents/chat/abort');
+    expect(aborts).toHaveLength(2);
+    expect(aborts[1].body).toEqual(
+      expect.objectContaining({
+        streamId: 'fresh',
+        generationCreatedAt: 3000,
+      }),
+    );
+  });
+
+  it('keeps the stopped chat id and lets Retry load messages when reading the stopped chat fails', async () => {
+    const answer = gate();
+    const partialPrompt: TMessage = {
+      messageId: 'q-fresh',
+      conversationId: 'fresh',
+      parentMessageId: none,
+      isCreatedByUser: true,
+      text: 'Hello',
+    };
+    const partialReply: TMessage = {
+      messageId: 'a-fresh',
+      conversationId: 'fresh',
+      parentMessageId: 'q-fresh',
+      isCreatedByUser: false,
+      text: 'Partial answer',
+      unfinished: true,
+      finish_reason: 'cancelled',
+      endpoint: 'openAI',
+      model: 'gpt-5',
+    };
+    routes['POST /api/agents/chat/openAI'] = { ...started('fresh'), held: answer.held };
+    routes['POST /api/agents/chat/abort'] = {
+      body: { success: true, aborted: 'fresh', generationProtocolVersion: 2 },
+    };
+    routes['GET /api/messages/fresh'] = { status: 500 };
+    routes['GET /api/convos/fresh'] = {
+      body: { conversationId: 'fresh', title: 'Fresh', ...plain },
+    };
+
+    const chat = await open();
+    send('Hello');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(field()).toHaveValue('');
+    expect(chat.getSnapshot().conversationId).toBe('fresh');
+
+    routes['GET /api/messages/fresh'] = { body: [partialPrompt, partialReply] };
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    await waitFor(() => expect(texts()).toEqual(['Hello', 'Partial answer']));
+    expect(field()).toHaveValue('');
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+    await act(async () => answer.open());
+  });
 });

@@ -135,6 +135,7 @@ export type ChatAbortRequest = {
   /** Request id of an unanswered new-chat start, so the server stops or fences only that turn. */
   clientRequestId?: string;
   endpoint: string;
+  abortSignal?: AbortSignal;
 };
 
 /** What the server did with a stop request for a resumable generation. */
