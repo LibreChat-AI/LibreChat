@@ -112,6 +112,14 @@ $Lc = @{
 function Write-Info { param([string]$Message) [Console]::Out.WriteLine($Message) }
 function Write-ErrLine { param([string]$Message) [Console]::Error.WriteLine("Error: $Message") }
 
+# What was typed before a question was there is no answer to it. The keys are dropped before the question is shown, so
+# an answer to it always counts. Only for a console: the callers refuse another input.
+function Read-Answer {
+    param([string]$Question)
+    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch { Write-Verbose "$_" }
+    return (Read-Host $Question)
+}
+
 # Ends the command after its message was printed. Any other "throw" is printed as an error.
 function Exit-Command {
     param([int]$Code)
@@ -1476,7 +1484,7 @@ function Confirm-Extra {
     Write-Info "If one of them writes to LibreChat's databases or folders now, that data can be lost or the copy can be mixed."
     if ($Lc.Yes) { return }
     if ([Console]::IsInputRedirected) { throw 'Stop these services first, or add --yes to go on. Nothing was changed.' }
-    if ((Read-Host 'Go on? [y/N]') -notmatch '^(y|yes)$') { throw 'Cancelled. Nothing was changed.' }
+    if ((Read-Answer 'Go on? [y/N]') -notmatch '^(y|yes)$') { throw 'Cancelled. Nothing was changed.' }
     $Lc.Yes = $true
 }
 
@@ -2231,7 +2239,7 @@ function Invoke-RestoreCommand {
         elseif ([Console]::IsInputRedirected) { throw "A restore needs a confirmation. Nothing was changed. $line" }
         else {
             $expected = if ($change) { "RESTORE $version" } else { 'RESTORE' }
-            if ((Read-Host "This replaces all LibreChat data in $($Lc.Dir). Type `"$expected`" to continue") -cne $expected) {
+            if ((Read-Answer "This replaces all LibreChat data in $($Lc.Dir). Type `"$expected`" to continue") -cne $expected) {
                 Write-Info 'Cancelled. Nothing was changed.'
                 Exit-Command 1
             }

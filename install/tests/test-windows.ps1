@@ -139,6 +139,13 @@ function Invoke-Shell {
     $T.Code = $p.ExitCode
 }
 function Invoke-Lc { param([string[]]$Arguments, [hashtable]$Env = @{}) Invoke-Shell (@('-File', (Join-Path $Commands 'librechat-command.ps1')) + $Arguments) $Env }
+function Invoke-Typed { # the same in a terminal, see type-keys.py
+    param([string]$Early, [string]$Question, [string]$Answer, [string[]]$Arguments)
+    $python = if ($OnWindows) { 'python' } else { 'python3' }
+    $list = @((Join-Path $Repo 'install/tests/type-keys.py'), $Early, $Question, $Answer, $Shell, '-NoProfile', '-ExecutionPolicy', 'Bypass',
+        '-File', (Join-Path $Commands 'librechat-command.ps1')) + $Arguments
+    Invoke-Shell @('-Command', "& $python $(@($list | ForEach-Object { "'$_'" }) -join ' '); exit `$LASTEXITCODE")
+}
 function Invoke-Installer {
     param([string[]]$Arguments, [hashtable]$Env = @{})
     Invoke-Shell (@('-File', $Script, '-Dir', $D, '-BinDir', $Commands, '-NonInteractive') + $Arguments) $Env
@@ -431,6 +438,16 @@ Authorization: Basic s9secretABC= authorization: bearer s10secretABCDEF AIzaSyA1
 the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017/LibreChat port=3080
 '@ }
     Assert-NotSaid 'secret'; Assert-Said 'mongodb://mongodb:27017/LibreChat'; Assert-Said 'port=3080'
+}
+$Tests.early_keys = {
+    Use-Fresh
+    Invoke-Typed 'RESTORE' 'to continue' 'no' @('restore', $A)
+    Assert-Exit 1 'restore'; Assert-Said 'Cancelled. Nothing was changed.'; Assert-Store 'B'
+    Invoke-Typed 'no' 'to continue' 'RESTORE' @('restore', $A)
+    Assert-Exit 0 'an answer right after the question'; Assert-Store 'A'
+    Add-Container '"id": "m", "service": "mongo-express"'
+    Invoke-Typed 'y' 'Go on? [y/N]' 'n' @('backup', "$H/b.zip")
+    Assert-Exit 1 'backup'; Assert-True (-not (Test-Path -LiteralPath "$H/b.zip")) 'a backup was made'
 }
 $Tests.bad_port = {
     Use-Fresh
