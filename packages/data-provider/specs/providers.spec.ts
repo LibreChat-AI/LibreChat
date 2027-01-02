@@ -45,6 +45,8 @@ describe('resolveProviderId', () => {
     expect(resolveProviderId('grok')).toBe(ProviderId.xai);
     expect(resolveProviderId('kimi')).toBe(ProviderId.moonshot);
     expect(resolveProviderId('AMD Lemonade')).toBe(ProviderId.lemonade);
+    expect(resolveProviderId('CLōD')).toBe(ProviderId.clod);
+    expect(resolveProviderId('clod')).toBe(ProviderId.clod);
     expect(resolveProviderId('Lemonade Server')).toBe(ProviderId.lemonade);
     expect(resolveProviderId('Scaleway')).toBe(ProviderId.scaleway);
     expect(resolveProviderId('Scaleway AI')).toBe(ProviderId.scaleway);
