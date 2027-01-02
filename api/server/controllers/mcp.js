@@ -472,13 +472,8 @@ const updateMCPServerController = async (req, res) => {
      * to point OBO-minted tokens at an attacker-controlled endpoint. Adds,
      * modifies, and removes are all caught.
      */
-    const existingConfig = await getMCPServersRegistry().getServerConfig(
-      serverName,
-      userId,
-      undefined,
-      undefined,
-      { includeHidden: true },
-    );
+    const registry = getMCPServersRegistry();
+    const existingConfig = await registry.getStoredServerConfig(serverName);
     if (configHasObo(existingConfig) && !(await callerCanConfigureObo(req))) {
       if (violatesOboLockdown(existingConfig, validation.data)) {
         logger.warn(
@@ -499,7 +494,6 @@ const updateMCPServerController = async (req, res) => {
         .json({ message: 'Forbidden: Insufficient permissions to configure OBO' });
     }
 
-    const registry = getMCPServersRegistry();
     const parsedConfig = await registry.inspectServerUpdate(
       serverName,
       validation.data,
@@ -566,15 +560,7 @@ const deleteMCPServerController = async (req, res, uninstallOAuthMCP) => {
     const userId = req.user?.id;
     const { serverName } = req.params;
     const registry = getMCPServersRegistry();
-    const existingConfig = await registry.getServerConfig(
-      serverName,
-      userId,
-      undefined,
-      undefined,
-      {
-        includeHidden: true,
-      },
-    );
+    const existingConfig = await registry.getStoredServerConfig(serverName);
     const tokenIdentifier = `mcp:${serverName}`;
     const getTokenUserIds = () =>
       mongoose.models.Token

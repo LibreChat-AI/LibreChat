@@ -1,14 +1,12 @@
 const mockGetMCPManager = jest.fn();
 const mockInvalidateCachedTools = jest.fn();
-const mockGetServerConfig = jest.fn();
+const mockGetStoredServerConfigById = jest.fn();
+const mockGetMCPServersRegistry = jest.fn();
 
 jest.mock('~/config', () => ({
   getMCPManager: (...args) => mockGetMCPManager(...args),
   getFlowStateManager: jest.fn(),
-  getMCPServersRegistry: () => ({
-    getServerConfig: (...args) => mockGetServerConfig(...args),
-    resolveAllowlists: jest.fn().mockResolvedValue({}),
-  }),
+  getMCPServersRegistry: (...args) => mockGetMCPServersRegistry(...args),
 }));
 
 jest.mock('~/server/services/MCP/oauthCleanup', () => ({
@@ -73,7 +71,11 @@ describe('deleteUserMcpServers', () => {
     await MCPServer.deleteMany({});
     await AclEntry.deleteMany({});
     jest.clearAllMocks();
-    mockGetServerConfig.mockResolvedValue(undefined);
+    mockGetStoredServerConfigById.mockResolvedValue(undefined);
+    mockGetMCPServersRegistry.mockReturnValue({
+      getStoredServerConfigById: (...args) => mockGetStoredServerConfigById(...args),
+      resolveAllowlists: jest.fn().mockResolvedValue({}),
+    });
   });
 
   test('should delete solely-owned MCP servers and their ACL entries', async () => {
@@ -107,14 +109,8 @@ describe('deleteUserMcpServers', () => {
       resourceId: server._id,
     });
     expect(aclEntries).toHaveLength(0);
-    /** Credential cleanup must reach a server even when a profile hides it from the account. */
-    expect(mockGetServerConfig).toHaveBeenCalledWith(
-      'sole-owned-server',
-      userId.toString(),
-      undefined,
-      undefined,
-      { includeHidden: true },
-    );
+    /** Cleanup reads the stored server by its id for the deleted account. */
+    expect(mockGetStoredServerConfigById).toHaveBeenCalledWith(server._id.toString());
   });
 
   test('should disconnect MCP sessions and invalidate tool cache before deletion', async () => {
@@ -372,5 +368,77 @@ describe('deleteUserMcpServers', () => {
 
     expect(await MCPServer.findById(aclServer._id)).toBeNull();
     expect(await MCPServer.findById(legacyServer._id)).toBeNull();
+  });
+
+  test('reads the server by its id when two tenants use the same server name', async () => {
+    const { MCPServersRegistry } = require('@librechat/api');
+    const { maybeUninstallOAuthMCP } = require('~/server/services/MCP/oauthCleanup');
+    const realRegistry = new MCPServersRegistry(mongoose);
+    const tenantAOwnerId = new mongoose.Types.ObjectId();
+    const tenantBOwnerId = new mongoose.Types.ObjectId();
+
+    const tenantAServer = await MCPServer.create({
+      serverName: 'shared-name',
+      tenantId: 'tenant-a',
+      config: {
+        type: 'streamable-http',
+        url: 'https://tenant-a.example.com/mcp',
+        title: 'Tenant A Server',
+        requiresOAuth: true,
+      },
+      author: tenantAOwnerId,
+    });
+    const tenantBServer = await MCPServer.create({
+      serverName: 'shared-name',
+      tenantId: 'tenant-b',
+      config: {
+        type: 'streamable-http',
+        url: 'https://tenant-b.example.com/mcp',
+        title: 'Tenant B Server',
+        requiresOAuth: true,
+      },
+      author: tenantBOwnerId,
+    });
+
+    await permissionService.grantPermission({
+      principalType: PrincipalType.USER,
+      principalId: tenantAOwnerId,
+      resourceType: ResourceType.MCPSERVER,
+      resourceId: tenantAServer._id,
+      accessRoleId: AccessRoleIds.MCPSERVER_OWNER,
+      grantedBy: tenantAOwnerId,
+    });
+    await permissionService.grantPermission({
+      principalType: PrincipalType.USER,
+      principalId: tenantBOwnerId,
+      resourceType: ResourceType.MCPSERVER,
+      resourceId: tenantBServer._id,
+      accessRoleId: AccessRoleIds.MCPSERVER_OWNER,
+      grantedBy: tenantBOwnerId,
+    });
+
+    mockGetMCPManager.mockReturnValue({
+      disconnectUserConnection: jest.fn().mockResolvedValue(undefined),
+    });
+    mockGetMCPServersRegistry.mockReturnValue(realRegistry);
+
+    try {
+      await deleteUserMcpServers(tenantBOwnerId.toString());
+    } finally {
+      await realRegistry.reset();
+    }
+
+    expect(maybeUninstallOAuthMCP).toHaveBeenCalledWith(
+      tenantBOwnerId.toString(),
+      'mcp_shared-name',
+      expect.any(Object),
+      expect.objectContaining({
+        dbId: tenantBServer._id.toString(),
+        url: 'https://tenant-b.example.com/mcp',
+      }),
+      expect.any(Object),
+    );
+    expect(await MCPServer.findById(tenantAServer._id)).not.toBeNull();
+    expect(await MCPServer.findById(tenantBServer._id)).toBeNull();
   });
 });
