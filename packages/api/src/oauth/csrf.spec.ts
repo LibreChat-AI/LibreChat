@@ -378,6 +378,7 @@ describe('signing in while OAuth sign-ins are pending', () => {
       'oauth_csrf',
       'oauth_csrf',
       'oauth_csrf',
+      'oauth_mismatch',
     ]);
   });
 

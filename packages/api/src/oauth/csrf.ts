@@ -7,6 +7,9 @@ import { isEnabled } from '~/utils/common';
 
 export const OAUTH_CSRF_COOKIE = 'oauth_csrf';
 export const OAUTH_CSRF_MAX_AGE: number = 10 * 60 * 1000;
+export const OAUTH_MISMATCH_COOKIE = 'oauth_mismatch';
+export const OAUTH_MISMATCH_COOKIE_PATH = '/api/integrations/oauth';
+export const OAUTH_MISMATCH_MAX_AGE: number = 2 * 60 * 1000;
 
 export const OAUTH_SESSION_COOKIE = 'oauth_session';
 export const OAUTH_SESSION_MAX_AGE: number = 24 * 60 * 60 * 1000;
@@ -142,6 +145,7 @@ function clearOAuthCsrfCookies(res: Response): void {
   for (const path of OAUTH_CSRF_PATHS) {
     res.clearCookie(OAUTH_CSRF_COOKIE, { path: getOAuthCookiePath(path) });
   }
+  clearOAuthMismatchCookie(res);
 }
 
 /** Signing out ends every OAuth sign-in this browser still has under way. */
@@ -297,6 +301,22 @@ export function setOAuthCsrfCookie(
     sameSite: 'lax',
     maxAge,
     path: getOAuthCookiePath(cookiePath),
+  });
+}
+
+export function setOAuthMismatchCookie(res: Response, value: string): void {
+  res.cookie(OAUTH_MISMATCH_COOKIE, value, {
+    httpOnly: true,
+    secure: shouldUseSecureCookie(),
+    sameSite: 'lax',
+    maxAge: OAUTH_MISMATCH_MAX_AGE,
+    path: getOAuthCookiePath(OAUTH_MISMATCH_COOKIE_PATH),
+  });
+}
+
+export function clearOAuthMismatchCookie(res: Response): void {
+  res.clearCookie(OAUTH_MISMATCH_COOKIE, {
+    path: getOAuthCookiePath(OAUTH_MISMATCH_COOKIE_PATH),
   });
 }
 

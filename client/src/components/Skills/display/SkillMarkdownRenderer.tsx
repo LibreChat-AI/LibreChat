@@ -5,6 +5,7 @@ import { toAbsoluteLinkPath } from '@librechat/chat';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { MATH_REMARK, toFragmentHref, fragmentLinkProps } from '@librechat/chat/components';
 import type { AnchorHTMLAttributes } from 'react';
+import type { Options } from 'react-markdown';
 import type { Element } from 'hast';
 import {
   DETECT_HIGHLIGHT,
@@ -128,6 +129,11 @@ function SkillMarkdownLink({
   );
 }
 
+/** Leaves every scheme to `skillUrlTransform`: from 13.3 `mdast-util-to-hast` blanks `tel:` first. */
+const SCHEME_OPTIONS: NonNullable<Options['remarkRehypeOptions']> & {
+  allowDangerousProtocol: boolean;
+} = { allowDangerousProtocol: true };
+
 function skillUrlTransform(value: string): string {
   return TEL_PROTOCOL_PATTERN.test(value)
     ? value
@@ -166,6 +172,7 @@ function SkillMarkdownRenderer({
       rehypePlugins={rehypePlugins}
       components={components as unknown as Record<string, React.ElementType>}
       urlTransform={skillUrlTransform}
+      remarkRehypeOptions={SCHEME_OPTIONS}
       className={
         className ?? 'markdown prose light text-text-primary w-full leading-[1.65rem] break-words'
       }

@@ -6,6 +6,11 @@ import type { ReactNode } from 'react';
 import type { EventFormModel } from './EventFields';
 import type { Issue } from './health';
 import {
+  Reconnect,
+  signInErrorText,
+  useIntegrationSignIn,
+} from '~/components/Nav/SettingsTabs/Integrations/Accounts';
+import {
   useEventSetupAccess,
   useEventSetupConnections,
   useEventSetupMutations,
@@ -16,10 +21,6 @@ import {
   EventTypeField,
   fieldLabel,
 } from './EventFields';
-import {
-  Reconnect,
-  useIntegrationSignIn,
-} from '~/components/Nav/SettingsTabs/Integrations/Accounts';
 import Webhooks from '~/components/Nav/SettingsTabs/Integrations/Webhooks';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
 import { groupWords } from '~/components/SidePanel/Agents/Events/labels';
@@ -159,7 +160,7 @@ function IssueNotice({
   let status: string | undefined;
   if (!disabled && issue.account) {
     action = <Reconnect account={issue.account} features={issue.features ?? []} signIn={signIn} />;
-    if (signIn.error) message = localize(signIn.error);
+    if (signIn.error) message = signInErrorText(localize, signIn.error, issue.account);
     else if (signIn.waiting) status = localize('com_ui_github_waiting');
   } else if (!disabled && issue.held && !access.isError && access.data?.manage) {
     action = (

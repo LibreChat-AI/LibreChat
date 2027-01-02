@@ -454,6 +454,12 @@ export const integrationAccount = (id: string) =>
 
 export const integrationDefault = (id: string) => `${integrationAccount(id)}/default`;
 
+export const integrationNotice = (id?: string) =>
+  id ? `${integrationsRoot}/notice?id=${encodeURIComponent(id)}` : `${integrationsRoot}/notice`;
+
+export const integrationMismatch = (flow: string) =>
+  `${integrationsRoot}/oauth/mismatch?flow=${encodeURIComponent(flow)}`;
+
 export const genTitle = (conversationId: string) =>
   `${conversationsRoot}/gen_title/${encodePathSegment(conversationId)}`;
 
