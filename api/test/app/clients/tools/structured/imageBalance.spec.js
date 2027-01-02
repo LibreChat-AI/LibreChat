@@ -133,7 +133,16 @@ it('prices each returned picture at its reported tier when usage is empty', asyn
 
 it('admits only one of two orders that need the same credits', async () => {
   await mongoose.models.Balance.updateOne({ user }, { tokenCredits: 260000 });
-  const results = await Promise.all([generate(), generate()]);
+  // A finished order frees credits for the next, so the first stays open until the other is decided.
+  const reply = answer;
+  const decided = Promise.withResolvers();
+  answer = (res) => {
+    if (orders.length > 1) decided.resolve();
+    decided.promise.then(() => reply(res));
+  };
+  const pending = [generate(), generate()];
+  Promise.race(pending).then(decided.resolve, decided.resolve);
+  const results = await Promise.all(pending);
   expect(orders).toEqual(['/v1/images/generations']);
   expect(results.flat()).toContainEqual(expect.stringMatching(/medium/));
 });
