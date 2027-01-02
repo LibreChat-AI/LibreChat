@@ -35,18 +35,59 @@ function ownValue<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
 
-interface AskQuestionsForm {
+/** Words replace a single choice: its rows rest while there are some, so nothing stays selected
+ *  behind them. A question that takes several answers keeps both. */
+function withText(
+  state: AskQuestionsFormState,
+  { id }: Agents.AskUserQuestionBatchItem,
+  value: string,
+): AskQuestionsFormState {
+  const replaces = value.trim().length > 0;
+  return {
+    ...state,
+    text: { ...state.text, [id]: value },
+    selected: replaces ? { ...state.selected, [id]: [] } : state.selected,
+  };
+}
+
+/** What would be sent, by question. One without an answer is not in it. */
+function readAnswers(
+  questions: Agents.AskUserQuestionBatchItem[],
+  state: AskQuestionsFormState,
+): Record<string, string> {
+  const resolved = Object.create(null) as Record<string, string>;
+  for (const question of questions) {
+    const text = ownValue(state.text, question.id)?.trim() ?? '';
+    const selected = ownValue(state.selected, question.id) ?? [];
+    const values = question.multiSelect === true ? [...selected] : [];
+    if (text.length > 0) {
+      values.push(text);
+    } else if (question.multiSelect !== true && selected[0] != null) {
+      values.push(selected[0]);
+    }
+    if (values.length > 0) {
+      resolved[question.id] = values.join(', ');
+    }
+  }
+  return resolved;
+}
+
+export interface AskQuestionsForm {
   state: AskQuestionsFormState;
   step: number;
   status: AskAnswerStatus;
   locked: boolean;
   answers: Record<string, string>;
+  /** The answers with these words on one of the questions, before they are kept. */
+  answersWith: (question: Agents.AskUserQuestionBatchItem, text: string) => Record<string, string>;
   canSubmit: boolean;
   setText: (question: Agents.AskUserQuestionBatchItem, value: string) => void;
   selectOption: (question: Agents.AskUserQuestionBatchItem, value: string) => void;
   goToStep: (index: number) => void;
   submit: () => boolean;
   skip: () => boolean;
+  /** Forgets every answer, once they were taken. */
+  reset: () => void;
   arrivalFocused: boolean;
   markArrivalFocused: () => void;
 }
@@ -64,16 +105,7 @@ export default function useAskQuestionsForm(
 
   const setText = useCallback(
     (question: Agents.AskUserQuestionBatchItem, value: string) => {
-      setState((previous) => ({
-        ...previous,
-        text: { ...previous.text, [question.id]: value },
-        /** A typed answer replaces the choices: the rows lock while the field
-         *  has text, so nothing stays selected behind them. */
-        selected:
-          value.trim().length === 0
-            ? previous.selected
-            : { ...previous.selected, [question.id]: [] },
-      }));
+      setState((previous) => withText(previous, question, value));
     },
     [setState],
   );
@@ -117,23 +149,12 @@ export default function useAskQuestionsForm(
     [setState],
   );
 
-  const answers = useMemo(() => {
-    const resolved = Object.create(null) as Record<string, string>;
-    for (const question of questions) {
-      const text = ownValue(state.text, question.id)?.trim() ?? '';
-      const selected = ownValue(state.selected, question.id) ?? [];
-      const values = question.multiSelect === true ? [...selected] : [];
-      if (text.length > 0) {
-        values.push(text);
-      } else if (question.multiSelect !== true && selected[0] != null) {
-        values.push(selected[0]);
-      }
-      if (values.length > 0) {
-        resolved[question.id] = values.join(', ');
-      }
-    }
-    return resolved;
-  }, [questions, state.text, state.selected]);
+  const answers = useMemo(() => readAnswers(questions, state), [questions, state]);
+  const answersWith = useCallback(
+    (question: Agents.AskUserQuestionBatchItem, text: string) =>
+      readAnswers(questions, withText(state, question, text)),
+    [questions, state],
+  );
 
   const canSubmit =
     !locked && questions.every((question) => (ownValue(answers, question.id)?.length ?? 0) > 0);
@@ -163,12 +184,14 @@ export default function useAskQuestionsForm(
     status,
     locked,
     answers,
+    answersWith,
     canSubmit,
     setText,
     selectOption,
     goToStep,
     submit,
     skip,
+    reset: resetState,
     arrivalFocused: state.arrivalFocused,
     markArrivalFocused,
   };

@@ -123,6 +123,7 @@ export type { PromptsPopoverProps } from './components/composer/popover/Prompts'
 export type { ComposerFieldProps } from './components/composer/input/Field';
 export type { ComposerActionsProps } from './components/composer/input/Actions';
 export type { ComposerFrameProps } from './components/composer/Frame';
+export type { JointRequest } from './components/composer/Joint';
 export type {
   SkillsPopoverProps,
   SkillsPopoverNotices,
@@ -235,6 +236,7 @@ export {
 export { default as AskOptions } from './components/parts/AskOptions';
 export { default as AskPopover } from './components/composer/ask/Popover';
 export type { LiveAsk, AskAnswerView, AskPopoverProps } from './components/composer/ask/Popover';
+export { travel } from './components/travel';
 export type { AskOption } from './components/parts/AskOptions';
 export { default as AutoHeight } from './components/parts/AutoHeight';
 export { default as AskUserQuestion } from './components/parts/ask/Question';

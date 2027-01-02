@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { cn, useMediaQuery } from '@librechat/client';
 import type { ReactNode } from 'react';
+import { isMoving, LANDED } from '../../react/travel';
 
 /**
  * Swaps its content instantly and eases only its own height to the new
@@ -19,6 +20,7 @@ export default function AutoHeight({
   children: ReactNode;
   className?: string;
 }): ReactNode {
+  const boxRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | null>(null);
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
@@ -42,15 +44,34 @@ export default function AutoHeight({
      * first callback lands before paint. The rect above, read while an opening dialog is
      * still zoomed in, is scaled down, and no later resize would correct it.
      */
-    const observer = new ResizeObserver(([entry]) =>
-      apply(entry.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height),
-    );
+    const observer = new ResizeObserver(([entry]) => {
+      if (isMoving()) return;
+      apply(entry.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height);
+    });
     observer.observe(node);
-    return () => observer.disconnect();
+    /** A card that moves has a height of its own on the way (`components/travel`). It stands at once
+     *  in the one of its new place, or it would ease once more after it arrived. */
+    const settle = () => {
+      const box = boxRef.current;
+      const { height: next } = node.getBoundingClientRect();
+      if (box == null || next === 0) return;
+      box.style.transition = 'none';
+      box.style.height = `${next}px`;
+      void box.offsetHeight;
+      box.style.transition = '';
+      apply(next);
+    };
+    document.addEventListener(LANDED, settle);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener(LANDED, settle);
+    };
   }, [reducedMotion]);
 
   return (
     <div
+      ref={boxRef}
+      data-auto-height=""
       className={cn(
         'transition-height -m-1 overflow-hidden duration-200 ease-out motion-reduce:transition-none',
         className,

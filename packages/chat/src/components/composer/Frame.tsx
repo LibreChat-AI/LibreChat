@@ -6,6 +6,9 @@ import {
   composerPlacementTransition,
 } from '@librechat/client';
 import type { FormEventHandler, MouseEvent, ReactNode, RefObject } from 'react';
+import type { JointRequest } from './Joint';
+import { ignoreHeld } from '../approval/once';
+import Joint from './Joint';
 
 /** Marks an element inside the composer surface that keeps focus when clicked, so the surface
  *  does not pull focus back to the draft. Native controls, popup triggers and popup content are
@@ -29,6 +32,17 @@ const FOCUS_OWNER_SELECTOR = [
   '[role="alertdialog"]',
   `[${COMPOSER_FOCUS_OWNER_ATTRIBUTE}]`,
 ].join(', ');
+
+/** Squared off at the bottom below `sm`, where the surface runs to the viewport floor and the action
+ *  row is the last thing in it. */
+const CORNERS = 'rounded-t-theme-composer sm:rounded-theme-composer';
+
+/** The temporary accent layers a series-6 tint over the opaque surface, at half alpha in the standard
+ *  palettes and opaque in the contrast modes, where only that clears the 3:1 non-text floor. */
+const TEMPORARY = {
+  line: 'border-series-6/50 high-contrast:border-series-6',
+  tint: 'from-series-6/10 to-series-6/10 bg-linear-to-b',
+};
 
 export interface ComposerFrameProps {
   onSubmit: FormEventHandler<HTMLFormElement>;
@@ -54,6 +68,8 @@ export interface ComposerFrameProps {
   contextRail?: ReactNode;
   /** The command popovers and panels that float over the surface. */
   popovers?: ReactNode;
+  /** The request that waits above the field, which can become one box with it. */
+  joint?: JointRequest;
   /** The hint line under the surface. */
   hints?: ReactNode;
   /** The surface's content: header, tray, text field, status lines and the action bar. */
@@ -75,6 +91,7 @@ export default function ComposerFrame({
   queue,
   contextRail,
   popovers,
+  joint,
   hints,
   children,
 }: ComposerFrameProps): React.JSX.Element {
@@ -88,10 +105,13 @@ export default function ComposerFrame({
   };
 
   return (
+    // Keys come up from the buttons inside; the form itself is never focused.
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <form
       data-toast-clear=""
       dir={direction === 'auto' ? undefined : direction}
       onSubmit={onSubmit}
+      onKeyDown={ignoreHeld}
       className={cn(
         'mx-auto flex w-full flex-row gap-3 sm:px-2',
         composerPlacementTransition(),
@@ -112,38 +132,45 @@ export default function ComposerFrame({
       <div className="relative flex h-full min-w-0 flex-1 items-stretch md:flex-col">
         {quote}
         <div className="relative flex w-full flex-col">
-          {queue}
-          {contextRail != null && typeof contextRail !== 'boolean' && (
-            <div
-              data-testid="composer-context-rail"
-              className="border-border-light bg-surface-secondary mx-4 -mb-3 flex min-w-0 flex-wrap items-center gap-1.5 rounded-t-2xl border px-2 pt-2 pb-5"
-            >
-              {contextRail}
-            </div>
-          )}
-          <div className="flex w-full items-center">
-            {popovers}
+          <Joint
+            request={joint}
+            line={cn(CORNERS, 'border-border-light border', isTemporary && TEMPORARY.line)}
+            tint={isTemporary && TEMPORARY.tint}
+            popovers={popovers}
+            above={
+              <>
+                {queue}
+                {contextRail != null && typeof contextRail !== 'boolean' && (
+                  <div
+                    data-testid="composer-context-rail"
+                    className="border-border-light bg-surface-secondary mx-4 -mb-3 flex min-w-0 flex-wrap items-center gap-1.5 rounded-t-2xl border px-2 pt-2 pb-5"
+                  >
+                    {contextRail}
+                  </div>
+                )}
+              </>
+            }
+          >
             <div
               ref={surfaceRef}
+              data-joint-part="field"
               data-testid="composer-surface"
               onClick={handleSurfaceClick}
               className={cn(
-                /* Squared off at the bottom below `sm`, where the surface runs to the viewport
-                   floor and the action row is the last thing in it. */
-                'rounded-t-theme-composer sm:rounded-theme-composer relative flex w-full grow flex-col overflow-hidden',
+                CORNERS,
+                'relative flex w-full grow flex-col overflow-hidden',
                 composerSurfaceClasses(),
                 composerSurfaceOutline,
                 focused ? composerSurfaceShadow.focused : composerSurfaceShadow.blurred,
-                /* The temporary accent layers a series-6 tint over the opaque surface, at half
-                   alpha in the standard palettes and opaque in the contrast modes, where only
-                   that clears the 3:1 non-text floor. */
-                isTemporary &&
-                  'border-series-6/50 from-series-6/10 to-series-6/10 high-contrast:border-series-6 bg-linear-to-b',
+                isTemporary && [TEMPORARY.line, TEMPORARY.tint],
+                /* The box around the field and its request draws both. */
+                joint != null && 'border-transparent bg-clip-padding shadow-none',
+                joint?.asks === true && joint.call != null && 'bg-transparent bg-none',
               )}
             >
               {children}
             </div>
-          </div>
+          </Joint>
           {hints}
         </div>
       </div>

@@ -389,7 +389,18 @@ export {
   expandedAskActionsAtom,
   releasedComposerTextAtom,
 } from './react/parts/ask';
-export { approvalTextAtom, takePauseCardText, bindPauseCardText } from './react/parts/unsent';
+export {
+  approvalTextAtom,
+  takePauseCardText,
+  bindPauseCardText,
+  lateTextAtom,
+  fieldAnswerAtom,
+} from './react/parts/unsent';
+export {
+  default as useAskQuestionsForm,
+  askQuestionsFormFamily,
+} from './react/parts/questionsForm';
+export type { AskQuestionsForm } from './react/parts/questionsForm';
 export type {
   LiveAskPauses,
   AskAnswerStatus,

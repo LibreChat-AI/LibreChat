@@ -486,6 +486,633 @@
   left: env(safe-area-inset-left, 0px);
 }
 
+/* A waiting request (`components/approval/Request.tsx`). It has two places, and everything that
+   differs between them follows from `--go`: 0 above the message field, 1 inside the call it asks
+   for. A move animates that one number, so the look changes along with the way. A browser that does
+   not know registered properties changes it at once. */
+@property --go {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+[data-seat-room] > [data-traveller] {
+  --go: 1;
+}
+
+/* 1 while a question stands on the message field, as one box with it. */
+@property --dock {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+[data-dock] > [data-traveller] {
+  --dock: 1;
+}
+
+/* How far a request and the message field are one box (`components/composer/Joint.tsx`). */
+@property --join {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+[data-request] {
+  --box-radius: calc(
+    (1 - var(--go)) * var(--theme-composer-radius, 1.75rem) + var(--go) *
+      var(--theme-call-radius, 1rem)
+  );
+  /* From the edge to a button in the corner, and from the edge to words. */
+  --box-gap: calc((1 - var(--go)) * 1.25rem + var(--go) * 0.5rem);
+  --box-pad: calc((1 - var(--go)) * 1.25rem + var(--go) * 0.75rem);
+  --side: var(--box-pad);
+  --floor: var(--box-gap);
+  isolation: isolate;
+}
+
+[data-request-part='scroll'] {
+  position: relative;
+  padding: var(--side) var(--side) var(--floor);
+}
+
+/* One of several has no box of its own above the field: the card around all of them has it. */
+[data-request='row'] {
+  --side: calc(var(--go) * 0.75rem);
+  --floor: calc(var(--go) * 0.5rem);
+}
+
+[data-request='card'] {
+  max-height: calc((1 - var(--go)) * 45dvh + var(--go) * 60dvh);
+}
+
+/* Where even the least of the call does not fit under its title and over its buttons, the card
+   scrolls as a whole. */
+[data-request='card'] > [data-request-part='scroll'] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--box-radius);
+}
+
+/* Nobody should take the visible part of it for all of it. */
+[data-request='card'] > [data-request-part='scroll'][data-more-below] {
+  mask-image: linear-gradient(
+    to bottom,
+    currentColor calc(100% - min(2.25rem, 25%)),
+    transparent
+  );
+}
+
+[data-travel-layer] [data-request='card'] > [data-request-part='scroll'] {
+  mask-image: none;
+}
+
+/* The ground, behind all it holds: that of the call, and over it that of the card. */
+[data-request-part='frame'] {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: var(--box-radius);
+  pointer-events: none;
+}
+
+[data-request-part='ground'] {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  opacity: calc(1 - var(--go));
+}
+
+[data-request='row'] > [data-request-part='frame'] {
+  opacity: var(--go);
+}
+
+/* Inside the call its row says what the call is about, so the title goes. */
+[data-request-part='title'] {
+  flex-shrink: 0;
+  height: calc((1 - var(--go)) * var(--title, auto));
+  margin-bottom: calc((1 - var(--go)) * 0.5rem);
+  padding-inline-end: calc(var(--corner, 1.75rem) + 0.5rem);
+  overflow: clip;
+  overflow-clip-margin: 2px;
+  opacity: calc(1 - var(--go) * 2);
+}
+
+[data-request-part='corner'] {
+  position: absolute;
+  z-index: 1;
+  top: calc(var(--box-gap) - var(--box-pad) + var(--side));
+  inset-inline-end: calc(var(--box-gap) - var(--box-pad) + var(--side));
+}
+
+/* Points to where a press moves the request. */
+[data-request-part='arrow'] {
+  transform: rotate(calc((1 - var(--go)) * 180deg));
+}
+
+/* With the title gone, the call stands beside the arrow. */
+[data-request-part='body'] {
+  min-height: var(--least, 0);
+  margin-inline-start: calc(var(--box-gap) - var(--box-pad));
+  padding-inline-end: calc(var(--go) * (var(--corner, 1.75rem) - 0.125rem));
+}
+
+[data-request-part='foot'] {
+  margin-inline: calc(var(--box-gap) - var(--box-pad));
+}
+
+[data-request-part='foot'] > * {
+  margin-top: 0.75rem;
+}
+
+[data-request-part='note'] {
+  padding-inline-start: calc(var(--box-pad) - var(--box-gap));
+}
+
+/* A request above the field, and the card around several (`components/approval/Requests.tsx`). Its
+   box is drawn apart from its rows, so its lines can move while the rows stay in one piece. */
+[data-requests-part='single'] {
+  padding-bottom: 0.5rem;
+}
+
+[data-requests] {
+  position: relative;
+  display: flex;
+  max-height: max(6rem, min(60dvh, var(--above, 100dvh) - 4.25rem));
+  flex-direction: column;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+  padding-block: 1.25rem;
+}
+
+[data-requests-part='edge'] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+[data-requests-part='head'],
+[data-requests-part='foot'] {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding-inline: 1.25rem;
+}
+
+[data-requests-part='list'] {
+  margin-block: -0.25rem;
+  padding: 0.25rem 1.25rem;
+}
+
+[data-requests-part='list'] > * + * {
+  margin-top: 1.25rem;
+}
+
+/* The last of them has left. The card goes with it, and only its way there is drawn. */
+[data-requests='empty'] {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  visibility: hidden;
+}
+
+/* One box out of a request and the message field (`components/composer/Joint.tsx`). `--join` is 0 while
+   they stand apart and 1 while they are one, and only it has a transition, so a press on the way
+   turns around whatever it has reached. The component measures the lengths. */
+[data-joint] {
+  --join: 0;
+  transition: --join 300ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+[data-joint='in'][data-joint-drawn] {
+  --join: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-joint] {
+    transition: none;
+  }
+}
+
+[data-joint-drawn] [data-joint-part='surface'] {
+  z-index: 11;
+}
+
+/* The line of the field alone. It stays above both grounds until they meet. */
+[data-joint-part='line'] {
+  position: absolute;
+  inset: 0;
+}
+
+[data-joint-drawn] [data-joint-part='line'] {
+  z-index: 3;
+  opacity: min(1, (1 - var(--join)) * 3);
+}
+
+/* From the upper edge of the request down to the floor of the field. It is behind the field before
+   the line of that has gone, and the words of the request end above the field all the way. */
+[data-joint-part='sheet'] {
+  --sink: min(1, var(--join) * 1.5);
+  --reach: calc(var(--field, 0px) - var(--travel, 0px));
+  --under: calc(var(--sink) * var(--reach) + var(--join) * var(--travel, 0px));
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(var(--field, 0px) - var(--under));
+  display: none;
+  max-height: calc(var(--room, 60dvh) + var(--under));
+  flex-direction: column;
+  padding-bottom: var(--under);
+  opacity: calc(1 - var(--away, 0) * (1 - var(--join)));
+  transform: translateY(calc((1 - var(--join)) * var(--travel, 0px)));
+}
+
+[data-joint-part='sheet']:has([data-traveller]) {
+  display: flex;
+}
+
+/* One of several passes the rows under it at its own height. */
+[data-joint-part='sheet']:has([data-request='row']) {
+  --under: max(
+    0px,
+    var(--field, 0px) + (1 - var(--join)) * var(--travel, 0px) * var(--field, 0px) / 1.25rem
+  );
+}
+
+/* Below `sm` the field runs to the floor of the screen and has no corners there. */
+@media (width < 40rem) {
+  [data-joint-part='sheet'] {
+    border-bottom-left-radius: calc((1 - var(--join)) * var(--theme-composer-radius, 1.75rem));
+    border-bottom-right-radius: calc((1 - var(--join)) * var(--theme-composer-radius, 1.75rem));
+  }
+}
+
+/* The ground of the card, which gives way to that of the field. */
+[data-joint-part='ground'] {
+  position: absolute;
+  z-index: -1;
+  inset: -1px;
+  border-radius: inherit;
+  opacity: calc(1 - var(--join));
+  pointer-events: none;
+}
+
+[data-joint-part='sheet'] > [data-traveller] {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  margin: -1px;
+}
+
+[data-joint-part='sheet'] [data-request] {
+  --side: 1.25rem;
+  --floor: calc((1 - var(--join)) * 1.25rem + var(--join) * 0.375rem);
+  max-height: var(--room, 60dvh);
+}
+
+[data-joint-part='sheet'] [data-request-part='frame'] {
+  display: none;
+}
+
+/* What the field takes over from the card: the buttons, and the arrow. */
+[data-joint-part='sheet'] [data-request-part='slot'] {
+  height: calc((1 - var(--join)) * var(--slot, 0px));
+  margin-top: calc((1 - var(--join)) * 0.75rem);
+  overflow: clip;
+  overflow-clip-margin: 0.25rem;
+  opacity: calc(1 - var(--join) * 1.5);
+}
+
+[data-joint-part='sheet'] [data-request-part='toggle'] {
+  opacity: calc(1 - var(--join) * 1.5);
+}
+
+/* The changes control takes the arrow's place when the field takes over. */
+[data-joint-part='sheet'] [data-request-part='action'] {
+  translate: calc(var(--join) * (100% + 0.25rem) * var(--direction, 1));
+}
+
+[data-joint-part='sheet'] [data-request-part='action']:dir(rtl) {
+  --direction: -1;
+}
+
+@media (pointer: coarse) {
+  [data-joint-part='sheet'] [data-request-part='action'] {
+    translate: calc(var(--join) * (100% + 1rem) * var(--direction, 1));
+  }
+}
+
+/* Its place above the field stays open, so nothing in the chat moves. */
+html:not([data-traveling]) [data-requests-part='single']:empty {
+  height: calc(var(--home, 0px) + 0.5rem);
+}
+
+/* The other rows close up, and their card comes down as far as its row gives it room. */
+html:not([data-traveling]) [data-requests-part='list'] > [data-shift]:empty {
+  height: calc((1 - var(--join)) * var(--home, 0px));
+}
+
+[data-requests-part='list'] > * + [data-shift]:empty,
+[data-requests-part='list'] > [data-shift]:empty:first-child + * {
+  margin-top: calc((1 - var(--join)) * 1.25rem);
+}
+
+#pending-tool-approval-panel:has([data-requests='answering']) {
+  display: flex;
+  height: calc(var(--group, 0px) + 0.5rem);
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+[data-requests='answering'] {
+  min-height: 0;
+  margin-bottom: calc(0.5rem + var(--join) * (var(--words, 0px) + 0.375rem - 0.75rem));
+}
+
+/* What stands above the request comes down with it. */
+[data-joint]:has([data-requests-part='single']:empty) [data-joint-part='over'] {
+  translate: 0 calc(var(--join) * (var(--slot, 0px) + 0.75rem + 1.25rem - 0.375rem + 0.5rem));
+}
+
+/* A question (`components/parts/ask`). It has the box of a call in the chat and that of the message
+   field on top of the field, and everything between the two follows from `--dock`. */
+[data-ask-box] {
+  --box-radius: calc(
+    (1 - var(--dock)) * var(--theme-call-radius, 1rem) + var(--dock) *
+      var(--theme-composer-radius, 1.75rem)
+  );
+  /* From the edge to a button, and from the edge to words. */
+  --box-gap: calc(0.5rem + var(--dock) * 0.75rem);
+  --box-pad: calc(0.75rem + var(--dock) * 0.5rem);
+  --box-floor: calc(0.5rem - var(--dock) * 0.125rem);
+  position: relative;
+  isolation: isolate;
+  padding: var(--box-pad) var(--box-pad) var(--box-floor);
+}
+
+[data-ask-box] > [data-request-part='frame'] > [data-request-part='ground'] {
+  opacity: var(--dock);
+}
+
+/* Below `sm` the field runs to the floor of the screen and has no corners there. */
+@media (width < 40rem) {
+  [data-ask-box] > [data-request-part='frame'] {
+    border-bottom-left-radius: calc((1 - var(--dock)) * var(--box-radius));
+    border-bottom-right-radius: calc((1 - var(--dock)) * var(--box-radius));
+  }
+}
+
+/* A choice, the field and the buttons reach as far as a button may, and the number of a choice stands
+   under the words of the question. */
+[data-ask-box] :is([data-ask-part='options'], [data-ask-part='row']) {
+  margin-inline: calc(var(--box-gap) - var(--box-pad));
+}
+
+[data-ask-box] [data-ask-option] {
+  padding-inline: 0.25rem;
+}
+
+[data-ask-box] textarea {
+  width: calc(100% + 2 * (var(--box-pad) - var(--box-gap)));
+  margin-inline: calc(var(--box-gap) - var(--box-pad));
+}
+
+/* What it stands in is wider by the room a focus ring takes. */
+[data-ask-part='step'] {
+  padding-inline: max(0px, var(--box-pad, 0px) - 0.25rem);
+}
+
+[data-ask-part='corner'] {
+  margin-block: calc(var(--box-gap) - var(--box-pad));
+  margin-inline-end: calc(var(--box-gap) - var(--box-pad));
+}
+
+/* Points to where a press moves the question. */
+[data-ask-part='arrow'] {
+  transform: rotate(calc(var(--dock) * 180deg));
+}
+
+/* An option that has the focus because its question just appeared. */
+[data-ask-option][data-arrived] {
+  background-color: rgb(var(--surface-hover, none none none / 0));
+  box-shadow: none;
+}
+
+/* On the field the box of both is there already. */
+[data-dock] [data-request-part='frame'],
+[data-joint-part='leaving'] [data-request-part='frame'] {
+  visibility: hidden;
+}
+
+[data-dock] > [data-traveller] {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+[data-dock] [data-ask-box] {
+  max-height: var(--room, 60dvh);
+}
+
+/* Where a question is taller than the room above the field, its words and its choices scroll. */
+[data-dock] [data-ask-part='step'] {
+  max-height: calc(var(--room, 60dvh) - var(--box-pad) - var(--box-floor) + 0.5rem);
+}
+
+:is([data-dock], [data-travel-layer]) :is([data-ask-part='options'], [data-ask-part='scroll']) {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The field as it was before a question joins it. The question comes down over it. */
+[data-joint-part='underlay'] {
+  position: absolute;
+  z-index: 0;
+  bottom: 0;
+  inset-inline: 0;
+  pointer-events: none;
+}
+
+/* A likeness is there at once, as what it stands for was. */
+:is([data-joint-part='underlay'], [data-joint-part='leaving']) * {
+  animation-name: none !important;
+  transition: none !important;
+}
+
+/* An answered question, while the box closes over its place. */
+[data-joint-part='leaving'] {
+  --dock: 1;
+  position: absolute;
+  bottom: 100%;
+  inset-inline: 0;
+  pointer-events: none;
+}
+
+[data-crossing] {
+  z-index: 30;
+}
+
+[data-crossing] > [data-joint-part='field'] {
+  z-index: 2;
+  overflow: visible;
+}
+
+[data-crossing] > [data-joint-part='field'],
+[data-crossing] > [data-joint-part='field'] * {
+  transition: none !important;
+}
+
+/* A move (`components/travel/trip.ts`). Nothing around it takes its own time, and the browser does
+   not answer the scrolling that belongs to it. */
+html[data-traveling] .tool-call-expand,
+html[data-traveling] .disclosure-collapse,
+[data-travel-slide] {
+  transition: none !important;
+}
+
+html[data-traveling] [data-chat-scroll] {
+  overflow-anchor: none;
+}
+
+/* What is on its way reaches past the column, which must not scroll for it. */
+[data-travel-stage] {
+  overflow: clip;
+}
+
+/* The band of the message field is as high as it will be from the start, and its ground would cover
+   the end of the chat until that has come as far. */
+html[data-traveling] [data-composer-band] {
+  background-color: transparent;
+}
+
+[data-held] {
+  grid-template-rows: 1fr !important;
+  opacity: 1 !important;
+}
+
+/* Drawn with the rest of the page and not by the compositor, which would already show the next
+   frame while the card is still laid out for this one. */
+@property --travel-offset {
+  syntax: '<length>+';
+  inherits: false;
+  initial-value: 0px 0px;
+}
+
+[data-travel-slide],
+html[data-traveling] [data-carry] {
+  translate: var(--travel-offset);
+}
+
+/* What passes under a pointer that rests is not what it points at. */
+html[data-traveling] [data-ask-option] {
+  pointer-events: none;
+}
+
+[data-travel-layer] {
+  position: absolute;
+  z-index: 30;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+}
+
+body > [data-travel-layer] {
+  position: fixed;
+}
+
+[data-travel-layer] > [data-traveller] {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+[data-travel-layer] > [data-traveller] > * {
+  height: 100%;
+  max-height: none;
+}
+
+/* A question on its way to the field goes behind it, and the way back begins over it. */
+[data-travel-layer='under'] {
+  z-index: 1;
+}
+
+[data-travel-layer='over'] {
+  z-index: 3;
+}
+
+[data-travel-layer='under'] [data-ask-box] {
+  padding-bottom: calc(var(--below, 0px) + var(--box-floor));
+}
+
+/* The end of a move is measured before a question that changes its height would get there. */
+html[data-traveling] [data-ask-box] [data-auto-height] {
+  height: auto !important;
+}
+
+[data-travel-layer] :is([data-auto-height], [data-auto-height] > div) {
+  display: flex;
+  height: auto !important;
+  min-height: 0;
+  flex-direction: column;
+}
+
+[data-travel-layer] [data-request-part='scroll'] {
+  flex: 1 1 0%;
+  overflow: visible;
+}
+
+/* A row brings its share of the card it leaves, as solid as that. */
+[data-travel-layer] [data-request='row'] > [data-request-part='frame'] {
+  inset: calc((var(--go) - 1) * 1.25rem);
+  opacity: 1;
+}
+
+/* The card has a height of its own on the way, so the call takes what is left of it. */
+[data-travel-layer] [data-request-part='body'] {
+  flex: 1 1 0%;
+}
+
+[data-travel-layer] [data-request-part='body'] > * {
+  max-height: none;
+  overflow: hidden;
+  mask-image: none;
+}
+
+/* A command breaks into the lines of its other place at once and early, before it would reach the
+   corner. The title that goes gives them their room. */
+[data-travel-layer] [data-request]:has(pre) {
+  --other: round(down, min(1, var(--go) * 3), 1);
+}
+
+[data-travel-layer] [data-request]:has(pre) > [data-request-part='title'] {
+  flex-shrink: 1;
+  min-height: 0;
+}
+
+[data-travel-layer] [data-request]:has(pre) > [data-request-part='body'] {
+  flex: 1 0 auto;
+  width: calc(
+    (1 - var(--other)) * var(--field-lines, 100%) + var(--other) * var(--call-lines, 100%)
+  );
+  padding-inline-end: 0;
+}
+
+/* The rows of a card slide past the edges of their list. Where there are more than fit, its lower
+   edge goes on fading them. */
+[data-loose] {
+  overflow: visible !important;
+  mask-image: none !important;
+}
+
+[data-loose='more'] {
+  mask: linear-gradient(to bottom, currentColor calc(100% - 2.25rem), transparent) bottom / 100%
+    400% no-repeat !important;
+  mask-clip: no-clip !important;
+}
+
 /* Printing. `data-print-thread` marks the thread; laying out the page around it is the host's job.
    These reach what would otherwise stay cut off inside it. */
 @media print {

@@ -4,6 +4,7 @@ import type { FocusEvent, MouseEvent, MutableRefObject, TextareaHTMLAttributes }
 import ComposerWaveform from '../bar/Waveform';
 import CollapseChat from '../CollapseChat';
 import useVisualRowCount from './rows';
+import { useFit } from '../../travel';
 
 /** The textarea's resting height in pixels at the default root font size. */
 const INITIAL_HEIGHT = 44;
@@ -19,7 +20,7 @@ export interface ComposerFieldProps {
   textareaProps: Omit<
     TextareaHTMLAttributes<HTMLTextAreaElement>,
     'className' | 'style' | 'rows' | 'aria-label' | 'aria-labelledby'
-  > & { 'data-testid'?: string };
+  > & { 'data-testid'?: string; 'data-carry'?: string };
   /** The draft, so the field can tell when it grows past three rows. */
   value: string;
   /** Dictation is listening into an empty draft: the waveform stands in for the placeholder. */
@@ -27,7 +28,7 @@ export interface ComposerFieldProps {
   /** Dictation is hearing speech right now. */
   dictationActive: boolean;
   /** The draft is locked behind a question card: kept to one line and not selectable. */
-  locked: boolean;
+  locked?: boolean;
 }
 
 /** The composer's text field: grows with the draft up to a cap, can be collapsed to one faded
@@ -40,8 +41,10 @@ export default function ComposerField({
   value,
   listening,
   dictationActive,
-  locked,
+  locked = false,
 }: ComposerFieldProps): React.JSX.Element {
+  /** The answer to a question comes into it from the card, and is as wide as there on the way. */
+  useFit();
   const remScale = useRemScale();
   const [isCollapsed, setIsCollapsed] = useState(false);
   const rowCount = useVisualRowCount(textAreaRef, value, remScale);

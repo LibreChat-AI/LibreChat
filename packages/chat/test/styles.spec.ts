@@ -88,10 +88,15 @@ describe('the stylesheets behind the package’s classes', () => {
     }
   });
 
-  it('is plain CSS that reads no value it does not fall back from', () => {
+  it('is plain CSS that falls back from every value it does not set itself', () => {
     const css = read(require.resolve('@librechat/chat/style.css')).replace(/\/\*[\s\S]*?\*\//g, '');
     expect(css).not.toMatch(/@apply|@layer|@utility|@import|theme\(/);
-    expect(Array.from(css.matchAll(/var\(\s*(--[\w-]+)\s*\)/g), ([, name]) => name)).toEqual([]);
+    const own = new Set(Array.from(css.matchAll(/(--[\w-]+)\s*[:{]/g), ([, name]) => name));
+    expect(
+      Array.from(css.matchAll(/var\(\s*(--[\w-]+)\s*\)/g), ([, name]) => name).filter(
+        (name) => !own.has(name),
+      ),
+    ).toEqual([]);
     for (const [, animation] of css.matchAll(/animation:\s*([\w-]+)/g)) {
       expect(css).toMatch(new RegExp(`@keyframes ${animation}\\s*\\{`));
     }

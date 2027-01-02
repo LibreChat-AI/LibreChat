@@ -37,6 +37,8 @@ export interface ComposerHintState {
   canSteer: boolean;
   /** The composer is the answer box for a paused `ask_user_question`. */
   answerModeActive: boolean;
+  /** The run stands still until its request is answered. */
+  waits?: boolean;
   uploadingCount: number;
   /** Sending waits for the status of the chat's code workspaces. */
   awaitingWorkspace?: boolean;
@@ -168,6 +170,11 @@ export function composeHint(
       text: text || localize('com_ui_composer_hint_running'),
       kind: 'state',
     };
+  }
+
+  if (state.isSubmitting && state.waits) {
+    /* What it waits for is announced on its own, and nothing is being written. */
+    return { text: '', kind: 'tip' };
   }
 
   if (state.isSubmitting) {
