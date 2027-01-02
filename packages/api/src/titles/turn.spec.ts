@@ -2,8 +2,9 @@ import { Constants } from 'librechat-data-provider';
 import type { TitleAttempt, TitleRun, TitleTasks } from './task';
 import type { TitleGeneration } from './generate';
 import type { TurnTitleRequest } from './turn';
+import { admitTurnTitle, getResumedTitleText } from './turn';
+import { readChatTurnState } from '~/agents/chat/state';
 import { asTurn } from '~/agents/chat/turn.helper';
-import { admitTurnTitle } from './turn';
 
 const createTasks = () => {
   const runs: TitleRun[] = [];
@@ -197,5 +198,145 @@ describe('admitTurnTitle', () => {
     settle();
     await new Promise((resolve) => setImmediate(resolve));
     expect(later).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries an untitled due chat after the turn succeeds, even under immediate timing', async () => {
+    const { tasks, attempt, runs } = createTasks();
+    const generate = jest.fn(async (_req: TurnTitleRequest, _input: TitleGeneration) => 'Title');
+    const retryTurn = {
+      conversationId: 'convo-1',
+      parentMessageId: 'msg-1',
+      isNewConvo: false,
+      conversation: { title: 'New Chat', titleDue: true },
+    };
+
+    const title = await admitTurnTitle(
+      { tasks, generate },
+      request({ text: 'Regenerated prompt' }),
+      retryTurn,
+    );
+    expect(title).not.toBeNull();
+    expect(tasks.admit).toHaveBeenCalledTimes(1);
+
+    title?.begin({ timing: 'immediate', client, ready, signal });
+    expect(runs).toHaveLength(0);
+
+    title?.finish({ timing: 'immediate', stopped: false, client, ready });
+    expect(runs).toHaveLength(1);
+    expect(generate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ text: 'Regenerated prompt', client }),
+    );
+    expect(generate.mock.calls[0][1]).not.toHaveProperty('immediate');
+    expect(attempt.stop).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an old untitled chat without titleDue', { title: 'New Chat' }, {}],
+    [
+      'a manually renamed New Chat',
+      { title: 'New Chat', titleSetByUser: true, titleDue: true },
+      {},
+    ],
+    ['an already titled chat', { title: 'Existing', titleDue: true }, {}],
+    ['a temporary chat', { title: 'New Chat', titleDue: true, isTemporary: true }, {}],
+    ['a subagent thread', { title: 'New Chat', titleDue: true, subagentThread: { depth: 1 } }, {}],
+    ['a compaction turn', { title: 'New Chat', titleDue: true }, { compact: true }],
+    ['an answer edit', { title: 'New Chat', titleDue: true }, { editedContent: { index: 0 } }],
+    ['a continuation', { title: 'New Chat', titleDue: true }, { isContinued: true }],
+  ])('does not retry a title for %s', async (_case, conversation, body) => {
+    const { tasks } = createTasks();
+    const title = await admitTurnTitle({ tasks, generate: jest.fn() }, request(body), {
+      conversationId: 'convo-1',
+      parentMessageId: 'msg-1',
+      isNewConvo: false,
+      conversation,
+    });
+    expect(title).toBeNull();
+    expect(tasks.admit).not.toHaveBeenCalled();
+  });
+
+  it('skips retry generation when the reply failed, was refused, filtered, guardrailed, or renamed mid-turn', async () => {
+    for (const [endClient, conversation, content] of [
+      [{ ...client, truncationSink: { calls: { agent: 'refused' } } }, undefined, undefined],
+      [{ ...client, truncationSink: { calls: { agent: 'filtered' } } }, undefined, undefined],
+      [{ ...client, truncationSink: { intervention: 'input' } }, undefined, undefined],
+      [client, { title: 'New Chat', titleSetByUser: true }, undefined],
+      [client, undefined, [{ type: 'error', error: 'Upstream 500' }]],
+    ] as const) {
+      const { tasks, attempt, runs } = createTasks();
+      const title = await admitTurnTitle(
+        { tasks, generate: jest.fn() },
+        request({ text: 'Follow-up' }),
+        {
+          conversationId: 'convo-1',
+          parentMessageId: 'msg-1',
+          isNewConvo: false,
+          conversation: { title: 'New Chat', titleDue: true },
+        },
+      );
+      title?.finish({
+        timing: 'final',
+        stopped: false,
+        client: endClient,
+        ready,
+        conversation,
+        content,
+      });
+      expect(content ? attempt.discard : attempt.stop).toHaveBeenCalled();
+      expect(runs).toHaveLength(0);
+    }
+  });
+
+  it('clears titleDue and releases when the resolved endpoint disables titles', async () => {
+    const { tasks, attempt, runs } = createTasks();
+    const req: TurnTitleRequest = {
+      ...request(),
+      config: { endpoints: { openAI: { titleConvo: false } } },
+    };
+    const title = await admitTurnTitle({ tasks, generate: jest.fn() }, req, {
+      ...firstTurn,
+      endpoint: 'agents',
+    });
+    expect(readChatTurnState(req).titleDue).toBe(true);
+
+    title?.configure({ options: { agent: { endpoint: 'openAI' } }, titleConvo: jest.fn() });
+    expect(readChatTurnState(req).titleDue).toBe(false);
+    expect(attempt.release).toHaveBeenCalledTimes(1);
+
+    title?.finish({ timing: 'final', stopped: false, client, ready });
+    expect(runs).toHaveLength(0);
+  });
+
+  it('allows resumed approval titling on a due retry turn and skips manually named or blocked turns', () => {
+    expect(
+      getResumedTitleText({
+        isFirstTurn: false,
+        conversation: { title: 'New Chat', titleDue: true },
+        userMessage: { text: 'Follow-up after failed first turn' },
+      }),
+    ).toBe('Follow-up after failed first turn');
+    expect(
+      getResumedTitleText({
+        isFirstTurn: false,
+        conversation: { title: 'New Chat' },
+        userMessage: { text: 'Old untitled chat' },
+      }),
+    ).toBeUndefined();
+    expect(
+      getResumedTitleText({
+        isFirstTurn: true,
+        conversation: { title: 'New Chat', titleSetByUser: true },
+        userMessage: { text: 'Manually named New Chat' },
+      }),
+    ).toBeUndefined();
+    expect(
+      getResumedTitleText({
+        isFirstTurn: false,
+        conversation: { title: 'New Chat', titleDue: true },
+        userMessage: { text: 'Blocked reply' },
+        client: { truncationSink: { calls: { agent: 'refused' } } },
+      }),
+    ).toBeUndefined();
   });
 });

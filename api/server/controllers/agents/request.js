@@ -2137,6 +2137,8 @@ async function continueRequest({
             generationCreatedAt: jobCreatedAt,
             responseMessageId: preallocatedResponseMessageId,
             ...(parentMessageId !== submittedParent && { parentMessageId }),
+            ...(title != null && !isNewConvo && { titlePending: true }),
+            ...(title == null && isNewConvo && generateTitle != null && { titlePending: false }),
           }),
           generationProtocolVersion,
         ),
@@ -2149,7 +2151,13 @@ async function continueRequest({
     title = await admitTurnTitle(
       generateTitle && { tasks: titleTasks, generate: generateTitle, env: process.env },
       req,
-      { conversationId, parentMessageId, isNewConvo },
+      {
+        conversationId,
+        parentMessageId,
+        isNewConvo,
+        endpoint: endpointOption?.endpoint,
+        conversation: anchor.conversation ?? req.resolvedConversation,
+      },
     );
     sendEarlyGenerationStarted(handoff, hasQueuedTurnAdmissionSource, sendGenerationStarted);
 
@@ -2479,6 +2487,7 @@ async function continueRequest({
       appConfig: req.config,
       endpoint: [endpointOption?.endpoint, client?.options?.agent?.endpoint],
     });
+    title?.configure(client);
 
     if (client?.sender) {
       void GenerationJobManager.updateMetadata(
@@ -3437,6 +3446,8 @@ async function continueRequest({
           stopped: terminalWasAborted || preemptIncomplete,
           client,
           ready: convoReady,
+          conversation: convoData,
+          content: response.content,
         });
 
         // Backstop for a turn whose user-message write never reported a conversation

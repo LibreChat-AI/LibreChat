@@ -425,6 +425,8 @@ type SaveConversationContext = {
   interfaceConfig?: AppConfig['interfaceConfig'];
   /** Approved title for this exact new session, including an error-only first turn. */
   initialSession?: { conversationId: string; title: string };
+  /** New conversation expects an automatic title; stored on insert and cleared once titled or renamed. */
+  titleDue?: boolean;
   /** A subscription fire must still be current at the first write, with this destination. */
   initialProject?: {
     id: string | null;
@@ -1071,7 +1073,7 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      const projection = `${options?.omitMessages ? '-messages ' : ''}+sessionStarted${
+      const projection = `${options?.omitMessages ? '-messages ' : ''}+sessionStarted +titleDue${
         options?.contextAnchor ? ' +contextAnchor' : ''
       }`;
       return await Conversation.findOne(
@@ -2756,6 +2758,7 @@ export function createConversationMethods(
       interfaceConfig,
       initialProject,
       initialSession,
+      titleDue,
       openedProjectId,
     }: SaveConversationContext,
     {
@@ -2808,6 +2811,7 @@ export function createConversationMethods(
       delete update.startDue;
       delete update.startNotes;
       delete update.titleRevision;
+      delete update.titleDue;
       if (metadata?.titleSource === 'manual') {
         update.titleSetByUser = true;
       }
@@ -2871,6 +2875,7 @@ export function createConversationMethods(
       delete unsetFields.startDue;
       delete unsetFields.startNotes;
       delete unsetFields.titleRevision;
+      delete unsetFields.titleDue;
       delete unsetFields.toolApprovalAllows;
       delete unsetFields.excludedFiles;
       stripFields(unsetFields, LANE_PRIVATE_FIELDS);
@@ -3075,6 +3080,15 @@ export function createConversationMethods(
         delete unsetFields.title;
       }
 
+      const setTitleDueOnInsert =
+        titleDue === true &&
+        !titleOnInsert &&
+        !initialTitle &&
+        metadata?.titleSource !== 'manual' &&
+        metadata?.titleSource !== 'generated' &&
+        update.isTemporary !== true &&
+        retentionOnInsert?.isTemporary !== true;
+
       const buildOperation = (setFields: Record<string, unknown>) => {
         const operation: Record<string, unknown> = {
           $set: target ? { ...setFields, conversationId } : setFields,
@@ -3104,6 +3118,12 @@ export function createConversationMethods(
             ...unsetFields,
           };
         }
+        if (metadata?.titleSource === 'manual' || metadata?.titleSource === 'generated') {
+          operation.$unset = {
+            ...(operation.$unset as Record<string, unknown> | undefined),
+            titleDue: '',
+          };
+        }
         const createdAtForInsert = updatesArchiveState
           ? (createdAtOnInsert ??
             (!preserveUpdatedAt && update.updatedAt instanceof Date ? update.updatedAt : undefined))
@@ -3117,6 +3137,7 @@ export function createConversationMethods(
             sessionStarted: true,
           }),
           ...(metadata?.startsLater && { startDue: true }),
+          ...(setTitleDueOnInsert && { titleDue: true }),
           ...decisionOnInsert,
           ...retentionOnInsert,
           ...(chatProjectIdOnInsert ? { chatProjectId: chatProjectIdOnInsert } : {}),
@@ -4463,6 +4484,7 @@ export function createConversationMethods(
         delete sanitized.toolApprovalAllows;
         delete sanitized.startDue;
         delete sanitized.startNotes;
+        delete sanitized.titleDue;
         stripFields(sanitized, CHAT_PUBLICATION_FIELDS);
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         stripFields(sanitized, CONTEXT_PRIVATE_FIELDS);

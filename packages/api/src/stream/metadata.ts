@@ -102,6 +102,7 @@ export function buildGenerationStartedResponse(input: {
   generationCreatedAt: number;
   responseMessageId: string;
   parentMessageId?: string;
+  titlePending?: boolean;
 }): typeof input & { status: 'started' } {
   return { ...input, status: 'started' };
 }

@@ -715,6 +715,32 @@ describe('title stream route', () => {
 
     expect(await readStream(app, target)).toEqual([{ final: true, titleSettled: false }]);
   });
+
+  it('delivers a retry title on the same stream after an earlier attempt settled without one', async () => {
+    const { app, tasks, transport } = setup();
+    const target = owner();
+    await createRow(target);
+
+    const first = await tasks.admit({ ...target, ctx: ctxFor(target) });
+    await first.release();
+
+    const retry = await tasks.admit({ ...target, ctx: ctxFor(target) });
+    const held = heldTitle();
+    const response = readStream(app, target);
+    await waitFor(() => transport.getSubscriberCount(titleStreamId(target)) >= 2);
+
+    const run = retry.run({ generate: held.generate, timeoutMs: 60_000 });
+    held.release('Recovered Title');
+    await run;
+
+    expect(await response).toEqual([
+      {
+        event: 'title',
+        data: { conversationId: target.conversationId, title: 'Recovered Title' },
+      },
+      { final: true, titleSettled: true },
+    ]);
+  });
 });
 
 describe('title service', () => {

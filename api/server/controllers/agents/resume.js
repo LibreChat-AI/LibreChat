@@ -90,6 +90,7 @@ const {
   resumedTerminalOptions,
   resumedTerminalOutcome,
   resumedTerminalFailure,
+  getResumedTitleText,
   readEventBinding,
   readChatTurnState,
   announceTurn,
@@ -694,17 +695,21 @@ async function finalizeResumedTurn({
     // completing the stream so the `title` event still reaches the live client (emitChunk
     // no-ops once completeJob tears down the runtime) and the final event carries the real
     // title instead of "New Chat". Best-effort — a failure must not fail the resumed turn.
-    if (
-      !persistence.interrupted &&
-      addTitle &&
-      isFirstTurn &&
-      !isTemporary &&
-      userMessage?.text &&
-      (!convo || !convo.title || convo.title === 'New Chat')
-    ) {
+    const resumedTitleText = addTitle
+      ? getResumedTitleText({
+          interrupted: persistence.interrupted,
+          isFirstTurn,
+          isTemporary,
+          conversation: convo,
+          userMessage,
+          client,
+          content,
+        })
+      : undefined;
+    if (resumedTitleText) {
       try {
         await addTitle(req, {
-          text: userMessage.text,
+          text: resumedTitleText,
           conversationId,
           client,
           onTitleGenerated: ({ conversationId: titleConvoId, title }) => {

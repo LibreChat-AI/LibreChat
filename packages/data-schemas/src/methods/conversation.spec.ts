@@ -12489,4 +12489,38 @@ describe('the start of a chat', () => {
     );
     expect(await methods.claimSessionStart(user, copied)).toBe(true);
   });
+
+  it('stores titleDue only from server context and clears it on generated or manual titles', async () => {
+    const readTitleDue = (conversationId: string) =>
+      Conversation.findOne({ user, conversationId }).select('+titleDue').lean();
+
+    const forged = uuidv4();
+    await methods.saveConvo({ userId: user }, { conversationId: forged, titleDue: true });
+    expect(await readTitleDue(forged)).not.toHaveProperty('titleDue');
+
+    const imported = uuidv4();
+    await methods.bulkSaveConvos([{ user, conversationId: imported, titleDue: true }]);
+    expect(await readTitleDue(imported)).not.toHaveProperty('titleDue');
+
+    const generated = uuidv4();
+    await methods.saveConvo({ userId: user, titleDue: true }, { conversationId: generated });
+    expect(await methods.getConvo(user, generated)).toMatchObject({ titleDue: true });
+    await methods.saveConvo(
+      { userId: user },
+      { conversationId: generated, title: 'Quantum Overview' },
+      { titleSource: 'generated', noUpsert: true, appendMessageIds: [] },
+    );
+    expect(await readTitleDue(generated)).not.toHaveProperty('titleDue');
+
+    const renamed = uuidv4();
+    await methods.saveConvo({ userId: user, titleDue: true }, { conversationId: renamed });
+    await methods.saveConvo(
+      { userId: user },
+      { conversationId: renamed, title: 'New Chat' },
+      { titleSource: 'manual', noUpsert: true, appendMessageIds: [] },
+    );
+    const manualRow = await readTitleDue(renamed);
+    expect(manualRow).toMatchObject({ title: 'New Chat', titleSetByUser: true });
+    expect(manualRow).not.toHaveProperty('titleDue');
+  });
 });

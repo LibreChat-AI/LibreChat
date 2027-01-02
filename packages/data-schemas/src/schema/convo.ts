@@ -89,6 +89,8 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
+    /** The chat's first turn expected an automatic title and has not received one yet. */
+    titleDue: { type: Boolean, select: false },
     playgroundSequence: { type: Number, select: false },
     playgroundPublication: {
       type: new Schema(

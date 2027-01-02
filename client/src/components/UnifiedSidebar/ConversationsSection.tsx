@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState, useMemo, memo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
-import { useRecoilValue } from 'recoil';
 import { Shimmer, Spinner } from '@librechat/client';
+import { SIDE_CHAT_PANE } from '@librechat/chat/react';
+import { useRecoilCallback, useRecoilValue } from 'recoil';
+import type { ConversationListResponse, TConversation } from 'librechat-data-provider';
 import type { InfiniteQueryObserverResult } from '@tanstack/react-query';
-import type { ConversationListResponse } from 'librechat-data-provider';
 import type { List } from 'react-virtualized';
+import type { TitleAppliedHandler } from '~/data-provider/SSE/queries';
 import {
   useProjectsInfiniteQuery,
   useConversationsInfiniteQuery,
@@ -48,7 +50,31 @@ const ConversationsSection = memo(() => {
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
   const { isAuthenticated } = useAuthContext();
-  useTitleGeneration(isAuthenticated, useSignedInTransport());
+  const applyToOpenChat = useRecoilCallback(
+    ({ set }) =>
+      ((conversationId, titleState) => {
+        if (typeof store.conversationByIndex !== 'function') {
+          return;
+        }
+        const merge = (current: TConversation | null): TConversation | null => {
+          if (current?.conversationId !== conversationId) {
+            return current;
+          }
+          if (
+            current.titleSetByUser === true &&
+            (titleState.titleSetByUser !== true ||
+              (current.titleRevision ?? 0) > (titleState.titleRevision ?? 0))
+          ) {
+            return current;
+          }
+          return { ...current, ...titleState };
+        };
+        set(store.conversationByIndex(0), merge);
+        set(store.conversationByIndex(SIDE_CHAT_PANE), merge);
+      }) satisfies TitleAppliedHandler,
+    [],
+  );
+  useTitleGeneration(isAuthenticated, useSignedInTransport(), applyToOpenChat);
 
   const [isChatsExpanded, setIsChatsExpanded] = useLocalStorage('chatsExpanded', true);
 

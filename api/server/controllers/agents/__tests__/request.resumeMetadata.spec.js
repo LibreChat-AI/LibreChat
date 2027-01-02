@@ -8495,6 +8495,51 @@ describe('ResumableAgentController resume metadata', () => {
         }
       },
     );
+
+    it.each([
+      ['due untitled chat on regenerate', { title: 'New Chat', titleDue: true }, true],
+      ['old untitled chat without titleDue', { title: 'New Chat' }, false],
+      [
+        'manually named New Chat',
+        { title: 'New Chat', titleSetByUser: true, titleDue: true },
+        false,
+      ],
+    ])(
+      'signals titlePending only when retrying a %s',
+      async (_label, resolvedConversation, expectedPending) => {
+        const res = createResumableResponse();
+        const initialize = jest.fn().mockRejectedValue(new Error('fixture stops after startup'));
+        await AgentController(
+          {
+            user: { id: 'user-123' },
+            resolvedConversation,
+            body: {
+              text: 'Explain quantum entanglement clearly',
+              messageId: 'retry-msg',
+              parentMessageId: 'msg-1',
+              overrideParentMessageId: 'msg-1',
+              isRegenerate: true,
+              conversationId: 'convo-retry-1',
+              endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+            },
+            config: {},
+          },
+          res,
+          jest.fn(),
+          initialize,
+          jest.fn(),
+        );
+        expect(res.status).toHaveBeenCalledWith(200);
+        const startBody = res.json.mock.calls[0][0];
+        if (expectedPending) {
+          expect(startBody.titlePending).toBe(true);
+          expect(titleTasks.admit).toHaveBeenCalledTimes(1);
+        } else {
+          expect(startBody).not.toHaveProperty('titlePending');
+          expect(titleTasks.admit).not.toHaveBeenCalled();
+        }
+      },
+    );
   });
 
   describe('immediate title persistence gate', () => {

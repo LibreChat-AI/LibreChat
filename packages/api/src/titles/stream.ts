@@ -62,8 +62,13 @@ export class TitleStream {
   async settle(owner: TitleOwner, settlement: TitleSettlement): Promise<void> {
     const streamId = titleStreamId(owner);
     const id = `settled:${settlement.attempt ?? 'cancel'}`;
-    if (this.transport.emitReplayableDone != null) {
+    const terminal = settlement.title != null || settlement.attempt == null;
+    if (terminal && this.transport.emitReplayableDone != null) {
       await this.transport.emitReplayableDone(streamId, settlement, REPLAY, { id });
+      return;
+    }
+    if (!terminal && this.transport.emitReplayableChunk != null) {
+      await this.transport.emitReplayableChunk(streamId, settlement, REPLAY, { id });
       return;
     }
     await this.transport.emitDone(streamId, settlement);
@@ -72,15 +77,18 @@ export class TitleStream {
   subscribe(owner: TitleOwner, subscriber: TitleSubscriber): TitleSubscription {
     const streamId = titleStreamId(owner);
     let closed = false;
+    const deliver = (event: unknown) => {
+      if (closed || !isSettlement(event)) return;
+      subscriber.onSettled(event);
+    };
     const subscription = this.transport.subscribe(
       streamId,
       {
-        onChunk: () => undefined,
-        onReplay: () => undefined,
-        onDone: (event) => {
-          if (closed || !isSettlement(event)) return;
-          subscriber.onSettled(event);
+        onChunk: deliver,
+        onReplay: (events) => {
+          for (const event of events) deliver(event);
         },
+        onDone: deliver,
         onError: (error) => {
           if (!closed) subscriber.onError(error);
         },
