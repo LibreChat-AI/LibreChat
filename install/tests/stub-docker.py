@@ -87,6 +87,22 @@ def database_of(files, folder):
     return found
 
 
+def mounts_of(files, service, folder):
+    """Target to source of the lines "- SOURCE:TARGET" of a service, later files win, folders in full."""
+    found = {}
+    for name in files:
+        current = key = None
+        for line in open(name, encoding="utf-8").read().splitlines():
+            if re.match(r"^  \S", line):
+                current = line.strip().rstrip(":")
+            elif re.match(r"^    [a-z]", line):
+                key = line.strip().split(":")[0]
+            elif current == service and key == "volumes" and re.match(r"^      - .*:/", line):
+                source, target = line.strip()[2:].rsplit(":", 1)
+                found[target] = os.path.normpath(os.path.join(folder, source)) if re.match(r"^\.|^/|^[A-Za-z]:", source) else source
+    return found
+
+
 def flag_values(args, name):
     return [args[i + 1] for i, a in enumerate(args) if a == name]
 
@@ -147,6 +163,10 @@ def compose(args):
         if found["uri"] is not None:
             print("      MONGO_URI: " + found["uri"])
         print("\n".join(["    extra_hosts:"] + ["      - " + h for h in found["hosts"]]))
+        for service in known:
+            print("  %s:\n    volumes:" % service if service != "api" else "    volumes:") if service in ("api", "librechat-folders") else None
+            for target, source in mounts_of(files, service, folder).items() if service in ("api", "librechat-folders") else []:
+                print("      - type: bind\n        source: %s\n        target: %s" % (source, target))
         print('  rag_api:\n    environment:\n      MONGO_URI: ""')
     elif command == "config":
         values = known.values() if "--images" in args else known.keys()

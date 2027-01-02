@@ -1385,9 +1385,71 @@ check_next() {
 
 # check_restored OVERRIDE: what will run after the import of STAGE.
 check_restored() {
-  local dir="$INSTALL_DIR"
+  local dir="$INSTALL_DIR" apart
   [ -f "$dir/.env" ] || dir="$STAGE"
-  check_next "$dir" "$STAGE/.env" "$STAGE/docker-compose.yml" "$STAGE/docker-compose.pin.yml" "$1"
+  set -- "$dir" "$STAGE/.env" "$STAGE/docker-compose.yml" "$STAGE/docker-compose.pin.yml" "$1"
+  check_next "$@"
+  apart="$(find_apart "$@")"
+  case "$apart" in
+    '') ;;
+    '?') log_info "Warning: it is not known whether this restore puts back images and uploads. If your settings name other folders for them, put those back yourself." ;;
+    *) log_info "Warning: this restore does not put back $apart. Your settings keep them outside $INSTALL_DIR. Put them back yourself." ;;
+  esac
+}
+
+# find_apart FOLDER ENV BASE PIN OVERRIDE: prints which of images and uploads LibreChat does not keep in this
+# install, as Compose resolves these files in FOLDER, or "?" when that is not known. A service of our own shows
+# how Compose writes the right folders. The output holds every key, so it only goes through this pipe.
+find_apart() {
+  local dir="$1" facts name rest place found=""
+  shift
+  printf 'services:\n  librechat-folders:\n    image: none\n    volumes:\n      - ./images:/app/client/public/images\n      - ./uploads:/app/uploads\n' > "$WORK/folders.yml"
+  facts="$(compose_with "$@" -f "$WORK/folders.yml" --project-directory "$dir" config 2>/dev/null | awk '
+    function plain(s, rest) {
+      if (s ~ /^\047/) { s = substr(s, 2, length(s) - 2); gsub(/\047\047/, "\047", s) }
+      else if (s ~ /^"/) {
+        s = substr(s, 2, length(s) - 2); rest = s; gsub(/\\["\\]/, "", rest)
+        if (rest ~ /\\/) return "?"
+        gsub(/\\"/, "\"", s); gsub(/\\\\/, "\\", s)
+      }
+      gsub(/\$\$/, "$", s)
+      return s
+    }
+    /^[^ ]/ { top = $0 }
+    /^  [^ ]/ { service = $0 }
+    /^    [^ -]/ { key = $0; next }
+    top != "services:" || key != "    volumes:" { next }
+    /^      - / { source = ""; sub(/^      - /, "        ") }
+    sub(/^        source: /, "") { source = $0; next }
+    sub(/^        target: /, "") {
+      sub(/\/+$/, "")
+      if (service == "  librechat-folders:") right[$0] = source
+      else if (service == "  api:") { target[++count] = $0; from[count] = source }
+    }
+    END {
+      path["images"] = "/app/client/public/images"; path["uploads"] = "/app/uploads"
+      for (name in path) {
+        mounted = 0
+        if (right[path[name]] == "") print "?"
+        for (i = 1; i <= count; i++) {
+          if (index(target[i] "/", path[name] "/") != 1) continue
+          rest = substr(target[i], length(path[name]) + 1)
+          if (rest == "") mounted = 1
+          if (rest != "" || from[i] != right[path[name]]) print name "|" rest "|" plain(from[i])
+        }
+        if (!mounted) print name "||"
+      }
+    }')" || facts="?"
+  while IFS='|' read -r name rest place; do
+    case "$name:$place" in
+      :*) ;;
+      '?':*|*:'?') printf '?'; return 0 ;;
+      # The same folder can be written in another way, or reached through a link.
+      *:/*) [ "$place" = "$dir/$name$rest" ] || [ "$place" = "$INSTALL_DIR/$name$rest" ] || [ "$place" -ef "$INSTALL_DIR/$name$rest" ] || found="$found $name" ;;
+      *) found="$found $name" ;;
+    esac
+  done <<<"$facts"
+  case "$found" in *images*uploads*|*uploads*images*) printf 'images and uploads' ;; *images*) printf images ;; *uploads*) printf uploads ;; esac
 }
 
 # space_for DIR MB
@@ -1412,6 +1474,12 @@ check_savable() {
   check_settings "$INSTALL_DIR" "$INSTALL_DIR/.env" "$INSTALL_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.pin.yml" "$(override_file)"
   odd="$(find "$INSTALL_DIR/images/" "$INSTALL_DIR/uploads/" \( ! -type f ! -type d \) -o \( -type f -links +1 \) 2>/dev/null || true)"
   [ -z "$odd" ] || die "Links and special files cannot be backed up. Nothing was changed. Replace this one with a plain file: ${odd%%"$NL"*}"
+  APART="$(find_apart "$INSTALL_DIR" "$INSTALL_DIR/.env" "$INSTALL_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.pin.yml" "$(override_file)")"
+  case "$APART" in
+    '') ;;
+    '?') log_info "Warning: it is not known whether images and uploads will be in the backup. If your settings name other folders for them, save those separately." ;;
+    *) log_info "Warning: $APART will not be in the backup. Your settings keep them outside $INSTALL_DIR. Save them separately." ;;
+  esac
 }
 
 # Names running services from the user's own override. They are never stopped here.
@@ -1546,7 +1614,11 @@ make_archive() {
   rm -rf "$WORK"
   STAGE="$keep_stage" WORK="$SPOOL"
   note_archive "$dest" "$ARCHIVE_SHA"
-  log_info "Archive is complete: $dest"
+  case "$APART" in
+    '') log_info "Archive is complete: $dest" ;;
+    '?') log_info "Archive is written and checked: $dest"; log_info "It is not known whether images and uploads are in it. If your settings name other folders for them, save those separately." ;;
+    *) log_info "Archive is written and checked: $dest"; log_info "Not in it: $APART. Save them separately." ;;
+  esac
 }
 
 # ---------------------------------------------------------------- one engine for restore and rollback
@@ -1681,7 +1753,7 @@ SQL
 
 # The import is complete: only start and check, never import.
 start_imported() {
-  local version="$J_TARGET_VERSION" pin="$J_TARGET_PIN"
+  local version="$J_TARGET_VERSION" pin="$J_TARGET_PIN" apart
   if [ "$J_OP" = "update" ]; then version="$J_FROM_VERSION" pin="$J_FROM_PIN"; fi
   log_info "Starting LibreChat $version..."
   if ! start_and_check "$pin"; then
@@ -1691,7 +1763,12 @@ start_imported() {
   drop_old_files
   journal_clear
   if started_bundled "$version" "The data from $J_BACKUP_PATH"; then
-    log_info "LibreChat $version is running with the data from $J_BACKUP_PATH"
+    apart="$(find_apart "$INSTALL_DIR" "$INSTALL_DIR/.env" "$INSTALL_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.pin.yml" "$(override_file)")"
+    case "$apart" in
+      '') log_info "LibreChat $version is running with the data from $J_BACKUP_PATH" ;;
+      '?') log_info "LibreChat $version is running with the data from $J_BACKUP_PATH, but it is not known whether it uses the images and uploads from there" ;;
+      *) log_info "LibreChat $version is running with the data from $J_BACKUP_PATH, but without $apart: your settings keep them in another place" ;;
+    esac
   fi
   if say_safety; then
     log_info "To bring that data back, run:"

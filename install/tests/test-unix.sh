@@ -460,6 +460,36 @@ t_bundled_database() {
     lc $cmd; eq "$RC" 0 "$cmd"; no_journal
   done
 }
+t_folders_in_another_place() {
+  local pics="/app/client/public/images" text
+  mkdir -p "$ROOT/disk"
+  # Another folder, and a named volume.
+  for text in "$ROOT/disk:$pics|images" "files:/app/uploads|uploads"; do
+    fresh
+    api_settings "    volumes:"$'\n'"      - ${text%|*}"; text="${text#*|}"
+    lc backup; eq "$RC" 0 "backup"; has "Not in it: $text."; hasnt "Archive is complete"
+    lc update; eq "$RC" 0 "update"; has "Warning: $text will not be in the backup"; hasnt "Archive is complete"
+    lc restore "$A" --yes --allow-version-change; eq "$RC" 0 "restore"
+    has "Warning: this restore does not put back $text."; has "with the data from $A, but without $text"; no_journal
+  done
+  # With the override file of the backup only what is used after the restore counts.
+  lc backup "$H/apart.tar.gz"; printf 'services: {}\n' > "$D/docker-compose.override.yml"
+  lc restore "$H/apart.tar.gz" --yes --use-backup-override; eq "$RC" 0 "restore"; has "but without uploads"; has "Archive is complete: "
+  # Killed when only the end is missing.
+  killed 'rm *.librechat-journal' before restore "$H/apart.tar.gz" --yes
+  lc restore "$H/apart.tar.gz" --yes; eq "$RC" 0 "go on"; has "but without uploads"
+  # Nobody can tell.
+  fresh
+  STUB_FAIL='*folders.yml*' lc backup; eq "$RC" 0 "not known"; has "It is not known"; hasnt "Archive is complete"
+  # The normal setup, and the same folders written in another way.
+  ln -s "$D/uploads" "$ROOT/link"
+  for text in "" "    volumes:"$'\n'"      - $D/images:$pics"$'\n'"      - $ROOT/link:/app/uploads"; do
+    fresh
+    api_settings "$text"
+    lc backup; has "Archive is complete"; hasnt "Warning"; hasnt "Not in it"
+    lc restore "$A" --yes; eq "$RC" 0 "restore"; hasnt "Warning: this"; hasnt "but without"
+  done
+}
 t_own_services() {
   fresh
   add_container '{"id": "bot", "service": "bot"}'
