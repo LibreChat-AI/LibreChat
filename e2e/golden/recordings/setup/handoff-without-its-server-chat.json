@@ -54,6 +54,7 @@
         "model": "<agent main>",
         "tags": [],
         "title": "New Chat",
+        "titleDue": true,
         "updatedAt": "<time>",
         "user": "<user>"
       }

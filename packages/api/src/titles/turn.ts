@@ -62,9 +62,9 @@ export type TurnTitle = {
     signal: AbortSignal;
   }) => void;
   /** Once the reply is persisted, before the job completes (which also aborts its signal): a
-   *  stopped, truncated, refused or filtered turn (or a chat titled mid-turn) stops a title still
-   *  generating; otherwise `final` timing or a retry generates from the finished reply. Either way
-   *  the title stops following the job. */
+   *  stopped, truncated, refused or filtered turn (or a retry whose chat was titled mid-turn)
+   *  stops a title still generating; otherwise `final` timing or a retry generates from the
+   *  finished reply. Either way the title stops following the job. */
   finish: (input: {
     timing: string;
     stopped: boolean;
@@ -447,7 +447,7 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
       }
       if (isFailedReply(content, replyText)) {
         attempt.discard();
-      } else if (stopped || isTitleBlocked(client) || hasTitle(conversation)) {
+      } else if (stopped || isTitleBlocked(client) || (!isFirstTurn && hasTitle(conversation))) {
         attempt.stop();
       } else if (!isFirstTurn || timing !== 'immediate') {
         start(client, ready, false);

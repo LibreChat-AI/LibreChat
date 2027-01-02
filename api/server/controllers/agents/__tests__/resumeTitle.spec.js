@@ -192,9 +192,18 @@ function createFakeRedisStore() {
   const store = new Map();
   let clock = Date.now();
   const isAlive = (entry) => entry != null && (entry.expiresAt == null || entry.expiresAt > clock);
+  const removeKeys = (keys) => {
+    let removed = 0;
+    for (const k of Array.isArray(keys) ? keys : [keys]) {
+      if (store.delete(k)) removed += 1;
+    }
+    return removed;
+  };
   const client = {
     isOpen: true,
-    on: jest.fn(),
+    isReady: true,
+    on: jest.fn(() => client),
+    connect: jest.fn(async () => client),
     get: jest.fn(async (k) => {
       const entry = store.get(k);
       if (!isAlive(entry)) {
@@ -208,8 +217,8 @@ function createFakeRedisStore() {
       store.set(k, { value: v, expiresAt: typeof px === 'number' ? clock + px : null });
       return 'OK';
     }),
-    del: jest.fn(async (k) => (store.delete(k) ? 1 : 0)),
-    unlink: jest.fn(async (k) => (store.delete(k) ? 1 : 0)),
+    del: jest.fn(async (k) => removeKeys(k)),
+    unlink: jest.fn(async (k) => removeKeys(k)),
     eval: jest.fn(async (script, { keys, arguments: args }) => {
       if (script !== CLAIM_TITLE_MARKER_LUA) throw new Error('unexpected script');
       const [key] = keys;
@@ -238,8 +247,25 @@ function createFakeRedisStore() {
   return {
     client,
     store,
-    advance: (ms) => {
-      clock += ms;
+    expireAll: () => {
+      const expired = Date.now() - 1;
+      for (const [k, entry] of store.entries()) {
+        try {
+          const parsed = JSON.parse(entry.value);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            parsed.value &&
+            typeof parsed.value === 'object'
+          ) {
+            parsed.expires = expired;
+            parsed.value.expiresAt = expired;
+            store.set(k, { value: JSON.stringify(parsed), expiresAt: entry.expiresAt });
+          }
+        } catch {
+          store.delete(k);
+        }
+      }
     },
     makeKeyv: () => {
       const adapter = new KeyvRedis(client);
@@ -637,12 +663,14 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
     it('does not call the title model on Server B while Server A holds a live Redis marker, and retries once expired', async () => {
       const conversationId = 'convo-p1-redis';
       const redis = createFakeRedisStore();
+      const keyvA = redis.makeKeyv();
+      const keyvB = redis.makeKeyv();
       const serverA = makeTitleTasks({
-        markers: createKeyvTitleMarkers(() => redis.makeKeyv()),
+        markers: createKeyvTitleMarkers(() => keyvA),
         convoStore,
       });
       const serverB = makeTitleTasks({
-        markers: createKeyvTitleMarkers(() => redis.makeKeyv()),
+        markers: createKeyvTitleMarkers(() => keyvB),
         convoStore,
       });
 
@@ -668,33 +696,38 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
       });
       addTitle.generateTitle = resumedGenerate;
 
-      await admitPauseAndResume({
-        conversationId,
-        convoRow: convoStore.get(conversationId),
-        startBody: {
-          text: 'Follow-up on Server B while Server A runs title',
-          parentMessageId: 'turn1-resp',
-        },
-        generateTitle: jest.fn(async () => 'Should Not Run'),
-        addTitle,
-      });
+      try {
+        await admitPauseAndResume({
+          conversationId,
+          convoRow: convoStore.get(conversationId),
+          startBody: {
+            text: 'Follow-up on Server B while Server A runs title',
+            parentMessageId: 'turn1-resp',
+          },
+          generateTitle: jest.fn(async () => 'Should Not Run'),
+          addTitle,
+        });
 
-      expect(resumedGenerate).not.toHaveBeenCalled();
-      expect(addTitle).not.toHaveBeenCalled();
+        expect(redis.client.eval).toHaveBeenCalled();
+        expect(resumedGenerate).not.toHaveBeenCalled();
+        expect(addTitle).not.toHaveBeenCalled();
 
-      // Server A's attempt settles with no title; a later resumed turn on Server B claims and titles once.
-      await serverAAttempt.release();
+        // Server A's marker expires without settling; a later resumed turn on Server B claims and titles once.
+        redis.expireAll();
 
-      await admitPauseAndResume({
-        conversationId,
-        convoRow: convoStore.get(conversationId),
-        startBody: {
-          text: 'Later follow-up on Server B after Server A settled',
-          parentMessageId: 'turn2-resp',
-        },
-        generateTitle: jest.fn(async () => 'Should Not Run'),
-        addTitle,
-      });
+        await admitPauseAndResume({
+          conversationId,
+          convoRow: convoStore.get(conversationId),
+          startBody: {
+            text: 'Later follow-up on Server B after Server A marker expired',
+            parentMessageId: 'turn2-resp',
+          },
+          generateTitle: jest.fn(async () => 'Should Not Run'),
+          addTitle,
+        });
+      } finally {
+        await serverAAttempt.release();
+      }
 
       expect(resumedGenerate).toHaveBeenCalledTimes(1);
       expect(convoStore.get(conversationId).title).toBe('Server B Title');

@@ -288,6 +288,49 @@ describe('admitTurnTitle', () => {
     }
   });
 
+  it('keeps running a first-turn title in finish after a mid-turn rename (final and immediate)', async () => {
+    const renamed = { title: 'Renamed Mid-Turn', titleSetByUser: true };
+
+    const finalTasks = createTasks();
+    const finalTitle = await admitTurnTitle(
+      { tasks: finalTasks.tasks, generate: jest.fn() },
+      request(),
+      firstTurn,
+    );
+    finalTitle?.begin({ timing: 'final', client, ready, signal: new AbortController().signal });
+    finalTitle?.finish({
+      timing: 'final',
+      stopped: false,
+      client,
+      ready,
+      conversation: renamed,
+    });
+    expect(finalTasks.attempt.stop).not.toHaveBeenCalled();
+    expect(finalTasks.runs).toHaveLength(1);
+
+    const immediateTasks = createTasks();
+    const immediateTitle = await admitTurnTitle(
+      { tasks: immediateTasks.tasks, generate: jest.fn() },
+      request(),
+      firstTurn,
+    );
+    immediateTitle?.begin({
+      timing: 'immediate',
+      client,
+      ready,
+      signal: new AbortController().signal,
+    });
+    immediateTitle?.finish({
+      timing: 'immediate',
+      stopped: false,
+      client,
+      ready,
+      conversation: renamed,
+    });
+    expect(immediateTasks.attempt.stop).not.toHaveBeenCalled();
+    expect(immediateTasks.runs).toHaveLength(1);
+  });
+
   it('clears titleDue and releases when the resolved endpoint disables titles', async () => {
     const { tasks, attempt, runs } = createTasks();
     const req: TurnTitleRequest = {
