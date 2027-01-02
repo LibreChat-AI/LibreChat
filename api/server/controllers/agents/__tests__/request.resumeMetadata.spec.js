@@ -308,6 +308,7 @@ jest.mock('@librechat/api', () => ({
   describeCreatedTurn: (...args) =>
     jest.requireActual('@librechat/api').describeCreatedTurn(...args),
   admitTurnTitle: (...args) => jest.requireActual('@librechat/api').admitTurnTitle(...args),
+  startTitleFields: (...args) => jest.requireActual('@librechat/api').startTitleFields(...args),
   getPreliminaryResponseMessageId: jest.requireActual(
     '../../../../../packages/api/src/utils/message',
   ).getPreliminaryResponseMessageId,
@@ -1566,6 +1567,7 @@ describe('ResumableAgentController resume metadata', () => {
         expect(mockGetConvo).toHaveBeenCalledWith('user-123', conversationId, {
           omitMessages: true,
           contextAnchor: true,
+          titleDue: true,
         });
       } else {
         expect(mockGetConvo).not.toHaveBeenCalled();
@@ -7153,6 +7155,7 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockGetConvo).toHaveBeenCalledWith('user-123', 'conversation-123', {
       omitMessages: true,
       contextAnchor: true,
+      titleDue: true,
     });
     expect(req.resolvedConversation).toBe(storedConversation);
     expect(req.conversationCreatedAt).toBe('2026-06-07T00:00:00.000Z');
@@ -8561,6 +8564,51 @@ describe('ResumableAgentController resume metadata', () => {
           titleTasks.admit = original;
           if (env === undefined) delete process.env.TITLE_CONVO;
           else process.env.TITLE_CONVO = env;
+        }
+      },
+    );
+
+    it.each([
+      ['due untitled chat on regenerate', { title: 'New Chat', titleDue: true }, true],
+      ['old untitled chat without titleDue', { title: 'New Chat' }, false],
+      [
+        'manually named New Chat',
+        { title: 'New Chat', titleSetByUser: true, titleDue: true },
+        false,
+      ],
+    ])(
+      'signals titlePending only when retrying a %s',
+      async (_label, resolvedConversation, expectedPending) => {
+        const res = createResumableResponse();
+        const initialize = jest.fn().mockRejectedValue(new Error('fixture stops after startup'));
+        await AgentController(
+          {
+            user: { id: 'user-123' },
+            resolvedConversation,
+            body: {
+              text: 'Explain quantum entanglement clearly',
+              messageId: 'retry-msg',
+              parentMessageId: 'msg-1',
+              overrideParentMessageId: 'msg-1',
+              isRegenerate: true,
+              conversationId: 'convo-retry-1',
+              endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+            },
+            config: {},
+          },
+          res,
+          jest.fn(),
+          initialize,
+          jest.fn(),
+        );
+        expect(res.status).toHaveBeenCalledWith(200);
+        const startBody = res.json.mock.calls[0][0];
+        if (expectedPending) {
+          expect(startBody.titlePending).toBe(true);
+          expect(titleTasks.admit).toHaveBeenCalledTimes(1);
+        } else {
+          expect(startBody).not.toHaveProperty('titlePending');
+          expect(titleTasks.admit).not.toHaveBeenCalled();
         }
       },
     );

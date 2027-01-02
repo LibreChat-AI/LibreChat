@@ -244,6 +244,8 @@ const loadTools = async ({
       }
       return filterSelectedToolkitTools(
         await createOpenAIImageTools({
+          saveBase64Image: options.saveBase64Image,
+          agentKey: credentials.has('image_gen_oai'),
           ...authValues,
           isAgent: !!agent,
           req: options.req,
@@ -270,6 +272,7 @@ const loadTools = async ({
         dynamicToolContextMap.gemini_image_gen = toolContext;
       }
       return createGeminiImageTool({
+        agentKey: credentials.has('gemini_image_gen'),
         ...authValues,
         isAgent: !!agent,
         req: options.req,

@@ -77,6 +77,7 @@ import {
   genTitleQueryKey,
   queueTitleGeneration,
   TITLE_STREAM_RETRIES,
+  clearTitleGenerationState,
   isTitleGenerationProcessed,
   markTitleGenerationProcessed,
 } from '../queries';
@@ -449,5 +450,30 @@ describe('useTitleGeneration — title stream', () => {
     rerender({ enabled: false });
 
     expect(streams[0].signal.aborted).toBe(true);
+  });
+
+  it('re-opens the title stream on retry after an earlier turn settled without a title and notifies onTitle', () => {
+    clearTitleGenerationState();
+    const id = 'stream-retry-after-fail';
+    const { transport, streams } = createTransport();
+    const onTitle = jest.fn();
+
+    renderHook(() => useTitleGeneration(true, transport, onTitle));
+    act(() => queueTitleGeneration(id));
+    expect(streams).toHaveLength(1);
+    streams[0].emit(finalFrame(true));
+    expect(isTitleGenerationProcessed(id)).toBe(true);
+
+    act(() => queueTitleGeneration(id, { retry: true }));
+    expect(streams).toHaveLength(2);
+    streams[1].emit(titleFrame(id, 'Recovered Title'));
+    streams[1].emit(finalFrame(true));
+
+    expect(onTitle).toHaveBeenCalledWith(id, {
+      title: 'Recovered Title',
+      titleSetByUser: undefined,
+      titleRevision: undefined,
+    });
+    expect(isTitleGenerationProcessed(id)).toBe(true);
   });
 });

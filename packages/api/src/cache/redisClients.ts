@@ -281,6 +281,7 @@ export {
   keyvRedisClient,
   keyvRedisClientReady,
   waitForKeyvRedisClient,
+  runKeyvRedisScript,
   evalKeyvRedisScript,
   handleKeyvRedisError,
 };

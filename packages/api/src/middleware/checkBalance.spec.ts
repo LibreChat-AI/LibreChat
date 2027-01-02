@@ -1,7 +1,8 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { logger, createMethods, createModels } from '@librechat/data-schemas';
+import { logger, createMethods, createModels, createTxMethods } from '@librechat/data-schemas';
 import {
+  EModelEndpoint,
   ViolationTypes,
   MIN_BALANCE_RESERVATION_TTL_MS,
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
@@ -9,6 +10,7 @@ import {
 import type { BalanceConfig, IBalance } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { BalanceReservation, CheckBalanceDeps } from './checkBalance';
+import type { EndpointTokenConfig } from '~/types/tokens';
 import type { ServerRequest } from '~/types/http';
 import {
   checkBalance,
@@ -16,6 +18,8 @@ import {
   withBalanceReservations,
   takeOverBalance,
 } from './checkBalance';
+import { findMatchingPattern, matchModelName } from '~/utils';
+import { prepareTokenSpend } from '~/agents/transactions';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -504,6 +508,69 @@ describe('checkBalance', () => {
       expect(kept.release).toHaveBeenCalledTimes(1);
       expect(failed.release).toHaveBeenCalledTimes(1);
     });
+  });
+
+  describe('pricing parity with prepareTokenSpend', () => {
+    const pricing = createTxMethods(mongoose, {
+      matchModelName: (model, endpoint) => matchModelName(model, endpoint as EModelEndpoint),
+      findMatchingPattern: (model, values) => findMatchingPattern(model, values) ?? undefined,
+    });
+
+    it.each<{
+      label: string;
+      endpoint: string;
+      model: string;
+      amount?: number;
+      endpointTokenConfig?: EndpointTokenConfig;
+    }>([
+      { label: 'deepseek / gpt-4o', endpoint: 'deepseek', model: 'gpt-4o' },
+      { label: 'grok / claude-opus-4', endpoint: 'grok', model: 'claude-opus-4' },
+      { label: 'deepseek / deepseek-chat', endpoint: 'deepseek', model: 'deepseek-chat' },
+      {
+        label: 'gemini / gemini-3.1-pro-preview (250k)',
+        endpoint: 'gemini',
+        model: 'gemini-3.1-pro-preview',
+        amount: 250_000,
+      },
+      {
+        label: 'deepseek / gpt-4o (completion only)',
+        endpoint: 'deepseek',
+        model: 'gpt-4o',
+        endpointTokenConfig: { 'gpt-4o': { completion: 20 } },
+      },
+      {
+        label: 'deepseek / gpt-4o (both prices)',
+        endpoint: 'deepseek',
+        model: 'gpt-4o',
+        endpointTokenConfig: { 'gpt-4o': { prompt: 7, completion: 20 } },
+      },
+      { label: 'openAI / gpt-4o', endpoint: EModelEndpoint.openAI, model: 'gpt-4o' },
+    ])(
+      'holds what prepareTokenSpend charges for $label',
+      async ({ endpoint, model, amount = 10_000, endpointTokenConfig }) => {
+        const [{ tokenValue }] = prepareTokenSpend(
+          { user: 'user-1', model, context: 'message', conversationId: 'c', endpointTokenConfig },
+          { promptTokens: amount },
+          pricing,
+        );
+        const charged = Math.abs(tokenValue);
+        const deps = createMockDeps({
+          getMultiplier: (params) =>
+            pricing.getMultiplier(params as Parameters<typeof pricing.getMultiplier>[0]),
+        });
+
+        const held = await checkBalance(
+          { req, res, txData: { ...baseTxData, endpoint, model, amount, endpointTokenConfig } },
+          deps,
+        );
+        try {
+          expect(held.credits).toBe(charged);
+          expect(reserveRequest(deps).amount).toBe(charged);
+        } finally {
+          await held.release();
+        }
+      },
+    );
   });
 
   describe('against a real balance store', () => {

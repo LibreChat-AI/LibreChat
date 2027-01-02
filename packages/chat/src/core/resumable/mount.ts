@@ -44,12 +44,18 @@ function attachStartedStream(
   host.pane.setStreamId(newStreamId);
   // Optimistically add to active jobs
   host.cache.addActiveJob(newStreamId);
-  // Queue title generation if this is a new conversation (first message).
-  // Skip temporary conversations: the server never generates titles for
-  // them, so polling would 404 indefinitely.
+  // Queue title generation when this turn starts a new conversation (unless the server explicitly
+  // reports titles are off) or retries a title for an untitled existing conversation.
+  // Skip temporary conversations: the server never generates titles for them.
   const isNewConvo = isInitialNewConversation(submission);
-  if (isNewConvo && !submission.isTemporary) {
-    host.cache.queueTitleGeneration(newStreamId);
+  if (!submission.isTemporary) {
+    if (isNewConvo && startResult.titlePending !== false) {
+      host.cache.queueTitleGeneration(newStreamId);
+    } else if (!isNewConvo && startResult.titlePending === true) {
+      host.cache.queueTitleGeneration(newStreamId, { retry: true });
+    } else if (!isNewConvo && resumed) {
+      queueRestoredTitle(host, submission, { retry: true });
+    }
   }
   // The host adopts the composer before the address bar leaves its source route.
   const streamSubmission = host.cache.addOptimisticConversation(newStreamId, submission);
@@ -143,7 +149,11 @@ async function settleStartResult(
 
 /** A reload forgets which titles were pending, and a resumed first turn's title no longer rides
  *  its chat stream: an untitled chat re-attached here asks again whether one is on the way. */
-function queueRestoredTitle(host: MountContext['host'], submission: MountContext['submission']) {
+function queueRestoredTitle(
+  host: MountContext['host'],
+  submission: MountContext['submission'],
+  options?: { retry?: boolean },
+) {
   const conversationId = submission.conversation?.conversationId;
   if (!conversationId || conversationId === Constants.NEW_CONVO || submission.isTemporary) {
     return;
@@ -156,7 +166,10 @@ function queueRestoredTitle(host: MountContext['host'], submission: MountContext
   ) {
     return;
   }
-  host.cache.queueTitleGeneration(conversationId, { restored: true });
+  host.cache.queueTitleGeneration(
+    conversationId,
+    options?.retry ? { restored: true, retry: true } : { restored: true },
+  );
 }
 
 /** Starts the submission's generation, or re-attaches to the one it resumes. */

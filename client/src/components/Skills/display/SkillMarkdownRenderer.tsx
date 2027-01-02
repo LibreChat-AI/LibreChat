@@ -2,8 +2,8 @@ import { memo, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { apiBaseUrl } from 'librechat-data-provider';
 import { toAbsoluteLinkPath } from '@librechat/chat';
-import { MATH_REMARK } from '@librechat/chat/components';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
+import { MATH_REMARK, toFragmentHref, fragmentLinkProps } from '@librechat/chat/components';
 import type { AnchorHTMLAttributes } from 'react';
 import type { Element } from 'hast';
 import {
@@ -99,6 +99,16 @@ function SkillMarkdownLink({
 }: SkillMarkdownLinkProps) {
   const workspace = useWorkspace();
   const { search } = useLocation();
+  const fragment = toFragmentHref(href);
+
+  if (fragment != null) {
+    return (
+      <a {...props} {...fragmentLinkProps(fragment)}>
+        {children}
+      </a>
+    );
+  }
+
   const fileRoute = href
     ? getSkillFileRoute(workspace, skillId, currentFilePath, href, search)
     : null;

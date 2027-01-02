@@ -132,6 +132,37 @@ describe('mountSubmission', () => {
     expect(host.stream.reconnectToStream).toHaveBeenCalledTimes(1);
   });
 
+  it('queues a retry title only when the server signals titlePending on an existing chat, and skips new chats with titlePending false', async () => {
+    const retry = setup();
+    (retry.host.start as jest.Mock).mockResolvedValue({
+      streamId: 'c-1',
+      generationCreatedAt: 5,
+      titlePending: true,
+    });
+    mountSubmission(retry.run, retry.host, submission);
+    await flush();
+    expect(retry.host.cache.queueTitleGeneration).toHaveBeenCalledWith('c-1', { retry: true });
+
+    const ordinary = setup();
+    (ordinary.host.start as jest.Mock).mockResolvedValue({
+      streamId: 'c-1',
+      generationCreatedAt: 5,
+    });
+    mountSubmission(ordinary.run, ordinary.host, submission);
+    await flush();
+    expect(ordinary.host.cache.queueTitleGeneration).not.toHaveBeenCalled();
+
+    const disabled = setup();
+    (disabled.host.start as jest.Mock).mockResolvedValue({
+      streamId: 'c-9',
+      generationCreatedAt: 5,
+      titlePending: false,
+    });
+    mountSubmission(disabled.run, disabled.host, newChat);
+    await flush();
+    expect(disabled.host.cache.queueTitleGeneration).not.toHaveBeenCalled();
+  });
+
   it.each([
     { owns: true, snapshotId: 'c-9', paneId: String(Constants.NEW_CONVO), expected: 'c-9' },
     {

@@ -442,7 +442,10 @@ describe('subagent child-thread write policy', () => {
 
     expect(response.status).toBe(409);
     expect(response.body).toEqual({ error: CHILD_THREAD_READ_ONLY_ERROR });
-    expect(getConvo).toHaveBeenCalledWith('user-1', reservedThreadId, { omitMessages: true });
+    expect(getConvo).toHaveBeenCalledWith('user-1', reservedThreadId, {
+      omitMessages: true,
+      titleDue: true,
+    });
   });
 
   it('keeps the shared policy owner-scoped and treats child lineage as immutable', async () => {

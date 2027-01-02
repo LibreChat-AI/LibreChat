@@ -198,6 +198,8 @@ jest.mock('~/server/services/Endpoints/agents/eventChildLease', () => ({
   acquireEventChildGenerationLease: (...args) => mockAcquireEventChildGenerationLease(...args),
 }));
 
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
+
 jest.mock('~/server/services/PermissionService', () => ({
   checkPermission: (...args) => mockCheckPermission(...args),
 }));
@@ -4737,6 +4739,11 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
 
     it('persists the response, claims terminal ownership, emits done, finishes, and prunes', async () => {
+      mockGetConvo.mockResolvedValue({
+        conversationId: CONVO_ID,
+        title: 'New Chat',
+        titleDue: true,
+      });
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
       await post(approveBody());
       await settled;
@@ -4777,6 +4784,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         requestMessage: { messageId: USER_MSG_ID, isCreatedByUser: true },
       });
       expect(typeof finalEvent.title).toBe('string');
+      expect(finalEvent.conversation).not.toHaveProperty('titleDue');
 
       expect(mockGenerationJobManager.claimTerminalJob).toHaveBeenCalledWith(
         CONVO_ID,

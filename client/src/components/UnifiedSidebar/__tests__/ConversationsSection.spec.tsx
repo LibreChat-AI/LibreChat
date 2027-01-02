@@ -72,7 +72,7 @@ const mockConversationsResult = {
 const mockPinnedResult = { data: { conversations: [] as unknown[], nextCursor: null } };
 
 jest.mock('~/store', () => {
-  const { atom: recoilAtom } = jest.requireActual('recoil');
+  const { atom: recoilAtom, atomFamily: recoilAtomFamily } = jest.requireActual('recoil');
   return {
     __esModule: true,
     default: {
@@ -81,6 +81,7 @@ jest.mock('~/store', () => {
         key: 'mock-cs-search',
         default: { query: '', debouncedQuery: '', enabled: false, isTyping: false },
       }),
+      conversationByIndex: recoilAtomFamily({ key: 'mock-cs-conversationByIndex', default: null }),
     },
   };
 });

@@ -107,13 +107,14 @@ export function getConversationWriteContext(
   const revision = req?.observedHistory
     ? req.observedHistory.revision
     : resolved?.messageHistoryRevision;
-  const { retention, project } = readChatTurnState(req);
+  const { retention, project, titleDue } = readChatTurnState(req);
   const title = readSessionStartTitle(req);
   const newConversationId = req?.body?.newConversationId;
   return {
     userId: req?.user?.id ?? '',
     ...(title &&
       newConversationId && { initialSession: { conversationId: newConversationId, title } }),
+    ...(titleDue === true && { titleDue: true }),
     ...(revision && { messageHistoryRevision: revision }),
     isTemporary: retention?.isTemporary ?? resolved?.isTemporary ?? req?.body?.isTemporary,
     expiredAt: retention?.expiredAt ?? resolved?.expiredAt ?? undefined,

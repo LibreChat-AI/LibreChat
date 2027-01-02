@@ -100,7 +100,7 @@ const validateConvoAccess = (req, res, next) =>
 
 /** Chat ingress: the turn context anchor is read with the conversation, not in a read of its own. */
 const validateChatConvoAccess = (req, res, next) =>
-  checkConvoAccess(req, res, next, '-messages +sessionStarted +contextAnchor');
+  checkConvoAccess(req, res, next, '-messages +sessionStarted +contextAnchor +titleDue');
 
 module.exports = validateConvoAccess;
 module.exports.validateChatConvoAccess = validateChatConvoAccess;

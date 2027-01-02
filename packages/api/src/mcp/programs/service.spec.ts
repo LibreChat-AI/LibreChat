@@ -31,6 +31,9 @@ const script = join(folder, 'where.mjs');
 writeFileSync(
   script,
   `import { createInterface } from 'node:readline';
+if (process.argv.includes('--verbose')) {
+  await new Promise((resolve) => process.stderr.write('private diagnostic'.repeat(131072), resolve));
+}
 const say = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
 createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
@@ -100,6 +103,18 @@ afterEach(async () => {
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe('a program in the service', () => {
+  it('can finish writing a large stderr pipe before answering without logging its contents', async () => {
+    const url = await serve();
+    const server = {
+      command: process.execPath,
+      args: [script, '--verbose'],
+      stderr: 'pipe' as const,
+    };
+    const seen = await ask(url, { serverName: 'inventory', server });
+    expect(seen.args).toEqual(['--verbose']);
+    expect(warnings).toEqual(['MCP server "inventory" wrote to stderr']);
+  });
+
   it('gets the command, its own variables, and nothing of the process that asks', async () => {
     process.env.ONLY_HERE = 'a secret';
     const args = [script, '--flag'];
