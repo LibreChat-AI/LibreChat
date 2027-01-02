@@ -919,6 +919,46 @@ describe('stored server lookup when a name exists in both config file and databa
     );
     const updated = await mongoose.models.MCPServer.findById(stored.config.dbId).lean();
     expect(updated.config.title).toBe('Updated Stored Server');
+
+    const keyed = await realRegistry.addServer(
+      'temp',
+      {
+        type: 'streamable-http',
+        url: 'https://keyed.example.com/mcp',
+        title: 'Keyed Server',
+        apiKey: { source: 'admin', authorization_type: 'bearer', key: 'stored-admin-key' },
+      },
+      'DB',
+      owner.id,
+    );
+    inspectSpy.mockImplementation(async (_serverName, config) => {
+      if (config.apiKey?.source === 'admin' && config.apiKey.key !== 'stored-admin-key') {
+        throw new Error('Unauthorized');
+      }
+      return { ...config, requiresOAuth: config.requiresOAuth ?? false };
+    });
+    const keyedRes = createRes();
+    await updateMCPServerController(
+      {
+        user: manager,
+        params: { serverName: keyed.serverName },
+        body: {
+          config: {
+            type: 'streamable-http',
+            url: 'https://keyed.example.com/mcp',
+            title: 'Keyed Server Updated',
+            apiKey: { source: 'admin', authorization_type: 'bearer' },
+          },
+        },
+      },
+      keyedRes,
+    );
+
+    expect(keyedRes.status).toHaveBeenCalledWith(200);
+    expect(await realRegistry.getStoredServerConfig(keyed.serverName)).toMatchObject({
+      title: 'Keyed Server Updated',
+      apiKey: expect.objectContaining({ source: 'admin', key: 'stored-admin-key' }),
+    });
   });
 
   it('reads the stored server when deleting a name that also exists in the config file', async () => {

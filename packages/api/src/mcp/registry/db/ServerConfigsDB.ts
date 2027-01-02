@@ -479,6 +479,16 @@ export class ServerConfigsDB implements IServerConfigsRepositoryInterface {
   }
 
   /**
+   * Reads a stored MCP server configuration directly by id without checking sharing entries.
+   * The caller must have already authorized the request for this server.
+   */
+  public async getById(id: string): Promise<ParsedServerConfig | undefined> {
+    const server = await this._dbMethods.findMCPServerByObjectId(id);
+    if (!server) return undefined;
+    return await this.mapDBServerToParsedConfig(server);
+  }
+
+  /**
    * Retrieves a single MCP server configuration by its serverName.
    * @param serverName - The serverName of the server to retrieve
    * @param userId - the user id provide the scope of the request. If the user Id is not provided, only publicly visible servers are returned.

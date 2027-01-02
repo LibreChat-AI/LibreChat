@@ -30,8 +30,8 @@ export interface ErasureResolverDeps {
   /** Shared-server OAuth cleanup is wired only when the host has an MCP OAuth runtime. */
   mcpOAuth?: {
     getRegistry: () => {
-      getStoredServerConfig: (
-        serverName: string,
+      getStoredServerConfigById: (
+        id: string,
       ) => ReturnType<NonNullable<MCPOAuthErasureHooks['getServerConfig']>>;
       resolveAllowlists: (options: {
         userId: string;
@@ -179,8 +179,8 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           await deps.getMCPManager()?.disconnectUserConnection(id, serverName);
         },
         mcpOAuth: oauth && {
-          getServerConfig: (serverName) =>
-            inTargetTenant(async () => oauth.getRegistry().getStoredServerConfig(serverName)),
+          getServerConfig: (_serverName, serverId) =>
+            inTargetTenant(async () => oauth.getRegistry().getStoredServerConfigById(serverId)),
           getUserPrincipals: (candidateId) =>
             inTargetTenant(async () => oauth.getUserPrincipals({ userId: candidateId })),
           resolveAllowlists: (candidateId) =>

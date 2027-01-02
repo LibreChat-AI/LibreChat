@@ -732,6 +732,15 @@ export class MCPServersRegistry {
     return this.dbConfigsRepo.getByName(serverName);
   }
 
+  /**
+   * Reads the database-stored server config for this id directly, without consulting
+   * configuration-file, config-override, or plugin entries. The caller must have already
+   * authorized the request for this server.
+   */
+  public async getStoredServerConfigById(id: string): Promise<t.ParsedServerConfig | undefined> {
+    return this.dbConfigsRepo.getById(id);
+  }
+
   /** Whether this process can use what the leader stored for librechat.yaml's servers. */
   public async isReadable(): Promise<boolean> {
     return (await this.cacheConfigsRepo.isReadable?.()) ?? true;
@@ -1468,7 +1477,8 @@ export class MCPServersRegistry {
   /**
    * Inspects an update without mutating its backing repository. Callers that must
    * coordinate an external fence with persistence can prepare first, fence, and
-   * then commit the returned config.
+   * then commit the returned config. For DB-backed servers, the caller must have
+   * already authorized the update.
    */
   public async inspectServerUpdate(
     serverName: string,
@@ -1482,7 +1492,10 @@ export class MCPServersRegistry {
     // Merge an equivalent update's existing admin API key for inspection.
     let configForInspection = { ...config };
     if (config.apiKey?.source === 'admin' && !config.apiKey?.key) {
-      const existingConfig = await configRepo.get(serverName, userId);
+      const existingConfig =
+        storageLocation === 'DB'
+          ? await this.dbConfigsRepo.getByName(serverName)
+          : await configRepo.get(serverName, userId);
       if (existingConfig?.apiKey?.key) {
         requireApiKeyReentryForRebinding(existingConfig, config);
         configForInspection = {

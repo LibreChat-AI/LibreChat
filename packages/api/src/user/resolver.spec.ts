@@ -101,7 +101,7 @@ describe('createErasureResolver', () => {
 
   it('builds the shared-server OAuth hooks for the target account', async () => {
     const registry = {
-      getStoredServerConfig: jest.fn().mockResolvedValue({ url: 'https://srv' }),
+      getStoredServerConfigById: jest.fn().mockResolvedValue({ url: 'https://srv' }),
       resolveAllowlists: jest.fn().mockResolvedValue({}),
     };
     const mcpOAuth = {
@@ -118,8 +118,8 @@ describe('createErasureResolver', () => {
     await erasure.mcpOAuth?.invalidateUserTools?.('other-user', 'srv');
     await erasure.mcpOAuth?.disconnectUser?.('other-user', 'srv');
 
-    /** Cleanup reads the stored server directly once erasure resolves its target. */
-    expect(registry.getStoredServerConfig).toHaveBeenCalledWith('srv');
+    /** Cleanup reads the stored server by its id once erasure resolves its target. */
+    expect(registry.getStoredServerConfigById).toHaveBeenCalledWith('srv-id');
     expect(mcpOAuth.getUserPrincipals).toHaveBeenCalledWith({ userId: 'other-user' });
     expect(registry.resolveAllowlists).toHaveBeenCalledWith({ userId: 'other-user' });
     expect(deps.invalidateCachedTools).toHaveBeenCalledWith({
@@ -144,7 +144,7 @@ describe('createErasureResolver', () => {
       return [];
     };
     const registry = {
-      getStoredServerConfig: jest.fn(record('config')),
+      getStoredServerConfigById: jest.fn(record('config')),
       resolveAllowlists: jest.fn(record('allowlists')),
     };
     const { deps } = createDeps({
