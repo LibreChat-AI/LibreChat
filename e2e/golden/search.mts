@@ -2,16 +2,23 @@ import http from 'node:http';
 import type { Json } from './json.mts';
 import { at, readJson } from './json.mts';
 
-/** The file search service, for chats that get the text found in their files in the prompt. */
+/** The file search service. It finds the same text in a file as the whole file holds. */
 export class Search {
-  /** What was searched for in which file, oldest first. */
+  /** What was searched for in which file, oldest first. Without a query, all of it was read. */
   readonly asked: Json[] = [];
   private server = http.createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    const whole = /^\/documents\/([^/]+)\/context$/.exec(req.url ?? '');
+    if (whole) {
+      this.asked.push({ file: whole[1] });
+      res.end(JSON.stringify(`Text of ${whole[1]}`));
+      return;
+    }
     const body = await readJson(req);
     const file = at(body, 'file_id');
     this.asked.push({ file, query: at(body, 'query') });
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify([[{ page_content: `Text of ${String(file)}` }, 0.1]]));
+    const found = { page_content: `Text of ${String(file)}`, metadata: { source: 'paint.txt' } };
+    res.end(JSON.stringify([[found, 0.1]]));
   });
 
   /** Returns the address the app reaches it at. */

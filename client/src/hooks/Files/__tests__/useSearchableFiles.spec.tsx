@@ -20,6 +20,11 @@ jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return { ...actual, dataService: { ...actual.dataService, getFileExclusion: jest.fn() } };
 });
+let permitted = true;
+jest.mock('~/hooks/Roles/useHasAccess', () => ({
+  __esModule: true,
+  default: () => permitted,
+}));
 jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
   __esModule: true,
   default: () => ({ canUse: true }),
@@ -102,7 +107,20 @@ function show({
 }
 
 describe('useSearchableFiles', () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    permitted = true;
+    jest.restoreAllMocks();
+  });
+
+  it.each<[string, Case]>([
+    ['a file of an earlier message', {}],
+    ['a file of the project', { projectFiles: ['any'] }],
+  ])('is off for a role that may not search, which asks for nothing: %s', (_label, input) => {
+    permitted = false;
+    const { read, result } = show(input);
+    expect(result.current).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+  });
 
   it.each<[string, Case, boolean]>([
     ['a file of an earlier message', {}, true],

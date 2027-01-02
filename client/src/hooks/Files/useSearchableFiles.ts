@@ -12,6 +12,7 @@ import {
 import type { TFile, TMessage } from 'librechat-data-provider';
 import { useFileExclusionQuery, useGetStartupConfig, useProjectQuery } from '~/data-provider';
 import { useChatContext, useFileMapContext } from '~/Providers';
+import useFileSearchAccess from './useFileSearchAccess';
 import { ephemeralAgentByConvoId } from '~/store';
 
 const NO_FILES: string[] = [];
@@ -27,8 +28,10 @@ export default function useSearchableFiles(): boolean {
   const choice = useRecoilValue(ephemeralAgentByConvoId(conversationId))?.file_search;
   const { data: startupConfig } = useGetStartupConfig();
   const fileMap = useFileMapContext();
+  const permitted = useFileSearchAccess(conversation?.agent_id, conversation?.spec);
   const { data: project } = useProjectQuery(conversation?.chatProjectId, { enabled: false });
   const undecided =
+    permitted &&
     choice === undefined &&
     startupConfig?.fileSearchOffered === true &&
     conversation?.endpoint != null &&

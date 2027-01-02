@@ -12,6 +12,7 @@ import {
 import type { AppConfig, FileMethods } from '@librechat/data-schemas';
 import type { Agent, TModelSpec } from 'librechat-data-provider';
 import type { createRagContextHandlers } from '~/files/rag/context';
+import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { TurnCaller, TurnScope } from '../scope';
 import type { ThreadMessage } from '~/utils/message';
 import { readBranchFiles, readChatTurnState, updateChatTurnState } from './state';
@@ -47,6 +48,8 @@ interface FileSearchTurn {
   modelSpec: TModelSpec | null;
   /** A second model answers too, and its own spec may say nothing about File Search. */
   compares: boolean;
+  /** What the person's role may use, read once per request. */
+  resolveGrants: () => Promise<Pick<ToolRoleGrants, 'fileSearch'>>;
 }
 
 interface FileSources {
@@ -65,7 +68,8 @@ interface FileSearch {
 
 /**
  * Whether the deployment gives a direct chat with files the tool while nobody has chosen. The
- * startup config carries it too, so the switch shows what the turn does.
+ * startup config carries it too, so the switch shows what the turn does. It says nothing about the
+ * person's role, which whoever asks has to check as well.
  */
 export function isFileSearchOffered(
   config: Pick<AppConfig, 'config' | 'endpoints'>,
@@ -93,6 +97,7 @@ export function createFileSearch({
   endpoint,
   compares,
   modelSpec,
+  resolveGrants,
 }: FileSearchTurn): FileSearch {
   const choice = resolveSpecUserToggle(toggle, modelSpec, 'file_search') ?? modelSpec?.fileSearch;
   const direct = !isAgentsEndpoint(endpoint);
@@ -102,7 +107,8 @@ export function createFileSearch({
 
   return {
     async find({ project, conversation, requestFiles, conversationId, parentMessageId }, db) {
-      if (!reads) return false;
+      /** The role first: nothing is read for somebody who may not search. */
+      if (!reads || !(await resolveGrants()).fileSearch) return false;
       const { user } = scope;
       const readBranch = async () => {
         if (!conversationId || !parentMessageId || parentMessageId === Constants.NO_PARENT) return;

@@ -384,6 +384,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     modelSpec: selectedModelSpec,
     endpoint: endpointOption.endpoint,
     compares: endpointOption.addedConvo != null,
+    resolveGrants: deps.resolveToolRoleGrants,
   });
   const admit = () => {
     const project = resolveProjectContext();
