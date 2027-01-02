@@ -1824,7 +1824,10 @@ signup_back() {
   config="$(public_config)" || config=""
   now="$(signup_state "$config")"
   if [ "$now" = '?' ]; then
-    [ "$old" -eq 0 ] || log_info "The old setting is back in .env."
+    if [ "$old" -eq 1 ]; then
+      ! has_ldap "$config" || step_ok "Running"
+      log_info "The old setting is back in .env."
+    fi
     if has_ldap "$config"; then log_info "$(signup_now '?')"; return 0; fi
     log_err "LibreChat does not answer, so it is not known whether sign-up is open."
     offer "Start LibreChat" "To start it, run:" "$(cmd_line start)"
