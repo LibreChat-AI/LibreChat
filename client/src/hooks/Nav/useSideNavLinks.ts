@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import { SectionIcons } from '@librechat/client';
-import { Bookmark, Workflow, ArrowRightToLine, SlidersHorizontal } from 'lucide-react';
+import { Bookmark, Workflow, BarChart3, ArrowRightToLine, SlidersHorizontal } from 'lucide-react';
 import {
+  SystemRoles,
   Permissions,
   EModelEndpoint,
   PermissionTypes,
@@ -11,6 +12,7 @@ import {
 import type { TInterfaceConfig, TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
 import {
+  useAuthContext,
   useAgentCapabilities,
   useMCPServerManager,
   useGetAgentsConfig,
@@ -34,6 +36,7 @@ const BookmarkPanel = lazyWithRecovery(
 );
 const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
 const AutomationsPanel = lazyWithRecovery(() => import('~/components/Automations/Panel'));
+const UsagePanel = lazyWithRecovery(() => import('~/components/SidePanel/Usage/UsagePanel'));
 
 export default function useSideNavLinks({
   hidePanel,
@@ -54,6 +57,8 @@ export default function useSideNavLinks({
   includeHidePanel?: boolean;
   workspace?: boolean;
 }) {
+  const { user } = useAuthContext();
+  const hasAccessToUsage = user?.role === SystemRoles.ADMIN;
   const hasAccessToPrompts = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.USE,
@@ -192,6 +197,16 @@ export default function useSideNavLinks({
       });
     }
 
+    if (hasAccessToUsage) {
+      links.push({
+        title: 'com_ui_admin_usage',
+        label: '',
+        icon: BarChart3,
+        id: 'usage',
+        Component: UsagePanel,
+      });
+    }
+
     if (includeHidePanel && hidePanel) {
       links.push({
         title: 'com_sidepanel_hide_panel',
@@ -224,6 +239,7 @@ export default function useSideNavLinks({
     mcpFailed,
     hasAccessToUseMCPSettings,
     hasAccessToCreateMCP,
+    hasAccessToUsage,
     includeHidePanel,
     hidePanel,
   ]);

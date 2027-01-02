@@ -142,6 +142,8 @@ export enum QueryKeys {
   scheduledChat = 'scheduledChat',
   /** A running chat's sidebar row, for chats no loaded conversation list holds. */
   runningConversation = 'runningConversation',
+  /* Admin — usage/cost reporting */
+  adminUsageSummary = 'adminUsageSummary',
   /* Agent API Keys */
   agentApiKeys = 'agentApiKeys',
   apiKeyMCPConsent = 'apiKeyMCPConsent',
