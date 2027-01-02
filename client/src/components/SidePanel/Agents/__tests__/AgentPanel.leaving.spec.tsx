@@ -8,6 +8,8 @@ import AgentPanelSwitch from '../AgentPanelSwitch';
 import Nav from '../../Nav';
 
 const mockRestored: number[] = [];
+const mockToasts: string[] = [];
+const mockSave: { fail?: () => void } = {};
 
 const mockAgents = {
   agent_a: { id: 'agent_a', _id: 'a', name: 'Alpha', tools: [], version: 2, isEditable: true },
@@ -72,11 +74,16 @@ jest.mock('~/data-provider', () => {
       isLoading: false,
     }),
     useCreateAgentMutation: mutation,
-    /** A save that stays in flight. */
-    useUpdateAgentMutation: () => {
+    /** A save that stays in flight until the test fails it. */
+    useUpdateAgentMutation: (options: {
+      onMutate: (variables: object) => void;
+      onError: (error: Error, variables: object) => void;
+    }) => {
       const React = jest.requireActual('react');
       const [isLoading, setLoading] = React.useState(false);
-      const mutateAsync = () => {
+      const mutateAsync = (variables: object) => {
+        options.onMutate(variables);
+        mockSave.fail = () => options.onError(new Error('offline'), variables);
         setLoading(true);
         return new Promise(() => undefined);
       };
@@ -92,7 +99,9 @@ jest.mock('~/data-provider/Endpoints/models', () => ({
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: jest.fn() }),
+  useToastContext: () => ({
+    showToast: ({ message }: { message: string }) => mockToasts.push(message),
+  }),
   ControlCombobox: ({
     items,
     setValue,
@@ -182,7 +191,7 @@ describe('agent builder replacing unsaved edits', () => {
     expect(await screen.findByDisplayValue('Beta')).toBeInTheDocument();
   });
 
-  it('asks about a running save only for what was typed after it was sent', async () => {
+  it('asks only about what was typed after a running save, and still reports its failure', async () => {
     await openAlpha();
     type('Sent');
     await act(async () => {
@@ -198,6 +207,11 @@ describe('agent builder replacing unsaved edits', () => {
     click('Pick Beta');
     expect(await screen.findByDisplayValue('Beta')).toBeInTheDocument();
     expect(asked()).not.toBeInTheDocument();
+
+    mockToasts.length = 0;
+    act(() => mockSave.fail?.());
+    expect(mockToasts).toEqual([expect.stringContaining('com_agents_update_error')]);
+    expect(name()).toHaveValue('Beta');
   });
 
   it('asks before a restored version replaces them', async () => {

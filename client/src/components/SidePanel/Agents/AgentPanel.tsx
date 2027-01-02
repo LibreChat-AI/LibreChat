@@ -1097,8 +1097,8 @@ function AgentPanelBody({
       runAfterSave(data.id ?? agent_id);
     },
     onError: (err, variables) => {
-      if (!afterSave.current(variables)) return;
-      afterSave.drop();
+      /* Reported even after a switch: the form no longer holds the edits this save carried. */
+      if (afterSave.current(variables)) afterSave.drop();
       showToast({
         message: getSaveErrorToastMessage(err, 'com_agents_update_error', localize),
         status: 'error',
@@ -1127,8 +1127,7 @@ function AgentPanelBody({
       runAfterSave(data.id, leaving ? adopt : undefined);
     },
     onError: (err, variables) => {
-      if (!afterSave.current(variables)) return;
-      afterSave.drop();
+      if (afterSave.current(variables)) afterSave.drop();
       showToast({
         message: getSaveErrorToastMessage(err, 'com_agents_create_error', localize),
         status: 'error',
