@@ -8,6 +8,7 @@ export const contextEntrySchema: Schema = new Schema(
   {
     key: { type: String, required: true },
     value: { type: String, default: null },
+    sources: { type: [String], default: undefined },
   },
   { _id: false },
 );

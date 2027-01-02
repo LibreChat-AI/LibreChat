@@ -146,11 +146,13 @@ function fork(options) {
   );
 }
 
-function readPersisted(forkedConversationId) {
+function readPersisted(forkedConversationId, hidden = '') {
   return runAsSystem(async () => ({
     conversation: await mongoose.models.Conversation.findOne({
       conversationId: forkedConversationId,
-    }).lean(),
+    })
+      .select(hidden)
+      .lean(),
     messages: await mongoose.models.Message.find({ conversationId: forkedConversationId })
       .sort({ createdAt: 1 })
       .lean(),
@@ -440,6 +442,49 @@ describe('forkConversation with excludeFiles (database)', () => {
     );
     expect(importedRows.every((row) => row.providerBlock == null)).toBe(true);
     expect(importedRows.every((row) => row.metadata?.responseClientToolOrigin == null)).toBe(true);
+  });
+
+  it('leaves what the model was told with the original chat', async () => {
+    const told = [{ key: 'memory', value: 'Private memory.', sources: ['one'] }];
+    await runAsSystem(async () => {
+      await mongoose.models.Conversation.updateOne(
+        { conversationId },
+        { $set: { contextAnchor: told } },
+      );
+      await mongoose.models.Message.updateMany(
+        { conversationId },
+        { $set: { contextAnchor: told, contextUpdates: told } },
+      );
+    });
+    expect(JSON.stringify(await readPersisted(conversationId, '+contextAnchor'))).toContain(
+      'Private memory.',
+    );
+    const copies = await Promise.all([
+      fork(),
+      tenantStorage.run({ tenantId, userId: owner }, () =>
+        duplicateConversation({ userId: owner, conversationId }),
+      ),
+    ]);
+    for (const { conversation } of copies) {
+      const copy = await runAsSystem(() =>
+        Promise.all(
+          ['Conversation', 'Message'].map((name) =>
+            mongoose.models[name].collection
+              .find({ conversationId: conversation.conversationId })
+              .toArray(),
+          ),
+        ),
+      );
+      expect(copy[1].length).toBeGreaterThan(0);
+      expect(JSON.stringify(copy)).not.toContain('Private memory.');
+    }
+    /** An export is made from what the app reads of a chat. */
+    const { getConvo, getMessages } = createMethods(mongoose);
+    const read = await tenantStorage.run({ tenantId, userId: owner }, () =>
+      Promise.all([getConvo(owner, conversationId), getMessages({ user: owner, conversationId })]),
+    );
+    expect(read[1].length).toBeGreaterThan(0);
+    expect(JSON.stringify(read)).not.toContain('Private memory.');
   });
 
   it('leaves the remote agent’s context with the original chat', async () => {

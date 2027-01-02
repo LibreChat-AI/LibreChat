@@ -7,6 +7,8 @@ import { resolveCheckpointerConfig } from './config';
 export { checkpointStorageKey, CHECKPOINT_STORAGE_COLLECTION } from '@librechat/data-schemas';
 export type { CheckpointStorage, CheckpointStorageRecord } from '@librechat/data-schemas';
 export const LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY = '__librechat_checkpoint_storage_owner';
+/** The memory lines of a run's state (`CheckpointMemory`), stored beside it. */
+export const LIBRECHAT_CHECKPOINT_MEMORY_KEY = '__librechat_checkpoint_memory';
 
 /** Descriptors locate stores; caller ownership and captured identities authorize deletion. */
 export async function checkpointStorageConfigs(

@@ -5,19 +5,20 @@ import { Readable } from 'node:stream';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { AIMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import {
-  createModels,
-  createMethods,
-  tenantStorage,
-  runAsSystem,
-  CLIENT_MESSAGE_SELECT,
-} from '@librechat/data-schemas';
-import {
   Providers,
   initializeModel,
   formatAgentMessages,
   captureGeminiReplayParts,
   restoreGeminiReplayParts,
 } from '@librechat/agents';
+import {
+  createModels,
+  createMethods,
+  tenantStorage,
+  runAsSystem,
+  MemoryCheckError,
+  CLIENT_MESSAGE_SELECT,
+} from '@librechat/data-schemas';
 import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { Response as ResponsesBody, InputItem } from './types';
 import type { ServerRequest } from '~/types';
@@ -1288,4 +1289,34 @@ it('gives Gemini the signatures of its stored answer in the next turn', async ()
     ]);
     expect(JSON.stringify(prompt(Providers.ANTHROPIC))).not.toContain('signature');
   });
+});
+
+it.each([
+  ['goes on without the start of its chat', new Error('connection lost'), undefined],
+  [
+    'fails when what it stored may hold a changed memory',
+    new MemoryCheckError(undefined),
+    'throws',
+  ],
+])('a turn %s', async (_what, error, outcome) => {
+  const persistence = createResponsePersistence(
+    {
+      request: { user: { id: new mongoose.Types.ObjectId().toString() } },
+      conversationId: crypto.randomUUID(),
+      agentId: 'agent',
+      agent: { id: 'agent', name: 'Agent' },
+      messages: [],
+      parentMessageId: '00000000-0000-0000-0000-000000000000',
+      turnContext: { storeAnchor: () => Promise.reject(error) },
+    },
+    {
+      saveConvo: jest.fn(),
+      saveMessage: jest.fn(),
+      announceReply: jest.fn(),
+      resolveTitle: () => 'Title',
+      traceFields: jest.fn().mockResolvedValue({}),
+    },
+  );
+  const saving = persistence.saveInput();
+  await (outcome ? expect(saving).rejects.toBe(error) : expect(saving).resolves.toBeUndefined());
 });

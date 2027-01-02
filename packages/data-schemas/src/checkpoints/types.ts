@@ -23,12 +23,27 @@ export interface CheckpointPayload {
   bytes: Uint8Array;
 }
 
+/** How to find a line in a stored state again, without what it says. */
+export interface CheckpointLine {
+  start: string;
+  length: number;
+  digest: string;
+}
+
+/** The lines of a state that tell of memories. Kept as long as the state, for writes that come late. */
+export interface CheckpointMemory {
+  userId: string;
+  sources: string[];
+  lines: CheckpointLine[];
+}
+
 export interface SerializedCheckpoint {
   identity: CheckpointReference;
   parentCheckpointId?: string;
   checkpoint: CheckpointPayload;
   metadata: CheckpointPayload;
   metadataSearch: Record<string, unknown>;
+  memory?: CheckpointMemory;
 }
 
 export interface SerializedCheckpointWrite {
@@ -74,7 +89,12 @@ export interface CheckpointRepository {
   saveWrites(
     identity: CheckpointIdentity & { checkpointId: string },
     writes: readonly SerializedCheckpointWrite[],
-    options: { replace: boolean; rootConversationId?: string; storageOwner?: string },
+    options: {
+      replace: boolean;
+      rootConversationId?: string;
+      storageOwner?: string;
+      memory?: CheckpointMemory;
+    },
   ): Promise<void>;
   measureMetadata(metadata: Record<string, unknown>): number;
   deleteThread(threadId: string): Promise<void>;

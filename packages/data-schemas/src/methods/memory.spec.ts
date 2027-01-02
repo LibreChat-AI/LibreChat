@@ -321,6 +321,7 @@ describe('memory partitions', () => {
     expect(empty).toEqual({
       withKeys: '',
       withoutKeys: '',
+      sources: [],
       totalTokens: 0,
       tokenCountsByKey: new Map(),
     });

@@ -34,6 +34,7 @@ import { checkAccess } from '~/middleware/access';
 import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
 import { extractMCPServers } from '../context';
+import { isMemory } from './memories';
 
 /** The request fields the turn context reads and writes. */
 export interface TurnContextRequest extends SnapshotRequest {
@@ -52,7 +53,10 @@ export interface TurnContextRequest extends SnapshotRequest {
 export type { PendingContextAnchor } from './store';
 export { storePendingContextAnchor } from './store';
 
-type MemoryContext = { withKeys?: string; withoutKeys?: string } | null | undefined;
+type MemoryContext =
+  | { withKeys?: string; withoutKeys?: string; sources?: string[] }
+  | null
+  | undefined;
 type ConfigServers = Record<string, ParsedServerConfig> | undefined;
 
 /** Resolves the request's MCP config once, on first use (`createMCPConfigResolver`). */
@@ -111,6 +115,8 @@ type RunAgent = TurnContextAgent &
 /** The database methods the turn context uses. */
 export interface TurnContextDb extends AnchorStoreDb {
   getConvoContextAnchor?: GetConvoContextAnchor;
+  /** Whether a memory of the person was ever changed or deleted. */
+  hadMemoryErased?: (userId: string) => Promise<boolean>;
   getRoleByName?: AllMethods['getRoleByName'];
 }
 
@@ -272,7 +278,7 @@ interface TurnContextParams {
   deferCurrent?: boolean;
   /** Context window budget used to estimate which historical updates survive SDK pruning. */
   maxContextTokens?: number;
-  db: Pick<TurnContextDb, 'getConvoContextAnchor' | 'getRoleByName'>;
+  db: Pick<TurnContextDb, 'getConvoContextAnchor' | 'getRoleByName' | 'hadMemoryErased'>;
 }
 
 const DEFAULT_RESERVE_RATIO = 0.05;
@@ -444,12 +450,26 @@ async function planTurn({
   );
 
   const currentIndex = plansCurrent ? index : undefined;
+  const userId = req.user?.id;
+  const sources = keepLiveMemory || access === 'none' ? undefined : memories?.sources;
+  const hasMemories = sources != null && sources.length > 0;
+  const stamp = (entries: ContextEntry[]) =>
+    sources ? entries.map((entry) => (isMemory(entry) ? { ...entry, sources } : entry)) : entries;
+  /** A turn that sends nothing cannot tell of memories that the chat no longer keeps. */
+  const lacksMemory =
+    !plansCurrent &&
+    storedAnchor != null &&
+    hasMemories &&
+    userId != null &&
+    !told.some(isMemory) &&
+    (await db.hadMemoryErased?.(userId)) === true;
   const plan = planTurnContext({
     messages: resolvedMessages,
     segment,
     conversationAnchor,
     currentIndex,
     regenerates,
+    lacksMemory,
     snapshot: createSendSnapshot({
       agent,
       req,
@@ -469,7 +489,8 @@ async function planTurn({
   const pin: TurnContextPin = {
     messageId: carrierId ?? null,
     withheld: [...plan.withheld],
-    ...(plan.opened && { anchor: plan.anchor }),
+    ...(plan.opened && { anchor: stamp(plan.anchor) }),
+    ...(hasMemories && userId && { memory: { userId, sources } }),
     ...(keepLiveMemory && { keepLiveMemory: true }),
     /** Read when the pause stores the pin, after the history pass rendered the branch. */
     get dispatch() {
@@ -523,14 +544,14 @@ async function planTurn({
         }
         const entries = i === currentIndex ? plan.currentEntries : undefined;
         if (sends && entries != null && current?.messageId) {
-          req.turnContextUpdates = { messageId: current.messageId, entries };
+          req.turnContextUpdates = { messageId: current.messageId, entries: stamp(entries) };
         }
         return lines;
       },
     },
     pending:
       plan.anchorTarget != null && conversationId
-        ? { ...plan.anchorTarget, conversationId, anchor: plan.anchor }
+        ? { ...plan.anchorTarget, conversationId, anchor: stamp(plan.anchor) }
         : undefined,
     pin,
     primary: agent,

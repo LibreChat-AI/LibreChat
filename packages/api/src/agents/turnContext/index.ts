@@ -14,4 +14,10 @@ export {
   applyResumedTurnContext,
   prepareResumedTurnContext,
 } from './resume';
+export {
+  checkpointMemory,
+  createPauseCheck,
+  createPausedMemoryCleaner,
+  readPausedPin,
+} from './memories';
 export { bindToolPlan, getToolDispatch } from './tools';

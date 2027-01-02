@@ -104,6 +104,7 @@ export type { ArtifactLinkBasis, LinkPublisher } from './exhibit/link';
 export type { ServedArtifact, ServedArtifactKey, ServedArtifactFile } from './exhibit/serve';
 /* Memories */
 import { createMemoryMethods, type MemoryMethods } from './memory';
+import type { MemoryErasureDeps } from './memoryErasure';
 /* Tool Favorites */
 import {
   createToolFavoriteMethods,
@@ -502,6 +503,7 @@ export type AllMethods = {
 export interface CreateMethodsDeps extends FixedScheduleWrites, KeyDeps, ChargeDeps {
   toolFavorites?: ToolFavoriteMethods;
   getChannelStorageConfig?: () => Promise<Partial<ChannelStorageConfig>>;
+  cleanPausedMemory?: MemoryErasureDeps['cleanPausedMemory'];
   /** Matches a model name to a canonical key. From @librechat/api. */
   matchModelName?: (model: string, endpoint?: string) => string | undefined;
   /** Finds the first key in values whose key is a substring of model. From @librechat/api. */
@@ -743,7 +745,7 @@ export function createMethods(
     ...createKeyMethods(mongoose, deps),
     ...createFileMethods(mongoose),
     ...createFileStorageMethods(mongoose),
-    ...createMemoryMethods(mongoose),
+    ...createMemoryMethods(mongoose, deps),
     ...(deps.toolFavorites ?? createToolFavoriteMethods(mongoose)),
     ...createAgentCategoryMethods(mongoose),
     ...createAgentApiKeyMethods(mongoose),

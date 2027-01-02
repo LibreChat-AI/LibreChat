@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { createChatExpirationDate, createFallbackRetentionDate } from '@librechat/data-schemas';
+import {
+  MemoryCheckError,
+  createChatExpirationDate,
+  createFallbackRetentionDate,
+} from '@librechat/data-schemas';
 import {
   ErrorTypes,
   ContentTypes,
@@ -1046,8 +1050,12 @@ export function createResponsePersistence(
     };
   };
   /** Without its anchor the next turn starts from a new one, which costs a prompt cache but no
-   *  answer, so a failure, which is logged, does not fail the turn. */
-  const storeAnchor = async () => turnContext?.storeAnchor().catch(() => undefined);
+   *  answer, so a failure, which is logged, does not fail the turn. One that is stored and could
+   *  hold a changed memory does. */
+  const storeAnchor = async () =>
+    turnContext?.storeAnchor().catch((error) => {
+      if (error instanceof MemoryCheckError) throw error;
+    });
   return {
     /** `saved`: the questions and files of the turn are stored already, as after a pause. */
     async prepare(result: Response, { saved = false }: { saved?: boolean } = {}): Promise<string> {

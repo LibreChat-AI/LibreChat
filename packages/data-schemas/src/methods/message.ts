@@ -76,6 +76,7 @@ import { referencedFileIds } from './fileReferences';
 import { missingDefaults } from '~/utils/defaults';
 import { createAclEntryMethods } from './aclEntry';
 import { durableWrite } from '~/utils/durability';
+import { recheckEntries } from './memoryErasure';
 import { historyLeaseKey } from '~/utils/lease';
 import { readNamedFiles } from './namedFiles';
 import logger from '~/config/winston';
@@ -1958,6 +1959,13 @@ export function createMessageMethods(
         );
         if (!existingOrInserted.value) return null;
         if (!snapshot || existingOrInserted.lastErrorObject?.updatedExisting === false) {
+          await recheckEntries(
+            mongoose,
+            'Message',
+            { _id: existingOrInserted.value._id, user: userId },
+            metadata?.contextUpdates,
+            deps.saveSession,
+          );
           return await reconcileSaved(existingOrInserted.value);
         }
         if (snapshot !== 'promote' || existingOrInserted.value?.unfinished !== true) {
@@ -2110,6 +2118,15 @@ export function createMessageMethods(
         message.isTemporary = false;
       }
 
+      if (message) {
+        await recheckEntries(
+          mongoose,
+          'Message',
+          { _id: message._id, user: userId },
+          metadata?.contextUpdates,
+          deps.saveSession,
+        );
+      }
       const saved = await reconcileSaved(message, fencedTarget.generationWriteEpoch);
       if (saved == null && reserved) reserved.fresh = true;
       return saved;
@@ -3459,10 +3476,11 @@ export function createMessageMethods(
       { $set: { contextAnchor: anchor } },
       { timestamps: false },
     );
-    if (result.modifiedCount === 1) {
-      return true;
-    }
-    return (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;
+    const stored =
+      result.modifiedCount === 1 ||
+      (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;
+    if (stored) await recheckEntries(mongoose, 'Message', { user, messageId }, anchor);
+    return stored;
   }
 
   /**

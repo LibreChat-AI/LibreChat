@@ -23,6 +23,18 @@ export interface IMemoryEntryLean {
   __v?: number;
 }
 
+/** What is left to do after a memory of a person was changed or deleted. */
+export interface IMemoryErasure {
+  /** The person. */
+  _id: string;
+  /** Counts the changes. */
+  revision: number;
+  /** When the last change was marked. Set while chats may still keep such text. */
+  since?: Date;
+  /** When the last cleaning began. */
+  at?: Date;
+}
+
 // Method parameter interfaces
 export interface SetMemoryParams {
   userId: string | Types.ObjectId;
@@ -31,13 +43,11 @@ export interface SetMemoryParams {
   tokenCount?: number;
   /** Agent partition; omit for the shared personal pool */
   agentId?: string;
+  /** Set for a run, which may change memories often: chats are then cleaned at most once a minute. */
+  bundled?: boolean;
 }
 
-export interface DeleteMemoryParams {
-  userId: string | Types.ObjectId;
-  key: string;
-  agentId?: string;
-}
+export type DeleteMemoryParams = Pick<SetMemoryParams, 'userId' | 'key' | 'agentId' | 'bundled'>;
 
 export interface MemoryByIdParams {
   userId: string | Types.ObjectId;
@@ -78,6 +88,8 @@ export type FormattedMemoriesResult =
   | {
       withKeys: string;
       withoutKeys: string;
+      /** The version of each memory that was read. */
+      sources?: string[];
       totalTokens?: number;
       tokenCountsByKey?: Map<string, number>;
       readFailed?: false;
@@ -85,6 +97,7 @@ export type FormattedMemoriesResult =
   | {
       withKeys: undefined;
       withoutKeys: undefined;
+      sources?: undefined;
       totalTokens?: number;
       tokenCountsByKey?: Map<string, number>;
       readFailed: true;

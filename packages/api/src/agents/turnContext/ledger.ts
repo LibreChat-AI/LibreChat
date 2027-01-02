@@ -328,6 +328,7 @@ export function planTurnContext({
   currentIndex,
   retainedFrom,
   regenerates = false,
+  lacksMemory = false,
 }: {
   messages: readonly TurnContextMessage[];
   segment?: Segment;
@@ -338,6 +339,8 @@ export function planTurnContext({
   retainedFrom?: number;
   /** The planned message is regenerated: it keeps the segment, without a declared reset. */
   regenerates?: boolean;
+  /** The chat no longer keeps the memories it told of, and this turn sends no message with them. */
+  lacksMemory?: boolean;
 }): TurnPlan & RenderedAnchor {
   let { carrier } = segment;
   const stored = carrier >= 0 ? messages[carrier].contextAnchor : conversationAnchor;
@@ -360,7 +363,7 @@ export function planTurnContext({
     );
   /** An update could only say so next to the old text, so the segment starts over without it. */
   const gone = findGone(readTold(storedAnchor, messages, segment), live);
-  if (oldMemory) {
+  if (oldMemory || lacksMemory) {
     gone.add(ContextPartKeys.memory);
   }
   const sentId = currentIndex != null && !regenerates && messages[currentIndex]?.messageId;

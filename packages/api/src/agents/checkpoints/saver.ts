@@ -17,7 +17,7 @@ import type {
   MongoCheckpointRepositoryOptions,
 } from '@librechat/data-schemas';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY } from './storage';
+import { LIBRECHAT_CHECKPOINT_MEMORY_KEY, LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY } from './storage';
 
 export const LIBRECHAT_CHECKPOINT_OWNER_KEY = '__librechat_checkpoint_owner';
 export const LIBRECHAT_LEGACY_CHECKPOINT_KEY = '__librechat_legacy_checkpoint_id';
@@ -139,6 +139,8 @@ export class OwnedMongoSaver extends BaseCheckpointSaver {
           ...key,
           ...(owner == null ? {} : { [LIBRECHAT_CHECKPOINT_OWNER_KEY]: owner }),
           ...(legacy ? { [LIBRECHAT_LEGACY_CHECKPOINT_KEY]: doc.identity.checkpointId } : {}),
+          /** LangGraph passes this on to what it stores after it. */
+          ...(doc.memory && { [LIBRECHAT_CHECKPOINT_MEMORY_KEY]: doc.memory }),
         },
       },
       checkpoint: (await this.serde.loadsTyped(
@@ -234,6 +236,7 @@ export class OwnedMongoSaver extends BaseCheckpointSaver {
         checkpoint: { type, bytes },
         metadata: { type: metadataType, bytes: metadataBytes },
         metadataSearch: metadata,
+        memory: config.configurable?.[LIBRECHAT_CHECKPOINT_MEMORY_KEY],
       },
       this.context(config),
     );
@@ -262,6 +265,7 @@ export class OwnedMongoSaver extends BaseCheckpointSaver {
     );
     await this.repository.saveWrites({ ...key, checkpointId: key.checkpointId }, serialized, {
       ...this.context(config),
+      memory: config.configurable?.[LIBRECHAT_CHECKPOINT_MEMORY_KEY],
       replace: writes.every(([channel]) => channel in WRITES_IDX_MAP),
     });
   }

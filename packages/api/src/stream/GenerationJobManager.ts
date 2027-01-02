@@ -60,6 +60,7 @@ import type {
 import type { ConversationClaim, createConversationClaims } from '../schedules/claim';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AgentStartupTelemetry } from '~/agents/startup';
 import type { StepEvent, WrittenArgs } from './internal/args';
 import type { RecoveredSteerPayload } from './SteerRecovery';
@@ -1084,6 +1085,14 @@ type ConversationClaims = {
   acquire: ReturnType<typeof createConversationClaims>;
 };
 
+/** Checks the memories of a pause that was just stored. */
+type PauseCheck = (
+  jobs: IJobStore,
+  streamId: string,
+  createdAt: number,
+  pin: TurnContextPin,
+) => Promise<void>;
+
 class GenerationJobManagerClass {
   private admissionGuard?: (userId: string) => Promise<boolean>;
 
@@ -1235,6 +1244,7 @@ class GenerationJobManagerClass {
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
   private generationEndHandler?: (streamId: string, createdAt: number, at?: number) => void;
   private lostRunHandler: LostRunHandler | undefined;
+  private checkPause: PauseCheck | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
   /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
   private lostRunSweep: Promise<void> | null = null;
@@ -1544,6 +1554,10 @@ class GenerationJobManagerClass {
     this.generationEndHandler = handler;
   }
 
+  setPauseCheck(check?: PauseCheck): void {
+    this.checkPause = check;
+  }
+
   setLostRunHandler(handler?: LostRunHandler): void {
     this.lostRunHandler = handler;
   }
@@ -1643,6 +1657,7 @@ class GenerationJobManagerClass {
           },
           epoch,
         )) ?? false,
+      onMemoryKept: async (...pause) => this.checkPause?.(this.jobStore, ...pause),
       onPaused: (streamId, createdAt, actionId) => {
         this.releaseJobOwnership(streamId, createdAt);
         const runtime = this.runtimeState.get(streamId);

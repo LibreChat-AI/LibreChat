@@ -85,6 +85,7 @@ import { fixedScheduleClaim } from './fixedSchedule';
 import { missingDefaults } from '~/utils/defaults';
 import { chatPlaceholder } from './responseTicket';
 import { durableWrite } from '~/utils/durability';
+import { recheckEntries } from './memoryErasure';
 import { dropMarkup } from './exhibit/markup';
 import logger from '~/config/winston';
 
@@ -4187,15 +4188,12 @@ export function createConversationMethods(
         { timestamps: false },
       ),
     );
-    if (result.modifiedCount === 1) {
-      return true;
-    }
-    const anchored = await Conversation.exists({
-      user,
-      conversationId,
-      contextAnchor: { $exists: true },
-    });
-    return anchored != null;
+    const stored =
+      result.modifiedCount === 1 ||
+      (await Conversation.exists({ user, conversationId, contextAnchor: { $exists: true } })) !=
+        null;
+    if (stored) await recheckEntries(mongoose, 'Conversation', { user, conversationId }, anchor);
+    return stored;
   }
 
   /** The last reported lane state, or null when the conversation has none or is not the owner's. */

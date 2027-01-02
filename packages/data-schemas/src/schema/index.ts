@@ -45,6 +45,7 @@ export {
 export type { IAgentKeyRun, AgentKeyRunEntry, AgentKeyRunState } from './agentKeyRun';
 export { default as userSchema } from './user';
 export { default as memorySchema, isValidMemoryKey } from './memory';
+export { default as memoryErasureSchema } from './memoryErasure';
 export { default as toolFavoriteSchema } from './favorite';
 export { default as groupSchema } from './group';
 export { default as systemGrantSchema } from './systemGrant';

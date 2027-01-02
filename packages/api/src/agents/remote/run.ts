@@ -42,6 +42,7 @@ import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { RetainedAnswerSource } from '../hitl/answers';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { OutputTruncationSink } from '../truncation';
+import type { TurnContextPin } from '../turnContext/pin';
 import type { UsageMeter, UsageRecord } from '../meter';
 import type { AgentRunPrincipal } from '../envelope';
 import type { RefusedCall } from '../hitl/refusals';
@@ -68,7 +69,9 @@ import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { captureRunContextMeta, resolveRunSeeds } from '../fading';
 import { hydrateMissingIndexTokenCounts } from '~/utils/tokenMap';
+import { LIBRECHAT_CHECKPOINT_MEMORY_KEY } from '../checkpointer';
 import { createMcpServerNameResolver } from '../mcpIdentity';
+import { checkpointMemory } from '../turnContext/memories';
 import { createToolTimingAdapter } from '../toolTiming';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getForegroundOptions } from './foreground';
@@ -313,6 +316,8 @@ export interface RemoteRunParams
       | 'compactionSemanticIndex'
     > {
   messages: BaseMessage[];
+  /** What a pause of the run keeps of its turn context. */
+  pin?: TurnContextPin;
   /** The stored turns that `messages` goes on from, whole: a summary may have cut them there. */
   history?: readonly RetainedAnswerSource[];
   handlers: RunParams['customHandlers'];
@@ -618,6 +623,7 @@ export async function createRemoteRun(
     history,
     initialSummary,
     compactionSemanticIndex,
+    pin,
     initialSessions,
     handlers,
     modelCallbacks,
@@ -752,6 +758,7 @@ export async function createRemoteRun(
       user: helpers.createSafeUser(services.user),
       requestBody,
       ...(userMCPAuthMap != null && { userMCPAuthMap }),
+      [LIBRECHAT_CHECKPOINT_MEMORY_KEY]: checkpointMemory(pin),
     },
     recursionLimit: helpers.resolveRecursionLimit(agentsConfig, agent),
     signal,

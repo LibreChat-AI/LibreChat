@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { hasActivePiiPatterns } from 'librechat-data-provider';
-import type { FormattedMemoriesResult, MemoryMethods } from '@librechat/data-schemas';
-import type { MemoryRun } from '../memory';
+import type { MemoryMethods } from '@librechat/data-schemas';
+import type { LoadedMemories, MemoryRun } from '../memory';
 import type { TurnCaller } from '../scope';
 import {
   getMemoryAgentId,
@@ -15,7 +15,6 @@ import { readMemoryReader } from './state';
 
 type MemoryAgent = Parameters<typeof getMemoryAccess>[0];
 type MemoryEntries = Awaited<ReturnType<MemoryMethods['getUserMemories']>>;
-type LoadedMemories = Pick<FormattedMemoriesResult, 'withKeys' | 'withoutKeys'>;
 
 /** What one agent of a run is told about the person. */
 export interface AgentMemories {

@@ -31,6 +31,16 @@ sooner and cost less. Each open chat is read in full once more after the upgrade
 and each chat takes a little more space in the database. There is nothing to do;
 `promptCache.stableContext` has no effect any more.
 
+## Deleted memories
+
+A deleted memory is also removed from what chats keep of it. This holds once every
+server runs this version, so do not run old and new ones side by side for long.
+
+If the agent host has a MongoDB login of its own, update its role with what
+`npm run --silent agent-host:rights -- <database>` prints, and restart it. Until
+then agents there still change and delete memories, and the log says that a right is
+missing.
+
 ## API keys and tools that create something
 
 This applies to servers with background responses on

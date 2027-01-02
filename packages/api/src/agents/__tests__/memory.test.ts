@@ -159,6 +159,7 @@ describe('createMemoryTool', () => {
         key: 'test',
         value: 'small memory',
         tokenCount: 12,
+        bundled: true,
       });
     });
   });
@@ -194,6 +195,7 @@ describe('createMemoryTool', () => {
         key: 'work-info',
         value: 'Works on backend',
         tokenCount: 16,
+        bundled: true,
       });
     });
 
@@ -223,6 +225,7 @@ describe('createMemoryTool', () => {
         key: 'pull_request_feature_final_status_v2',
         value: 'PR status v2 is ready.',
         tokenCount: 22,
+        bundled: true,
       });
     });
 
@@ -266,6 +269,7 @@ describe('createMemoryTool', () => {
         key: 'work-info',
         value: 'Works on backend',
         tokenCount: 16,
+        bundled: true,
       });
     });
 
@@ -288,6 +292,7 @@ describe('createMemoryTool', () => {
         userId: 'test-user',
         key: 'legacy-key-with-dashes',
         agentId: undefined,
+        bundled: true,
       });
     });
 
@@ -557,6 +562,7 @@ describe('processMemory - GPT-5+ handling', () => {
       userId: 'test-user',
       key: 'preferences',
       agentId: undefined,
+      bundled: true,
     });
   });
 

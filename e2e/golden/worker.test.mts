@@ -1,3 +1,4 @@
+import { afterEach } from 'node:test';
 import type { Case, Seen } from './harness.mts';
 import type { Turn } from './provider.mts';
 import { ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
@@ -33,21 +34,26 @@ for (const { route, mode } of ENTRIES) {
   );
 }
 
+let forget: (() => Promise<unknown>) | undefined;
+/** After the comparison: what is stored of a chat loses a memory once it is deleted. */
+afterEach(async () => {
+  const last = forget;
+  forget = undefined;
+  await last?.();
+});
+
 /** Runs `work` with a memory that was stored before its word was filtered, so saving let it in. */
 async function remembering<T>(value: string, work: () => Promise<T>): Promise<T> {
   const { token } = harness.owner;
   const key = 'golden_old_note';
   await harness.client.expect('/api/memories', { token, body: { key, value: 'Paint' } });
-  try {
-    const entries = harness.store.db.collection('memoryentries');
-    /* A model is told the day a memory was saved. */
-    const updated_at = new Date('2026-01-01');
-    const { matchedCount } = await entries.updateOne({ key }, { $set: { value, updated_at } });
-    if (matchedCount === 0) throw new Error('The memory was not stored');
-    return await work();
-  } finally {
-    await harness.client.expect(`/api/memories/${key}`, { method: 'DELETE', token });
-  }
+  forget = () => harness.client.expect(`/api/memories/${key}`, { method: 'DELETE', token });
+  const entries = harness.store.db.collection('memoryentries');
+  /* A model is told the day a memory was saved. */
+  const updated_at = new Date('2026-01-01');
+  const { matchedCount } = await entries.updateOne({ key }, { $set: { value, updated_at } });
+  if (matchedCount === 0) throw new Error('The memory was not stored');
+  return work();
 }
 
 for (const route of ROUTES) {
