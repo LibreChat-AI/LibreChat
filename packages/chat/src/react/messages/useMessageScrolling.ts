@@ -3,6 +3,7 @@ import { useStore } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import type { Dispatch, MouseEvent, RefObject, SetStateAction } from 'react';
 import type { TMessage } from 'librechat-data-provider';
+import type { AnchorJumpDetail } from '../../core/markdown/anchor';
 import type { ThrottledFunction } from './throttle';
 import { reconcileMessageContentLayout } from './messageLayout';
 import { ANCHOR_JUMP } from '../../core/markdown/anchor';
@@ -130,12 +131,6 @@ export default function useMessageScrolling({
   const glideInterruptedRef = useRef(false);
   /** Stops waiting for the glide in flight to land, by its event and by its time. */
   const retireGlideRef = useRef<() => void>();
-  const isJumpingRef = useRef(false);
-  const retireJumpRef = useRef<() => void>();
-  const clearJump = useCallback(() => {
-    retireJumpRef.current?.();
-    isJumpingRef.current = false;
-  }, []);
   /** Seeded below zero rather than at 0 so the first event after mount is read as
    *  "no previous sample" instead of as a jump down from the top. Every
    *  programmatic move writes the position it left the thread at, so this stands
@@ -291,10 +286,7 @@ export default function useMessageScrolling({
      *  up and away from the stream, is swallowed: a single PageUp reads as an
      *  arrival and leaves the thread riding the answer. Take this one as the
      *  baseline and judge direction from the next. */
-    if (previousTop < 0) {
-      return;
-    }
-    if (isJumpingRef.current) {
+    if (previousTop < 0 || top === previousTop) {
       return;
     }
 
@@ -336,7 +328,8 @@ export default function useMessageScrolling({
   }, [distanceFromEnd, getIsNearBottom, isRiding, rememberResting, setAbortScroll]);
 
   const scrollCallback = () => {
-    clearJump();
+    retireGlideRef.current?.();
+    isGlidingRef.current = false;
     reconcileMessageContentLayout(scrollableRef.current);
     isNearBottomRef.current = true;
     isStuckRef.current = true;
@@ -353,6 +346,39 @@ export default function useMessageScrolling({
     },
   });
 
+  const startGlide = useCallback((onLand: () => void) => {
+    const scrollEl = scrollableRef.current;
+    if (!scrollEl) {
+      return;
+    }
+    isGlidingRef.current = true;
+    glideInterruptedRef.current = false;
+    retireGlideRef.current?.();
+    const start = scrollEl.scrollTop;
+    /** Content that shrank just before left the thread higher than it was last seen. Judged against
+     *  that, the scroll event the browser still owes for it reads as the reader letting go. */
+    lastScrollTopRef.current = start;
+    const land = () => {
+      isGlidingRef.current = false;
+      retireGlideRef.current?.();
+      onLand();
+    };
+    /** A jump made just before reports its own end after the glide has set off, from where the
+     *  glide started. Taken for the landing, it would call the trip over on its first frame. */
+    const arrive = () => {
+      if (scrollEl.scrollTop !== start || glideInterruptedRef.current) {
+        land();
+      }
+    };
+    scrollEl.addEventListener('scrollend', arrive);
+    const timer = setTimeout(land, glideTimeout);
+    retireGlideRef.current = () => {
+      clearTimeout(timer);
+      scrollEl.removeEventListener('scrollend', arrive);
+      retireGlideRef.current = undefined;
+    };
+  }, []);
+
   /**
    * Ride the bottom of the thread.
    *
@@ -365,76 +391,56 @@ export default function useMessageScrolling({
    * reader was down to the newest word. Following while one is in flight would
    * cancel it on the first frame.
    */
-  const followBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
-    const scrollEl = scrollableRef.current;
-    if (!scrollEl) {
-      return;
-    }
-    retireJumpRef.current?.();
-    isJumpingRef.current = false;
-    if (behavior === 'smooth') {
-      fingerRef.current = null;
-    }
-    const target = Math.max(0, chatHeight(scrollEl) - scrollEl.clientHeight);
-    if (Math.abs(scrollEl.scrollTop - target) < 1) {
-      return;
-    }
-
-    if (behavior !== 'smooth' || prefersReducedMotion()) {
-      scrollEl.scrollTop = target;
-      /** Riding the bottom re-affirms that we are on it. The throttled helper this
-       *  replaced did the same through its callback, and without it a single
-       *  under-reported intersection ends the ride for the rest of the turn. */
-      isNearBottomRef.current = true;
-      isStuckRef.current = true;
-      lastScrollTopRef.current = target;
-      return;
-    }
-
-    isGlidingRef.current = true;
-    glideInterruptedRef.current = false;
-    retireGlideRef.current?.();
-    const start = scrollEl.scrollTop;
-    /** Content that shrank just before left the thread higher than it was last seen. Judged against
-     *  that, the scroll event the browser still owes for it reads as the reader letting go. */
-    lastScrollTopRef.current = start;
-    /** A jump made just before reports its own end after the glide has set off, from where the
-     *  glide started. Taken for the landing, it would call the trip over on its first frame. */
-    const arrive = () => {
-      if (scrollEl.scrollTop !== start || glideInterruptedRef.current) {
-        land();
-      }
-    };
-    const land = () => {
-      isGlidingRef.current = false;
-      retireGlideRef.current?.();
-      /** Scrolling up during the glide is the reader taking over. Re-pinning them
-       *  here would hand the thread straight back to the stream on the next resize,
-       *  and the timeout fires for the whole glide window even once the animation
-       *  has visibly settled, so the gesture has to win outright. */
-      if (glideInterruptedRef.current) {
+  const followBottom = useCallback(
+    (behavior: ScrollBehavior = 'auto') => {
+      const scrollEl = scrollableRef.current;
+      if (!scrollEl) {
         return;
       }
-      isNearBottomRef.current = true;
-      isStuckRef.current = true;
-      /** Following stands down for the whole trip, so anything that streamed in
-       *  meanwhile moved the bottom past the target this glide aimed at. Close that
-       *  gap on arrival, or a short answer settles a few lines short of its end. */
-      const settled = Math.max(0, chatHeight(scrollEl) - scrollEl.clientHeight);
-      if (followResponseRef.current && Math.abs(scrollEl.scrollTop - settled) >= 1) {
-        scrollEl.scrollTop = settled;
+      if (behavior === 'smooth') {
+        fingerRef.current = null;
       }
-      lastScrollTopRef.current = scrollEl.scrollTop;
-    };
-    scrollEl.addEventListener('scrollend', arrive);
-    const timer = setTimeout(land, glideTimeout);
-    retireGlideRef.current = () => {
-      clearTimeout(timer);
-      scrollEl.removeEventListener('scrollend', arrive);
-      retireGlideRef.current = undefined;
-    };
-    scrollEl.scrollTo({ top: target, behavior: 'smooth' });
-  }, []);
+      const target = Math.max(0, chatHeight(scrollEl) - scrollEl.clientHeight);
+      if (Math.abs(scrollEl.scrollTop - target) < 1) {
+        return;
+      }
+
+      if (behavior !== 'smooth' || prefersReducedMotion()) {
+        retireGlideRef.current?.();
+        isGlidingRef.current = false;
+        scrollEl.scrollTop = target;
+        /** Riding the bottom re-affirms that we are on it. The throttled helper this
+         *  replaced did the same through its callback, and without it a single
+         *  under-reported intersection ends the ride for the rest of the turn. */
+        isNearBottomRef.current = true;
+        isStuckRef.current = true;
+        lastScrollTopRef.current = target;
+        return;
+      }
+
+      startGlide(() => {
+        /** Scrolling up during the glide is the reader taking over. Re-pinning them
+         *  here would hand the thread straight back to the stream on the next resize,
+         *  and the timeout fires for the whole glide window even once the animation
+         *  has visibly settled, so the gesture has to win outright. */
+        if (glideInterruptedRef.current) {
+          return;
+        }
+        isNearBottomRef.current = true;
+        isStuckRef.current = true;
+        /** Following stands down for the whole trip, so anything that streamed in
+         *  meanwhile moved the bottom past the target this glide aimed at. Close that
+         *  gap on arrival, or a short answer settles a few lines short of its end. */
+        const settled = Math.max(0, chatHeight(scrollEl) - scrollEl.clientHeight);
+        if (followResponseRef.current && Math.abs(scrollEl.scrollTop - settled) >= 1) {
+          scrollEl.scrollTop = settled;
+        }
+        lastScrollTopRef.current = scrollEl.scrollTop;
+      });
+      scrollEl.scrollTo({ top: target, behavior: 'smooth' });
+    },
+    [startGlide],
+  );
 
   const cancelGlide = useCallback(() => {
     const scrollEl = scrollableRef.current;
@@ -703,7 +709,6 @@ export default function useMessageScrolling({
      *  to the newest word leaves the ride vetoed with nothing left to lift it.
      *  Scrolling down is never an intent to abandon the stream. */
     const onWheel = (event: WheelEvent) => {
-      clearJump();
       fingerRef.current = null;
       if (event.deltaY < 0) {
         isStuckRef.current = false;
@@ -719,7 +724,6 @@ export default function useMessageScrolling({
     };
 
     const onTouchStart = (event: TouchEvent) => {
-      clearJump();
       fingerRef.current = { y: event.touches[0].clientY, up: false };
     };
     const onTouchMove = (event: TouchEvent) => {
@@ -733,31 +737,51 @@ export default function useMessageScrolling({
     };
     /** A touch presses first, so its own `touchstart` follows this and has the last word. */
     const dropFinger = () => {
-      clearJump();
       fingerRef.current = null;
     };
-    const onAnchorJump = () => {
-      retireGlideRef.current?.();
-      isGlidingRef.current = false;
-      glideInterruptedRef.current = true;
-      isStuckRef.current = false;
-      settlingUntilRef.current = 0;
-      fingerRef.current = null;
-      suppressNextResizeFollowRef.current = true;
-      clearJump();
-      isJumpingRef.current = true;
-      const endJump = () => {
-        clearJump();
+    const onAnchorJump = (event: Event) => {
+      const detail = (event as CustomEvent<AnchorJumpDetail>).detail;
+      if (detail == null) {
+        return;
+      }
+      const startHeight = chatHeight(scrollEl);
+      const landAnchor = () => {
+        const distance = distanceFromEnd();
+        const drawnDistance = startHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+        const movingDown = detail.top >= detail.from;
+        const effectiveDistance = movingDown ? Math.min(distance, drawnDistance) : distance;
+        const threshold = movingDown ? attachThreshold : detachThreshold;
+        const nearEnd = !glideInterruptedRef.current && effectiveDistance <= threshold;
+        isStuckRef.current = nearEnd;
+        isNearBottomRef.current = nearEnd || getIsNearBottom();
+        if (nearEnd) {
+          setAbortScroll(false);
+          const settled = Math.max(0, chatHeight(scrollEl) - scrollEl.clientHeight);
+          if (
+            followResponseRef.current &&
+            chatHeight(scrollEl) > startHeight &&
+            Math.abs(scrollEl.scrollTop - settled) >= 1
+          ) {
+            scrollEl.scrollTop = settled;
+          }
+        }
         rememberScrollPosition();
         rememberResting();
       };
-      scrollEl.addEventListener('scrollend', endJump);
-      const timer = setTimeout(endJump, glideTimeout);
-      retireJumpRef.current = () => {
-        clearTimeout(timer);
-        scrollEl.removeEventListener('scrollend', endJump);
-        retireJumpRef.current = undefined;
-      };
+
+      settlingUntilRef.current = 0;
+      fingerRef.current = null;
+      suppressNextResizeFollowRef.current = false;
+
+      if (!detail.smooth) {
+        retireGlideRef.current?.();
+        isGlidingRef.current = false;
+        glideInterruptedRef.current = false;
+        landAnchor();
+        return;
+      }
+
+      startGlide(landAnchor);
     };
 
     scrollEl.addEventListener('wheel', onWheel, { passive: true });
@@ -767,7 +791,6 @@ export default function useMessageScrolling({
     scrollEl.addEventListener('keydown', dropFinger);
     scrollEl.addEventListener(ANCHOR_JUMP, onAnchorJump);
     return () => {
-      clearJump();
       scrollEl.removeEventListener('wheel', onWheel);
       scrollEl.removeEventListener('touchstart', onTouchStart);
       scrollEl.removeEventListener('touchmove', onTouchMove);
@@ -775,15 +798,16 @@ export default function useMessageScrolling({
       scrollEl.removeEventListener('keydown', dropFinger);
       scrollEl.removeEventListener(ANCHOR_JUMP, onAnchorJump);
     };
-  }, [clearJump, rememberResting, rememberScrollPosition, setAbortScroll]);
+  }, [
+    distanceFromEnd,
+    getIsNearBottom,
+    rememberResting,
+    rememberScrollPosition,
+    setAbortScroll,
+    startGlide,
+  ]);
 
-  useEffect(
-    () => () => {
-      retireGlideRef.current?.();
-      retireJumpRef.current?.();
-    },
-    [],
-  );
+  useEffect(() => () => retireGlideRef.current?.(), []);
 
   useEffect(() => {
     const drawn = drawnTreeRef.current;

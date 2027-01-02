@@ -1,5 +1,11 @@
-/** Dispatched (bubbling, composed) on an anchor target so auto-following scrollers detach. */
+/** Dispatched directly on the moving scroll container so only that scroller updates follow state. */
 export const ANCHOR_JUMP = 'chat:anchor-jump';
+
+export type AnchorJumpDetail = {
+  from: number;
+  top: number;
+  smooth: boolean;
+};
 
 const HIDDEN = '[inert], [hidden], [aria-hidden="true"]';
 const ISOLATED_CARD =
@@ -215,7 +221,6 @@ const scrollMargin = (el: HTMLElement | null): number => {
 };
 
 function scrollToTarget(target: HTMLElement): void {
-  target.dispatchEvent(new Event(ANCHOR_JUMP, { bubbles: true, composed: true }));
   const reduced = prefersReducedMotion();
   const container = findScrollContainer(target);
   if (container != null) {
@@ -226,16 +231,30 @@ function scrollToTarget(target: HTMLElement): void {
       scrollMargin(target),
       scrollMargin(target.closest<HTMLElement>('.message-render')),
     );
+    if (
+      targetRect.height > 0 &&
+      containerRect.height > 0 &&
+      targetRect.top >= containerRect.top + clearance &&
+      targetRect.bottom <= containerRect.bottom
+    ) {
+      return;
+    }
     const offset = Math.max(clearance, (container.clientHeight - targetRect.height) / 2);
     const raw = container.scrollTop + (targetRect.top - containerRect.top) - offset;
     const max = Math.max(0, container.scrollHeight - container.clientHeight);
     const top = Math.max(0, Math.min(raw, max));
-    if (Math.abs(container.scrollTop - top) >= 1) {
-      if (reduced || typeof container.scrollTo !== 'function') {
-        container.scrollTop = top;
-      } else {
-        container.scrollTo({ top, behavior: 'smooth' });
-      }
+    const from = container.scrollTop;
+    if (Math.abs(from - top) < 1) {
+      return;
+    }
+    const smooth = !reduced && typeof container.scrollTo === 'function';
+    const detail: AnchorJumpDetail = { from, top, smooth };
+    if (smooth) {
+      container.dispatchEvent(new CustomEvent<AnchorJumpDetail>(ANCHOR_JUMP, { detail }));
+      container.scrollTo({ top, behavior: 'smooth' });
+    } else {
+      container.scrollTop = top;
+      container.dispatchEvent(new CustomEvent<AnchorJumpDetail>(ANCHOR_JUMP, { detail }));
     }
     return;
   }
@@ -260,7 +279,6 @@ export function jumpToAnchor(link: HTMLAnchorElement, fragment: string): boolean
   const deferred = prepareTarget(target);
   focusAnchorTarget(target);
   if (deferred && typeof requestAnimationFrame === 'function') {
-    target.dispatchEvent(new Event(ANCHOR_JUMP, { bubbles: true, composed: true }));
     requestAnimationFrame(() => {
       if (target.isConnected) {
         scrollToTarget(target);

@@ -94,6 +94,9 @@ test.describe('markdown footnote and in-page links', () => {
       const fnBack = secondAnswer.locator('a[data-footnote-backref]').first();
       const fnItem = secondAnswer.locator('li[id="user-content-fn-1"]').first();
       const overviewHeading = secondAnswer.getByRole('heading', { level: 2, name: 'Overview' });
+      const scrollButton = page
+        .getByRole('button', { name: 'Scroll to bottom' })
+        .and(page.locator(':not([data-msg-id])'));
 
       await expect(fnRef).toBeVisible();
       await expect(fnRef).toHaveAttribute('id', 'user-content-fnref-1');
@@ -109,6 +112,7 @@ test.describe('markdown footnote and in-page links', () => {
       expect(context.pages()).toHaveLength(1);
       await expect(fnItem).toBeFocused();
       await expect(fnItem).toBeInViewport();
+      await expect(scrollButton).toHaveCount(0);
 
       /* Keyboard Enter on the back arrow returns focus to this answer's own reference. */
       await fnBack.focus();
@@ -118,6 +122,7 @@ test.describe('markdown footnote and in-page links', () => {
       await expect(fnRef).toBeFocused();
       await expect(fnRef).toBeInViewport();
       await expect(fnItem).not.toHaveAttribute('tabindex', /.+/);
+      await expect(scrollButton).toBeVisible();
 
       /* Existing heading link scrolls and focuses; missing heading link stays in place. */
       await secondAnswer.getByRole('link', { name: 'Jump to Overview' }).click();

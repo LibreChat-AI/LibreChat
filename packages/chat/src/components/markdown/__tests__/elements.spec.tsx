@@ -302,11 +302,8 @@ describe('markdown links', () => {
       expect(externalLink).toHaveAttribute('target', '_blank');
 
       const refClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
-      const jumpEvents: Event[] = [];
-      answer2.addEventListener('chat:anchor-jump', (e) => jumpEvents.push(e));
       fnRef2!.dispatchEvent(refClick);
       expect(refClick.defaultPrevented).toBe(true);
-      expect(jumpEvents).toHaveLength(1);
       expect(fnItem2).toHaveFocus();
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
       expect(scrollIntoView.mock.instances[0]).toBe(fnItem2);
