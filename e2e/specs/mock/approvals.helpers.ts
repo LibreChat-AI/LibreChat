@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { expect } from '@playwright/test';
 import type { Locator, Page, Request } from '@playwright/test';
+import { getApprovalAuditPath } from '../../setup/e2e-temp-paths';
 import type { AgentDetail } from './agents.helpers';
 import { openAgentBuilder, uniqueAgentName } from './agents.helpers';
 import {
@@ -26,10 +26,8 @@ export const APPROVAL_REASON = `E2E approval required before running ${APPROVAL_
 export const APPROVAL_ERROR = 'Something went wrong submitting your decision. Please try again.';
 export const APPROVAL_EXPIRED = 'This request expired or was already handled.';
 const DESCRIPTION = 'Verifies human approval behavior for MCP tool calls in mock E2E tests.';
-const APPROVAL_AUDIT_DIR = path.join('/tmp', 'librechat-e2e-approval-audit');
 export const uniqueLabel = () => `${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
-const approvalInvocationPath = (value: string) =>
-  path.join(APPROVAL_AUDIT_DIR, Buffer.from(value).toString('base64url'));
+const approvalInvocationPath = (value: string) => getApprovalAuditPath(value);
 
 export function clearApprovalInvocations(...values: string[]) {
   values.forEach((value) => fs.rmSync(approvalInvocationPath(value), { force: true }));
