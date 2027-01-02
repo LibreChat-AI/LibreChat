@@ -1,6 +1,7 @@
 import { Tools, isUsableSummaryPart } from 'librechat-data-provider';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { ReusedUserMessage } from '~/messages/history';
+import type { Retrieved } from '~/files/rag/context';
 import { getPromptTime } from './promptCache';
 
 type Instant = string | number | Date;
@@ -381,11 +382,7 @@ export interface HistoryLedger {
   /** The message whose update is rendered after the history pass, once retrieval is done. */
   deferredIndex?: number;
   /** Context retrieved for the deferred message (RAG), set before its update is rendered. */
-  setRetrievedContext?: (
-    rag: string | undefined,
-    files?: readonly string[],
-    readable?: readonly string[],
-  ) => void;
+  setRetrievedContext?: (retrieved: Retrieved | undefined, readable?: readonly string[]) => void;
   /** Per-message token counts, set before deferred updates render so pruned history is restated. */
   setTokenCounts?: (counts: Record<number, number>) => void;
 }

@@ -2,10 +2,12 @@ import type { ContextEntry, ContextSource, SendSnapshot } from './registry';
 import type { RenderedAnchor, TurnContextMessage } from './anchor';
 import type { SummarySegment } from '../contextUpdates';
 import type { LiveToolGroups, ToolPlan } from './tools';
+import type { Retrieved } from '~/files/rag/context';
 import {
   findGone,
   readOwned,
   storeOwned,
+  FILE_KEY_PREFIX,
   SEGMENT_KEY_PREFIX,
   getWithheldKeys,
   findContextSource,
@@ -51,11 +53,12 @@ export interface TurnPlan {
   lines: (message: TurnContextMessage, i: number) => string[] | undefined;
   /** Side-effect-free preview of update lines for token-budget estimation before folding. */
   previewLines: (message: TurnContextMessage, i: number) => string[] | undefined;
-  /** Context retrieved for the message sent this turn (RAG); set before rendering it. */
+  /**
+   * Context retrieved for the message sent this turn (RAG); set before rendering it. Raises why a
+   * whole file could not be read, unless the branch has told of it before.
+   */
   setRetrievedContext: (
-    rag: string | undefined,
-    /** Where `rag` was looked for. */
-    files?: readonly string[],
+    retrieved: Retrieved | undefined,
     /** The files of earlier messages that are still there. */
     readable?: readonly string[],
   ) => void;
@@ -88,7 +91,7 @@ function diffLive(
       continue;
     }
     if (source.kind === 'message') {
-      if (value != null) {
+      if (value != null && value !== known.get(key)) {
         entries.push({ key, value });
       }
       continue;
@@ -249,8 +252,15 @@ function renderEntry(
     if (value == null) {
       return undefined;
     }
-    const line = source.renderUpdate(key, value, null, fold.snapshot.agent);
-    if (key === ContextPartKeys.rag) {
+    const previous = fold.known.get(key) ?? null;
+    if (source.once) {
+      fold.known.set(key, value);
+      if (retained || isCurrent) {
+        fold.retainedKnown.set(key, value);
+      }
+    }
+    const line = source.renderUpdate(key, value, previous, fold.snapshot.agent);
+    if (source.once || key === ContextPartKeys.rag) {
       fold.ragTexts.push(line);
     }
     return line;
@@ -417,13 +427,17 @@ export function planTurnContext({
   const { eventsFrom } = segment;
   /** The files of earlier messages that are still there. */
   let readable: ReadonlySet<string> = new Set();
-  /** What a message told, without passages of files that are not there any more. */
+  /** Whether this turn tells files whole. */
+  let tellsFiles = false;
+  /** What a message told, without the text of files that are not there any more. */
   const readSent = ({ contextUpdates }: TurnContextMessage): ContextEntry[] =>
     readEntries(contextUpdates)
       .filter(
         ({ key, value }) =>
-          key !== ContextPartKeys.rag ||
-          readOwned(value ?? '').owners.every((id) => readable.has(id)),
+          (key !== ContextPartKeys.rag ||
+            readOwned(value ?? '').owners.every((id) => readable.has(id))) &&
+          (!key.startsWith(FILE_KEY_PREFIX) ||
+            (tellsFiles && readable.has(key.slice(FILE_KEY_PREFIX.length)))),
       )
       .sort((a, b) => compareContextKeys(a.key, b.key));
   let cachedToolPlan: { plan: ToolPlan | undefined } | undefined;
@@ -455,13 +469,25 @@ export function planTurnContext({
       };
       return cachedToolPlan.plan;
     },
-    setRetrievedContext: (rag, files, earlier) => {
+    setRetrievedContext: (retrieved, earlier) => {
+      const { text, files, fileIds } = retrieved ?? {};
       readable = new Set(earlier);
-      const text = rag?.trim();
-      if (text) {
-        live.set(ContextPartKeys.rag, storeOwned(text, files));
+      tellsFiles = files != null;
+      const passages = tellsFiles ? undefined : text?.trim();
+      if (passages) {
+        live.set(ContextPartKeys.rag, storeOwned(passages, fileIds));
       } else {
         live.delete(ContextPartKeys.rag);
+      }
+      for (const file of files ?? []) {
+        const key = `${FILE_KEY_PREFIX}${file.id}`;
+        const told = () => messages.flatMap(readSent).filter((entry) => entry.key === key);
+        const value = 'text' in file ? file.text : told().pop()?.value;
+        if (value != null) {
+          live.set(key, value);
+        } else if ('error' in file) {
+          throw file.error;
+        }
       }
     },
     setRetainedFrom: (index) => {
@@ -472,10 +498,10 @@ export function planTurnContext({
         const lines: string[] = [];
         const previewKnown = new Map<string, string>(known);
         const previewLastSeen = new Map<string, string>(known);
-        for (let idx = eventsFrom; idx < i; idx++) {
+        for (let idx = segment.visibleFrom; idx < i; idx++) {
           for (const { key, value } of readSent(messages[idx])) {
             const source = findContextSource(key);
-            if (source == null || source.kind !== 'state') {
+            if (source == null || (source.kind === 'state' ? idx < eventsFrom : !source.once)) {
               continue;
             }
             const { state } = applyToKnown(previewKnown, source, key, value);

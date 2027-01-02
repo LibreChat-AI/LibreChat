@@ -19,6 +19,7 @@
  *   is priming's presence check, recorded under `probes` and answered from the
  *   stored embeds the way RAG authorizes chunks: a hit only when the file was
  *   embedded under the queried `entity_id`.
+ * - `GET /documents/:id/context`: the whole text of a stored file.
  * - `DELETE /documents`: delete embeddings (`deleteVectors`).
  *
  * Every embed is recorded and surfaced at `GET /__debug/embedded` so specs can
@@ -284,6 +285,13 @@ const server = http.createServer((req, res) => {
 
     if (pathname === '/query' && req.method === 'POST') {
       await handleQuery(req, res);
+      return;
+    }
+
+    const whole = req.method === 'GET' && /^\/documents\/([^/]+)\/context$/.exec(pathname);
+    if (whole) {
+      const file = stored.find((entry) => entry.file_id === whole[1]);
+      sendJson(res, file ? 200 : 404, file ? `Whole text of ${file.filename}` : {});
       return;
     }
 

@@ -29,6 +29,19 @@ interface RagContextOptions extends EntityResolverDeps {
   logAxiosError: typeof logAxiosError;
 }
 
+/** A whole file as a model is told of it, or why it could not be read. */
+export type RetrievedFile = { id: string; text: string } | { id: string; error: unknown };
+
+/** What was found for a message. */
+export interface Retrieved {
+  /** All of it, for an agent that does not read the conversation. */
+  text?: string;
+  /** Where it was looked for, also where nothing was found. */
+  fileIds?: readonly string[];
+  /** The files that are told whole; absent when passages were searched for. */
+  files?: readonly RetrievedFile[];
+}
+
 /** What a model is told about file text that its prompt holds. */
 export const RAG_GUIDELINES = `Use the context as your learned knowledge to better answer the user.
 
@@ -54,6 +67,8 @@ export function createRagContextHandlers({
   | {
       processFile: (file: ContextFile) => Promise<void>;
       createContext: () => Promise<string>;
+      /** As `createContext`, with whole files one by one, where a failed read is told of, not raised. */
+      retrieve: () => Promise<Retrieved>;
       /** All files given to `processFile`, also where there was nothing to look for. */
       fileIds: readonly string[];
     }
@@ -152,16 +167,36 @@ export function createRagContextHandlers({
     }
   };
 
+  const describeCount = (count: number): string =>
+    `The user has attached ${count === 1 ? 'a file' : `${count} files`} to the conversation:`;
+
+  const formatFile = ({ filename }: ContextFile, context: string): string => `
+          <file>
+            <filename>${filename}</filename>
+            <context>${context}
+            </context>
+          </file>`;
+
+  const formatWhole = (blocks: readonly string[]): string => `${describeCount(blocks.length)}
+          ${blocks.join('')}
+          ${RAG_GUIDELINES}`;
+
   const createContext = async (): Promise<string> => {
     try {
       if (!queryPromises.length || !processedFiles.length) {
         return '';
       }
 
+      const resolvedQueries = await Promise.all(queryPromises);
+
+      if (useFullContext) {
+        return formatWhole(
+          resolvedQueries.map(({ data }, index) => formatFile(processedFiles[index], `\n${data}`)),
+        );
+      }
+
       const oneFile = processedFiles.length === 1;
-      const header = `The user has attached ${oneFile ? 'a' : processedFiles.length} file${
-        !oneFile ? 's' : ''
-      } to the conversation:`;
+      const header = describeCount(processedFiles.length);
 
       const files = `${
         oneFile
@@ -183,8 +218,6 @@ export function createRagContextHandlers({
         </files>`
       }`;
 
-      const resolvedQueries = await Promise.all(queryPromises);
-
       const context =
         resolvedQueries.length === 0
           ? '\n\tThe semantic search did not return any results.'
@@ -193,22 +226,12 @@ export function createRagContextHandlers({
                 const file = processedFiles[index];
                 const contextItems = queryResult.data;
 
-                const generateContext = (currentContext: string): string => `
-          <file>
-            <filename>${file.filename}</filename>
-            <context>${currentContext}
-            </context>
-          </file>`;
-
-                if (useFullContext) {
-                  return generateContext(`\n${contextItems}`);
-                }
-
                 if (!Array.isArray(contextItems)) {
                   throw new TypeError('Unexpected RAG query response');
                 }
 
-                return generateContext(
+                return formatFile(
+                  file,
                   contextItems
                     .map((item) => {
                       const pageContent = item[0].page_content;
@@ -221,14 +244,6 @@ export function createRagContextHandlers({
                 );
               })
               .join('');
-
-      if (useFullContext) {
-        const prompt = `${header}
-          ${context}
-          ${RAG_GUIDELINES}`;
-
-        return prompt;
-      }
 
       const prompt = `${header}
         ${files}
@@ -247,5 +262,24 @@ export function createRagContextHandlers({
     }
   };
 
-  return { processFile, createContext, fileIds };
+  const retrieve = async (): Promise<Retrieved> => {
+    if (!useFullContext) {
+      return { text: await createContext(), fileIds };
+    }
+    const results = await Promise.allSettled(queryPromises);
+    const blocks: string[] = [];
+    const files = results.map((result, index): RetrievedFile => {
+      const file = processedFiles[index];
+      if (result.status === 'rejected') {
+        logAxiosError({ message: 'Error creating context', error: result.reason });
+        return { id: file.file_id, error: result.reason };
+      }
+      const block = formatFile(file, `\n${result.value.data}`);
+      blocks.push(block);
+      return { id: file.file_id, text: formatWhole([block]).trim() };
+    });
+    return { text: blocks.length > 0 ? formatWhole(blocks) : '', fileIds, files };
+  };
+
+  return { processFile, createContext, retrieve, fileIds };
 }

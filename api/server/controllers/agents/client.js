@@ -2646,19 +2646,13 @@ class AgentClient extends BaseClient {
      * user message above; only side-channel context belongs here.
      * Memory context is handled separately and applied per-agent based on config.
      */
-    const [augmentedPrompt, [memories], agentScopedContext, turnContext] = await Promise.all([
-      this.contextHandlers?.createContext(),
+    const [retrieved, [memories], agentScopedContext, turnContext] = await Promise.all([
+      this.contextHandlers?.retrieve(),
       earlySharedContextPromise,
       agentScopedContextPromise,
       turnContextPromise,
     ]);
-    promptTokens += history.complete(
-      payload,
-      indexTokenCountMap,
-      augmentedPrompt,
-      turnContext?.ledger,
-      this.contextHandlers?.fileIds,
-    );
+    promptTokens += history.complete(payload, indexTokenCountMap, retrieved, turnContext?.ledger);
     const memoryPayload = history.memory(payload, this.processMemory != null);
     if (memoryPayload != null) {
       /** The memory copy feeds `processMemory` through the same
@@ -2690,7 +2684,7 @@ class AgentClient extends BaseClient {
     );
 
     /** Augmented prompt from RAG/context handlers */
-    this.augmentedPrompt = augmentedPrompt;
+    this.augmentedPrompt = retrieved?.text;
     if (this.augmentedPrompt) {
       modelBoundFileContexts.add(this.augmentedPrompt);
     }

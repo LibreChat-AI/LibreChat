@@ -136,6 +136,47 @@ test('the tool: nor does what it found in a file deleted during the pause', asyn
   assert.equal(tool.search.asked.length, 1);
 });
 
+/** With File Search switched on, each message reads the files of the earlier ones too. */
+const searching: Json = { ...model, ephemeralAgent: { mcp: ['plain'], file_search: true } };
+const MODES: [string, Harness, Turn[], number[], number][] = [
+  ['whole files', whole, [DONE, DONE, DONE, DONE], [1, 1, 1, 1], 1],
+  ['the tool', tool, [SEARCH, DONE, DONE, DONE, DONE], [0, 1, 1, 1, 1], 0],
+];
+
+for (const [mode, harness, turns, expected, stored] of MODES) {
+  test(`${mode}: the text is there once over four messages, also while the search is down`, async () => {
+    const { provider, search, store } = harness;
+    const chat = new Chat(harness);
+    provider.clear();
+    new Case(harness).script('main', ...turns);
+    const file = await upload(harness);
+    let extra: Json = { files: [file] };
+    for (const question of [QUESTION, 'Which wall?', 'Which door?', 'Which roof?']) {
+      search.down = question === 'Which door?';
+      const { agent_id: _saved, ...turn } = chat.turn('', question, { ...searching, ...extra });
+      const started = await chat.start(turn, `/api/agents/chat/${encodeURIComponent(PROVIDER)}`);
+      await (
+        await chat.follow(started)
+      ).ended;
+      const { reply } = await chat.last(started.conversation);
+      extra = { conversationId: started.conversation, parentMessageId: reply };
+    }
+
+    assert.deepEqual(provider.left(), []);
+    assert.deepEqual(counts(harness, file), expected);
+    provider.attempts.slice(1).forEach(({ messages }, i) => {
+      const before = provider.attempts[i].messages;
+      assert.deepEqual(messages.slice(0, before.length), before);
+    });
+    const { conversationId } = extra;
+    const rows = await store.db
+      .collection('messages')
+      .find({ conversationId, isCreatedByUser: true })
+      .toArray();
+    assert.equal(JSON.stringify(rows).split(`Text of ${String(file.file_id)}`).length - 1, stored);
+  });
+}
+
 /** The model of this case, which is known to take no tools once it has said so. */
 const plain: Json = { ...model, model: MODELS.other, ephemeralAgent: {} };
 const REFUSED: Turn = { refuse: { status: 400, message: 'golden-other does not support tools' } };

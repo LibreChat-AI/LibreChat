@@ -119,8 +119,9 @@ describe('prompt prefix of a chat with Claude', () => {
   let db;
   let remote;
   let search;
-  let server;
-  let exit;
+  let uri;
+  let searchPort;
+  const servers = [];
   let base;
   let agent;
   let diary;
@@ -213,6 +214,52 @@ describe('prompt prefix of a chat with Claude', () => {
       return [{ request: i, block: at, was: sent[at], now: blocks[at] }];
     });
 
+  const serve = async (extra) => {
+    const entry = [
+      require.resolve('./index'),
+      require.resolve('~/config/paths'),
+      require.resolve('@librechat/api'),
+    ];
+    const child = spawn(process.execPath, ['-e', serverScript, root, ...entry], {
+      cwd: root,
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        MONGO_URI: uri,
+        CONFIG_PATH: join(root, 'librechat.yaml'),
+        LIBRECHAT_LOG_DIR: join(root, 'logs'),
+        JWT_SECRET: secret,
+        RAG_API_URL: `http://127.0.0.1:${searchPort}`,
+        HOST: '127.0.0.1',
+        PORT: '0',
+        DOMAIN_CLIENT: 'http://127.0.0.1',
+        ALLOW_SOCIAL_LOGIN: 'false',
+        USE_REDIS: 'false',
+        SCHEDULES_SINGLE_PROCESS: 'true',
+        MEILI_NO_SYNC: 'true',
+        ...extra,
+      },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on('data', (chunk) => {
+        output = (output + chunk).slice(-4000);
+      });
+    }
+    const exit = once(child, 'exit');
+    servers.push({ child, exit });
+    const [port] = await Promise.race([
+      once(child, 'message'),
+      exit.then(([code]) => {
+        throw new Error(`The server exited with ${code}:\n${output}`);
+      }),
+    ]);
+    base = `http://127.0.0.1:${port}`;
+    await until(async () => (await fetch(`${base}/readyz`)).ok);
+    return child;
+  };
+
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'prompt-prefix-'));
     provider.listen(0, '127.0.0.1');
@@ -230,7 +277,6 @@ describe('prompt prefix of a chat with Claude', () => {
       return [child, port];
     };
     let remotePort;
-    let searchPort;
     [[remote, remotePort], [search, searchPort]] = await Promise.all([
       start('../../e2e/setup/fake-mcp-http-server.js', 'E2E_MCP_HTTP_PORT'),
       start('../../e2e/setup/fake-rag-server.js', 'E2E_RAG_API_PORT'),
@@ -243,50 +289,11 @@ describe('prompt prefix of a chat with Claude', () => {
     mongo = await MongoMemoryServer.create({
       instance: { args: process.platform === 'win32' ? [] : ['--nounixsocket'] },
     });
-    const uri = mongo.getUri('prompt-prefix');
+    uri = mongo.getUri('prompt-prefix');
     db = await MongoClient.connect(uri);
     const user = { _id: owner, email: 'owner@example.test', role: 'ADMIN', provider: 'local' };
     await db.db().collection('users').insertOne(user);
-    const entry = [
-      require.resolve('./index'),
-      require.resolve('~/config/paths'),
-      require.resolve('@librechat/api'),
-    ];
-    server = spawn(process.execPath, ['-e', serverScript, root, ...entry], {
-      cwd: root,
-      env: {
-        ...process.env,
-        NODE_ENV: 'test',
-        MONGO_URI: uri,
-        CONFIG_PATH: join(root, 'librechat.yaml'),
-        LIBRECHAT_LOG_DIR: join(root, 'logs'),
-        JWT_SECRET: secret,
-        RAG_API_URL: `http://127.0.0.1:${searchPort}`,
-        HOST: '127.0.0.1',
-        PORT: '0',
-        DOMAIN_CLIENT: 'http://127.0.0.1',
-        ALLOW_SOCIAL_LOGIN: 'false',
-        USE_REDIS: 'false',
-        SCHEDULES_SINGLE_PROCESS: 'true',
-        MEILI_NO_SYNC: 'true',
-      },
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    });
-    let output = '';
-    for (const stream of [server.stdout, server.stderr]) {
-      stream.on('data', (chunk) => {
-        output = (output + chunk).slice(-4000);
-      });
-    }
-    exit = once(server, 'exit');
-    const [port] = await Promise.race([
-      once(server, 'message'),
-      exit.then(([code]) => {
-        throw new Error(`The server exited with ${code}:\n${output}`);
-      }),
-    ]);
-    base = `http://127.0.0.1:${port}`;
-    await until(async () => (await fetch(`${base}/readyz`)).ok);
+    await serve();
     await until(async () => (await api('GET', '/api/mcp/tools')).servers?.facts?.tools?.length);
     const created = await api('POST', '/api/agents', {
       name: 'Prefix',
@@ -310,8 +317,8 @@ describe('prompt prefix of a chat with Claude', () => {
   afterAll(async () => {
     remote?.kill('SIGKILL');
     search?.kill('SIGKILL');
-    server?.kill('SIGKILL');
-    await exit;
+    servers.forEach(({ child }) => child.kill('SIGKILL'));
+    await Promise.all(servers.map(({ exit }) => exit));
     provider.closeAllConnections();
     provider.close();
     await db?.close();
@@ -649,6 +656,43 @@ describe('prompt prefix of a chat with Claude', () => {
         expect(findRewrites().map(({ request }) => request)).toEqual(rewrites);
       },
     );
+  });
+
+  describe('with the whole text of files in the prompt', () => {
+    let first;
+    let second;
+    beforeAll(async () => {
+      first = base;
+      second = await serve({ RAG_USE_FULL_CONTEXT: 'true' });
+    }, 90_000);
+    afterAll(() => {
+      second?.kill('SIGKILL');
+      base = first;
+    });
+
+    it('tells each file once, and keeps what was sent until one is left out', async () => {
+      const chat = { model: 'claude-opus-5-6' };
+      const on = { ephemeralAgent: { file_search: true } };
+      const add = (name) => upload(name, { endpoint: 'Claude', tool_resource: 'file_search' });
+      const count = (name) =>
+        requests.map((sent) => JSON.stringify(sent).split(`Whole text of ${name}`).length - 1);
+      const plan = await add('plan.txt');
+      await send(chat, 'First', [{ text: 'One' }], { files: [plan], ...on });
+      await send(chat, 'Second', [{ text: 'Two' }], on);
+      await send(chat, 'Third', [{ text: 'Three' }], { files: [await add('offer.txt')], ...on });
+      await send(chat, 'Fourth', [{ text: 'Four' }], on);
+      expect(count('plan.txt')).toEqual([1, 1, 1, 1]);
+      expect(count('offer.txt')).toEqual([0, 0, 1, 1]);
+      expect(findRewrites()).toEqual([]);
+
+      const change = { fileIds: [plan.file_id], excluded: true };
+      await api('POST', `/api/convos/${chat.id}/files/exclusion`, change);
+      await send(chat, 'Fifth', [{ text: 'Five' }], on);
+      await send(chat, 'Sixth', [{ text: 'Six' }], on);
+      expect(count('plan.txt').slice(4)).toEqual([0, 0]);
+      expect(count('offer.txt').slice(4)).toEqual([1, 1]);
+      expect(findRewrites().map(({ request }) => request)).toEqual([4]);
+    });
   });
 
   describe.each(['the web chat', 'the Responses API'])('with %s', (way) => {

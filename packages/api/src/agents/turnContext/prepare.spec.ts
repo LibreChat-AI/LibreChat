@@ -148,7 +148,7 @@ describe('prepareTurnContext', () => {
     const messages = history();
     const prepared = await run(req, {}, messages, { deferCurrent: true });
     expect(prepared?.ledger.deferredIndex).toBe(2);
-    prepared?.ledger.setRetrievedContext?.('Passage 7919\n');
+    prepared?.ledger.setRetrievedContext?.({ text: 'Passage 7919\n' });
     expect(prepared?.ledger.lines(messages[2], 2)).toContain('Passage 7919');
     expect(req.turnContextUpdates?.entries).toContainEqual({
       key: 'rag',
@@ -631,7 +631,7 @@ describe('prepareResumedTurnContext', () => {
 
     /** Without counting u2's deferred 600-char RAG update, all base messages fit under 120 tokens.
      *  Counting u2's RAG update before computing retention pushes u1 out of the window so u3 restates it. */
-    historyPrompt.complete(prompt, counts, undefined, prepared?.ledger, ['f1']);
+    historyPrompt.complete(prompt, counts, { fileIds: ['f1'] }, prepared?.ledger);
     expect(prompt[6].content).toContain('Remember Mars');
   });
 
@@ -1508,7 +1508,7 @@ describe('turnContext tool groups integration (#19022)', () => {
         deferCurrent: true,
         db: {},
       });
-      history.complete(prompt, {}, `Passage ${n}`, context?.ledger, [`f${n}`]);
+      history.complete(prompt, {}, { text: `Passage ${n}`, fileIds: [`f${n}`] }, context?.ledger);
       const told = prompt.map(({ content }) => String(content));
       expect(told.slice(0, before.length)).toEqual(before);
       expect(told[told.length - 1]).toContain(`Passage ${n}`);
@@ -1835,7 +1835,7 @@ describe('turnContext tool groups integration (#19022)', () => {
       conversationId: 'c_preview_rag',
       db: {},
     });
-    ctx!.plan.setRetrievedContext('UNIQUE_RAG_SNIPPET_42');
+    ctx!.plan.setRetrievedContext({ text: 'UNIQUE_RAG_SNIPPET_42' });
     const preview = ctx!.plan.previewLines(m1, 0) ?? [];
     const matches = preview.filter((line) => line.includes('UNIQUE_RAG_SNIPPET_42'));
     expect(matches).toHaveLength(1);
