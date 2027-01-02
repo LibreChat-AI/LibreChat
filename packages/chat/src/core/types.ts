@@ -135,7 +135,6 @@ export type ChatAbortRequest = {
   /** Request id of an unanswered new-chat start, so the server stops or fences only that turn. */
   clientRequestId?: string;
   endpoint: string;
-  abortSignal?: AbortSignal;
 };
 
 /** What the server did with a stop request for a resumable generation. */
@@ -294,7 +293,7 @@ export interface ChatTransport {
    * Stops the running generation; its stream then reports the abort, unless the result says it
    * settled first.
    */
-  abort(request: ChatAbortRequest): Promise<ChatAbortResult>;
+  abort(request: ChatAbortRequest, options?: { signal?: AbortSignal }): Promise<ChatAbortResult>;
   /**
    * Releases what the transport holds. Its creator calls it: one transport can serve several chats,
    * so disposing a chat closes only that chat's stream.

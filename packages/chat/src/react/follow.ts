@@ -865,7 +865,7 @@ export function useFollowChat({
           told.arrived(stream);
           return stream;
         },
-        abort: (request) => host.current.transport.abort(request),
+        abort: (...args) => host.current.transport.abort(...args),
         getStatus: (conversationId) =>
           host.current.transport.getStatus?.(conversationId) ?? Promise.resolve({ active: false }),
       },

@@ -367,6 +367,130 @@ describe('a message the server does not run', () => {
     await act(async () => answer.open());
   });
 
+  const stop = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+
+  it.each([
+    [403, true],
+    [429, false],
+    [404, true],
+  ] as const)('reports start refusal %i even if Stop fails first: %s', async (status, first) => {
+    const start = gate();
+    const abort = gate();
+    const target = status === 404 ? { endpoint: 'agents', agentId: 'agent_analyst' } : plain;
+    routes['GET /api/agents'] = { body: { data: [{ id: 'agent_analyst', name: 'Analyst' }] } };
+    routes['POST /api/agents/chat/' + target.endpoint] = { status, held: start.held };
+    routes['POST /api/agents/chat/abort'] = { status: 500, held: abort.held };
+    await open(null, target);
+    send('Hello');
+    await settle();
+    stop();
+    await settle();
+    await act(async () => (first ? abort : start).open());
+    await act(async () => (first ? start : abort).open());
+    await waitFor(() => expect(field()).toHaveValue('Hello'));
+    expect(screen.queryByText('com_ui_chat_stop_failed')).toBeNull();
+  });
+
+  it.each(
+    [null, 'saved'].flatMap((id) =>
+      ['final', 'error'].flatMap((terminal) =>
+        [true, false].map((failureFirst) => ({ id, terminal, failureFirst })),
+      ),
+    ),
+  )(
+    'clears Stop failure for $id on $terminal (failure first $failureFirst)',
+    async ({ id, terminal, failureFirst }) => {
+      const answer = gate();
+      const conversationId = id ?? 'fresh';
+      routes['POST /api/agents/chat/openAI'] = started(conversationId);
+      routes['POST /api/agents/chat/abort'] = { status: 500, held: answer.held };
+      await open(id);
+      send('Hello');
+      await waitFor(() => expect(Stream.opened).toHaveLength(1));
+      const prompt = { ...saved[0], messageId: 'q2', text: 'Hello', conversationId };
+      const reply = { ...saved[1], messageId: 'a2', parentMessageId: 'q2', conversationId };
+      await write({ created: true, message: prompt, turn: { responseMessageId: 'a2' } });
+      stop();
+      await settle();
+      routes['GET /api/messages/' + conversationId] = { body: [prompt, reply] };
+      if (failureFirst) {
+        await act(async () => answer.open());
+        await screen.findByText('com_ui_chat_stop_failed');
+      }
+      if (terminal === 'error') {
+        await act(async () => Stream.opened[0].fail({ error: 'No' }));
+      } else {
+        await write({
+          final: true,
+          terminalStatus: 'complete',
+          conversation: { conversationId },
+          requestMessage: prompt,
+          responseMessage: reply,
+        });
+      }
+      if (!failureFirst) await act(async () => answer.open());
+      expect(screen.queryByText('com_ui_chat_stop_failed')).toBeNull();
+      expect(field()).toHaveValue('');
+    },
+  );
+
+  it('reads the saved chat when a late stream has already ended', async () => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started('saved'), held: answer.held };
+    routes['POST /api/agents/chat/abort'] = { status: 404 };
+    const chat = await open();
+    send('First');
+    await settle();
+    stop();
+    await screen.findByText('com_ui_chat_stop_failed');
+    await act(async () => answer.open());
+    await waitFor(() => expect(texts()).toEqual(['First', 'One']));
+    expect(chat.getSnapshot().conversationId).toBe('saved');
+    expect(field()).toHaveValue('');
+    expect(screen.queryByText('com_ui_chat_stop_failed')).toBeNull();
+  });
+
+  it('tries Stop again and keeps the next draft when the first start is still uncertain', async () => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { status: 502, held: answer.held };
+    routes['POST /api/agents/chat/abort'] = { status: 500 };
+    await open();
+    send('First');
+    await settle();
+    stop();
+    await screen.findByText('com_ui_chat_stop_failed');
+    await act(async () => answer.open());
+    send('Second');
+    await settle();
+    expect(posts().map(({ body }) => body?.text)).toEqual(['First']);
+    expect(field()).toHaveValue('Second');
+    expect(screen.getByText('com_ui_chat_stop_failed')).toBeVisible();
+    routes['POST /api/agents/chat/abort'] = { body: { success: true, fenced: true } };
+    stop();
+    await waitFor(() => expect(screen.queryByText('com_ui_chat_stop_failed')).toBeNull());
+    expect(field()).toHaveValue('Second');
+  });
+
+  it('sends the next draft once under the restored branch after Stop succeeds on submit', async () => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { status: 502, held: answer.held };
+    routes['POST /api/agents/chat/abort'] = { status: 500 };
+    await open();
+    send('First');
+    await settle();
+    stop();
+    await screen.findByText('com_ui_chat_stop_failed');
+    await act(async () => answer.open());
+    routes['POST /api/agents/chat/abort'] = { body: { success: true, fenced: true } };
+    routes['POST /api/agents/chat/openAI'] = started('fresh');
+    send('Second');
+    await waitFor(() => expect(posts().map(({ body }) => body?.text)).toEqual(['First', 'Second']));
+    expect(field()).toHaveValue('');
+    expect(posts()[1].body?.parentMessageId).toBe(none);
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+  });
+
   it('keeps the draft out of the box with one notice when new-chat Stop fails with 500, and lets Stop succeed on retry', async () => {
     const answer = gate();
     routes['POST /api/agents/chat/openAI'] = { ...started('fresh'), held: answer.held };

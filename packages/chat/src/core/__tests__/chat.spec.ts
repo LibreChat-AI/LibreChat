@@ -310,9 +310,19 @@ describe('Chat', () => {
       expect(chat.status).toBe('ready');
     });
 
-    it('releases a stop still waiting for the server, and the turn it stops', async () => {
+    it('releases the caller on disposal without cancelling a saved chat stop', async () => {
       const { chat, transport } = setup({ resumeSelection: () => ({ endpoint: 'agents' }) });
-      transport.abort.mockImplementationOnce(() => new Promise<never>(() => undefined));
+      let finish!: () => void;
+      let cancelled = false;
+      transport.abort.mockImplementationOnce(
+        (_request, options) =>
+          new Promise((resolve) => {
+            options?.signal?.addEventListener('abort', () => {
+              cancelled = true;
+            });
+            finish = () => resolve({ success: true });
+          }),
+      );
       const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
       await flush();
       const stopped = chat.stop();
@@ -321,6 +331,8 @@ describe('Chat', () => {
       chat.dispose();
 
       await expect(stopped).rejects.toThrow('The chat was disposed');
+      expect(cancelled).toBe(false);
+      finish();
       await expect(sent).resolves.toBeUndefined();
       expect(chat.connection).toBe('idle');
     });
@@ -1977,6 +1989,91 @@ describe('Chat', () => {
       expect(onError).toHaveBeenCalledTimes(1);
     });
 
+    function pendingStart() {
+      let start!: (result: { status: 'stream'; stream: ChatStream }) => void;
+      let fail!: (error: Error) => void;
+      const { chat, transport } = setup({
+        id: 'new',
+        prepareRequest: () => ({
+          payload: { ...payload, clientRequestId: 'first' },
+          messages: [userMessage, placeholder],
+        }),
+      });
+      transport.sendMessages.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            start = resolve;
+            fail = reject;
+          }),
+      );
+      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
+      return {
+        chat,
+        transport,
+        sent,
+        arrive: () => start({ status: 'stream', stream: createStream({ streamId: 'fresh' }) }),
+        disconnect: () => fail(Object.assign(new Error('offline'), { code: 'ERR_NETWORK' })),
+      };
+    }
+
+    it.each(['pending', 'failed', 'attached'])(
+      'stops a late start after leaving with Stop %s',
+      async (phase) => {
+        const { chat, transport, sent, arrive } = pendingStart();
+        let refuse!: (error: Error) => void;
+        transport.abort.mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              refuse = reject;
+            }),
+        );
+        await flush();
+        const stop = chat.stop().catch(() => undefined);
+        if (phase !== 'pending') {
+          refuse(new Error('unavailable'));
+          await stop;
+        }
+        if (phase === 'attached') {
+          arrive();
+          await flush();
+        }
+        chat.dispose();
+        if (phase !== 'attached') arrive();
+        await flush();
+        refuse(new Error('unavailable'));
+        await stop;
+        await sent;
+        await flush();
+        expect(transport.abort.mock.calls.map(([request]) => request.streamId)).toContain('fresh');
+      },
+    );
+
+    it('keeps transport controls out of the abort payload', async () => {
+      const { chat, transport, sent } = pendingStart();
+      await flush();
+      await chat.stop();
+      await sent;
+      expect(transport.abort.mock.calls[0][0]).not.toHaveProperty('abortSignal');
+    });
+
+    it('resolves a lost start when the pending Stop is confirmed', async () => {
+      const { chat, transport, sent, disconnect } = pendingStart();
+      let confirm!: (answer: ChatAbortResult) => void;
+      transport.abort.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            confirm = resolve;
+          }),
+      );
+      await flush();
+      const stop = chat.stop();
+      disconnect();
+      await sent;
+      confirm({ success: true, fenced: true });
+      await expect(stop).resolves.toEqual({ status: 'stopped' });
+      await expect(chat.stop()).resolves.toEqual({ status: 'idle' });
+    });
+
     it('cancels an unanswered new chat by clientRequestId once, and cancels a late stream after dispose if stopped', async () => {
       let open: ((result: { status: 'stream'; stream: ChatStream }) => void) | undefined;
       const late = createStream({ streamId: 'fresh-1', generationCreatedAt: 400 });
@@ -2263,9 +2360,9 @@ describe('Chat', () => {
             abort: jest
               .fn()
               .mockImplementationOnce(
-                (req) =>
+                (_request, options) =>
                   new Promise<ChatAbortResult>(() => {
-                    abortSignal = req.abortSignal;
+                    abortSignal = options?.signal;
                   }),
               )
               .mockResolvedValueOnce({ success: true, fenced: true }),
@@ -2281,7 +2378,7 @@ describe('Chat', () => {
         const timeoutError = await hung;
         expect(timeoutError).toBeInstanceOf(Error);
         expect((timeoutError as Error).message).toMatch(/timed out/i);
-        expect(abortSignal?.aborted).toBe(true);
+        expect(abortSignal?.aborted).not.toBe(true);
         expect(startSignal?.aborted).toBe(false);
 
         await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });

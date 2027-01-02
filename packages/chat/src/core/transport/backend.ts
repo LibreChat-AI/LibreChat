@@ -159,7 +159,7 @@ export function createChatBackend({
       request(`${path}/${encodeURIComponent(payload.endpoint ?? '')}`, payload, options?.signal),
     getStatus: (id, signal) =>
       request<ChatStreamStatus>(`${path}/status/${encodeURIComponent(id)}`, undefined, signal),
-    abort: ({ chatId, streamId, generationCreatedAt, clientRequestId, abortSignal }) =>
+    abort: ({ chatId, streamId, generationCreatedAt, clientRequestId }, options) =>
       request<ChatAbortResult>(
         `${path}/abort`,
         chatId === Constants.NEW_CONVO && streamId == null && clientRequestId != null
@@ -169,7 +169,7 @@ export function createChatBackend({
               streamId,
               generationCreatedAt,
             },
-        abortSignal,
+        options?.signal,
       ),
   });
   return {
