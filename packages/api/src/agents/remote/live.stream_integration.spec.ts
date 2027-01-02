@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { RedisTestClient } from '~/stream/__tests__/helpers/redis';
+import type { IEventTransport } from '~/stream/interfaces/IJobStore';
 import type { SubscribeWithResumeResult } from '~/types/stream';
 import type { ServerSentEvent } from '~/types';
 import { clearRedisTestPrefix, createRedisTestClient } from '~/stream/__tests__/helpers/redis';
+import { GenerationJobManagerClass, TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream';
+import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
+import { PAUSE_PERSISTENCE_TIMEOUT_MS } from '~/stream/interfaces/IJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { createStreamServices } from '~/stream/createStreamServices';
 import { attachReplayStream } from '~/stream/replay';
-import { GenerationJobManagerClass } from '~/stream';
 import { buildPendingAction } from '../hitl/policy';
 
 const prefix = `live-answer:${randomUUID()}:`;
@@ -88,15 +91,41 @@ async function follow(
   const page = {
     frames,
     end: undefined as ServerSentEvent | undefined,
+    error: undefined as string | undefined,
     question: undefined as string | undefined,
+    pauses(): string[] {
+      const ids: string[] = [];
+      for (const frame of frames) {
+        if ('sync' in frame) {
+          const { resumeState, pendingEvents } = frame as unknown as SubscribeWithResumeResult;
+          if (resumeState?.pendingAction?.actionId) ids.push(resumeState.pendingAction.actionId);
+          for (const event of pendingEvents ?? []) {
+            if ('event' in event && event.event === 'on_pending_action') {
+              const id = (event.data as { actionId?: unknown } | undefined)?.actionId;
+              if (typeof id === 'string') ids.push(id);
+            }
+          }
+        } else if ('event' in frame && frame.event === 'on_pending_action') {
+          const id = (frame.data as { actionId?: unknown } | undefined)?.actionId;
+          if (typeof id === 'string') ids.push(id);
+        }
+      }
+      return ids;
+    },
     text(): string {
       let text = '';
       for (const frame of frames) {
         if ('sync' in frame) {
-          const { resumeState } = frame as unknown as SubscribeWithResumeResult;
+          const { resumeState, pendingEvents } = frame as unknown as SubscribeWithResumeResult;
           page.question = resumeState?.userMessage?.messageId;
           for (const part of resumeState?.aggregatedContent ?? [])
             if (part.type === 'text' && typeof part.text === 'string') text += part.text;
+          for (const event of pendingEvents ?? []) {
+            if ('event' in event && event.event === 'on_message_delta') {
+              const { delta: piece } = event.data as ReturnType<typeof delta>;
+              text += piece.content[0].text;
+            }
+          }
         }
         if ('event' in frame && frame.event === 'on_message_delta') {
           const { delta: piece } = frame.data as ReturnType<typeof delta>;
@@ -123,7 +152,9 @@ async function follow(
     onDone: (event) => {
       page.end = event;
     },
-    onError: () => undefined,
+    onError: (error) => {
+      page.error = error;
+    },
   });
   return page;
 }
@@ -298,6 +329,451 @@ describe.each([
     await wait(50);
     expect(emit).not.toHaveBeenCalled();
     await execution.settle();
+  });
+
+  it.each(['failed write', 'old owner missed watch', 'owner gone after release'])(
+    'recovers a hidden pause without a live notification (%s)',
+    async (failure) => {
+      const { owner, reader } = setup();
+      const params = identity();
+      const execution = await start(owner, params);
+      const { runId } = execution;
+      const action = buildPendingAction(
+        { type: 'ask_user_question', question: { question: 'Continue?' } },
+        {
+          streamId: runId,
+          responseMessageId: runId,
+          conversationId: params.conversationId,
+          runId,
+          ttlMs: 60_000,
+        },
+      );
+      execution.live.write('on_message_delta', delta('Before. '));
+      expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+      if (failure === 'old owner missed watch')
+        jest.spyOn(reader, 'follow').mockImplementationOnce(() => {});
+      let page = await follow(reader, execution);
+      expect(page.pauses()).toEqual([]);
+      let beforeReturn: string[] | undefined;
+      if (failure === 'owner gone after release') {
+        // The writer makes no progress after the store commits. Prove recovery
+        // before letting it return, so even a successful later copy is redundant.
+        const finish = owner.approvals.finishPausePersistence.bind(owner.approvals);
+        jest
+          .spyOn(owner.approvals, 'finishPausePersistence')
+          .mockImplementationOnce(async (...args) => {
+            const released = await finish(...args);
+            await until(() => page.pauses().length > 0);
+            beforeReturn = page.pauses();
+            return released;
+          });
+      } else {
+        const emit = owner.emitChunk.bind(owner);
+        jest.spyOn(owner, 'emitChunk').mockImplementation(async (id, event, options) => {
+          if ('event' in event && event.event === 'on_pending_action') {
+            if (failure === 'failed write') throw new Error('publish failed');
+            // Older owners skipped the event if WATCH had not reached them.
+            return;
+          }
+          await emit(id, event, options);
+        });
+      }
+      await expect(execution.settle()).resolves.toEqual({});
+      if (failure === 'owner gone after release') expect(beforeReturn).toEqual([action.actionId]);
+      if (failure === 'failed write') {
+        /** The run cannot tell who missed it, so it has the pages read anew. */
+        await until(() => page.error != null);
+        expect(page.error).toBe(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+        page = await follow(reader, execution);
+      }
+      await until(() => page.pauses().length > 0);
+      expect(page.pauses()).toEqual([action.actionId]);
+      expect(page.text()).toBe('Before. ');
+      expect(page.frames[page.frames.length - 1]).toMatchObject({ event: 'on_pending_action' });
+    },
+  );
+
+  it.each([false, true])(
+    'shows the pause after steps queued before activation (snapshot has pause: %s)',
+    async (inSnapshot) => {
+      const { owner, reader } = setup();
+      const params = identity();
+      const execution = await start(owner, params);
+      const { runId } = execution;
+      const action = buildPendingAction(
+        { type: 'ask_user_question', question: { question: 'Continue?' } },
+        {
+          streamId: runId,
+          responseMessageId: runId,
+          conversationId: params.conversationId,
+          runId,
+          ttlMs: 60_000,
+        },
+      );
+      execution.live.write('on_run_step', call);
+      expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+      if (inSnapshot) {
+        await execution.settle();
+        expect((await reader.getResumeState(runId))?.pendingAction?.actionId).toBe(action.actionId);
+        // A pre-pause step reaches the subscription after the snapshot, before activation.
+        const transport: IEventTransport = isRedis
+          ? RedisEventTransport.prototype
+          : InMemoryEventTransport.prototype;
+        const subscribe = transport.subscribe;
+        jest.spyOn(transport, 'subscribe').mockImplementationOnce(function (
+          this: IEventTransport,
+          ...args
+        ) {
+          const subscription = subscribe.apply(this, args);
+          args[1].onChunk({ event: 'on_run_step', data: call }, execution.createdAt);
+          return subscription;
+        });
+      } else {
+        const store = reader.getJobStore();
+        const claim = store.claimFirstSubscriber.bind(store);
+        const read = store.getJob.bind(store);
+        jest.spyOn(store, 'claimFirstSubscriber').mockImplementationOnce((...args) => {
+          const claimed = claim(...args);
+          jest.spyOn(store, 'getJob').mockImplementationOnce(async (id) => {
+            await claimed;
+            await execution.settle();
+            return read(id);
+          });
+          return claimed;
+        });
+      }
+      const page = await follow(reader, execution);
+      await until(() => page.pauses().length > 0);
+      expect(page.pauses()).toEqual([action.actionId]);
+      const events = page.frames.flatMap((frame) =>
+        'sync' in frame ? (frame as unknown as SubscribeWithResumeResult).pendingEvents : [frame],
+      );
+      const names = events.flatMap((frame) => ('event' in frame ? [frame.event] : []));
+      expect(names).toContain('on_run_step');
+      expect(names[names.length - 1]).toBe('on_pending_action');
+    },
+  );
+
+  it('delivers the current pause once across watch-gap, persistence, pre-emit, late, and replaced attachments', async () => {
+    const { owner, reader } = setup();
+    const params = identity();
+    const execution = await start(owner, params);
+    execution.live.write('on_message_delta', delta('Before. '));
+    execution.live.write('on_run_step', call);
+    const { runId, createdAt } = execution;
+    const makePause = (question: string) =>
+      buildPendingAction(
+        { type: 'ask_user_question', question: { question } },
+        {
+          streamId: runId,
+          responseMessageId: runId,
+          conversationId: params.conversationId,
+          runId,
+          ttlMs: 60_000,
+        },
+      );
+    const first = makePause('First?');
+
+    /** Follower joins while its watch signal is still in flight when the pause settles. */
+    const origFollow = reader.follow.bind(reader);
+    const followSpy = jest.spyOn(reader, 'follow').mockImplementationOnce((streamId, epoch) => {
+      setTimeout(() => origFollow(streamId, epoch), 120);
+    });
+    const watchGap = await follow(reader, execution);
+    followSpy.mockRestore();
+
+    /** Follower joins while pause persistence is still pending, before live flush or finishPausePersistence. */
+    let duringPersist!: Awaited<ReturnType<typeof follow>>;
+    expect(
+      await execution.pauseForReview(first, async () => {
+        duringPersist = await follow(reader, execution);
+        expect(duringPersist.pauses()).toEqual([]);
+      }),
+    ).toBe(true);
+
+    /** Follower joins right after finishPausePersistence clears, before showPause emits. */
+    const origFinish = owner.approvals.finishPausePersistence.bind(owner.approvals);
+    let beforeEmit!: Awaited<ReturnType<typeof follow>>;
+    jest
+      .spyOn(owner.approvals, 'finishPausePersistence')
+      .mockImplementationOnce(async (...args) => {
+        const released = await origFinish(...args);
+        beforeEmit = await follow(reader, execution);
+        return released;
+      });
+    await execution.settle();
+
+    /** Follower joins after the pause has fully settled. */
+    const late = await follow(reader, execution);
+    await until(() =>
+      [watchGap, duringPersist, beforeEmit, late].every(
+        (page) => page.pauses().length === 1 && page.text() === 'Before. ',
+      ),
+    );
+    await wait(150);
+    for (const page of [watchGap, duringPersist, beforeEmit, late]) {
+      expect(page.pauses()).toEqual([first.actionId]);
+      expect(page.text()).toBe('Before. ');
+    }
+
+    /** Snapshot sees Pause 1, then Pause 1 resolves and Pause 2 settles before SUBSCRIBE completes. */
+    const second = makePause('Second?');
+    const origResume = reader.getResumeState.bind(reader);
+    jest.spyOn(reader, 'getResumeState').mockImplementationOnce(async (...args) => {
+      const snapshot = await origResume(...args);
+      const nextProvider = randomUUID();
+      expect(
+        await owner.approvals.resolve(
+          runId,
+          first.actionId,
+          { providerExecutionId: nextProvider, providerDrained: true },
+          createdAt,
+        ),
+      ).toBe(true);
+      const resumed = await enrollResumedAgentExecution(
+        { ...params, generationCreatedAt: createdAt, providerExecutionId: nextProvider },
+        { manager: isRemote ? reader : owner },
+      );
+      await resumed.beginProviderExecution();
+      resumed.continueAnswer();
+      resumed.live.write('on_run_step_completed', result);
+      resumed.live.write('on_run_step', { ...step, id: 'step_3', index: 2 });
+      resumed.live.write('on_message_delta', { ...delta('Between. '), id: 'step_3' });
+      expect(await resumed.pauseForReview(second, async () => {})).toBe(true);
+      await resumed.settle();
+      return snapshot;
+    });
+    const replaced = await follow(reader, execution);
+    await wait(50);
+    expect(replaced.pauses()).toEqual([second.actionId]);
+    expect(replaced.text()).toContain('Between. ');
+  });
+
+  /** A run about to wait at a question, with the server a page would read it from. */
+  const asking = async () => {
+    const { owner, reader } = setup();
+    const params = identity();
+    const execution = await start(owner, params);
+    const action = buildPendingAction(
+      { type: 'ask_user_question', question: { question: 'Continue?' } },
+      {
+        streamId: execution.runId,
+        responseMessageId: execution.runId,
+        conversationId: params.conversationId,
+        runId: execution.runId,
+        ttlMs: 60_000,
+      },
+    );
+    const pause = async () => {
+      expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+      await execution.settle();
+    };
+    return { owner, reader, execution, action, pause };
+  };
+
+  it('reads a waiting pause again after failed reads, for a page that joins', async () => {
+    const { reader, execution, action, pause } = await asking();
+    await pause();
+    jest
+      .spyOn(reader.approvals, 'waitForPausePersistence')
+      .mockRejectedValueOnce(new Error('read failed'));
+    if (isRedis) {
+      /** The read after the drain fails too. */
+      const drain = RedisEventTransport.prototype.drainSubscription;
+      jest
+        .spyOn(RedisEventTransport.prototype, 'drainSubscription')
+        .mockImplementationOnce(async function (this: RedisEventTransport, streamId) {
+          await drain.call(this, streamId);
+          jest
+            .spyOn(reader.getJobStore(), 'getJob')
+            .mockRejectedValueOnce(new Error('read failed'));
+        });
+    }
+    const page = await follow(reader, execution);
+    await until(() => page.pauses().length > 0);
+    expect(page.pauses()).toEqual([action.actionId]);
+    expect(page.error).toBeUndefined();
+  });
+
+  it('makes a page connect again while a pause cannot be read, and not without end', async () => {
+    const { reader, execution, action, pause } = await asking();
+    await pause();
+    const reads = jest
+      .spyOn(reader.approvals, 'waitForPausePersistence')
+      .mockRejectedValue(new Error('read failed'));
+    const page = await follow(reader, execution);
+    await until(() => page.error != null);
+    expect(page.error).toBe(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+    const later = Date.now() + PAUSE_PERSISTENCE_TIMEOUT_MS;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
+    const kept = await follow(reader, execution);
+    await wait(900);
+    expect(kept.error).toBeUndefined();
+    clock.mockRestore();
+    reads.mockRestore();
+    const again = await follow(reader, execution);
+    await until(() => again.pauses().length > 0);
+    expect(again.pauses()).toEqual([action.actionId]);
+  });
+
+  it('tells a page whose lease claim failed of a pause that follows', async () => {
+    const { reader, execution, action, pause } = await asking();
+    jest
+      .spyOn(reader.getJobStore(), 'claimFirstSubscriber')
+      .mockRejectedValueOnce(new Error('claim failed'));
+    const page = await follow(reader, execution);
+    await wait(50);
+    await pause();
+    await until(() => page.pauses().length > 0);
+    expect(page.pauses()).toEqual([action.actionId]);
+  });
+
+  it.each(['hasActiveSubscriber', 'peek'])(
+    'tells an open page of a pause when %s fails once',
+    async (read) => {
+      const { owner, reader, execution, action, pause } = await asking();
+      const page = await follow(reader, execution);
+      await wait(50);
+      const spy =
+        read === 'peek'
+          ? jest.spyOn(owner.approvals, 'peek')
+          : jest.spyOn(owner, 'hasActiveSubscriber');
+      spy.mockRejectedValueOnce(new Error('read failed'));
+      await pause();
+      await until(() => page.pauses().length > 0);
+      expect(page.pauses()).toEqual([action.actionId]);
+    },
+  );
+
+  /** A page that joined while the run went on has no read of its own left to make. */
+  it.each(['pause cannot be read', 'pause cannot be published', 'follow signal is late'])(
+    'makes an open page connect again when the %s',
+    async (failure) => {
+      const { owner, reader, execution, action, pause } = await asking();
+      if (failure === 'follow signal is late') {
+        /** Its lease claim is lost as well, so nothing tells the run of this page. */
+        jest.spyOn(reader, 'follow').mockImplementationOnce(() => {});
+        jest
+          .spyOn(reader.getJobStore(), 'claimFirstSubscriber')
+          .mockRejectedValueOnce(new Error('claim failed'));
+      }
+      const page = await follow(reader, execution);
+      await wait(50);
+      const faults: jest.SpyInstance[] = [];
+      if (failure === 'pause cannot be read') {
+        const transport: IEventTransport = isRedis
+          ? RedisEventTransport.prototype
+          : InMemoryEventTransport.prototype;
+        faults.push(
+          jest.spyOn(owner.approvals, 'peek').mockRejectedValue(new Error('read failed')),
+          /** Nor does the first signal go out. */
+          jest.spyOn(transport, 'emitError').mockImplementationOnce(() => {
+            throw new Error('publish failed');
+          }),
+        );
+      }
+      if (failure === 'pause cannot be published') {
+        const emit = owner.emitChunk.bind(owner);
+        faults.push(
+          jest.spyOn(owner, 'emitChunk').mockImplementation(async (id, event, options) => {
+            if ('event' in event && event.event === 'on_pending_action')
+              throw new Error('publish failed');
+            await emit(id, event, options);
+          }),
+        );
+      }
+      await pause();
+      await until(() => page.error != null);
+      expect(page.error).toBe(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+      expect(page.pauses()).toEqual([]);
+      /** Only the page's connection ends: the run waits as before. */
+      expect((await owner.getJob(execution.runId))?.abortController.signal.aborted).toBe(false);
+      faults.forEach((fault) => fault.mockRestore());
+      const again = await follow(reader, execution);
+      await until(() => again.pauses().length > 0);
+      expect(again.pauses()).toEqual([action.actionId]);
+    },
+  );
+
+  it('clears a followed pause when the request is answered, refused, stopped, or expired', async () => {
+    const { owner, reader } = setup();
+    const startPaused = async (retainTerminalPersistence?: true) => {
+      const params = {
+        ...identity(),
+        ...(retainTerminalPersistence && { retainTerminalPersistence }),
+      };
+      const execution = await start(owner, params);
+      execution.live.write('on_message_delta', delta('Before. '));
+      execution.live.write('on_run_step', call);
+      const action = buildPendingAction(
+        { type: 'ask_user_question', question: { question: 'Proceed?' } },
+        {
+          streamId: execution.runId,
+          responseMessageId: execution.runId,
+          conversationId: params.conversationId,
+          runId: execution.runId,
+          ttlMs: 60_000,
+        },
+      );
+      expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+      await execution.settle();
+      const page = await follow(reader, execution);
+      await until(() => page.pauses().length > 0);
+      expect(page.pauses()).toEqual([action.actionId]);
+      return { params, execution, action, page };
+    };
+
+    /** Answered / refused: resumed run resolves the pause, emits a step, and ends cleanly. */
+    for (const outcome of ['answered', 'refused'] as const) {
+      const { params, execution, action, page } = await startPaused();
+      const nextProvider = randomUUID();
+      expect(
+        await owner.approvals.resolve(
+          execution.runId,
+          action.actionId,
+          { providerExecutionId: nextProvider, providerDrained: true },
+          execution.createdAt,
+        ),
+      ).toBe(true);
+      const resumed = await enrollResumedAgentExecution(
+        { ...params, generationCreatedAt: execution.createdAt, providerExecutionId: nextProvider },
+        { manager: isRemote ? reader : owner },
+      );
+      await resumed.beginProviderExecution();
+      resumed.continueAnswer();
+      resumed.live.write('on_run_step_completed', {
+        result: {
+          ...result.result,
+          tool_call: { ...result.result.tool_call, output: outcome },
+        },
+      });
+      await until(() => JSON.stringify(page.frames).includes(outcome));
+      expect(page.pauses()).toEqual([action.actionId]);
+      await resumed.settle();
+      await until(() => page.end != null);
+      expect(page.end).toMatchObject({ final: true, reconcile: true });
+    }
+
+    /** Stopped: abort + endWatch closes the follower stream with a reconcile frame. */
+    {
+      const { params, execution, page } = await startPaused(true);
+      await owner.abortJob(execution.runId, {
+        expectedCreatedAt: execution.createdAt,
+        awaitProviderDrain: true,
+        retainTerminalPersistence: true,
+      });
+      await owner.endWatch(execution.runId, execution.createdAt, params.conversationId);
+      await until(() => page.end != null);
+      expect(page.end).toMatchObject({ final: true, reconcile: true });
+    }
+
+    /** Expired: approval expiry closes the follower stream with the expiry error. */
+    {
+      const { execution, action, page } = await startPaused();
+      await owner.expireApproval(execution.runId, action.actionId, execution.createdAt);
+      await until(() => page.error != null);
+      expect(page.error).toContain('expired');
+    }
   });
 
   it('ends as before when nobody follows', async () => {
