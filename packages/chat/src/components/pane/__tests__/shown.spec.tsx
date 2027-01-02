@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { StrictMode } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { Answer } from '../../../__fixtures__/server';
 import type { ChatController } from '../controller';
@@ -449,6 +449,65 @@ describe('a message the server does not run', () => {
     expect(chat.getSnapshot().conversationId).toBe('saved');
     expect(field()).toHaveValue('');
     expect(screen.queryByText('com_ui_chat_stop_failed')).toBeNull();
+  });
+
+  it.each([null, 'saved'])('retries Stop on send after the stream drops in %s', async (id) => {
+    const conversationId = id ?? 'fresh';
+    routes['POST /api/agents/chat/openAI'] = started(conversationId);
+    routes['POST /api/agents/chat/abort'] = { status: 500 };
+    const chat = await open(id);
+    send('Hello');
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    const prompt = {
+      ...saved[0],
+      messageId: 'q2',
+      text: 'Hello',
+      conversationId,
+      parentMessageId: id ? 'a1' : none,
+    };
+    const reply = { ...saved[1], messageId: 'saved-a2', parentMessageId: 'q2', conversationId };
+    await write({ created: true, message: prompt, turn: { responseMessageId: 'a2' } });
+    stop();
+    await screen.findByText('com_ui_chat_stop_failed');
+    Stream.opened[0].status = 0;
+    await act(async () => void Stream.opened[0].dispatchEvent(new Event('error')));
+    await ready(chat);
+    expect(chat.getSnapshot().conversationId).toBe(conversationId);
+
+    send('Second');
+    await settle();
+    expect(field()).toHaveValue('Second');
+    expect(screen.getByText('com_ui_chat_stop_failed')).toBeVisible();
+    expect(posts().map(({ body }) => body?.text)).toEqual(['Hello']);
+
+    routes['POST /api/agents/chat/abort'] = { body: { success: true, aborted: conversationId } };
+    routes['GET /api/messages/' + conversationId] = { body: [...(id ? saved : []), prompt, reply] };
+    send('Second');
+    await waitFor(() =>
+      expect(posts()[1]?.body).toMatchObject({ text: 'Second', parentMessageId: 'saved-a2' }),
+    );
+    expect(field()).toHaveValue('');
+    expect(screen.queryByText('com_ui_chat_stop_failed')).toBeNull();
+  });
+
+  it('keeps an edited first prompt at the root when retrying Stop loads the saved answer', async () => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { status: 502, held: answer.held };
+    routes['POST /api/agents/chat/abort'] = { status: 500 };
+    await open();
+    send('First');
+    await settle();
+    stop();
+    await screen.findByText('com_ui_chat_stop_failed');
+    await act(async () => answer.open());
+    routes['POST /api/agents/chat/abort'] = { body: { success: true, aborted: 'saved' } };
+    routes['POST /api/agents/chat/openAI'] = started('saved');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit' }));
+    const editor = within(screen.getByRole('region', { name: 'com_ui_edit_message' }));
+    fireEvent.change(editor.getByRole('textbox'), { target: { value: 'Edited' } });
+    fireEvent.click(editor.getByRole('button', { name: 'com_ui_update_rerun' }));
+    await waitFor(() => expect(posts()[1]?.body?.text).toBe('Edited'));
+    expect(posts()[1].body?.parentMessageId).toBe(none);
   });
 
   it('tries Stop again and keeps the next draft when the first start is still uncertain', async () => {

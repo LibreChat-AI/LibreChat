@@ -46,6 +46,9 @@ import { useRetryLoad } from '../../react/retry';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
 
+/** Only the composer follows the tail when Stop reloads the branch. A named parent is fixed. */
+type Parent = string | { tail?: string };
+
 export type ChatTranscriptState = {
   messages: TMessage[];
   recovering: boolean;
@@ -62,7 +65,7 @@ export type ChatTranscriptState = {
    *  reply ends; `told` hears the result as soon as it is known. */
   submit?: (
     text: string,
-    parentMessageId: string,
+    parent: Parent,
     source?: Carried,
     told?: (result: TurnResult) => void,
   ) => Promise<TurnResult>;
@@ -394,10 +397,10 @@ function Recovery({
   const carried = useRef<Carried | undefined>(undefined);
   /** The branch to show again, once the list that holds it is drawn. */
   const restored = useRef<Branch | undefined>(undefined);
-  /** Ends the reply that runs. */
-  const halt = useRef<() => Promise<void>>(async () => undefined);
+  /** Returns true when Stop has also restored the branch for a waiting send. */
+  const halt = useRef<() => Promise<boolean | undefined>>(async () => undefined);
   /** In-flight stop settlement awaited by `submit` before reporting the turn's outcome. */
-  const halting = useRef<Promise<void> | undefined>(undefined);
+  const halting = useRef<ReturnType<typeof halt.current> | undefined>(undefined);
   const [chat, setChat] = useState<Chat>();
   const [attachments, setAttachments] = useState<ReadonlyMap<string, TAttachment[]>>(
     () => new Map(),
@@ -550,16 +553,16 @@ function Recovery({
       }
     }
     /**
-     * Settles a confirmed stop on a new chat. Text returns to the composer only when it is
+     * Settles a confirmed stop. Text returns to the composer only when it is
      * certain nothing runs and nothing was saved; otherwise the panel keeps the chat id and
      * leaves the draft out of the box.
      */
-    async function settleStoppedNewChat(stoppedId?: string) {
+    async function settleStopped(stoppedId?: string) {
       if (!stoppedId) {
         await withdraw();
         follow.clearError();
         if (!began || outcome.current === TAKEN) conclude(STOPPED);
-        return;
+        return true;
       }
       mayBeUnsaved = true;
       const ok = await reconcile(false, stoppedId, true);
@@ -580,6 +583,7 @@ function Recovery({
         setRetry(() => () => void reconcile(false, stoppedId, true));
         if (!began) conclude(TAKEN);
       }
+      return ok;
     }
     const state: ChatState = {
       status: 'ready',
@@ -932,21 +936,22 @@ function Recovery({
         const isNewChat = follow.conversationId === Constants.NEW_CONVO;
         const stopping = run.get() === 'stopping' || run.get() === 'unconfirmed';
         if (
-          isNewChat &&
-          !shows &&
-          !receivedTerminal &&
-          !isError &&
-          (isAbort || (stopping && isSettled && result.conversationId))
+          run.get() === 'retrying' ||
+          (isNewChat &&
+            !shows &&
+            !receivedTerminal &&
+            !isError &&
+            (isAbort || (stopping && isSettled && result.conversationId)))
         ) {
           reply.end(result, receivedTerminal, code);
           trouble = undefined;
           setProblem(undefined);
           setCause(undefined);
-          /* If `halt.current` is running, it calls `settleStoppedNewChat` right after `stop()`.
+          /* If `halt.current` is running, it calls `settleStopped` right after `stop()`.
              Otherwise a deferred stop (older server 404 -> stopped on start) ended the turn here. */
           if (!halting.current) {
             run.set('ended');
-            const settling = settleStoppedNewChat(result.conversationId).finally(() => {
+            const settling = settleStopped(result.conversationId).finally(() => {
               if (halting.current === settling) halting.current = undefined;
             });
             halting.current = settling;
@@ -999,31 +1004,31 @@ function Recovery({
     });
     halt.current = () => {
       if (halting.current) return halting.current;
-      if (run.get() !== 'retrying') run.set('stopping');
-      const stoppingNew = follow.conversationId === Constants.NEW_CONVO;
-      if (stoppingNew) {
-        refreshing.set(true);
-      }
+      const retrying = run.get() === 'retrying';
+      if (!retrying) run.set('stopping');
+      // A detached Stop publishes onFinish before stop() resolves. The waiting send
+      // must own the reload so it cannot race the previous turn's saved messages.
+      const settle = retrying || follow.conversationId === Constants.NEW_CONVO;
+      refreshing.set(true);
       const stopping = (async () => {
         try {
           const result = await follow.stop();
           if (disposed || run.get() === 'ended') return;
           const { abort, getStatus } = backend;
           const chatId = follow.conversationId;
-          if (stoppingNew) {
-            if (result.status === 'stopped') {
-              const stoppedId =
-                result.conversationId ?? (chatId !== Constants.NEW_CONVO ? chatId : undefined);
-              await settleStoppedNewChat(stoppedId);
-              run.set('ended');
-            } else {
+          if (settle) {
+            if (result.status !== 'stopped') {
               run.set('unconfirmed');
+              return;
             }
-            return;
+            const stoppedId =
+              result.conversationId ?? (chatId !== Constants.NEW_CONVO ? chatId : undefined);
+            const ready = await settleStopped(stoppedId);
+            run.set('ended');
+            return ready;
           }
           run.set('ended');
           if (result.status !== 'unaddressable' || !abort || chatId === Constants.NEW_CONVO) return;
-          refreshing.set(true);
           await stopUnanswered(
             { abort: abort.bind(backend), getStatus: getStatus?.bind(backend) },
             { chatId, endpoint: turn?.endpoint ?? EModelEndpoint.agents },
@@ -1067,22 +1072,31 @@ function Recovery({
       !chat.pendingAction;
     const submit = async (
       text: string,
-      parentMessageId: string,
+      parent: Parent,
       source?: Carried,
       told?: (result: TurnResult) => void,
     ): Promise<TurnResult> => {
-      const retrying =
-        run.get() === 'unconfirmed' && chat.conversationId === Constants.NEW_CONVO && idle();
-      if (retrying) {
+      const busy = (): ChatSubmitResult => {
+        const result: ChatSubmitResult = { accepted: false, code: 'busy' };
+        told?.(result);
+        return result;
+      };
+      if (!idle() || halting.current) return busy();
+      let parentMessageId =
+        typeof parent === 'string' ? parent : (parent.tail ?? Constants.NO_PARENT);
+      if (run.get() === 'unconfirmed') {
         run.set('retrying');
-        await halt.current();
-        // Stop may have removed the optimistic rows or loaded a saved partial answer.
-        parentMessageId = chat.messages[chat.messages.length - 1]?.messageId ?? Constants.NO_PARENT;
-      }
-      if (!idle() || run.get() === 'unconfirmed' || (retrying && outcome.current === TAKEN)) {
-        const busy: ChatSubmitResult = { accepted: false, code: 'busy' };
-        told?.(busy);
-        return busy;
+        const ready = await halt.current();
+        if (!ready || !idle()) return busy();
+        if (typeof parent !== 'string') {
+          parentMessageId =
+            chat.messages[chat.messages.length - 1]?.messageId ?? Constants.NO_PARENT;
+        } else if (
+          parent !== Constants.NO_PARENT &&
+          !chat.messages.some((row) => row.messageId === parent)
+        ) {
+          return busy();
+        }
       }
       outcome.current = REFUSED;
       carried.current = source;
