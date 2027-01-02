@@ -60,6 +60,8 @@ export function findLiveAskUserQuestion(messages: TMessage[] | null | undefined)
   question: Agents.AskUserQuestionRequest;
   questions?: Agents.AskUserQuestionBatchItem[];
   messageId: string;
+  /** The call that asks, where the pause names it. */
+  toolCallId?: string;
 } | null {
   if (!Array.isArray(messages)) {
     return null;
@@ -79,6 +81,7 @@ export function findLiveAskUserQuestion(messages: TMessage[] | null | undefined)
           question: ask.question,
           questions: ask.questions,
           messageId: message.messageId,
+          toolCallId: ask.tool_call_id,
         };
       }
     }

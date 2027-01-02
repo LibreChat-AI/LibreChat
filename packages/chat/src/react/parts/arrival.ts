@@ -21,6 +21,19 @@ export function isFocusIdle(arriving: Element | null): boolean {
   );
 }
 
+/** An option that gets the focus because its question just appeared looks as under a pointer: it
+ *  shows where the next key lands. The ring of the keyboard comes with the first key. */
+export function markArrival(option: HTMLElement): void {
+  const clear = () => {
+    option.removeAttribute('data-arrived');
+    option.removeEventListener('keydown', clear);
+    option.removeEventListener('blur', clear);
+  };
+  option.setAttribute('data-arrived', '');
+  option.addEventListener('keydown', clear);
+  option.addEventListener('blur', clear);
+}
+
 /**
  * Runs `arrive` once, the first moment `targetRef` is on screen after `enabled`
  * turns on. A question card can arrive below a reader who has scrolled up, where

@@ -301,11 +301,16 @@ export function splitOtherOption(options: Agents.AskUserQuestionOption[] | undef
  * streaming progress card — test whether ITS OWN pause is live even when a
  * newer sibling pause exists.
  */
-export function collectLiveAskToolCallIds(messages: TMessage[] | null | undefined): {
+export function collectLiveAskToolCallIds(
+  messages: TMessage[] | null | undefined,
+  records = false,
+): {
   ids: string[];
   hasUnattributed: boolean;
+  settled?: string[];
 } {
   const ids: string[] = [];
+  const settled: string[] = [];
   let hasUnattributed = false;
   if (!Array.isArray(messages)) {
     return { ids, hasUnattributed };
@@ -323,11 +328,28 @@ export function collectLiveAskToolCallIds(messages: TMessage[] | null | undefine
       if (toolCallId == null) {
         hasUnattributed = true;
       } else {
-        ids.push(toolCallId);
+        // Old snapshots can keep the prompt beside its answer. Calls in other
+        // messages can reuse this ID and must not suppress a new question.
+        const answered =
+          records &&
+          content.some((item) => {
+            if (item?.type !== ContentTypes.TOOL_CALL) return false;
+            const call = item[ContentTypes.TOOL_CALL];
+            return (
+              call?.id === toolCallId &&
+              'name' in call &&
+              call.name === 'ask_user_question' &&
+              (call.runStepStatus === 'completed' ||
+                call.runStepStatus === 'failed' ||
+                ('output' in call && !!call.output))
+            );
+          });
+        if (answered) settled.push(part[ASK_USER_QUESTION].actionId);
+        else ids.push(toolCallId);
       }
     }
   }
-  return { ids, hasUnattributed };
+  return { ids, hasUnattributed, ...(settled.length && { settled }) };
 }
 
 /** Returns the ask-user-question synthetic part when `part` is one, else undefined. */
