@@ -44,13 +44,13 @@ import {
   isAuthorizationRequired,
 } from '~/mcp/errors';
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from '~/mcp/openid';
+import { detectOAuthRequirement, resolveOAuthRequirement } from '~/mcp/oauth';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
 import { OAuthLifecycleRelay } from '~/mcp/oauth/pending';
 import { preProcessGraphTokens } from '~/utils/graph';
-import { detectOAuthRequirement } from '~/mcp/oauth';
 import { awaitOboOperation } from '~/mcp/oauth/obo';
 import { isMCPDomainAllowed } from '~/auth/domain';
 import { fingerprintUserVars } from '~/mcp/auth';
@@ -1666,7 +1666,7 @@ export abstract class UserConnectionManager {
 
     return {
       ...config,
-      requiresOAuth: result.requiresOAuth,
+      requiresOAuth: resolveOAuthRequirement(config, result),
       oauthMetadata: result.metadata,
     };
   }

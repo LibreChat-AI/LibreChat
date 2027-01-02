@@ -1,0 +1,50 @@
+name: Installer Tests
+
+on:
+  pull_request:
+    paths:
+      - 'install/**'
+      - '.github/workflows/installer.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'install/**'
+      - '.github/workflows/installer.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unix-stub:
+    name: Unix installer and CLI (${{ matrix.os }}, ${{ matrix.part }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        part: ['1/2', '2/2']
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Lint shell scripts with ShellCheck
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck -S warning install/install.sh install/tests/test-unix.sh install/tests/e2e-linux-docker.sh
+          awk '/^  cat > "\$tmp_cli" <<'\''LIBRECHAT_CLI_EOF'\''$/{f=1;next}/^LIBRECHAT_CLI_EOF$/{f=0}f' install/install.sh > "$RUNNER_TEMP/librechat-cli.sh"
+          shellcheck -S warning "$RUNNER_TEMP/librechat-cli.sh"
+      - name: Verify bash syntax (bash 3.2 on macOS)
+        run: |
+          bash --version | head -n 1
+          bash -n install/install.sh
+          bash -n install/tests/test-unix.sh
+          bash -n install/tests/e2e-linux-docker.sh
+      - name: Fetch the pinned release and the one before it, whose files the tests install
+        run: git fetch --no-tags --depth=1 origin $(sed -nE 's/^(RELEASE|PREVIOUS)_COMMIT=//p' install/pin.env)
+      - name: Run Unix behavioral tests (stub docker)
+        run: bash install/tests/test-unix.sh '${{ matrix.part }}'

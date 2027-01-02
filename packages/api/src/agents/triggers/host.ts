@@ -24,11 +24,11 @@ import {
 } from './detachedAction';
 import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { fixedDispatchAnchor, fixedDispatchDigest } from '../../schedules/dispatch';
+import { getSafeErrorMetadata, isDefiniteConnectFailure } from '~/utils/errors';
 import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { PROJECT_RESOURCES_CHANGED } from '~/projects/turn';
 import { readRunTrigger } from '~/agents/authority/trigger';
 import { SESSION_START_SOURCE } from '../sessions/origin';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { getPlainErrorText } from '../failures/host';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
@@ -51,15 +51,6 @@ export function getTrustedNewConversationId(input: {
   if (!input.isScheduledFire && !input.isAgentTrigger) return null;
   return typeof input.newConversationId === 'string' ? input.newConversationId : null;
 }
-
-const PRE_CONNECT_ERROR_CODES = new Set([
-  'ECONNREFUSED',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'UND_ERR_CONNECT_TIMEOUT',
-]);
 
 type MaybePromise<T> = T | Promise<T>;
 type FireStatus = 'started' | 'resumed' | 'replaced' | 'settled';
@@ -506,28 +497,6 @@ function placeRefusal(
     'type' in payload &&
     payload.type === ViolationTypes.CONCURRENT;
   return refused && waits(envelope) ? PLACE_REFUSED : undefined;
-}
-
-function fetchErrorCode(error: unknown): string | undefined {
-  const read = (value: unknown): string | undefined => {
-    if (value == null || typeof value !== 'object' || !('code' in value)) {
-      return undefined;
-    }
-    const code = value.code;
-    return typeof code === 'string' ? code : undefined;
-  };
-  if (error == null || typeof error !== 'object') {
-    return undefined;
-  }
-  return ('cause' in error ? read(error.cause) : undefined) ?? read(error);
-}
-
-function isDefiniteConnectFailure(error: unknown): boolean {
-  const code = fetchErrorCode(error);
-  return (
-    code != null &&
-    (PRE_CONNECT_ERROR_CODES.has(code) || code.startsWith('ERR_TLS') || code.includes('CERT'))
-  );
 }
 
 function isRetryableStatus(status: number): boolean {

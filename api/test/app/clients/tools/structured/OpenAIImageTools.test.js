@@ -26,7 +26,9 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   formatToolError: jest.requireActual('@librechat/api').formatToolError,
-  readImageResult: jest.requireActual('@librechat/api').readImageResult,
+  usesOwnImageKey: jest.requireActual('@librechat/api').usesOwnImageKey,
+  runImageOrder: jest.requireActual('@librechat/api').runImageOrder,
+  sendImageGeneration: jest.requireActual('@librechat/api').sendImageGeneration,
   assertImagePrompt: jest.requireActual('@librechat/api').assertImagePrompt,
   resolveDownloadPath: jest.requireActual('@librechat/api').resolveDownloadPath,
   logAxiosError: jest.fn(),

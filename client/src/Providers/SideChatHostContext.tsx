@@ -27,6 +27,7 @@ import type { Agent, TMessage, TConversation, ChatFinalFrame } from 'librechat-d
 import { isTemporaryConversation, proveFetchedReplyByIdentity } from '~/utils';
 import { stagedForHandoff, handedComposerFilesFamily } from '~/store/handoff';
 import useNavigateToConvo from '~/hooks/Conversations/useNavigateToConvo';
+import { fetchStreamStatus, queueTitleGeneration } from '~/data-provider';
 import useAttachmentHandler from '~/hooks/SSE/useAttachmentHandler';
 import { addActiveJob, removeActiveJob } from '~/hooks/SSE/cache';
 import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
@@ -39,7 +40,6 @@ import { useChatTransport } from './ChatTransportContext';
 import { useChatSettings } from './ChatSettingsContext';
 import { useLiveAnnouncer } from './AnnouncerContext';
 import useResumableSteers from '~/hooks/SSE/steers';
-import { fetchStreamStatus } from '~/data-provider';
 import useSteerState from '~/hooks/SSE/steer';
 
 /**
@@ -63,11 +63,23 @@ function useChat(
       createGenerationTransport({
         wire: () => transport.stream({ token }),
         getStatus: fetchStreamStatus,
-        start: (request, options) => transport.start(request, options),
+        start: async (request, options) => {
+          const result = await transport.start(request, options);
+          if (
+            id !== '' &&
+            result != null &&
+            typeof result === 'object' &&
+            'titlePending' in result &&
+            result.titlePending === true
+          ) {
+            queueTitleGeneration(id, { retry: true });
+          }
+          return result;
+        },
         abort: ({ chatId, streamId, generationCreatedAt }) =>
           transport.abort({ conversationId: chatId, streamId, generationCreatedAt }),
       }),
-    [transport, token],
+    [id, transport, token],
   );
   const loadMessages = useCallback(async () => {
     const key = [QueryKeys.agent, agent_id];

@@ -16,6 +16,9 @@ import { isRemoteImageUrl } from '~/mcp/parsers';
 import { isMcpImageToolName } from './watermark';
 import { getEditSource } from './area/artifact';
 
+/** Files already persisted by the tool. Keep them out of the serialized artifact. */
+export const storedImages: unique symbol = Symbol('storedImages');
+
 /** Any fixed UUID: it keeps the ids of viewed pictures apart from other name-based ids. */
 const VIEWED_NAMESPACE = 'b3f0a1a5-6a0e-4c38-9f3d-5d1a5f0f7c21';
 /** The viewed pictures of each answer, by the list its attachments are collected in. */
@@ -97,7 +100,10 @@ export async function deliverImages({
       name: string;
       tool_call_id: string;
       content: unknown;
-      artifact?: Artifacts & { [VIEWED_PICTURE_ARTIFACT_KEY]?: ViewedPicture };
+      artifact?: Artifacts & {
+        [storedImages]?: TFile[];
+        [VIEWED_PICTURE_ARTIFACT_KEY]?: ViewedPicture;
+      };
     };
     imageSaveError?: string;
     backgroundDelivery?: boolean;
@@ -138,7 +144,7 @@ export async function deliverImages({
     // MCP links are references for the model. Only inline bytes are attachments.
     if (isMcpImageToolName(name) && isRemoteImageUrl(part.image_url?.url ?? '')) continue;
     const pending = (async () => {
-      const saving = save(part.image_url.url, {
+      const params = {
         req,
         file_id: artifact.file_ids?.[index],
         filename: name + '_img_' + createId(),
@@ -148,7 +154,9 @@ export async function deliverImages({
         provider: getProviderImage(artifact),
         editedFrom: source?.file_id,
         parent: source?.image,
-      });
+      };
+      const saved = artifact[storedImages]?.[index];
+      const saving = saved ? Promise.resolve(saved) : save(part.image_url.url, params);
       queueGeneratedFile?.(saving, metadata);
       const file = await saving;
       if (!file?.file_id) return null;

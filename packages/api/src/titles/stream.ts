@@ -6,7 +6,7 @@ const PREFIX = 'conversation-title:';
 const SHUTDOWN_ERROR = 'Server is shutting down';
 
 /** One terminal frame per attempt, kept long enough for a reconnect to read it. */
-const REPLAY: ReplayLimits = { items: 2, bytes: 4096, ttlMs: 120_000 };
+const REPLAY: ReplayLimits = { items: 4, bytes: 4096, ttlMs: 120_000 };
 
 /** Whose title this is: a stream never crosses users or tenants. */
 export type TitleOwner = {
@@ -62,8 +62,16 @@ export class TitleStream {
   async settle(owner: TitleOwner, settlement: TitleSettlement): Promise<void> {
     const streamId = titleStreamId(owner);
     const id = `settled:${settlement.attempt ?? 'cancel'}`;
-    if (this.transport.emitReplayableDone != null) {
+    const terminal = settlement.title != null || settlement.attempt == null;
+    if (terminal && this.transport.emitReplayableDone != null) {
       await this.transport.emitReplayableDone(streamId, settlement, REPLAY, { id });
+      return;
+    }
+    if (!terminal && this.transport.emitReplayableChunk != null) {
+      await this.transport.emitReplayableChunk(streamId, settlement, REPLAY, { id });
+      /** Plain live done closes older replicas that listen only to `onDone` without sealing
+       *  the replay publication key (`done = 1`), so a later retry still delivers. */
+      await this.transport.emitDone(streamId, settlement);
       return;
     }
     await this.transport.emitDone(streamId, settlement);
@@ -72,15 +80,23 @@ export class TitleStream {
   subscribe(owner: TitleOwner, subscriber: TitleSubscriber): TitleSubscription {
     const streamId = titleStreamId(owner);
     let closed = false;
+    const seenEmpty = new Set<string>();
+    const deliver = (event: unknown) => {
+      if (closed || !isSettlement(event)) return;
+      if (event.title == null && event.attempt != null) {
+        if (seenEmpty.has(event.attempt)) return;
+        seenEmpty.add(event.attempt);
+      }
+      subscriber.onSettled(event);
+    };
     const subscription = this.transport.subscribe(
       streamId,
       {
-        onChunk: () => undefined,
-        onReplay: () => undefined,
-        onDone: (event) => {
-          if (closed || !isSettlement(event)) return;
-          subscriber.onSettled(event);
+        onChunk: deliver,
+        onReplay: (events) => {
+          for (const event of events) deliver(event);
         },
+        onDone: deliver,
         onError: (error) => {
           if (!closed) subscriber.onError(error);
         },

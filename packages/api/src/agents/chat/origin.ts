@@ -12,6 +12,7 @@ export const DISCORD_ASK_EVENT = 'discord.ask';
 
 /** The admission source of a turn its owner queued while another one ran. */
 export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
+export const AGENT_QUEUED_TURN_EVENT = 'agent.queued-turn';
 
 /**
  * Who sent this request. Not who started the run: a person's answer to a scheduled run's

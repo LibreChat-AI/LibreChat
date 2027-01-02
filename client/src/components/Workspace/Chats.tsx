@@ -10,10 +10,11 @@ import {
   setChatFilterStatusAtom,
 } from '~/components/Conversations/chatFilters';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
-import { useConversationsInfiniteQuery, useTitleGeneration } from '~/data-provider';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
+import useConversationTitles from '~/hooks/Conversations/useTitles';
 import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
+import { useConversationsInfiniteQuery } from '~/data-provider';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import CreateButton from './CreateButton';
 import WorkspaceTabs from './Tabs';
@@ -22,7 +23,7 @@ import ChatList from './ChatList';
 export default function Chats() {
   const localize = useLocalize();
   const { isAuthenticated } = useAuthContext();
-  useTitleGeneration(isAuthenticated);
+  useConversationTitles(isAuthenticated);
   useFreshLocalDay();
   const searchId = useId();
   const [search, setSearch] = useState('');

@@ -7,8 +7,8 @@ import {
   toRehypePlugins,
   useRehypeModules,
 } from '~/components/Chat/Messages/Content/rehype';
+import { PromptVariableGfm, PromptMarkdownLink } from '~/components/Prompts/editor/Markdown';
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
-import { PromptVariableGfm } from '~/components/Prompts/editor/Markdown';
 import { useLocalize } from '~/hooks';
 
 /** The prompt as it reads once rendered, with each variable picked out. */
@@ -25,7 +25,7 @@ export default function Preview({ content }: { content: string }) {
       /** @ts-ignore */
       rehypePlugins={rehypePlugins}
       /** @ts-ignore */
-      components={{ p: PromptVariableGfm, code: codeNoExecution }}
+      components={{ a: PromptMarkdownLink, p: PromptVariableGfm, code: codeNoExecution }}
       className="markdown prose light text-text-primary w-full max-w-none break-words"
     >
       {content}

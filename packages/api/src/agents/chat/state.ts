@@ -63,6 +63,8 @@ export interface ChatTurnState {
   readonly heldCredits?: number;
   /** The reservation that holds them, which the turn's charges lower. */
   readonly hold?: BalanceHold;
+  /** Whether a new conversation inserted by this turn should record that an automatic title is due. */
+  readonly titleDue?: boolean;
 }
 
 /** See `ORIGIN` in `agents/chat/origin.ts` for why this is a registered symbol. */

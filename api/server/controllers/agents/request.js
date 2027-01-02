@@ -117,6 +117,7 @@ const {
   cancelledStart,
 
   admitTurnTitle,
+  startTitleFields,
   settleStoppedTurn,
   createScheduleDispatch,
   createFixedOccurrenceWriter,
@@ -219,7 +220,11 @@ function resolveConversationCreatedAt({
     loadConversation: () =>
       conversation !== undefined
         ? Promise.resolve(conversation)
-        : getConvo(userId, conversationId, withContextAnchorRead(config, { omitMessages: true })),
+        : getConvo(
+            userId,
+            conversationId,
+            withContextAnchorRead(config, { omitMessages: true, titleDue: true }),
+          ),
     onLoadError: (error) => {
       logger.warn('[AgentController] Failed to resolve conversation timestamp anchor', {
         conversationId,
@@ -1130,7 +1135,7 @@ async function continueRequest({
     conversationId,
     isNewConvo,
     conversationAnchorPromise,
-    getConvo: (user, id) => getConvo(user, id, { omitMessages: true }),
+    getConvo: (user, id) => getConvo(user, id, { omitMessages: true, titleDue: true }),
     getChatProject: requestProjectReader(req, { getChatProjectGrant }),
     getProjectFiles,
     canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
@@ -1969,6 +1974,7 @@ async function continueRequest({
          *  no user message of its own, the response parented onto an
          *  existing message. A reconnecting client rebuilds it that way. */
         ...((isRegenerate || isCompaction) && { isRegenerate: true }),
+        ...(isContinued && { isContinued: true }),
         /** The job record is where the abort paths learn the turn was a
          *  compaction: they run after the request that created the job. */
         ...(isCompaction && { compact: true }),
@@ -2144,6 +2150,11 @@ async function continueRequest({
             generationCreatedAt: jobCreatedAt,
             responseMessageId: preallocatedResponseMessageId,
             ...(parentMessageId !== submittedParent && { parentMessageId }),
+            ...startTitleFields({
+              admitted: title != null,
+              isNewConvo,
+              hasGenerator: generateTitle != null,
+            }),
           }),
           generationProtocolVersion,
         ),
@@ -2156,7 +2167,13 @@ async function continueRequest({
     title = await admitTurnTitle(
       generateTitle && { tasks: titleTasks, generate: generateTitle, env: process.env },
       req,
-      { conversationId, parentMessageId, isNewConvo },
+      {
+        conversationId,
+        parentMessageId,
+        isNewConvo,
+        endpoint: endpointOption?.endpoint,
+        conversation: anchor.conversation ?? req.resolvedConversation,
+      },
     );
     sendEarlyGenerationStarted(handoff, hasQueuedTurnAdmissionSource, sendGenerationStarted);
 
@@ -2486,6 +2503,7 @@ async function continueRequest({
       appConfig: req.config,
       endpoint: [endpointOption?.endpoint, client?.options?.agent?.endpoint],
     });
+    title?.configure(client);
 
     if (client?.sender) {
       void GenerationJobManager.updateMetadata(
@@ -3163,6 +3181,9 @@ async function continueRequest({
               }
               throw pausePersistenceError;
             }
+            title?.stop();
+            resolveConvoReady();
+            await title?.release();
             await client.exposePendingApproval?.();
             const released = await GenerationJobManager.approvals.finishPausePersistence(
               streamId,
@@ -3193,6 +3214,7 @@ async function continueRequest({
           }
           title?.stop();
           resolveConvoReady();
+          await title?.release();
           // handleRunInterrupt already released the concurrency slot the moment it paused
           // (so a fast /resume isn't 429'd); only release here if that didn't happen.
           // Always run the MCP request-context cleanup.
@@ -3444,6 +3466,9 @@ async function continueRequest({
           stopped: terminalWasAborted || preemptIncomplete,
           client,
           ready: convoReady,
+          conversation: convoData,
+          content: response.content,
+          text: response.text,
         });
 
         // Backstop for a turn whose user-message write never reported a conversation

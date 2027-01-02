@@ -1,4 +1,4 @@
-import type { ConversationMethods } from '@librechat/data-schemas';
+import type { AppConfig, ConversationMethods } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { DiscordTriggerRequest } from '~/channels/discord/ask';
 import type { TurnConversationRequest } from '~/conversations/save';
@@ -14,8 +14,8 @@ import { isEnabled } from '~/utils/common';
 
 /** The agent client's title call: from the user's text alone (`immediate`), or with the reply. */
 export type TitleClient = {
-  truncationSink?: { intervention?: string };
-  options?: { titleConvo?: boolean };
+  options?: { titleConvo?: boolean; agent?: { endpoint?: string | null } };
+  truncationSink?: { intervention?: string; calls?: Record<string, string> };
   titleConvo: (input: {
     text: string;
     abortController: AbortController;
@@ -27,10 +27,26 @@ export type TitleClient = {
 export type TitleRequest = TurnConversationRequest &
   DiscordTriggerRequest & {
     config?: TurnConversationRequest['config'] &
-      AssistantConfig & { filters?: FiltersConfig; timeouts?: { titleMs?: number } };
+      AssistantConfig & {
+        endpoints?: AppConfig['endpoints'];
+        filters?: FiltersConfig;
+        timeouts?: { titleMs?: number };
+      };
   };
 
 export type TitleEnvironment = { TITLE_CONVO?: string };
+
+/** Whether a provider guardrail or content filter refused or filtered the turn's reply. */
+export function isTitleBlocked(client?: Pick<TitleClient, 'truncationSink'> | null): boolean {
+  if (client?.truncationSink?.intervention) {
+    return true;
+  }
+  const calls = client?.truncationSink?.calls;
+  if (calls == null) {
+    return false;
+  }
+  return Object.values(calls).some((ending) => ending === 'refused' || ending === 'filtered');
+}
 
 /** Without a resolved client, only request-wide policy can rule out a title. */
 export function allowsAgentTitle(
@@ -43,6 +59,9 @@ export function allowsAgentTitle(
   }
   if (isDiscordAsk(req)) {
     return true;
+  }
+  if (req.config?.endpoints?.all?.titleConvo === false) {
+    return false;
   }
   return isEnabled(env?.TITLE_CONVO ?? true) && allowsAssistantSideEffects(req.config, enabled);
 }
@@ -82,7 +101,7 @@ export async function generateAgentTitle(
   }
   if (
     typeof client?.titleConvo !== 'function' ||
-    client.truncationSink?.intervention ||
+    isTitleBlocked(client) ||
     !allowsAgentTitle(req, deps.env, client.options?.titleConvo)
   ) {
     return undefined;

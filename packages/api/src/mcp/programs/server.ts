@@ -1,13 +1,13 @@
 import express from 'express';
 import { request as requestHttp } from 'node:http';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { deserializeMessage, serializeMessage } from '@modelcontextprotocol/client';
 import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { Request, Response, Router } from 'express';
 import type { ZodType } from 'zod';
 import type { ProgramFailure } from './wire';
 import { PROGRAM_HEADER, PROGRAM_PATHS, PROGRAM_STEP_HEADER } from './wire';
+import { createStdioTransport } from './stdio';
 import { createLineReader } from './lines';
 
 /** Marks a message that another replica passed on, which goes no further. */
@@ -32,6 +32,7 @@ export interface ProgramServerOptions<T> {
   idleMs: number;
   schema: ZodType<T>;
   prepare: (request: T) => Promise<PreparedProgram>;
+  log: (message: string) => void;
   warn: (message: string, details: { server: string; code?: string }, error: unknown) => void;
 }
 
@@ -99,6 +100,7 @@ export function createProgramServer<T extends { server: string; maxBufferSize?: 
   idleMs,
   schema,
   prepare,
+  log,
   warn,
 }: ProgramServerOptions<T>): ProgramServer {
   const names = createProgramNames(keys);
@@ -123,10 +125,14 @@ export function createProgramServer<T extends { server: string; maxBufferSize?: 
     }
 
     const { server, maxBufferSize } = request;
-    const transport = new StdioClientTransport({
-      ...parameters,
-      ...(maxBufferSize != null && { maxBufferSize }),
-    });
+    const transport = createStdioTransport(
+      server,
+      {
+        ...parameters,
+        ...(maxBufferSize != null && { maxBufferSize }),
+      },
+      log,
+    );
     const id = randomUUID();
     let timer: NodeJS.Timeout | undefined = undefined;
     let ending: Promise<void> | undefined;

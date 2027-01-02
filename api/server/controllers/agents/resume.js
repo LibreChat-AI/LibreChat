@@ -91,6 +91,7 @@ const {
   resumedTerminalOptions,
   resumedTerminalOutcome,
   resumedTerminalFailure,
+  runResumedTurnTitle,
   readEventBinding,
   readChatTurnState,
   announceTurn,
@@ -148,6 +149,7 @@ const {
   isScheduleLive,
 } = require('~/server/services/Schedules');
 const settleResumedRun = require('~/server/services/Events/resumed');
+const { titleTasks } = require('~/server/services/Endpoints/agents/titles');
 const {
   GENERATION_PROTOCOL_HEADER,
   negotiateNewGenerationProtocol,
@@ -688,38 +690,44 @@ async function finalizeResumedTurn({
       },
     );
 
-    const convo = await getConvo(userId, conversationId);
-    const conversation = { ...(convo ?? {}), conversationId };
+    const convo = await getConvo(userId, conversationId, { titleDue: true });
+    const { titleDue: _titleDue, ...publicConvo } = convo ?? {};
+    const conversation = { ...publicConvo, conversationId };
 
-    // First-turn pause: the title was deferred when the turn paused. Generate it BEFORE
-    // completing the stream so the `title` event still reaches the live client (emitChunk
-    // no-ops once completeJob tears down the runtime) and the final event carries the real
-    // title instead of "New Chat". Best-effort — a failure must not fail the resumed turn.
-    if (
-      !persistence.interrupted &&
-      addTitle &&
-      isFirstTurn &&
-      !isTemporary &&
-      userMessage?.text &&
-      (!convo || !convo.title || convo.title === 'New Chat')
-    ) {
+    // First-turn pause or retried title: generate BEFORE completing the stream so the
+    // `title` event still reaches the live client (emitChunk no-ops once completeJob tears
+    // down the runtime) and the final event carries the real title instead of "New Chat".
+    // Best-effort: a failure must not fail the resumed turn.
+    if (addTitle) {
       try {
-        await addTitle(req, {
-          text: userMessage.text,
-          conversationId,
-          client,
-          onTitleGenerated: ({ conversationId: titleConvoId, title }) => {
-            conversation.title = title;
-            return GenerationJobManager.emitChunk(
-              streamId,
-              {
-                event: 'title',
-                data: { conversationId: titleConvoId, title },
-              },
-              { expectedCreatedAt: job.createdAt },
-            );
+        await runResumedTurnTitle(
+          { tasks: titleTasks, generate: addTitle.generateTitle, publish: addTitle },
+          {
+            req,
+            conversationId,
+            meta,
+            interrupted: persistence.interrupted,
+            isFirstTurn,
+            isTemporary,
+            conversation: convo,
+            userMessage,
+            client,
+            content,
+            text: responseMessage.text,
+            onTitle: (title) => {
+              conversation.title = title;
+            },
+            onTitleGenerated: ({ conversationId: titleConvoId, title }) =>
+              GenerationJobManager.emitChunk(
+                streamId,
+                {
+                  event: 'title',
+                  data: { conversationId: titleConvoId, title },
+                },
+                { expectedCreatedAt: job.createdAt },
+              ),
           },
-        });
+        );
       } catch (err) {
         logger.error(
           '[ResumeAgentController] Title generation failed after resume',
