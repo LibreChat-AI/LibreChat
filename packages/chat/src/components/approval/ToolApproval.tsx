@@ -1,5 +1,5 @@
 import { useId, useState, useContext, useEffect, useMemo, useCallback } from 'react';
-import { useAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { cn, Button, useLocalize, TextareaAutosize } from '@librechat/client';
 import {
   X,
@@ -33,6 +33,7 @@ import { forceResize, insertTextAtCursor } from '../../core/textarea';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { approvalTextAtom } from '../../react/parts/unsent';
 import { ChatContext } from '../../react/chat/context';
+import { heldActionsAtom } from '../../react/seats';
 import { useSubmitFailure } from './failure';
 import AutoHeight from '../parts/AutoHeight';
 
@@ -204,13 +205,14 @@ export default function ToolApproval({
     return () => unregisterToolCall(actionId, toolCallId);
   }, [registerToolCall, unregisterToolCall, actionId, toolCallId]);
 
+  const isHeld = useAtomValue(heldActionsAtom).includes(actionId);
   const status = getStatus(actionId);
   const failure = useSubmitFailure(
     actionId,
     status,
     'com_ui_approval_error',
     'com_ui_approval_refused',
-  );
+  )?.text;
   /** A view with no way to resume keeps every control disabled and says why, so a decision is
    *  never taken in and dropped. */
   const locked =
@@ -226,7 +228,7 @@ export default function ToolApproval({
   /** Recompute and store this card's decision whenever inputs change. A null
    *  resolution (e.g. invalid edit JSON) clears it so submit stays disabled. */
   useEffect(() => {
-    if (locked || deferToComposer) {
+    if (locked || deferToComposer || isHeld) {
       return;
     }
     if (active == null) {
@@ -296,6 +298,7 @@ export default function ToolApproval({
     reason,
     locked,
     deferToComposer,
+    isHeld,
     setDecision,
     actionId,
     toolCallId,
@@ -409,7 +412,7 @@ export default function ToolApproval({
     <p className="text-text-secondary text-sm">{safeDescription}</p>
   );
 
-  if (!hasDecisions) {
+  if (!hasDecisions || isHeld) {
     return null;
   }
 

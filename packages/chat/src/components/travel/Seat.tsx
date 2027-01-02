@@ -2,7 +2,13 @@ import { useCallback, useMemo, useRef } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import type { CSSProperties, ReactElement, ReactNode } from 'react';
 import type { Seat } from '../../react/seats';
-import { seatsAtom, SeatContext, foldedSeatsAtom, seatedCallsAtom } from '../../react/seats';
+import {
+  seatKey,
+  seatsAtom,
+  SeatContext,
+  foldedSeatsAtom,
+  seatedCallsAtom,
+} from '../../react/seats';
 import useExpandCollapse from '../parts/useExpandCollapse';
 
 /**
@@ -11,24 +17,27 @@ import useExpandCollapse from '../parts/useExpandCollapse';
  */
 export default function Seated({
   call,
+  actionId,
   children,
 }: {
   call: string;
+  actionId?: string;
   children: ReactNode;
 }): ReactElement {
-  const isTaken = useAtomValue(seatedCallsAtom).includes(call);
+  const key = actionId == null ? null : seatKey(actionId, call);
+  const moved = useAtomValue(seatedCallsAtom);
   const [folded, setFolded] = useAtom(foldedSeatsAtom);
   const setSeats = useSetAtom(seatsAtom);
-  const open = !folded.includes(call);
+  const open = key == null || !folded.includes(key);
   const { style, ref: panel } = useExpandCollapse(open);
   const seat = useMemo<Seat | null>(() => {
-    if (!isTaken) return null;
+    if (key == null || !moved.includes(key)) return null;
     const toggle = () =>
       setFolded((calls) =>
-        calls.includes(call) ? calls.filter((id) => id !== call) : [...calls, call],
+        calls.includes(key) ? calls.filter((id) => id !== key) : [...calls, key],
       );
     return { open, toggle };
-  }, [isTaken, open, call, setFolded]);
+  }, [moved, open, key, setFolded]);
 
   const known = useRef<HTMLElement | null>(null);
   const setRoom = useCallback(

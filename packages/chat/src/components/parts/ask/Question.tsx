@@ -224,7 +224,7 @@ function AskUserQuestionSingle({
 
   const status = getAskStatus(actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
-  const failure = useSubmitFailure(actionId, status, 'com_ui_approval_error');
+  const failure = useSubmitFailure(actionId, status, 'com_ui_approval_error')?.text;
   const showPlaceholder = popoverVisible && isLivePause;
 
   /**

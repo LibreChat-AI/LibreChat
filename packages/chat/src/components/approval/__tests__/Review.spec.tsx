@@ -731,3 +731,80 @@ describe('reviewing a subscription', () => {
     expect(screen.getByText('com_ui_approval_subscribe_no_instructions')).toBeInTheDocument();
   });
 });
+
+describe('oneClick fallback for calls that ask for tools', () => {
+  const show = (action: Agents.PendingAction) => {
+    const store = createStore();
+    store.set(pendingApprovalActionFamily('conversation-1'), action);
+    return render(
+      <JotaiProvider store={store}>
+        <ApprovalProvider pendingAction={action}>
+          <PendingToolApprovalPanel
+            conversationId="conversation-1"
+            oneClick
+            localize={(key, values) => (values ? `${key} ${Object.values(values).join('|')}` : key)}
+            renderRequest={renderRequest}
+            renderFollowChoice={() => <div data-testid="legacy-choice" />}
+          />
+          <PendingToolApprovalButton
+            conversationId="conversation-1"
+            oneClick
+            localize={(key, values) => (values ? `${key} ${Object.values(values).join('|')}` : key)}
+          />
+        </ApprovalProvider>
+      </JotaiProvider>,
+    );
+  };
+
+  test('keeps today panel and toggle when a follow or schedule asks for tools, also beside a command', async () => {
+    const followAndCommand: Agents.PendingAction = {
+      ...pendingAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'subscribe',
+            tool_call_id: 'call-follow',
+            description: subscribeReason('Helper', {
+              days: 7,
+              actors: 'write',
+              bots: false,
+              agentId: 'agent_1',
+            }),
+            arguments: { item: 'acme/widget#42', instructions: 'Watch it.' },
+          },
+          {
+            name: 'bash_tool',
+            tool_call_id: 'call-cmd',
+            source: 'librechat_code',
+            arguments: { command: 'ls' },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'subscribe',
+            tool_call_id: 'call-follow',
+            allowed_decisions: ['approve', 'reject'],
+          },
+          {
+            action_name: 'bash_tool',
+            tool_call_id: 'call-cmd',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        ],
+      },
+    };
+    show(followAndCommand);
+    expect(await screen.findByRole('button', { name: 'com_ui_continue' })).toBeInTheDocument();
+    expect(screen.getByTestId('pending-tool-approval-button')).toBeInTheDocument();
+    expect(screen.getByTestId('approval-subscribe')).toBeInTheDocument();
+    expect(screen.getByText('ls')).toBeInTheDocument();
+  });
+
+  test('uses direct cards and hides the toggle when no call asks for tools', async () => {
+    show(pendingAction);
+    expect(await screen.findAllByTestId('tool-request')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'com_ui_continue' })).toBeNull();
+    expect(screen.queryByTestId('pending-tool-approval-button')).toBeNull();
+  });
+});

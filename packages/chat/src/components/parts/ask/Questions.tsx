@@ -49,7 +49,7 @@ export default function AskUserQuestions({
   const localize = useLocalize();
   const promptId = useId();
   const form = useAskQuestionsForm(actionId, questions, submitAskAnswer);
-  const failure = useSubmitFailure(actionId, form.status, 'com_ui_ask_answer_error');
+  const failure = useSubmitFailure(actionId, form.status, 'com_ui_ask_answer_error')?.text;
   const composerBindings = useOptionalChatSurface()?.composerBindings;
   const { goToStep, selectOption } = form;
 

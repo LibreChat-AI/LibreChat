@@ -10,12 +10,14 @@ import type {
   TEphemeralAgent,
   CodeApprovalMode,
 } from 'librechat-data-provider';
+import type { ReactNode, SetStateAction } from 'react';
 import type { Atom, WritableAtom } from 'jotai';
-import type { ReactNode } from 'react';
 import type { SubscribeRequest } from '../core/parts/subscribe';
 import type { ScheduleRequest } from '../core/parts/schedule';
 import type { Family } from './steer/family';
 import { activeGenerationCreatedAtByConvoId } from './steer/atoms';
+import { buildApprovalPreviews } from '../core/parts/approval';
+import { releaseSeatsAtom } from './seats';
 
 /**
  * The server-owned pending action for one conversation.
@@ -25,7 +27,20 @@ import { activeGenerationCreatedAtByConvoId } from './steer/atoms';
  * memory-only: reload hydration comes from the stream status endpoint.
  */
 export const pendingApprovalActionFamily: Family<Agents.PendingAction | null> = atomFamily(
-  (_conversationId: string) => atom<Agents.PendingAction | null>(null),
+  (_conversationId: string) => {
+    const current = atom<Agents.PendingAction | null>(null);
+    return atom(
+      (get) => get(current),
+      (get, set, update: SetStateAction<Agents.PendingAction | null>) => {
+        const previous = get(current);
+        const next = typeof update === 'function' ? update(previous) : update;
+        if (previous != null && previous.actionId !== next?.actionId) {
+          set(releaseSeatsAtom, previous.actionId);
+        }
+        set(current, next);
+      },
+    );
+  },
 );
 
 /** Whether the composer's review panel is expanded for one conversation. */
@@ -129,6 +144,15 @@ export interface AutomationRequest {
 /** A server that names no agent offers no tool access with the yes. */
 export const asksForTools = ({ subscribe, schedule }: AutomationRequest): boolean =>
   (subscribe ?? schedule)?.agentId != null;
+
+/** Whether a pending tool approval asks for tool access on any call. Such stops stay on today's
+ *  collapsible review panel instead of the direct one-click cards. */
+export function hasToolChoice(
+  pendingAction: Pick<Agents.PendingAction, 'payload'> | null | undefined,
+): boolean {
+  if (pendingAction?.payload.type !== 'tool_approval') return false;
+  return buildApprovalPreviews(pendingAction.payload.action_requests).some(asksForTools);
+}
 
 /** What a host needs to ask for the yes, and with which tools. */
 export interface FollowChoiceProps extends AutomationRequest {

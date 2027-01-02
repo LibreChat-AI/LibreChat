@@ -517,7 +517,11 @@ export { default as ToolInputCard } from './components/parts/input/Card';
 export { default as AnsweredInputs } from './components/parts/input/Answers';
 export { default as DiffBand } from './components/parts/DiffBand';
 export type { ApprovalCardProps } from './components/approval/Card';
-export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
+export {
+  ToolApprovalRequests,
+  PendingToolApprovalButton,
+  PendingToolApprovalPanel,
+} from './components/approval/Review';
 export type {
   ApprovalRequestRenderProps,
   ApprovalReviewCopy,

@@ -32,7 +32,10 @@ const UNPROTECTED = 'private-text';
  * a custom one by the name its operator gave it. The server's own sentence stands in where it names
  * neither, as an older server or another kind of failure does.
  */
-export function useFinding(json: ErrorPayload | undefined): string | undefined {
+export function useFinding(
+  json: ErrorPayload | undefined,
+  foundKey: TranslationKeys = 'com_error_filter_found',
+): string | undefined {
   const localize = useLocalize();
   const rule = readString(json, 'rule');
   const key = rule == null ? undefined : names.get(rule);
@@ -40,7 +43,5 @@ export function useFinding(json: ErrorPayload | undefined): string | undefined {
   if (rule === UNPROTECTED) {
     return localize('com_error_filter_unprotected');
   }
-  return found != null
-    ? localize('com_error_filter_found', { 0: found })
-    : readString(json, 'message');
+  return found != null ? localize(foundKey, { 0: found }) : readString(json, 'message');
 }

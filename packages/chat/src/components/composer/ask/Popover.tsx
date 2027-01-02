@@ -142,7 +142,11 @@ function QuestionPanel({
   let status: AskAnswerStatus = 'error';
   if (exhausted) status = 'balance';
   else if (unavailable) status = 'unavailable';
-  const failure = useSubmitFailure(liveAsk?.actionId ?? '', status, 'com_ui_ask_answer_error');
+  const failure = useSubmitFailure(
+    liveAsk?.actionId ?? '',
+    status,
+    'com_ui_ask_answer_error',
+  )?.text;
 
   if (!liveAsk) {
     return null;
