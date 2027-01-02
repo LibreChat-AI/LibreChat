@@ -81,6 +81,7 @@ STAGE=""              # folder with an unpacked, complete archive
 ARCHIVE_SHA=""        # its SHA-256
 RUNNING="" EXTRA=""   # set by query_running
 OLD_DIRS="" COPY_OF="" # set by find_origin
+REPLY=""              # set by ask_line
 WITHOUT_SAFETY=0
 YES=0
 JOURNAL_LIVE=0        # 1 while this command carries out the recorded work
@@ -88,6 +89,23 @@ JOURNAL_LIVE=0        # 1 while this command carries out the recorded work
 log_info() { printf '%s\n' "$*"; }
 log_err() { printf 'Error: %s\n' "$*" >&2; }
 die() { log_err "$*"; exit 1; }
+
+# What was typed before a question was there is no answer to it. Only for a terminal on stdin.
+forget_keys() {
+  local was
+  was="$(stty -g 2>/dev/null)" || return 0
+  stty -icanon -echo min 0 time 0 2>/dev/null || true
+  while [ -n "$(dd bs=1024 count=1 2>/dev/null | LC_ALL=C tr '\n' .)" ]; do :; done
+  stty "$was" 2>/dev/null || true
+}
+
+# ask_line QUESTION: sets REPLY. The keys are dropped before the question is shown, so an answer to it always counts.
+ask_line() {
+  REPLY=""
+  forget_keys
+  printf '%s' "$1"
+  IFS= read -r REPLY || true
+}
 
 # ---------------------------------------------------------------- text and paths
 
@@ -1525,7 +1543,6 @@ check_savable() {
 
 # Names running services from the user's own override. They are never stopped here.
 confirm_extra() {
-  local reply=""
   refuse_foreign_runs
   query_running
   [ -n "$EXTRA" ] || return 0
@@ -1533,9 +1550,8 @@ confirm_extra() {
   log_info "If one of them writes to LibreChat's databases or folders now, that data can be lost or the copy can be mixed."
   [ "$YES" != "1" ] || return 0
   [ -t 0 ] || die "Stop these services first, or add --yes to go on. Nothing was changed."
-  printf 'Go on? [y/N] '
-  IFS= read -r reply || true
-  case "$reply" in y|Y|yes|YES) YES=1 ;; *) die "Cancelled. Nothing was changed." ;; esac
+  ask_line "Go on? [y/N] "
+  case "$REPLY" in y|Y|yes|YES) YES=1 ;; *) die "Cancelled. Nothing was changed." ;; esac
 }
 
 # Anything of this install that a restore would replace. A Docker error is never "empty".
@@ -2317,7 +2333,7 @@ cmd_backup() {
 
 cmd_restore() {
   local archive="" change=0 override=0 fresh=1 empty=0
-  local version pin sha installed installed_pin size current theirs f reply="" expected="RESTORE" live
+  local version pin sha installed installed_pin size current theirs f expected="RESTORE" live
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --yes) YES=1; shift ;;
@@ -2396,9 +2412,8 @@ cmd_restore() {
         log_info "  $(restore_line "$archive" "$([ "$expected" = "RESTORE" ] || printf 1)" "$override")"
         exit 1
       fi
-      printf 'This replaces all LibreChat data in %s. Type "%s" to continue: ' "$INSTALL_DIR" "$expected"
-      IFS= read -r reply || true
-      if [ "$reply" != "$expected" ]; then
+      ask_line "This replaces all LibreChat data in $INSTALL_DIR. Type \"$expected\" to continue: "
+      if [ "$REPLY" != "$expected" ]; then
         log_info "Cancelled. Nothing was changed."
         exit 1
       fi

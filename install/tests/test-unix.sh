@@ -99,6 +99,11 @@ run() { # runs any command line like a fresh terminal of the user
 }
 lc() { run "$H/bin/librechat" "$@"; }
 install() { run bash "$SCRIPT" --dir "$D" --bin-dir "$H/bin" "$@"; }
+typed() { # EARLY QUESTION ANSWER args...: in a terminal, see type-keys.py
+  local early="$1" question="$2" answer="$3"
+  shift 3
+  run python3 "$REPO/install/tests/type-keys.py" "$early" "$question" "$answer" "$H/bin/librechat" "$@"
+}
 killed() { # GLOB WHEN command...: the command is killed at this point
   local glob="$1" when="$2"
   shift 2
@@ -327,6 +332,16 @@ Authorization: Basic s9secretABC= authorization: bearer s10secretABCDEF AIzaSyA1
 the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017/LibreChat port=3080' lc logs
   hasnt secret
   has "mongodb://mongodb:27017/LibreChat"; has "port=3080"
+}
+t_early_keys() {
+  fresh
+  typed RESTORE 'to continue: ' no restore "$A"
+  eq "$RC" 1 "restore"; has "Cancelled. Nothing was changed."; expect B
+  typed no 'to continue: ' RESTORE restore "$A"
+  eq "$RC" 0 "an answer right after the question"; expect A
+  add_container '{"id": "m", "service": "mongo-express"}'
+  typed y 'Go on? [y/N] ' n backup "$H/b.tar.gz"
+  eq "$RC" 1 "backup"; no "a backup was made" test -e "$H/b.tar.gz"
 }
 t_bad_port() {
   fresh
