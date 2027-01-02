@@ -17,13 +17,6 @@ const mockLogger = {
   info: jest.fn(),
 };
 
-const mockGenerationJobManager = {
-  getJob: jest.fn(),
-  abortJob: jest.fn(),
-  getActiveJobIdsForUser: jest.fn(),
-  fenceGenerationClaimForRecovery: jest.fn(),
-};
-
 const mockSaveMessage = jest.fn();
 const mockHasPersistedPrivateText = jest.fn();
 const mockGetPrivateMessageTexts = jest.fn();
@@ -43,7 +36,6 @@ jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   isEnabled: jest.fn().mockReturnValue(false),
   isAgentTriggerRequest: jest.fn(() => false),
-  GenerationJobManager: mockGenerationJobManager,
 }));
 
 jest.mock('~/models', () => ({
@@ -103,7 +95,10 @@ jest.mock('~/server/routes/agents/management', () => require('express').Router()
 
 // Import after mocks
 const agentRoutes = require('~/server/routes/agents/index');
-const { isUnpersistedPreliminaryParent } = require('@librechat/api');
+const {
+  isUnpersistedPreliminaryParent,
+  GenerationJobManager: mockGenerationJobManager,
+} = require('@librechat/api');
 
 describe('Agent Abort Endpoint', () => {
   let app;
@@ -120,10 +115,6 @@ describe('Agent Abort Endpoint', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGenerationJobManager.getJob.mockReset();
-    mockGenerationJobManager.abortJob.mockReset();
-    mockGenerationJobManager.getActiveJobIdsForUser.mockReset();
-    mockGenerationJobManager.fenceGenerationClaimForRecovery.mockReset();
     mockSaveMessage.mockReset();
     mockSaveMessage.mockImplementation(async (_context, message) => message);
     mockHasPersistedPrivateText.mockReset();
@@ -141,6 +132,13 @@ describe('Agent Abort Endpoint', () => {
   });
 
   describe('POST /chat/abort', () => {
+    beforeEach(() => {
+      jest.spyOn(mockGenerationJobManager, 'getJob').mockReset();
+      jest.spyOn(mockGenerationJobManager, 'abortJob').mockReset();
+      jest.spyOn(mockGenerationJobManager, 'getActiveJobIdsForUser').mockReset();
+    });
+    afterEach(() => jest.restoreAllMocks());
+
     describe('Authorization', () => {
       it("should return 403 when user tries to abort another user's job", async () => {
         const jobStreamId = 'test-stream-123';
@@ -1418,92 +1416,94 @@ describe('Agent Abort Endpoint', () => {
         expect(mockAcknowledgeScheduledStopPersistence).not.toHaveBeenCalled();
       });
     });
+  });
 
-    describe('New chat abort by clientRequestId', () => {
-      const { v5: uuidv5 } = require('uuid');
-      const NEW_CHAT_NAMESPACE = 'd7f2518c-94b8-4fe8-97ad-2d4bdb2c9f43';
+  describe('New chat abort by clientRequestId', () => {
+    const { GenerationJobManager: jobs, deriveNewConversationId } =
+      jest.requireActual('@librechat/api');
+    const userId = 'test-user-123';
 
-      it('aborts the exact derived new-chat job without scanning other active chats', async () => {
-        const clientRequestId = 'req-new-chat-1';
-        const derivedId = uuidv5(`test-user-123:${clientRequestId}`, NEW_CHAT_NAMESPACE);
+    beforeAll(() => jobs.initialize());
+    afterAll(() => jobs.destroy());
 
-        mockGenerationJobManager.getJob.mockImplementation(async (id) =>
-          id === derivedId
-            ? {
-                streamId: derivedId,
-                status: 'running',
-                createdAt: 1000,
-                metadata: {
-                  userId: 'test-user-123',
-                  conversationId: derivedId,
-                  idempotencyClientRequestId: clientRequestId,
-                  generationProtocolVersion: 2,
-                },
-              }
-            : null,
-        );
-        mockGenerationJobManager.abortJob.mockResolvedValue({
-          success: true,
-          jobData: null,
-          content: [],
-          text: '',
-        });
-
-        const response = await request(app)
-          .post('/api/agents/chat/abort')
-          .set('X-LibreChat-Generation-Protocol', '2')
-          .send({ clientRequestId });
-
-        expect(response.status).toBe(200);
-        expect(response.body).toMatchObject({
-          success: true,
-          aborted: derivedId,
-          generationProtocolVersion: 2,
-        });
-        expect(mockGenerationJobManager.abortJob).toHaveBeenCalledWith(
-          derivedId,
-          expect.objectContaining({ stopped: true }),
-        );
-        expect(mockGenerationJobManager.getActiveJobIdsForUser).not.toHaveBeenCalled();
+    it('aborts the exact derived new-chat job without stopping another active chat', async () => {
+      const clientRequestId = 'req-new-chat-1';
+      const derivedId = deriveNewConversationId(userId, clientRequestId);
+      const claim = await jobs.claimGeneration(userId, clientRequestId, derivedId, derivedId, 2);
+      await jobs.createJob(derivedId, userId, derivedId, {
+        idempotencyClientRequestId: clientRequestId,
+        idempotencyClaimToken: claim.existing.claimToken,
+        initialMetadata: { generationProtocolVersion: 2 },
       });
+      const other = await jobs.createJob('another-chat', userId, 'another-chat');
 
-      it('fences an unstarted new-chat request before job creation without cancelling another chat', async () => {
-        const clientRequestId = 'req-new-chat-early';
-        const derivedId = uuidv5(`test-user-123:${clientRequestId}`, NEW_CHAT_NAMESPACE);
+      const response = await request(app)
+        .post('/api/agents/chat/abort')
+        .set('X-LibreChat-Generation-Protocol', '2')
+        .send({ clientRequestId });
 
-        mockGenerationJobManager.getJob.mockResolvedValue(null);
-        mockGenerationJobManager.fenceGenerationClaimForRecovery.mockResolvedValue('fenced');
+      expect(response.status).toBe(200);
+      expect(response.headers['x-librechat-generation-protocol']).toBe('2');
+      expect(response.body).toMatchObject({
+        success: true,
+        aborted: derivedId,
+        generationProtocolVersion: 2,
+      });
+      const active = await jobs.getActiveJobIdsForUser(userId);
+      expect(active).toContain(other.streamId);
+      expect(active).not.toContain(derivedId);
+    });
 
-        const response = await request(app)
-          .post('/api/agents/chat/abort')
-          .set('X-LibreChat-Generation-Protocol', '2')
-          .send({ clientRequestId });
+    it('fences an unstarted new-chat request before job creation without cancelling another chat', async () => {
+      const clientRequestId = 'req-new-chat-early';
+      const derivedId = deriveNewConversationId(userId, clientRequestId);
+      await jobs.createJob('saved-chat', userId, 'saved-chat');
 
-        expect(response.status).toBe(200);
-        expect(response.body).toEqual({
-          success: true,
-          fenced: true,
-          generationProtocolVersion: 2,
-        });
-        expect(mockGenerationJobManager.fenceGenerationClaimForRecovery).toHaveBeenCalledWith(
-          'test-user-123',
-          clientRequestId,
-          derivedId,
-          derivedId,
+      const response = await request(app)
+        .post('/api/agents/chat/abort')
+        .set('X-LibreChat-Generation-Protocol', '2')
+        .send({ clientRequestId });
+
+      expect(response.status).toBe(200);
+      expect(response.headers['x-librechat-generation-protocol']).toBe('2');
+      expect(response.body).toEqual({ success: true, fenced: true, generationProtocolVersion: 2 });
+      await expect(
+        jobs.claimGeneration(userId, clientRequestId, derivedId, derivedId),
+      ).resolves.toMatchObject({
+        claimed: false,
+        existing: { recoveryFence: true },
+      });
+      expect((await jobs.getJob('saved-chat')).status).toBe('running');
+    });
+
+    it('forwards the retry hint and legacy protocol when a claim cannot be fenced', async () => {
+      const clientRequestId = 'legacy-request';
+      const streamId = deriveNewConversationId(userId, clientRequestId);
+      await jobs
+        .getJobStore()
+        .claimIdempotencyKey(
+          `{${userId}:${clientRequestId}}`,
+          { streamId, conversationId: streamId, claimedAt: Date.now() },
+          1200,
         );
-        expect(mockGenerationJobManager.getActiveJobIdsForUser).not.toHaveBeenCalled();
-        expect(mockGenerationJobManager.abortJob).not.toHaveBeenCalled();
-      });
 
-      it('rejects malformed clientRequestId values with 400', async () => {
-        const response = await request(app)
-          .post('/api/agents/chat/abort')
-          .set('X-LibreChat-Generation-Protocol', '2')
-          .send({ clientRequestId: 'bad id with spaces!' });
+      const response = await request(app).post('/api/agents/chat/abort').send({ clientRequestId });
 
-        expect(response.status).toBe(400);
-        expect(response.body).toMatchObject({ code: 'INVALID_ABORT_TARGET' });
-      });
+      expect(response.status).toBe(409);
+      expect(response.headers['retry-after']).toBe('1');
+      expect(response.headers['x-librechat-generation-protocol']).toBe('1');
+      expect(response.body).toEqual({ code: 'STOP_IN_PROGRESS', generationProtocolVersion: 1 });
+    });
+
+    it('rejects malformed clientRequestId values with 400', async () => {
+      const response = await request(app)
+        .post('/api/agents/chat/abort')
+        .set('X-LibreChat-Generation-Protocol', '2')
+        .send({ clientRequestId: 'bad id with spaces!' });
+
+      expect(response.status).toBe(400);
+      expect(response.headers['x-librechat-generation-protocol']).toBe('2');
+      expect(response.body).toEqual({ code: 'INVALID_ABORT_TARGET', generationProtocolVersion: 2 });
     });
   });
 });

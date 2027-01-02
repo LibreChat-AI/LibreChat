@@ -113,6 +113,7 @@ const {
   isAnswerEdit,
   describeCreatedTurn,
   deriveNewConversationId,
+  cancelledStart,
 
   admitTurnTitle,
   settleStoppedTurn,
@@ -1460,15 +1461,12 @@ async function continueRequest({
       }
       const claimAgeMs = Date.now() - (claim.existing.claimedAt ?? 0);
       if (!liveJob && claim.existing.startedAt != null) {
-        if (isNewConvo && claim.existing.recoveryFence === true) {
-          startupTelemetry?.end('deduplicated');
+        const cancelled = cancelledStart(isNewConvo, claim.existing, startupTelemetry);
+        if (cancelled) {
           return sendGenerationJson(
             res,
-            409,
-            {
-              code: 'GENERATION_CANCELLED',
-              error: 'Generation was cancelled before starting.',
-            },
+            cancelled.status,
+            cancelled.body,
             generationProtocolVersion,
           );
         }

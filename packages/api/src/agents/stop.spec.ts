@@ -2,15 +2,7 @@ import { setPiiRegexProgramSizer } from 'librechat-data-provider';
 import type { AbortResult, SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { StopGenerationDeps, StopGenerationInput } from './stop';
 import type { GenerationJob } from '~/types/stream';
-import {
-  canStopGeneration,
-  deriveNewConversationId,
-  findNewChatRun,
-  isValidClientRequestId,
-  resolveNewChatAbortTarget,
-  stopGeneration,
-  toStopResponse,
-} from './stop';
+import { canStopGeneration, findNewChatRun, stopGeneration, toStopResponse } from './stop';
 import { getPiiRegexProgramSize } from '~/protection/programSize';
 import { admitChatTurn } from './chat/admission';
 
@@ -530,73 +522,5 @@ describe('stopGeneration', () => {
     expect(deps.schedules.recordScheduleOutcome).toHaveBeenCalledWith(
       expect.objectContaining({ scheduleId: 's1', status: 'interrupted', streamId: 'convo-1' }),
     );
-  });
-});
-
-describe('resolveNewChatAbortTarget', () => {
-  it('derives the deterministic RFC 4122 v5 conversation id and validates clientRequestId', () => {
-    const id = deriveNewConversationId('user-1', 'req-abc_1');
-    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(deriveNewConversationId('user-1', 'req-abc_1')).toBe(id);
-    expect(deriveNewConversationId('user-1', 'req-abc_2')).not.toBe(id);
-    expect(isValidClientRequestId('req-abc_1:2')).toBe(true);
-    expect(isValidClientRequestId('')).toBe(false);
-    expect(isValidClientRequestId('has spaces')).toBe(false);
-  });
-
-  it('resolves live job, pre-create fence, settled race, and coordinate mismatch cleanly', async () => {
-    const user = { id: 'user-1' };
-    const clientRequestId = 'req-1';
-    const derivedId = deriveNewConversationId(user.id, clientRequestId);
-    const liveJob = makeJob({
-      streamId: derivedId,
-      metadata: {
-        userId: user.id,
-        conversationId: derivedId,
-        idempotencyClientRequestId: clientRequestId,
-      },
-    });
-
-    const resolve = (jobs: Parameters<typeof resolveNewChatAbortTarget>[1]) =>
-      resolveNewChatAbortTarget({ user, clientRequestId, protocol: 2, legacy: false }, jobs);
-
-    await expect(
-      resolve({ getJob: async () => liveJob, fenceGenerationClaimForRecovery: jest.fn() }),
-    ).resolves.toEqual({ kind: 'job', streamId: derivedId, job: liveJob });
-
-    await expect(
-      resolve({
-        getJob: async () => undefined,
-        fenceGenerationClaimForRecovery: async () => 'fenced',
-      }),
-    ).resolves.toEqual({
-      kind: 'response',
-      response: {
-        status: 200,
-        body: { success: true, fenced: true, generationProtocolVersion: 2 },
-      },
-    });
-
-    await expect(
-      resolve({
-        getJob: async () => undefined,
-        fenceGenerationClaimForRecovery: async () => 'started',
-      }),
-    ).resolves.toMatchObject({
-      kind: 'response',
-      response: { status: 200, body: { settled: true, streamId: derivedId } },
-    });
-
-    await expect(
-      resolve({
-        getJob: async () => undefined,
-        fenceGenerationClaimForRecovery: async () => {
-          throw new Error('Mismatched generation idempotency claim coordinates');
-        },
-      }),
-    ).resolves.toMatchObject({
-      kind: 'response',
-      response: { status: 404, body: { streamId: derivedId } },
-    });
   });
 });

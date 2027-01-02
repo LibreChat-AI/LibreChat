@@ -11,9 +11,7 @@ const {
   stopGeneration,
   toStopResponse,
   canStopGeneration,
-  findNewChatRun,
-  isValidClientRequestId,
-  resolveNewChatAbortTarget,
+  resolveAbortTarget,
   isPendingActionStale,
   projectAssistantPendingAction,
   getGenerationElapsedMs,
@@ -639,93 +637,15 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
   const requestProtocolVersion = negotiateRequestGenerationProtocol(req);
   let responseProtocolVersion = requestProtocolVersion;
   try {
-    if (req.body == null || typeof req.body !== 'object' || Array.isArray(req.body)) {
-      return sendGenerationJson(res, 400, { code: 'INVALID_ABORT_TARGET' }, requestProtocolVersion);
+    const target = await resolveAbortTarget(
+      { body: req.body, user: req.user, protocol: requestProtocolVersion },
+      GenerationJobManager,
+    );
+    if (target.kind === 'response') {
+      return res.set(target.headers).status(target.status).json(target.body);
     }
-    const { streamId, conversationId, abortKey, generationCreatedAt, clientRequestId } = req.body;
-    logger.debug(`[AgentStream] Abort request`, {
-      conversationId,
-      hasStreamId: typeof streamId === 'string' && streamId.length > 0,
-      hasAbortKey: typeof abortKey === 'string' && abortKey.length > 0,
-      hasClientRequestId: typeof clientRequestId === 'string' && clientRequestId.length > 0,
-    });
-    for (const value of [streamId, conversationId, abortKey]) {
-      if (
-        value != null &&
-        (typeof value !== 'string' || value.length === 0 || value.length > 512)
-      ) {
-        return sendGenerationJson(
-          res,
-          400,
-          { code: 'INVALID_ABORT_TARGET' },
-          requestProtocolVersion,
-        );
-      }
-    }
-    if (clientRequestId != null && !isValidClientRequestId(clientRequestId)) {
-      return sendGenerationJson(res, 400, { code: 'INVALID_ABORT_TARGET' }, requestProtocolVersion);
-    }
+    const { jobStreamId, job, generationCreatedAt } = target;
     const userId = req.user?.id;
-    if (
-      generationCreatedAt != null &&
-      (!Number.isSafeInteger(generationCreatedAt) || generationCreatedAt < 0)
-    ) {
-      return sendGenerationJson(
-        res,
-        400,
-        { code: 'INVALID_GENERATION_IDENTITY' },
-        requestProtocolVersion,
-      );
-    }
-
-    // streamId === conversationId, so try any of the provided IDs
-    // Skip "new" as it's a placeholder for new conversations, not an actual ID.
-    const streamCandidate = streamId && streamId !== 'new' ? streamId : null;
-    const conversationCandidate =
-      conversationId && conversationId !== 'new' ? conversationId : null;
-    const abortCandidate = abortKey?.split(':')[0];
-    const abortKeyCandidate = abortCandidate && abortCandidate !== 'new' ? abortCandidate : null;
-    let jobStreamId = streamCandidate || conversationCandidate || abortKeyCandidate || null;
-    let job = jobStreamId ? await GenerationJobManager.getJob(jobStreamId) : null;
-
-    if (!jobStreamId && clientRequestId != null) {
-      const resolved = await resolveNewChatAbortTarget(
-        {
-          user: req.user,
-          clientRequestId,
-          protocol: requestProtocolVersion,
-          legacy: requestProtocolVersion < GENERATION_PROTOCOL_V2,
-        },
-        GenerationJobManager,
-      );
-      if (resolved.kind === 'response') {
-        const { status, body, retryAfter } = resolved.response;
-        if (retryAfter) {
-          res.set('Retry-After', retryAfter);
-        }
-        res.set(GENERATION_PROTOCOL_HEADER, String(requestProtocolVersion));
-        return res.status(status).json(body);
-      }
-      jobStreamId = resolved.streamId;
-      job = resolved.job;
-    } else if (!jobStreamId && (streamId === 'new' || conversationId === 'new')) {
-      /** Only for the explicit placeholder: an unknown id, such as one of a stale tab, stops nothing. */
-      const found = await findNewChatRun(
-        { user: req.user, generationCreatedAt },
-        GenerationJobManager,
-      );
-      if (!found.ok) {
-        return sendGenerationJson(
-          res,
-          409,
-          { code: 'AMBIGUOUS_ACTIVE_RUN' },
-          requestProtocolVersion,
-        );
-      }
-      jobStreamId = found.value?.streamId ?? null;
-      job = found.value?.job ?? null;
-    }
-
     logger.debug(`[AgentStream] Computed jobStreamId: ${jobStreamId}`);
 
     if (job && jobStreamId) {
