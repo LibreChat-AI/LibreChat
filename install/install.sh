@@ -624,6 +624,7 @@ pause_writers() {
 # The stores are saved one after another, so a writer in between would make a mixed copy.
 check_paused() {
   local now
+  refuse_foreign_runs
   now="$(writer_state)" || die "Could not ask Docker about LibreChat. No data was changed."
   [ "$now" = "$PAUSED" ] || die "LibreChat was started by hand while its data was saved. No data was changed. Run the command again."
 }

@@ -718,6 +718,13 @@ t_started_by_hand() {
     eq "$(ls "$D/backups")" "a.tar.gz" "no archive with mixed data is left"
     lc "$cmd"; eq "$RC" 0 "$cmd again"
   done
+  for cmd in backup update "restore $ROOT/home/chat/backups/a.tar.gz --yes"; do
+    fresh
+    # shellcheck disable=SC2086
+    STUB_RUN='*mongodump*' lc $cmd; eq "$RC" 1 "own command during $cmd"; has "docker stop chat-api-run-1"; expect B; no_journal; eq "$(val "$D/pin.env" RELEASE_VERSION)" "$OLD" "version"
+    eq "$(ls "$D/backups")" "a.tar.gz" "no archive with mixed data is left"
+    eq "$(running)" "${ALL/api/api api}" "LibreChat runs again"
+  done
 }
 t_database_does_not_stop() {
   fresh

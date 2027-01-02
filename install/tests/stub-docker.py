@@ -3,6 +3,7 @@
 
 STUB_FAIL: glob; a matching command line fails without doing anything.
 STUB_HAND: glob; a matching command line is followed by a start of LibreChat by somebody else.
+STUB_RUN: glob; a matching command line is followed by a "docker compose run" of somebody else.
 STUB_DURING / STUB_DURING_RUN: glob, and a shell command to run at a matching command line.
 STUB_KILL / STUB_KILL_WHEN: glob and before|during|after; kills the librechat command that holds the
 lock. "during" is for "compose run": its container stays, as with real Docker.
@@ -286,6 +287,12 @@ def main():
         for c in state:
             if c["service"] == "api":
                 c.update(running=True, started=c.get("started", 0) + 1)
+        save(state)
+    if fnmatch.fnmatchcase(LINE, os.environ.get("STUB_RUN") or "-"):
+        state = load()
+        project = next(c["project"] for c in state if c["service"] == "api")
+        state.append({"id": "manual", "service": "api", "project": project, "name": "chat-api-run-1", "oneoff": "True",
+                      "image": "b", "running": True})
         save(state)
     kill("after")
 
