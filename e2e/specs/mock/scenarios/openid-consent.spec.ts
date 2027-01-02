@@ -43,25 +43,31 @@ test('automatic OpenID asks after sign-in until the account accepts @scenario:op
 
   try {
     const modal = page.getByRole('dialog', { name: 'Terms and conditions' });
-    const signIn = async () => {
+    const signIn = async (mode: 'automatic' | 'manual') => {
       const terms = page.waitForResponse('**/api/user/terms');
       await page.goto('/login');
+      if (mode === 'manual') {
+        // The redirect screen also has an OpenID button. Only the manual page has the form.
+        await expect(page.getByLabel('Email')).toBeVisible();
+        await expect(page).toHaveURL('/login');
+        await page.getByTestId('openid').click();
+      }
       await expect(page).toHaveURL(/\/c\/new/);
       return (await terms).json();
     };
     const waitForLogout = async () => {
       await expect(page.getByLabel('Email')).toBeVisible();
-      // The form appears before the logout response clears the OpenID redirect guard.
+      // The form can appear before the logout request finishes.
       await page.waitForFunction(() => localStorage.getItem('logoutPending') === null);
     };
 
-    expect(await signIn()).toMatchObject({ termsAccepted: false });
+    expect(await signIn('automatic')).toMatchObject({ termsAccepted: false });
     await expect(modal.getByText('Read these terms.')).toBeVisible();
     await modal.getByRole('button', { name: 'I do not accept' }).click();
     await waitForLogout();
     expect(await account()).toMatchObject({ termsAccepted: false });
 
-    expect(await signIn()).toMatchObject({ termsAccepted: false });
+    expect(await signIn('manual')).toMatchObject({ termsAccepted: false });
     await modal.getByRole('button', { name: 'I accept' }).click();
     await expect(modal).toBeHidden();
     expect(await account()).toMatchObject({ termsAccepted: true });
@@ -70,7 +76,7 @@ test('automatic OpenID asks after sign-in until the account accepts @scenario:op
     await page.getByRole('menuitem', { name: 'Log out' }).click();
     await waitForLogout();
 
-    expect(await signIn()).toMatchObject({ termsAccepted: true });
+    expect(await signIn('manual')).toMatchObject({ termsAccepted: true });
     await expect(page.getByTestId('nav-user')).toBeVisible();
     await expect(modal).toBeHidden();
   } finally {

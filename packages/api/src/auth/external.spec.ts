@@ -275,6 +275,9 @@ describe('an account with two-factor', () => {
       const finished = await test.verify({ tempToken, token: RIGHT }, cookie);
       expect(finished.status).toBe(200);
       expect(finished.body).toEqual({ redirectTo: CLIENT });
+      expect(finished.headers['set-cookie']).toContainEqual(
+        expect.stringMatching(/^provider_sign_in=.+;/),
+      );
       expect(test.events).toEqual(['session', 'onSignIn']);
       expect(test.deps.setAuthTokens.mock.calls[0]).toEqual(
         expect.arrayContaining([

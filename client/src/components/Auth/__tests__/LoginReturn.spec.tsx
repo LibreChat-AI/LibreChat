@@ -229,6 +229,47 @@ it('falls back directly to OpenIDIcon when auto-redirect openidImageUrl is blank
   logSpy.mockRestore();
 });
 
+it.each(['', '&error=auth_failed', '&error=auth_banned', '&error=auth_rate_limited'])(
+  'keeps the manual login choice when config retry remounts login (redirect=false%s)',
+  (error) => {
+    const page = (blocked: boolean) => (
+      <MemoryRouter initialEntries={[`${entry}&redirect=false${error}`]}>
+        {blocked ? null : <Login />}
+      </MemoryRouter>
+    );
+    const { rerender } = render(page(false));
+    rerender(page(true));
+    mockConfig = { ...mockConfig, openidLoginEnabled: true, openidAutoRedirect: true };
+    rerender(page(false));
+    expect(window.location.pathname).toBe('/librechat/login');
+    expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
+  },
+);
+
+it.each(['', '&error=auth_failed'])(
+  'offers OpenID on a manual visit without a listed provider%s',
+  (error) => {
+    mockConfig = {
+      ...mockConfig,
+      openidLoginEnabled: true,
+      openidAutoRedirect: true,
+      openidLabel: 'OpenID',
+      socialLoginEnabled: true,
+      socialLogins: [],
+    };
+    render(
+      <MemoryRouter initialEntries={[`${entry}&redirect=false${error}`]}>
+        <Login />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: 'OpenID' })).toHaveAttribute(
+      'href',
+      'http://localhost:3080/librechat/oauth/openid',
+    );
+    expect(window.location.pathname).toBe('/librechat/login');
+  },
+);
+
 it('stays on login while a provider sign-out is pending', () => {
   mockConfig = {
     ...mockConfig,

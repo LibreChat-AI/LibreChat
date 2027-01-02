@@ -29,6 +29,7 @@ import {
   isLogoutPending,
   getCachedTTSAudio,
   markLogoutPending,
+  requiresManualSignIn,
   clearLogoutPending,
   setCachedTTSAudio,
   retainFileDeletion,
@@ -698,6 +699,20 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
   afterEach(() => {
     sessionStorage.clear();
     window.history.replaceState({}, '', '/');
+  });
+
+  it.each(['empty', 'denied'])('keeps the login entry when refresh is %s', (result) => {
+    window.history.replaceState({}, '', '/login?redirect=false');
+    renderProviderLive();
+    const [, refresh] = mockRefreshMutate.mock.calls[0];
+    act(() => {
+      if (result === 'empty') {
+        refresh.onSuccess({});
+      } else {
+        refresh.onError({ response: { status: 401 } });
+      }
+    });
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it('navigates to stored sessionStorage redirect after successful token refresh', () => {
@@ -2401,6 +2416,7 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     expect(logoutRequest).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fconvo-1');
+    expect(requiresManualSignIn()).toBe(false);
     expect(request.getAuthGeneration()).toBe(generationBefore + 1);
     expect(
       screen.queryByRole('heading', { name: 'Couldn’t check your session' }),

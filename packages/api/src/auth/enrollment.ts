@@ -39,6 +39,7 @@ import {
 import { sanitizeAzureUser } from '~/cdn/response';
 import { getAuthorizingCredential } from './gates';
 import { getRefreshGraceMs } from './localRefresh';
+import { markProviderSignIn } from '~/oauth/csrf';
 import { sanitizeUserForResponse } from './user';
 import { clearCloudFrontCookies } from '~/cdn';
 import { acceptTOTP } from './totp';
@@ -283,6 +284,10 @@ export function createEnrollmentControllers(
       );
       await withdraw();
       return res.status(401).json(SIGN_IN_EXPIRED_BODY);
+    }
+    /** This request finishes under /api, outside the provider callback that normally marks it. */
+    if (!finished.admin) {
+      markProviderSignIn(res);
     }
     res.status(200).json({ redirectTo: finished.redirectTo });
     if (!finished.admin) {
