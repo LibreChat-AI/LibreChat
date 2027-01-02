@@ -35,17 +35,22 @@ mkdir -p "$BIN" "$MIRROR"
 cp "$REPO/install/tests/stub-docker.py" "$BIN/docker"
 chmod +x "$BIN/docker"
 
-# curl: the health address answers when the API container runs a version that is not in "sick".
+# curl: the health address answers when the API container runs a version that is not in "sick". The public settings are
+# the ones that this container was made with, or the content of the file "config".
 cat > "$BIN/curl" <<'EOF'
 #!/usr/bin/env bash
 for url in "$@"; do case "$url" in http://127.0.0.1:*)
-  if python3 - "$STUB_STATE" <<'PY'
+  if python3 - "$STUB_STATE" "$url" <<'PY'
 import json, sys
 sick = open(sys.argv[1] + "/sick").read().split()
 up = [c for c in json.load(open(sys.argv[1] + "/containers.json")) if c["service"] == "api" and c["running"]]
-sys.exit(0 if up and not any(s in up[0]["image"] for s in sick) else 1)
+if not up or any(s in up[0]["image"] for s in sick): sys.exit(1)
+if sys.argv[2].endswith("/api/config"):
+    try: print(open(sys.argv[1] + "/config").read())
+    except OSError: print('{"appTitle":"LibreChat","registrationEnabled":%s,"socialLoginEnabled":false}' % str(up[0].get("signup", False)).lower())
 PY
-  then printf 200; else printf 503; fi; exit 0 ;;
+  then case "$url" in */api/config) ;; *) printf 200 ;; esac
+  else case "$url" in */api/config) exit 22 ;; *) printf 503 ;; esac; fi; exit 0 ;;
 esac; done
 exec "$REAL_CURL" "$@"
 EOF
@@ -332,6 +337,10 @@ Authorization: Basic s9secretABC= authorization: bearer s10secretABCDEF AIzaSyA1
 the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017/LibreChat port=3080' lc logs
   hasnt secret
   has "mongodb://mongodb:27017/LibreChat"; has "port=3080"
+  # A value that is written in another way, and one that is two lines in one.
+  printf '%s\n' "MY_API_KEY='p@ss/word 9'" 'ONE_LINE_KEY="first77\nsecond88"' >> "$D/.env"
+  STUB_LOGS=$'https://h/?q=p%40ss%2fword+9 {"k":"p@ss\\/word 9"}\nfirst77 second88' lc logs
+  hasnt "ss%2f"; hasnt 'word 9'; hasnt first77; hasnt second88
 }
 t_known_secrets() {
   local long ends
@@ -384,6 +393,20 @@ t_control_codes() {
   mv "$D" "$dir"
   typed "" 'to continue: ' no restore "$dir/backups/a.tar.gz" --dir "$dir"
   OUT="${OUT//$'\r'/}"; eq "$RC" 1 "answered with no"; check question "data in $H/odd. Type \"RESTORE\" to continue: "
+}
+t_unreadable_env() { # only its own secrets stay unknown: messages and results of Docker are the same
+  fresh
+  chmod 000 "$D/.env"
+  if [ -r "$D/.env" ]; then chmod 600 "$D/.env"; return; fi # root reads everything
+  STUB_FAIL='docker info*' STUB_FAIL_TEXT=$'Cannot connect\033[2J to Docker' lc status
+  has "daemon is not running"; hasnt "cannot access"
+  STUB_FAIL='docker ps*' STUB_FAIL_TEXT=$'no\033[2J answer' lc stop
+  eq "$RC" 1 "failed call"; has "no answer"
+  mkdir "$ROOT/warns"
+  printf '#!/bin/sh\necho "a warning" >&2\nexec "%s/docker" "$@"\n' "$BIN" > "$ROOT/warns/docker"; chmod +x "$ROOT/warns/docker"
+  run env PATH="$ROOT/warns:$BIN:$PATH" "$H/bin/librechat" stop
+  eq "$RC" 0 "stop with a warning of Docker"; has "a warning"; eq "$(running)" "" "services after stop"
+  chmod 600 "$D/.env"
 }
 t_early_keys() {
   fresh
@@ -1141,6 +1164,143 @@ t_search_index_is_built_again() {
   echo "$NEW" > "$S/sick"; rm "$S/live-marks"
   lc update --timeout 1; eq "$(cat "$S/live-marks")" "build again" "marks after a rollback"
 }
+
+# ---------------------------------------------------------------- tests: sign-up switch
+
+signup_in() { python3 -c 'import json,sys; print(" ".join(str(c["signup"]) for c in json.load(open(sys.argv[1])) if c["service"]=="api"))' "$S/containers.json"; }
+t_signup() {
+  local line want
+  while IFS='|' read -r line want; do
+    fresh; echo 2 > "$S/accounts"
+    # shellcheck disable=SC2016
+    { grep -v ALLOW_REGISTRATION "$D/.env"; printf 'ALLOW_REGISTRATION=no\n# caf\351 \\ $x\n'; } > "$ROOT/e"
+    { cat "$ROOT/e"; printf '%b' "$line"; } > "$D/.env"; { cat "$ROOT/e"; printf '%b' "$want"; } > "$ROOT/want"
+    chmod 640 "$D/.env"; : > "$S/docker.log"
+    lc start --no-open; eq "$(signup_in)" True "open at first: $line"; : > "$S/docker.log"
+    lc signup closed; eq "$RC" 0 "close: $line"; has "Sign-up is closed"
+    yes "only the value changed: $line" cmp "$D/.env" "$ROOT/want"; eq "$(mode "$D/.env")" 640 "mode"
+    eq "$(signup_in)" False "the running LibreChat"; eq "$(grep -cE 'docker (stop|rm|start)|compose.* up ' "$S/docker.log")" 1 "only one container is made again"
+    yes "not the databases" grep -q 'up -d --no-deps --force-recreate api$' "$S/docker.log"
+  done <<'EOF'
+ALLOW_REGISTRATION=true\nLAST=1|ALLOW_REGISTRATION=false\nLAST=1
+export ALLOW_REGISTRATION = "true" # mine\r\n|export ALLOW_REGISTRATION = "false" # mine\r\n
+ALLOW_REGISTRATION=True  #x|ALLOW_REGISTRATION=false  #x
+EOF
+}
+t_signup_refusals() {
+  local before
+  fresh; before="$(sha "$D/.env")"
+  refused() { eq "$RC" 1 "$1"; eq "$(sha "$D/.env") $(signup_in)" "$before True" "$1: unchanged"; }
+  echo 0 > "$S/accounts"; lc signup closed; refused "no account"; has "no account yet"; printed; eq "$RC $(signup_in)" "0 False" "printed command"
+  lc signup open; eq "$RC $(signup_in)" "0 True" "open again"
+  echo broken > "$S/accounts"; lc signup closed; refused "not known"; has "not known whether there is an account"
+  echo 1 > "$S/accounts"
+  printf 'services:\n  api:\n    environment:\n      ALLOW_REGISTRATION: "true"\n' > "$D/docker-compose.override.yml"
+  lc signup closed; refused "override"; has "docker-compose.override.yml sets ALLOW_REGISTRATION"; has "Sign-up is open."
+  fresh; killed '*mongodump*' before backup; echo 1 > "$S/accounts"; lc signup closed; refused "unfinished work"; has "unfinished"
+  fresh; lc stop; lc signup closed; refused "stopped, accounts not known"
+  lc signup closed --yes; eq "$RC" 0 "stopped"; has "from the next start"; eq "$(running)" "" "nothing was started"
+  lc start; eq "$(signup_in)" False "after the start"
+  # An empty value in the override file means no, and .env does not count.
+  fresh; lc stop; printf 'services:\n  api:\n    environment:\n      ALLOW_REGISTRATION: ""\n' > "$D/docker-compose.override.yml"
+  lc signup open; eq "$RC" 1 "empty in the override file"; has "sets ALLOW_REGISTRATION"; lc signup; has "Sign-up is closed from the next start"
+  # The same .env once more as env_file is no other setting, and a file that only its owner can read is no obstacle.
+  fresh; echo 1 > "$S/accounts"; printf 'services:\n  api:\n    env_file: [.env]\n' > "$D/docker-compose.override.yml"; chmod 400 "$D/.env"
+  lc signup closed; eq "$RC $(signup_in) $(mode "$D/.env")" "0 False 400" "env_file .env, mode 400"
+  printf 'ALLOW_REGISTRATION=false\n' > "$D/own.env"; printf 'services:\n  api:\n    env_file: own.env\n' > "$D/docker-compose.override.yml"
+  before="$(sha "$D/.env")"; lc signup open; eq "$RC $(sha "$D/.env")" "1 $before" "another env_file"; has "sets ALLOW_REGISTRATION"
+  # Closed already, so nothing starts again, but the other ways are still open.
+  fresh; echo '{"registrationEnabled":false,"samlLoginEnabled":true,"openidLoginEnabled":true}' > "$S/config"
+  for _ in 1 2; do lc signup closed; eq "$RC" 0 "closed already"; has "through: OpenID, SAML"; done
+  # The override file wins over .env here too.
+  echo '{"registrationEnabled":false,"socialLoginEnabled":true}' > "$S/config"
+  printf 'services:\n  api:\n    environment:\n      ALLOW_SOCIAL_REGISTRATION: "true"\n' > "$D/docker-compose.override.yml"
+  lc signup closed; has "through: social login"
+  rm "$D/docker-compose.override.yml"; lc signup closed; hasnt "social login"
+}
+t_signup_spaces() { # LibreChat ignores spaces and tabs around the value, so these override files keep sign-up open
+  local line before
+  for line in '- ALLOW_REGISTRATION= true' 'ALLOW_REGISTRATION: "true\t"'; do
+    fresh; echo 1 > "$S/accounts"; before="$(sha "$D/.env")"
+    printf 'services:\n  api:\n    environment:\n      %s\n' "$line" > "$D/docker-compose.override.yml"
+    kept() { eq "$RC $(sha "$D/.env") $(signup_in)" "1 $before True" "$1: $line"; has "docker-compose.override.yml sets ALLOW_REGISTRATION"; hasnt "Sign-up is closed"; }
+    lc signup closed; kept "running"
+    echo '{"registrationEnabled":false,"ldap":{"enabled":true}}' > "$S/config"
+    lc signup closed; kept "with LDAP"; lc signup; has "The settings say open."
+    lc stop; lc signup closed --yes; kept "stopped"; lc signup; has "Sign-up is open from the next start"
+  done
+}
+t_signup_with_ldap() { # LibreChat says closed then, whatever the setting is, so only a new container counts
+  local before
+  fresh; echo '{"registrationEnabled":false,"ldap":{"enabled":true}}' > "$S/config"
+  before="$(sha "$D/.env")"
+  lc signup; has "does not say whether sign-up is open. The settings say open."; has "through: LDAP"
+  lc signup open; eq "$RC $(sha "$D/.env")" "1 $before" "open"; has "Sign-up is still closed"; hasnt "does not answer"
+  lc signup closed; eq "$RC $(signup_in)" "0 False" "closed"; hasnt "confirms"; has "through: LDAP"
+  # The file says it already, the running LibreChat does not.
+  fresh; sed 's/^ALLOW_REGISTRATION=.*/ALLOW_REGISTRATION=false/' "$D/.env" > "$ROOT/e"; cat "$ROOT/e" > "$D/.env"
+  eq "$(signup_in)" True "at first"; echo '{"registrationEnabled":false,"ldap":{"enabled":true}}' > "$S/config"
+  lc signup closed; eq "$RC $(signup_in)" "0 False" "closed in the file only"
+}
+t_signup_goes_back() {
+  local before once="[ -e '$S/once' ] && : > '$S/sick' || { touch '$S/once';"
+  ready() { fresh; echo 1 > "$S/accounts"; before="$(sha "$D/.env")"; }
+  back() { eq "$(sha "$D/.env") $(signup_in)" "$before True" "$1: the old setting is in force"; has "Sign-up is open."; yes "$1: no work folder stays" test -z "$(find "$D" -maxdepth 1 -name '.librechat-work.*')"; }
+  ready; STUB_DURING='*--force-recreate api' STUB_DURING_RUN="$once echo $OLD > '$S/sick'; }" lc signup closed --timeout 1
+  eq "$RC" 1 "LibreChat does not start"; back "start fails"
+  ready; STUB_DURING='*--force-recreate api' STUB_DURING_RUN="$once kill -TERM \$(sed -n 's/^PID=//p' '$D/.librechat.lock'); }" lc signup closed
+  eq "$RC" 143 "TERM in the middle"; back "TERM"
+  ready; echo '{"registrationEnabled":true}' > "$S/config"; lc signup closed
+  eq "$RC" 1 "another setting wins"; has "Sign-up is still open"; back "another setting"
+  ready; echo '{"registrationEnabled":true}' > "$S/config"; STUB_DURING='*--force-recreate api' STUB_DURING_RUN="chmod 500 '$D'" lc signup closed
+  chmod 700 "$D"; eq "$RC $(val "$D/.env" ALLOW_REGISTRATION)" "1 false" ".env cannot be put back"; hasnt "old setting is back"; has "ALLOW_REGISTRATION=false"
+  ready; STUB_DURING='*inspect*' STUB_DURING_RUN="chmod 500 '$D'" lc signup closed; chmod 700 "$D"
+  eq "$RC $(sha "$D/.env")" "1 $before" ".env was never changed"; has "Nothing was changed."; hasnt "put back"
+}
+
+# ---------------------------------------------------------------- tests: in a terminal
+
+in_terminal() { # CASE command...
+  run python3 "$REPO/install/tests/test-terminal.py" "$@"
+  eq "$RC" 0 "terminal: $1"
+}
+t_terminal_update() {
+  fresh; in_terminal update "$H/bin/librechat" update
+  eq "$(api_version)" "$NEW" "running image"; no_journal
+}
+t_terminal_failed_update() {
+  fresh; echo "$NEW" > "$S/sick"; echo 'MY_TOKEN=plainlogsecret' >> "$D/.env"
+  STUB_LOGS='plainlogsecret and the last words' in_terminal failed "$H/bin/librechat" update --timeout 1
+  agrees "$OLD"; expect B
+}
+t_terminal_text_from_outside() {
+  fresh; echo 'MY_TOKEN=plainlogsecret' >> "$D/.env"
+  add_container '{"id": "bad", "service": "bad\u001b]0;label\u0007svc"}'
+  # Home shows the version from the file as it is.
+  sed $'s/^RELEASE_VERSION=.*/&\e]0;pin\a/' "$D/pin.env" > "$ROOT/p"
+  STUB_FAIL='*up -d*' STUB_FAIL_TEXT=$'docker says plainlogsecret \e]0;title\a\e[2J' \
+    in_terminal outside "$H/bin/librechat"
+  cp "$ROOT/p" "$D/pin.env"; in_terminal outside_home "$H/bin/librechat"
+  fresh; echo 'REDIS_KEY_PREFIX=librechat' >> "$D/.env"
+  cp -Rp "$D" "$H/first"$'\e]0;folder\a'; printf 'FOLDER=%s\n' "$H/first"$'\e]0;folder\a' >> "$D/.librechat-managed"
+  in_terminal outside_doctor "$H/bin/librechat" doctor
+}
+t_terminal_early_keys() { fresh; in_terminal early "$H/bin/librechat" restore "$A"; expect B; }
+t_terminal_apart() { fresh; mkdir -p "$ROOT/disk"; api_settings "    volumes:"$'\n'"      - $ROOT/disk:/app/client/public/images"; in_terminal apart "$H/bin/librechat" backup; }
+t_terminal_narrow() { fresh; in_terminal narrow "$H/bin/librechat" --dir "$D"; }
+t_terminal_another_database() {
+  fresh; echo "$NEW" > "$S/sick"
+  STUB_DURING='*psql*' STUB_DURING_RUN="printf 'services:\n  api:\n%s\n' '$EXTERNAL' > '$D/docker-compose.override.yml'" in_terminal database "$H/bin/librechat" update --timeout 1
+}
+t_terminal_safety_copy() {
+  fresh; cp "$A" "$H/a.tar.gz"
+  killed '*dropDatabase*' before restore "$H/a.tar.gz" --yes; rm "$H/a.tar.gz"
+  in_terminal safety "$H/bin/librechat"; expect B; no_journal
+}
+t_terminal_home() { fresh; echo 0 > "$S/accounts"; in_terminal home "$H/bin/librechat"; eq "$(signup_in) $(running)" "False $ALL" "only sign-up was changed"; }
+t_terminal_stop_keys() { fresh; in_terminal stop_keys "$H/bin/librechat"; }
+t_terminal_plain() { fresh; in_terminal plain "$H/bin/librechat"; }
+t_terminal_piped() { reset_state; in_terminal piped "$SCRIPT" --dir "$D" --bin-dir "$H/bin" --pin-file "$NEW_PIN"; }
 
 # ---------------------------------------------------------------- run
 
