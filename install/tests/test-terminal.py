@@ -28,6 +28,11 @@ class Terminal:
             os.setsid()
             if controlling:
                 fcntl.ioctl(self.slave, termios.TIOCSCTTY, 0)
+            elif os.fork():
+                # The first process of a session must not be the shell: bash, which is sh on macOS, would take the terminal.
+                os.closerange(3, 64)
+                os.wait()
+                os._exit(0)
             for stream in (0, 1, 2):
                 os.dup2(self.slave, stream)
             kept = [fcntl.fcntl(pipe, fcntl.F_DUPFD_CLOEXEC, 100) for pipe in (hold, report)]
