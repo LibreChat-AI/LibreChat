@@ -315,6 +315,10 @@ async function requestGeneration(
             typeof data.responseMessageId === 'string' && {
               responseMessageId: data.responseMessageId,
             }),
+          ...(data != null &&
+            typeof data === 'object' &&
+            'titlePending' in data &&
+            typeof data.titlePending === 'boolean' && { titlePending: data.titlePending }),
           resumed,
           generationProtocolVersion,
           ...(generationCreatedAt != null && { generationCreatedAt }),

@@ -30,6 +30,8 @@ export type TitleMarkers = {
   get: (key: string) => Promise<TitleMarker | undefined>;
   set: (key: string, marker: TitleMarker, ttl: number) => Promise<unknown>;
   delete: (key: string) => Promise<unknown>;
+  /** Atomically writes `marker` only when no live (unexpired) marker exists for `key`. */
+  claim?: (key: string, marker: TitleMarker, ttl: number) => Promise<boolean>;
 };
 
 /** `/gen_title`'s string cache, kept filled for clients that still poll it. */
@@ -65,8 +67,8 @@ export type TitleRun = {
 
 export type TitleAttempt = {
   readonly id: string;
-  /** Generates, saves, then settles. Never rejects; resolves once the attempt is settled. */
-  run: (input: TitleRun) => Promise<void>;
+  /** Generates, saves, then settles. Never rejects; resolves with the saved title once settled. */
+  run: (input: TitleRun) => Promise<TitleResult | undefined | void>;
   /** Cancels a generation still in flight. A title that already finished is still saved. */
   stop: () => void;
   /** Cancels the attempt outright: nothing it generates is saved. */
@@ -75,9 +77,13 @@ export type TitleAttempt = {
   release: () => Promise<void>;
 };
 
+export type TitleAdmitOwner = TitleOwner & { ctx: ConversationWriteContext };
+
 export type TitleTasks = {
-  /** Claims the conversation's title for a new attempt before the browser can ask about it. */
-  admit: (owner: TitleOwner & { ctx: ConversationWriteContext }) => Promise<TitleAttempt>;
+  /** Claims the conversation's title for a new attempt before the browser can ask about it.
+   *  With `{ ifIdle: true }`, atomically returns `null` when a live attempt already owns it. */
+  admit(owner: TitleAdmitOwner): Promise<TitleAttempt>;
+  admit(owner: TitleAdmitOwner, options: { ifIdle: true }): Promise<TitleAttempt | null>;
   /** Ends any attempt for the conversation, on whichever replica runs it. */
   cancel: (owner: TitleOwner) => Promise<void>;
 };
@@ -92,7 +98,7 @@ export const hasTitle = (
 
 /** Conversation-scoped title attempts that outlive the chat turn that admitted them. */
 export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
-  const local = new Map<string, { id: string; discard: () => void }>();
+  const local = new Map<string, { id: string; discard: (fromCancel?: boolean) => void }>();
 
   /** Whether a newer attempt or a cancellation took the conversation over. A missing marker is
    *  neither: it was lost or outlived its lease, and the fill-only save still protects the row. */
@@ -143,39 +149,68 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
     };
   };
 
-  const admit: TitleTasks['admit'] = async ({ ctx, ...owner }) => {
+  async function admit(owner: TitleAdmitOwner): Promise<TitleAttempt>;
+  async function admit(
+    owner: TitleAdmitOwner,
+    options: { ifIdle: true },
+  ): Promise<TitleAttempt | null>;
+  async function admit(
+    { ctx, ...owner }: TitleAdmitOwner,
+    options?: { ifIdle?: boolean },
+  ): Promise<TitleAttempt | null> {
     const id = randomUUID();
     const key = titleKey(owner);
     const controller = new AbortController();
     let state: 'admitted' | 'running' | 'settled' = 'admitted';
     let discarded = false;
-
-    local.get(key)?.discard();
-    /** Without a shared marker the attempt cannot be fenced or seen by the browser, which then
-     *  polls; the fill-only save still keeps renames and deletions safe, so the title still runs. */
-    let fenced = false;
-    try {
-      fenced =
-        (await deps.markers.set(
-          key,
-          { attempt: id, expiresAt: Date.now() + TITLE_LEASE_MS },
-          TITLE_LEASE_MS,
-        )) !== false;
-    } catch (error) {
-      deps.logger.error('[titles] Failed to admit title attempt', getSafeErrorMetadata(error));
-    }
-
-    const discard = () => {
+    let cancelled = false;
+    const discard = (fromCancel = false) => {
       discarded = true;
+      cancelled ||= fromCancel;
       controller.abort();
     };
-    local.set(key, { id, discard });
+    const marker: TitleMarker = { attempt: id, expiresAt: Date.now() + TITLE_LEASE_MS };
+    let fenced = false;
+
+    if (options?.ifIdle === true) {
+      if (local.has(key)) return null;
+      local.set(key, { id, discard });
+      try {
+        fenced =
+          deps.markers.claim != null
+            ? await deps.markers.claim(key, marker, TITLE_LEASE_MS)
+            : (await deps.markers.get(key).then((m) => m == null || m.expiresAt <= Date.now())) &&
+              (await deps.markers.set(key, marker, TITLE_LEASE_MS)) !== false;
+      } catch (error) {
+        deps.logger.error(
+          '[titles] Failed to claim title retry attempt',
+          getSafeErrorMetadata(error),
+        );
+      }
+      if (!fenced || discarded) {
+        if (local.get(key)?.id === id) local.delete(key);
+        if (fenced && (await deps.markers.get(key).catch(() => undefined))?.attempt === id) {
+          await deps.markers.delete(key).catch(() => undefined);
+        }
+        return null;
+      }
+    } else {
+      local.get(key)?.discard();
+      local.set(key, { id, discard });
+      /** Without a shared marker the attempt cannot be fenced or seen by the browser, which then
+       *  polls; the fill-only save still keeps renames and deletions safe, so the title still runs. */
+      try {
+        fenced = (await deps.markers.set(key, marker, TITLE_LEASE_MS)) !== false;
+      } catch (error) {
+        deps.logger.error('[titles] Failed to admit title attempt', getSafeErrorMetadata(error));
+      }
+    }
 
     /** A deletion on any replica publishes a cancellation without an attempt id. */
     const watch = fenced
       ? deps.stream.subscribe(owner, {
           onSettled: (settlement) => {
-            if (settlement.attempt == null) discard();
+            if (settlement.attempt == null) discard(true);
           },
           onError: () => undefined,
         })
@@ -218,6 +253,10 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
     const release = async () => {
       if (state !== 'admitted') return;
       end();
+      if (cancelled) {
+        if (local.get(key)?.id === id) local.delete(key);
+        return;
+      }
       try {
         await settle(owner, id);
       } catch (error) {
@@ -225,8 +264,12 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
       }
     };
 
-    const run = async ({ generate, ready, timeoutMs }: TitleRun) => {
-      if (state !== 'admitted') return;
+    const run = async ({
+      generate,
+      ready,
+      timeoutMs,
+    }: TitleRun): Promise<TitleResult | undefined> => {
+      if (state !== 'admitted') return undefined;
       state = 'running';
       let result: TitleResult | undefined;
       try {
@@ -250,12 +293,20 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
         deps.logger.error('[titles] Title attempt failed', getSafeErrorMetadata(error));
       } finally {
         end();
-        try {
-          await settle(owner, id, result);
-        } catch (error) {
-          deps.logger.error('[titles] Failed to settle title attempt', getSafeErrorMetadata(error));
+        if (cancelled) {
+          if (local.get(key)?.id === id) local.delete(key);
+        } else {
+          try {
+            await settle(owner, id, result);
+          } catch (error) {
+            deps.logger.error(
+              '[titles] Failed to settle title attempt',
+              getSafeErrorMetadata(error),
+            );
+          }
         }
       }
+      return result;
     };
 
     return {
@@ -265,13 +316,13 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
       discard,
       stop: () => controller.abort(),
     };
-  };
+  }
 
   const cancel: TitleTasks['cancel'] = async (owner) => {
     const key = titleKey(owner);
     const marker = await deps.markers.get(key);
     const held = local.get(key);
-    held?.discard();
+    held?.discard(true);
     local.delete(key);
     if (marker == null) return;
     if (marker.attempt === held?.id) {

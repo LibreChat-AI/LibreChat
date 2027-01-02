@@ -117,6 +117,13 @@ const polledTitles = new Set<string>();
  * at all, so when the stream has nothing pending they stop instead of falling back. */
 const restoredTitles = new Set<string>();
 
+/** Incremented on an explicit server-signalled retry so any stale stream for the prior turn
+ * is closed before opening a fresh listener for the newly admitted attempt. */
+const titleGenerations = new Map<string, number>();
+
+/** Conversations whose retry should clear any cached `/gen_title` error from an earlier turn. */
+const retryResetQueries = new Set<string>();
+
 /** Stream reconnects before a conversation falls back to `/gen_title`. */
 export const TITLE_STREAM_RETRIES = 3;
 const TITLE_STREAM_RETRY_MS = 1_000;
@@ -124,9 +131,21 @@ const TITLE_STREAM_RETRY_MS = 1_000;
 /** Listeners to notify when queue changes */
 const queueListeners = new Set<() => void>();
 
-/** Queue a conversation for title generation (call when starting new conversation, or with
- * `restored` when re-attaching to an untitled one after a reload) */
-export function queueTitleGeneration(conversationId: string, options?: { restored?: boolean }) {
+/** Queue a conversation for title generation (call when starting new conversation, with
+ * `restored` when re-attaching to an untitled one after a reload, or with `retry` when the
+ * server admits a title attempt on a later turn). */
+export function queueTitleGeneration(
+  conversationId: string,
+  options?: { restored?: boolean; retry?: boolean },
+) {
+  if (options?.retry === true) {
+    processedTitles.delete(conversationId);
+    deferredTitles.delete(conversationId);
+    polledTitles.delete(conversationId);
+    restoredTitles.delete(conversationId);
+    retryResetQueries.add(conversationId);
+    titleGenerations.set(conversationId, (titleGenerations.get(conversationId) ?? 0) + 1);
+  }
   if (!isTitleGenerationProcessed(conversationId)) {
     /** A chat this page started keeps its polling fallback even if it is re-attached later. */
     if (options?.restored === true && !titleQueue.has(conversationId)) {
@@ -144,6 +163,8 @@ export function clearTitleGenerationState() {
   deferredTitles.clear();
   polledTitles.clear();
   restoredTitles.clear();
+  titleGenerations.clear();
+  retryResetQueries.clear();
   queueListeners.forEach((listener) => listener());
 }
 
@@ -162,12 +183,15 @@ export function markTitleGenerationProcessed(conversationId: string) {
 
 type IncomingTitle = Pick<TConversation, 'title' | 'titleSetByUser' | 'titleRevision'>;
 
+export type TitleAppliedHandler = (conversationId: string, titleState: IncomingTitle) => void;
+
 /** Writes a generated title into every cached copy of the conversation, unless a local
  * rename already owns it, and marks the conversation's title as delivered. */
 function applyGeneratedTitle(
   queryClient: QueryClient,
   conversationId: string,
   incoming: IncomingTitle,
+  onTitle?: TitleAppliedHandler,
 ) {
   const titleState =
     findManualConvoTitleInAllQueries(queryClient, conversationId, incoming) ?? incoming;
@@ -176,9 +200,10 @@ function applyGeneratedTitle(
     convo ? applyTitle(convo) : convo,
   );
   updateConvoInAllQueries(queryClient, conversationId, applyTitle);
+  onTitle?.(conversationId, titleState);
   const title =
     queryClient.getQueryData<TConversation>([QueryKeys.conversation, conversationId])?.title ??
-    incoming.title;
+    titleState.title;
   // Only update document title if this conversation is currently active
   if (window.location.pathname.includes(conversationId)) {
     setDocumentTitle(title);
@@ -192,21 +217,29 @@ function applyGeneratedTitle(
  * reports nothing pending, a server without the route, or repeated failures fall back to
  * `/gen_title` polling for that conversation.
  */
-function useTitleStreams(enabled: boolean, transport: ChatTransport | null, version: number) {
+function useTitleStreams(
+  enabled: boolean,
+  transport: ChatTransport | null,
+  version: number,
+  onTitle?: TitleAppliedHandler,
+) {
   const queryClient = useQueryClient();
-  const streams = useRef(new Map<string, AbortController>());
+  const streams = useRef(new Map<string, { controller: AbortController; generation: number }>());
   const transportRef = useRef(transport);
   transportRef.current = transport;
+  const onTitleRef = useRef(onTitle);
+  onTitleRef.current = onTitle;
   const live = enabled && transport != null;
 
   useEffect(() => {
     if (!live) {
       return;
     }
-    /** A local rename or a poll already delivered these; their streams have nothing left to say. */
-    for (const [conversationId, controller] of streams.current) {
-      if (processedTitles.has(conversationId)) {
-        controller.abort();
+    /** A local rename, a poll, or a retry superseded these; close their old streams first. */
+    for (const [conversationId, entry] of streams.current) {
+      const generation = titleGenerations.get(conversationId) ?? 0;
+      if (processedTitles.has(conversationId) || entry.generation !== generation) {
+        entry.controller.abort();
         streams.current.delete(conversationId);
       }
     }
@@ -219,7 +252,8 @@ function useTitleStreams(enabled: boolean, transport: ChatTransport | null, vers
         continue;
       }
       const controller = new AbortController();
-      streams.current.set(conversationId, controller);
+      const generation = titleGenerations.get(conversationId) ?? 0;
+      streams.current.set(conversationId, { controller, generation });
       let failures = 0;
       let retry: ReturnType<typeof setTimeout> | undefined;
       const close = () => {
@@ -227,7 +261,7 @@ function useTitleStreams(enabled: boolean, transport: ChatTransport | null, vers
           clearTimeout(retry);
         }
         controller.abort();
-        if (streams.current.get(conversationId) === controller) {
+        if (streams.current.get(conversationId)?.controller === controller) {
           streams.current.delete(conversationId);
         }
       };
@@ -247,11 +281,16 @@ function useTitleStreams(enabled: boolean, transport: ChatTransport | null, vers
         if (event.type === 'title') {
           const data = event.data.data;
           if (data?.conversationId === conversationId && data.title != null) {
-            applyGeneratedTitle(queryClient, conversationId, {
-              title: data.title,
-              titleSetByUser: data.titleSetByUser,
-              titleRevision: data.titleRevision,
-            });
+            applyGeneratedTitle(
+              queryClient,
+              conversationId,
+              {
+                title: data.title,
+                titleSetByUser: data.titleSetByUser,
+                titleRevision: data.titleRevision,
+              },
+              onTitleRef.current,
+            );
           }
           return;
         }
@@ -299,14 +338,14 @@ function useTitleStreams(enabled: boolean, transport: ChatTransport | null, vers
     if (live) {
       return;
     }
-    open.forEach((controller) => controller.abort());
+    open.forEach(({ controller }) => controller.abort());
     open.clear();
   }, [live]);
 
   useEffect(() => {
     const open = streams.current;
     return () => {
-      open.forEach((controller) => controller.abort());
+      open.forEach(({ controller }) => controller.abort());
       open.clear();
     };
   }, []);
@@ -326,8 +365,14 @@ function useTitleStreams(enabled: boolean, transport: ChatTransport | null, vers
  * as final (#13318).
  * Place this high in the component tree (e.g., Nav.tsx).
  */
-export function useTitleGeneration(enabled = true, transport: ChatTransport | null = null) {
+export function useTitleGeneration(
+  enabled = true,
+  transport: ChatTransport | null = null,
+  onTitle?: TitleAppliedHandler,
+) {
   const queryClient = useQueryClient();
+  const onTitleRef = useRef(onTitle);
+  onTitleRef.current = onTitle;
   const { data: startupConfig } = useGetStartupConfig();
   /** Defaults to immediate until startup config loads. */
   const timing = startupConfig?.titleGenerationTiming ?? 'immediate';
@@ -350,7 +395,22 @@ export function useTitleGeneration(enabled = true, transport: ChatTransport | nu
   }, []);
 
   const streamed = enabled && transport != null;
-  useTitleStreams(enabled, transport, queueVersion);
+  useTitleStreams(enabled, transport, queueVersion, onTitle);
+
+  useEffect(() => {
+    if (retryResetQueries.size === 0) {
+      return;
+    }
+    const resetIds = [...retryResetQueries];
+    retryResetQueries.clear();
+    for (const id of resetIds) {
+      queryClient.removeQueries(genTitleQueryKey(id));
+    }
+    setReadyToFetch((prev) => {
+      const next = prev.filter((id) => !resetIds.includes(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [queueVersion, queryClient]);
 
   useEffect(() => {
     const activeSet = new Set(activeJobIds);
@@ -407,7 +467,7 @@ export function useTitleGeneration(enabled = true, transport: ChatTransport | nu
       }
 
       if (titleQuery.isSuccess && titleQuery.data) {
-        applyGeneratedTitle(queryClient, conversationId, titleQuery.data);
+        applyGeneratedTitle(queryClient, conversationId, titleQuery.data, onTitleRef.current);
         setReadyToFetch((prev) => prev.filter((id) => id !== conversationId));
       } else if (titleQuery.isError) {
         // Retries are exhausted here (the query only retries on 404). A title may

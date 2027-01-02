@@ -317,6 +317,7 @@ export interface IConversation extends Document {
   title?: string;
   titleSetByUser?: boolean;
   titleRevision?: number;
+  titleDue?: boolean;
   user?: string;
   messages?: Types.ObjectId[];
   isTemporary?: boolean;

@@ -148,6 +148,7 @@ export type StartGenerationResult =
       parentMessageId?: string;
       responseMessageId?: string;
       generationCreatedAt?: number;
+      titlePending?: boolean;
       generationProtocolVersion: GenerationProtocolVersion;
     }
   | {

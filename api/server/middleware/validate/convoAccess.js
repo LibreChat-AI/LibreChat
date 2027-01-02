@@ -104,7 +104,7 @@ const validateChatConvoAccess = (req, res, next) =>
     req,
     res,
     next,
-    withContextAnchorSelect(req.config, '-messages +sessionStarted'),
+    withContextAnchorSelect(req.config, '-messages +sessionStarted +titleDue'),
   );
 
 module.exports = validateConvoAccess;

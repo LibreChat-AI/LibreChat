@@ -244,6 +244,7 @@ export function stripCopiedConversationFields<T extends Record<string, unknown>>
   | '_id'
   | 'subagentThread'
   | 'pinned'
+  | 'titleDue'
   | 'lastResponseAt'
   | 'lastResponseMessageId'
   | 'lastResponseIsManual'
@@ -254,6 +255,7 @@ export function stripCopiedConversationFields<T extends Record<string, unknown>>
     _id: _droppedId,
     subagentThread: _subagentThread,
     pinned: _pinned,
+    titleDue: _titleDue,
     lastResponseAt: _lastResponseAt,
     lastResponseMessageId: _lastResponseMessageId,
     lastResponseIsManual: _lastResponseIsManual,

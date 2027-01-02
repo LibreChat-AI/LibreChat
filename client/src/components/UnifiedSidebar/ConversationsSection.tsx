@@ -6,17 +6,16 @@ import type { InfiniteQueryObserverResult } from '@tanstack/react-query';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import type { List } from 'react-virtualized';
 import {
-  useProjectsInfiniteQuery,
-  useConversationsInfiniteQuery,
-  usePinnedConversationsQuery,
-  useTitleGeneration,
-} from '~/data-provider';
-import {
   chatFilterTagsAtom,
   chatSortAtom,
   isArchivedChatViewAtom,
   showProjectChatsAtom,
 } from '~/components/Conversations/chatFilters';
+import {
+  useProjectsInfiniteQuery,
+  useConversationsInfiniteQuery,
+  usePinnedConversationsQuery,
+} from '~/data-provider';
 import {
   useLocalize,
   useAuthContext,
@@ -28,9 +27,9 @@ import { useRoleInitialPending, useSearchEnabledStatus } from '~/hooks/Nav/useSi
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
 import ProjectsSection from '~/components/Conversations/ProjectsSection';
 import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
-import { useSignedInTransport } from '~/Providers/ChatTransportContext';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
+import useConversationTitles from '~/hooks/Conversations/useTitles';
 import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { listedProjects } from '~/data-provider/Projects/lists';
@@ -48,7 +47,7 @@ const ConversationsSection = memo(() => {
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
   const { isAuthenticated } = useAuthContext();
-  useTitleGeneration(isAuthenticated, useSignedInTransport());
+  useConversationTitles(isAuthenticated);
 
   const [isChatsExpanded, setIsChatsExpanded] = useLocalStorage('chatsExpanded', true);
 
