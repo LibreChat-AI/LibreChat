@@ -434,6 +434,7 @@ export function useEventForm({
   const [repos, setRepos] = useState<string[]>(() => subscription?.filters?.repositories ?? []);
   const [repoText, setRepoText] = useState('');
   const [repoError, setRepoError] = useState(false);
+  const [repoRequiredError, setRepoRequiredError] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const latestRevisionRef = useRef<number>(subscription?.revision ?? 0);
   const stale = page && current != null && current.revision !== latestRevisionRef.current;
@@ -456,7 +457,11 @@ export function useEventForm({
     initialProvider ??
     (inferred === 'linear' || inferred === 'webhook' ? inferred : 'github');
   const shape = choice?.shape ?? (page && !choice ? SUBSCRIPTION_SHAPES[provider] : ASSUMED);
-  const hasRepoField = page && shape.filters.includes('repositories');
+  const hasRepoField = provider === 'github' && shape.filters.includes('repositories');
+  const hadRepositories = (subscription?.filters?.repositories?.length ?? 0) > 0;
+  const following = current?.madeBy === 'agent' && current.group?.only === true;
+  const requiresRepositories =
+    !following && hasRepoField && (isNew || hadRepositories || choice?.kind === 'github_token');
   const pendingRepos = useMemo(
     () => (hasRepoField ? splitRepositories(repoText, repos) : { added: [], rejected: [] }),
     [hasRepoField, repoText, repos],
@@ -482,6 +487,10 @@ export function useEventForm({
     [repoText, repos],
   );
 
+  /** A name left in the field counts as it stands. Turning it into an entry here would move the
+   *  fields below while the press that left this one is still going, and lose that press. */
+  const checkRepos = () => setRepoError(hasInvalidRepo);
+
   const updateRepoText = useCallback(
     (next: string) => {
       if (
@@ -498,15 +507,23 @@ export function useEventForm({
     [commitRepos, repoText.length],
   );
 
-  const removeRepo = useCallback((index: number) => {
-    setRepos((prev) => prev.filter((_, i) => i !== index));
-  }, []);
+  const removeRepo = useCallback(
+    (index: number) => {
+      setRepos((prev) => {
+        const next = prev.filter((_, i) => i !== index);
+        if (requiresRepositories && next.length === 0) setRepoRequiredError(true);
+        return next;
+      });
+    },
+    [requiresRepositories],
+  );
   const canSelectProject = shape.projectSelection === true && canUseProjects;
   const offersProject = canSelectProject || subscription?.chatProjectId != null;
 
   const setConnection = useCallback(
     (nextId: string) => {
       setConnectionState(nextId);
+      setRepoRequiredError(false);
       const nextChoice = connections.find((option) => option.id === nextId);
       const nextProvider = nextChoice?.provider;
       if (nextProvider != null) {
@@ -700,12 +717,21 @@ export function useEventForm({
     tools.pristine,
   ]);
 
-  const following = current?.madeBy === 'agent' && current.group?.only === true;
-  const needsRepository = !following && choice?.kind === 'github_token' && repoValues.length === 0;
+  const needsRepository = requiresRepositories && repoValues.length === 0;
+  const repoMissing = needsRepository && repoRequiredError;
+  const allRepositories =
+    !isNew &&
+    !hadRepositories &&
+    !following &&
+    !followOnly &&
+    hasRepoField &&
+    !needsRepository &&
+    repoValues.length === 0;
   const valid =
     !stale &&
     !hasInvalidRepo &&
-    (!page || (!needsRepository && (!isNew || choice?.status === 'active'))) &&
+    !needsRepository &&
+    (!page || !isNew || choice?.status === 'active') &&
     connection !== '' &&
     (!replacing || availableConnections.some((item) => item.id === connection)) &&
     agentId !== '' &&
@@ -733,10 +759,9 @@ export function useEventForm({
 
   const activeFilterCount = useMemo(
     () =>
-      shape.filters.filter(
-        (key) => (key === 'repositories' ? repoValues : list(filters[key] ?? '')).length > 0,
-      ).length,
-    [shape.filters, repoValues, filters],
+      shape.filters.filter((key) => key !== 'repositories' && list(filters[key] ?? '').length > 0)
+        .length,
+    [shape.filters, filters],
   );
   const activeRuleCount = conditions.rules.length + conditions.kept.length;
 
@@ -796,6 +821,7 @@ export function useEventForm({
       }
     }
     if (!valid || nextFields == null || reading || mutation.isLoading || toggling) {
+      if (needsRepository) setRepoRequiredError(true);
       onFailed?.();
       return;
     }
@@ -864,6 +890,7 @@ export function useEventForm({
     hasRepoField,
     repoText,
     commitRepos,
+    needsRepository,
     valid,
     nextFields,
     mutation.isLoading,
@@ -963,7 +990,10 @@ export function useEventForm({
 
   return {
     stale,
+    hasRepoField,
     needsRepository,
+    repoMissing,
+    allRepositories,
     isNew,
     replacing,
     current,
@@ -1030,6 +1060,7 @@ export function useEventForm({
     repoError: hasInvalidRepo && repoError,
     setRepoText: updateRepoText,
     commitRepos,
+    checkRepos,
     removeRepo,
     refused,
     valid,
