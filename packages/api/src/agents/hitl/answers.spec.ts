@@ -1,9 +1,5 @@
+import { formatAgentMessages, messagesStateReducer } from '@librechat/agents';
 import { Constants, ContentTypes, DEFAULT_RETAINED_ANSWER_TOKENS } from 'librechat-data-provider';
-import {
-  formatAgentMessages,
-  messagesStateReducer,
-  getMessagesWithinTokenLimit,
-} from '@librechat/agents';
 import {
   HumanMessage,
   AIMessage,
@@ -19,7 +15,10 @@ import {
   collectRetainedAnswers,
   orderConversationBranch,
   reachesBranchRoot,
-  renderRetainedAnswers,
+  readAnswersNote,
+  renderAnswersNote,
+  selectAnswers,
+  fitRetainedAnswers,
   resolveRetainedAnswersConfig,
   RETAINED_ANSWER_ROW_FIELDS,
   prepareRetainedAnswers,
@@ -231,7 +230,11 @@ describe('orderConversationBranch', () => {
   });
 });
 
-describe('renderRetainedAnswers', () => {
+describe('fitRetainedAnswers', () => {
+  const renderRetainedAnswers = async (...args: Parameters<typeof fitRetainedAnswers>) => {
+    const note = await fitRetainedAnswers(...args);
+    return note && renderAnswersNote(note);
+  };
   const sets = [
     { toolCallId: 'tc-1', answers: [{ question: 'First?', answer: 'one' }] },
     {
@@ -746,87 +749,162 @@ describe('applyRetainedAnswers', () => {
 });
 
 describe('retained answer lifecycle', () => {
-  test('refreshes retained context at the newest position over repeated serialized warm checkpoint turns', async () => {
+  const asked = (question: string, answer: string) => askPart({ question }, answer);
+  const answersOf = (...content: object[]) =>
+    prepareRetainedAnswers({ branch: [{ content }], config: undefined, countTokens: countChars });
+  const readState = (messages: unknown) => jest.fn(async () => ({ values: { messages } }));
+  const event = new HumanMessage({ id: 'event', content: 'event' });
+  const [staging, now, production] = [
+    'Q: Where?\nA: staging',
+    'Q: When?\nA: now',
+    'Q: Where?\nA: production',
+  ];
+
+  test('tells a warm checkpoint the answers once, over repeated serialized turns', async () => {
+    const answers = await answersOf(asked('Where?', 'staging'));
     let checkpoint: ReturnType<typeof messagesStateReducer> = [];
-    const counter = (message: { content: unknown }) => String(message.content).length;
-    for (let turn = 0; turn < 50; turn++) {
-      const event = new HumanMessage({ id: `event-${turn}`, content: `event ${turn}` });
-      const block = `answers for turn ${turn}`;
-      const prepared = applyRetainedAnswers({ block, messages: [event], tokenCounter: counter });
-      const invocation = await prepareRetainedAnswerInvocationMessages(
-        prepared.messages,
-        turn > 0,
-        async () => ({ values: { messages: checkpoint } }),
+    const store = jest.fn();
+    let sent = '';
+    for (let turn = 0; turn < 5; turn++) {
+      const next = new HumanMessage({ id: `event-${turn}`, content: `event ${turn}` });
+      const read = readState(checkpoint);
+      const input = await prepareRetainedAnswerInvocationMessages(
+        [next],
+        true,
+        read,
+        answers,
+        store,
       );
-      checkpoint = messagesStateReducer(checkpoint, invocation);
       checkpoint = mapStoredMessagesToChatMessages(
-        JSON.parse(JSON.stringify(mapChatMessagesToStoredMessages(checkpoint))),
-      );
-      const retained = checkpoint.filter((message) => message.id === RETAINED_ANSWERS_MESSAGE_ID);
-      expect(retained).toHaveLength(1);
-      expect(retained[0].content).toBe(block);
-      expect(checkpoint[checkpoint.length - 2]).toBe(retained[0]);
-      const pruned = getMessagesWithinTokenLimit({
-        messages: checkpoint,
-        maxContextTokens: counter(retained[0]) + counter(event) + 3,
-        indexTokenCountMap: Object.fromEntries(
-          checkpoint.map((message, index) => [index, counter(message)]),
+        JSON.parse(
+          JSON.stringify(mapChatMessagesToStoredMessages(messagesStateReducer(checkpoint, input))),
         ),
-        tokenCounter: counter,
-      });
-      expect(pruned.context.map((message) => message.content)).toContain(block);
-      if (turn > 1) expect(pruned.context.length).toBeLessThan(checkpoint.length);
-      expect(checkpoint.filter((message) => message.id?.startsWith('event-'))).toHaveLength(
-        turn + 1,
       );
+      const text = JSON.stringify(checkpoint.map(({ content }) => content));
+      expect(text.startsWith(sent.slice(0, -1))).toBe(true);
+      expect(text.split('A: staging')).toHaveLength(2);
+      sent = text;
     }
-  });
-
-  test('does not read cold/no-answer state and preserves warm state after read failure', async () => {
-    const event = new HumanMessage({ id: 'event', content: 'event' });
-    const read = jest.fn().mockRejectedValue(new Error('checkpoint unavailable'));
-    expect(await prepareRetainedAnswerInvocationMessages([event], false, read)).toEqual([event]);
-    expect(await prepareRetainedAnswerInvocationMessages([event], true, read)).toEqual([event]);
-    expect(read).not.toHaveBeenCalled();
-    const prepared = applyRetainedAnswers({
-      block: 'answers',
-      messages: [event],
-      tokenCounter: () => 10,
-    });
-    expect(await prepareRetainedAnswerInvocationMessages(prepared.messages, true, read)).toEqual([
-      event,
-    ]);
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(
-      await prepareRetainedAnswerInvocationMessages(prepared.messages, true, async () => ({
-        values: {},
-      })),
-    ).toEqual([event]);
-  });
-
-  test('preserves checkpoint tool pairs and deduplicates a retried event during relocation', async () => {
-    const event = new HumanMessage({ id: 'event', content: 'event' });
-    const toolPair = [
-      new AIMessage({
-        id: 'call-message',
-        content: '',
-        tool_calls: [{ id: 'call', name: 'lookup', args: {} }],
-      }),
-      new ToolMessage({ id: 'result', content: 'result', tool_call_id: 'call' }),
-    ];
-    const prepared = applyRetainedAnswers({
-      block: 'answers',
-      messages: [event],
-      tokenCounter: () => 10,
-    });
-    const history = [...prepared.messages, ...toolPair];
-    const invocation = await prepareRetainedAnswerInvocationMessages(
-      prepared.messages,
-      true,
-      async () => ({ values: { messages: history } }),
+    expect(checkpoint[0].content).toMatch(
+      /^<context_update>\n# Answers[^]*\nA: staging\n<\/context_update>\n\nevent 0$/,
     );
-    expect(messagesStateReducer(history, invocation)).toEqual([...toolPair, ...prepared.messages]);
-    expect(history).toEqual([...prepared.messages, ...toolPair]);
+    expect(store.mock.calls).toEqual([
+      [[{ key: 'answers', value: JSON.stringify({ sets: [staging] }) }]],
+    ]);
+  });
+
+  test('repeats the newest answers in a warm checkpoint once it is half full', async () => {
+    const answers = await answersOf(asked('When?', 'now'), asked('Where?', 'staging'));
+    const tell = async (length: number, after = 0) => {
+      const history = [
+        new AIMessage('x'.repeat(length)),
+        new HumanMessage(`${now}\n\n${staging}`),
+        new AIMessage('x'.repeat(after)),
+      ];
+      const store = jest.fn();
+      const read = readState(history);
+      await prepareRetainedAnswerInvocationMessages([event], true, read, answers, store, 1_000);
+      return store.mock.calls[0]?.[0][0].value;
+    };
+    expect(await tell(1_000)).toBeUndefined();
+    expect(await tell(2_000)).toBe(JSON.stringify({ sets: [staging], omitted: 1 }));
+    /** The run cuts the message that told them. */
+    expect(await tell(0, 4_000)).toBe(JSON.stringify({ sets: [now, staging] }));
+  });
+
+  test.each([
+    ['the block of an earlier version', new HumanMessage(`# Answers\n\n${staging}`), true],
+    ['a longer answer', new HumanMessage(`${staging} and production`), false],
+    ['the answer of the model', new AIMessage(staging), false],
+    [
+      'an earlier try of the same event',
+      new HumanMessage({ id: 'event', content: staging }),
+      false,
+    ],
+  ])('looks for told answers in a warm checkpoint: %s', async (_what, message, told) => {
+    const answers = await answersOf(asked('Where?', 'staging'));
+    const store = jest.fn();
+    const read = readState([message]);
+    await prepareRetainedAnswerInvocationMessages([event], true, read, answers, store);
+    expect(store).toHaveBeenCalledTimes(told ? 0 : 1);
+  });
+
+  test('reads no warm state for a cold turn, without answers, or after a failure', async () => {
+    const read = jest.fn().mockRejectedValue(new Error('checkpoint unavailable'));
+    const answers = await answersOf(asked('Where?', 'staging'));
+    const prepare = (warm: boolean, given?: typeof answers) =>
+      prepareRetainedAnswerInvocationMessages([event], warm, read, given);
+    expect(await prepare(false, answers)).toEqual([event]);
+    expect(await prepare(true)).toEqual([event]);
+    expect(await prepare(true, await answersOf())).toEqual([event]);
+    expect(read).not.toHaveBeenCalled();
+    expect(await prepare(true, answers)).toEqual([event]);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('tells from the oldest untold answer, so a changed answer stays the last', async () => {
+    const answers = await answersOf(
+      asked('Where?', 'staging'),
+      asked('When?', 'now'),
+      asked('Where?', 'production'),
+    );
+    expect(selectAnswers(answers, [])?.sets).toEqual([staging, now, production]);
+    expect(selectAnswers(answers, [[staging], [production]])?.sets).toEqual([now, production]);
+    expect(selectAnswers(answers, [[staging, now]])?.sets).toEqual([production]);
+    expect(selectAnswers(answers, [[staging], [now], [production]])).toBeUndefined();
+  });
+
+  test('repeats the newest answers up to a limit, and tells new ones in full', async () => {
+    const both = {
+      questions: [
+        { id: 'a', question: 'A?' },
+        { id: 'b', question: 'B?' },
+      ],
+    };
+    const answers = await answersOf(
+      askPart(both, JSON.stringify({ answers: { a: 'one '.repeat(50), b: 'two' } })),
+      asked('When?', 'now'),
+      asked('Where?', 'production'),
+    );
+    const all = answers.note?.sets ?? [];
+    const told = [all];
+    const full = renderAnswersNote({ sets: all }).length;
+    expect(selectAnswers(answers, told, full)).toEqual({ sets: all });
+    expect(selectAnswers(answers, told, full - 1)).toEqual({ sets: [now, production], omitted: 2 });
+    expect(selectAnswers(answers, told, 1)).toEqual({ sets: [production], omitted: 3 });
+    expect(selectAnswers(answers, [], 1)).toEqual({ sets: all });
+  });
+
+  test('takes an answer given again for a new one', async () => {
+    const answers = await answersOf(
+      asked('Where?', 'staging'),
+      asked('Where?', 'production'),
+      asked('Where?', 'staging'),
+    );
+    const told = [staging, production];
+    const all = [...told, staging];
+    expect(selectAnswers(answers, [told, told])?.sets).toEqual(all);
+    expect(selectAnswers(answers, [all])).toBeUndefined();
+  });
+
+  test('does not tell again what the budget left out', async () => {
+    const answers = await prepareRetainedAnswers({
+      branch: [{ content: Array.from({ length: 30 }, (_, i) => asked(`Number ${i}?`, 'yes')) }],
+      config: { retainedAnswers: { maxTokens: 600 } },
+      countTokens: countChars,
+    });
+    const note = selectAnswers(answers, []);
+    expect(note?.omitted).toBeGreaterThan(0);
+    expect(note?.sets.length).toBeGreaterThan(1);
+    expect(selectAnswers(answers, [note?.sets ?? []])).toBeUndefined();
+  });
+
+  test('keeps of a stored note only the answers that are still on the branch', async () => {
+    const answers = await answersOf(asked('Where?', 'staging'));
+    const read = (...sets: string[]) => readAnswersNote(JSON.stringify({ sets }), answers)?.sets;
+    expect(read(now, staging)).toEqual([staging]);
+    expect(read(now)).toBeUndefined();
+    expect(readAnswersNote('not a note', answers)).toBeUndefined();
   });
 
   test('rejects imported and caller-authored stamps while preserving exact HITL answer provenance', () => {

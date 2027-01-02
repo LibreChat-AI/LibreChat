@@ -1,6 +1,6 @@
 import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import { normalizeServerName, Permissions, PermissionTypes } from 'librechat-data-provider';
-import type { MemoryAccess, MemoryScope } from 'librechat-data-provider';
+import type { MemoryAccess, MemoryScope, SummarizationConfig } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { LCToolRegistry } from '@librechat/agents';
 import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
@@ -13,23 +13,27 @@ import type { AnchorStoreDb, PendingContextAnchor } from './store';
 import type { AgentRunContext, AgentWithTools } from '../context';
 import type { ReusedUserMessage } from '~/messages/history';
 import type { AdminToolFilterConfig } from '~/tools/filter';
+import type { RetainedAnswers } from '../hitl/answers';
 import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
 import {
-  getAccessibleMCPServerNames,
-  getHiddenMCPServerNames,
-  getMCPServerInstructions,
-} from '~/mcp/instructions';
-import {
+  isToolGroupKey,
   collectToolGroups,
   hasMissingAnchoredMCPGroup,
   hasSdkToolDispatcher,
   TOOL_GROUP_PREFIX,
 } from './tools';
+import {
+  getAccessibleMCPServerNames,
+  getHiddenMCPServerNames,
+  getMCPServerInstructions,
+} from '~/mcp/instructions';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
 import { findSegment, planTurnContext, readTold } from './ledger';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { DEFAULT_RESERVE_RATIO } from '../overflow';
+import { readRepeatLimit } from '../hitl/answers';
 import { checkAccess } from '~/middleware/access';
 import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
@@ -40,7 +44,7 @@ export interface TurnContextRequest extends SnapshotRequest {
   user?: MCPLookupUser | null;
   config?: SnapshotRequest['config'] &
     AdminToolFilterConfig & {
-      summarization?: { reserveRatio?: number } | null;
+      summarization?: SummarizationConfig | null;
     };
   /** The conversation as the ingress read it, with its anchor. */
   resolvedConversation?: { contextAnchor?: readonly ContextEntry[] | null } | null;
@@ -106,6 +110,7 @@ type RunAgent = TurnContextAgent &
     memory_access?: MemoryAccess | null;
     instructions?: string | null;
     maxContextTokens?: number;
+    summarization?: SummarizationConfig;
   };
 
 /** The database methods the turn context uses. */
@@ -272,10 +277,11 @@ interface TurnContextParams {
   deferCurrent?: boolean;
   /** Context window budget used to estimate which historical updates survive SDK pruning. */
   maxContextTokens?: number;
+  /** The answers the person gave on this branch. */
+  answers?: Promise<RetainedAnswers>;
   db: Pick<TurnContextDb, 'getConvoContextAnchor' | 'getRoleByName'>;
 }
 
-const DEFAULT_RESERVE_RATIO = 0.05;
 const REPLY_PRIMER_TOKENS = 3;
 
 function computeRetainedFrom({
@@ -372,9 +378,11 @@ async function planTurn({
   conversationId,
   deferCurrent = false,
   maxContextTokens,
+  answers: answersPromise,
   db,
 }: TurnContextParams & { agent: RunAgent }): Promise<TurnContext | undefined> {
-  const [conversationAnchor, memories, sampled] = await Promise.all([
+  const [answers, conversationAnchor, memories, sampled] = await Promise.all([
+    answersPromise,
     readConversationAnchor({ req, conversationId, db }).catch((error: unknown) => {
       logger.error('[turnContext] Failed to read the context anchor', getSafeErrorMetadata(error));
       throw error;
@@ -450,6 +458,7 @@ async function planTurn({
     conversationAnchor,
     currentIndex,
     regenerates,
+    answers,
     snapshot: createSendSnapshot({
       agent,
       req,
@@ -498,6 +507,14 @@ async function planTurn({
         const reserveRatio = req.config?.summarization?.reserveRatio ?? DEFAULT_RESERVE_RATIO;
         const instructionChars = (agent.instructions?.length ?? 0) + plan.block.length;
         const instructionTokens = Math.ceil(instructionChars / 4);
+        let tokens = instructionTokens;
+        for (const { key, value } of plan.anchor) {
+          tokens += isToolGroupKey(key) ? (value?.length ?? 0) / 4 : 0;
+        }
+        for (let i = plan.segment.visibleFrom; i < messages.length; i++) {
+          tokens += counts[i] ?? 0;
+        }
+        const config = agent.summarization ?? req.config?.summarization;
         plan.setRetainedFrom(
           computeRetainedFrom({
             messagesLength: messages.length,
@@ -507,6 +524,7 @@ async function planTurn({
             reserveRatio,
             instructionTokens,
           }),
+          readRepeatLimit(tokens, windowBudget, config),
         );
       },
       lines: (message, i) => {

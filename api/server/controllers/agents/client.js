@@ -116,6 +116,8 @@ const {
   withRetainedAnswerTokenCounter,
   applyRetainedAnswers,
   prepareRetainedAnswerInvocationMessages,
+  withoutToldAnswers,
+  storeContextUpdates,
   resolveRetainedAnswersConfig,
   hydrateResumeRunSteps,
   createContentIndexOffsetHandlers,
@@ -2184,8 +2186,8 @@ class AgentClient extends BaseClient {
      * stop short of the branch root (the history read stopped at a checkpoint
      * summary, or a warm event-actor turn holds only its new event message) the
      * module completes the branch from the rows that read already fetched, or
-     * through the stored-row query when there was no read. Rendered here,
-     * applied after SDK summary slicing in chatCompletion.
+     * through the stored-row query when there was no read. The turn context tells
+     * them with the new message.
      */
     const retainedAnswersPromise = prepareRetainedAnswers({
       messages,
@@ -2459,6 +2461,7 @@ class AgentClient extends BaseClient {
         continuation: this.eventActorContinuation,
         deferCurrent: this.contextHandlers != null,
         maxContextTokens: this.maxContextTokens,
+        answers: retainedAnswersPromise,
         db,
       },
       this,
@@ -2682,7 +2685,7 @@ class AgentClient extends BaseClient {
     }
     this.memoryPayload = memoryPayload;
 
-    this.retainedAnswers = await retainedAnswersPromise;
+    this.retainedAnswers = withoutToldAnswers(await retainedAnswersPromise, turnContext);
     promptTokens = getAgentPromptTokenEstimate(
       promptTokens + this.retainedAnswers.tokenCount,
       this.maxContextTokens,
@@ -4486,6 +4489,10 @@ class AgentClient extends BaseClient {
             messages,
             this.eventActorContinuation === 'warm',
             () => run.graphRunnable.getState(config),
+            this.retainedAnswers,
+            storeContextUpdates(this.options.req, this.parentMessageId),
+            this.maxContextTokens,
+            this.options.agent.summarization ?? appConfig?.summarization,
           );
           await loop.execute((built) =>
             processAssistantStream(built, { messages: invocationMessages }, config, {

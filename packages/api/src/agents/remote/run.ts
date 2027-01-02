@@ -313,7 +313,7 @@ export interface RemoteRunParams
       | 'compactionSemanticIndex'
     > {
   messages: BaseMessage[];
-  /** The stored turns that `messages` goes on from, whole: a summary may have cut them there. */
+  /** The stored turns that `messages` goes on from, whole, where it does not tell their answers. */
   history?: readonly RetainedAnswerSource[];
   handlers: RunParams['customHandlers'];
   collectedUsage: UsageMetadata[];

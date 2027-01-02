@@ -1,24 +1,27 @@
+import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
+import { withMessageRole, getTokenCountForMessage } from '@librechat/agents';
 import { BaseMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import { Constants, ContentTypes, DEFAULT_RETAINED_ANSWER_TOKENS } from 'librechat-data-provider';
-import {
-  withMessageRole,
-  getTokenCountForMessage,
-  createRemoveAllMessage,
-} from '@librechat/agents';
-import type { TAskUserQuestionConfig } from 'librechat-data-provider';
+import type { SummarizationConfig, TAskUserQuestionConfig } from 'librechat-data-provider';
 import type { TokenCounter } from '@librechat/agents';
+import type { TurnContextUpdates } from '../contextUpdates';
 import type { EncodingName } from '~/utils/tokenizer';
+import { CLAUDE_TOKEN_CORRECTION, prependContextText } from '../client';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
-import { CLAUDE_TOKEN_CORRECTION } from '../client';
+import { formatContextUpdate } from '../contextUpdates';
+import { halfCompactionSize } from '../overflow';
 import { getSafeErrorMetadata } from '~/utils';
 
 /** The projection a stored-row loader needs; nothing else is read. */
 export const RETAINED_ANSWER_ROW_FIELDS =
   'messageId parentMessageId content isCreatedByUser isUserSubmitted userSubmittedPaths userSubmittedMessageFieldPaths providerBlock';
 
-/** Identifies the one retained-context message when relocating warm checkpoint history. */
+/** The key under which a message of the person stores the answers told with it. */
+export const ANSWERS_CONTEXT_KEY = 'answers';
+
+/** Identifies the message with the answers of a turn that sends none of its own. */
 export const RETAINED_ANSWERS_MESSAGE_ID = 'librechat:retained-answers';
 
 /** The fields the scan reads from a stored row or an in-memory message. */
@@ -48,6 +51,26 @@ export interface RetainedAnswersConfig {
   enabled: boolean;
   maxTokens: number;
 }
+
+/** Answers told together, each set as the model reads it. */
+export interface AnswersNote {
+  sets: string[];
+  /** Earlier answers that did not fit the budget. */
+  omitted?: number;
+}
+
+/** The answers of a branch. */
+export interface RetainedAnswers {
+  /** Those within the budget, and the same as text. */
+  note?: AnswersNote;
+  block?: string;
+  tokenCount: number;
+  /** All of them, and how many answers each set holds. */
+  all: string[];
+  sizes: number[];
+}
+
+const NO_ANSWERS: RetainedAnswers = { all: [], sizes: [], tokenCount: 0 };
 
 export type RetainedAnswerTokenCounter = (text: string) => number | Promise<number>;
 
@@ -306,39 +329,43 @@ async function measureTokens(
   return count;
 }
 
+export const renderAnswersNote = ({ sets, omitted }: AnswersNote): string =>
+  [RETAINED_ANSWERS_HEADER, ...(omitted ? [omittedNote(omitted)] : []), ...sets].join(SEPARATOR);
+
 /**
- * The block quoted into the current user turn. When every set fits `maxTokens`
+ * The answers quoted into a message of the person. When every set fits `maxTokens`
  * with the header and separators, all of them are rendered oldest first.
  * Otherwise sets are kept newest first while the block, omission note
  * included, still fits; the newest set is always kept, the way the
  * summarizer's recency window always keeps the latest turn.
  */
-export async function renderRetainedAnswers(
+export async function fitRetainedAnswers(
   sets: readonly RetainedAnswerSet[],
   maxTokens: number,
   countTokens: RetainedAnswerTokenCounter,
-): Promise<string | undefined> {
+): Promise<AnswersNote | undefined> {
   if (sets.length === 0) {
     return undefined;
   }
   const newestFirst: string[] = [];
   const answerCounts = [0];
   const totalAnswers = sets.reduce((total, set) => total + set.answers.length, 0);
-  const candidate = (count: number, note = false): string => {
+  const candidate = (count: number, note = false): AnswersNote => {
     while (newestFirst.length < count) {
       const set = sets[sets.length - newestFirst.length - 1];
       newestFirst.push(renderSet(set));
       answerCounts.push(answerCounts[answerCounts.length - 1] + set.answers.length);
     }
-    return [
-      RETAINED_ANSWERS_HEADER,
-      ...(note ? [omittedNote(totalAnswers - answerCounts[count])] : []),
-      ...newestFirst.slice(0, count).reverse(),
-    ].join(SEPARATOR);
+    return {
+      sets: newestFirst.slice(0, count).reverse(),
+      ...(note && { omitted: totalAnswers - answerCounts[count] }),
+    };
   };
+  const fits = async (note: AnswersNote) =>
+    (await measureTokens(renderAnswersNote(note), countTokens)) <= maxTokens;
   let low = 0;
   let high = 1;
-  while ((await measureTokens(candidate(high), countTokens)) <= maxTokens) {
+  while (await fits(candidate(high))) {
     low = high;
     if (high === sets.length) {
       return candidate(high);
@@ -347,7 +374,7 @@ export async function renderRetainedAnswers(
   }
   while (high - low > 1) {
     const middle = Math.floor((low + high) / 2);
-    if ((await measureTokens(candidate(middle), countTokens)) <= maxTokens) {
+    if (await fits(candidate(middle))) {
       low = middle;
     } else {
       high = middle;
@@ -355,12 +382,69 @@ export async function renderRetainedAnswers(
   }
   let count = Math.max(1, low);
   while (true) {
-    const block = candidate(count, count < sets.length);
-    if ((await measureTokens(block, countTokens)) <= maxTokens || count === 1) {
-      return block;
+    const note = candidate(count, count < sets.length);
+    if (count === 1 || (await fits(note))) {
+      return note;
     }
     count--;
   }
+}
+
+const noteSchema = z.object({ sets: z.array(z.string()), omitted: z.number().optional() });
+
+/** A note as a message stores it, without the answers that are not on the branch any more. */
+export function readAnswersNote(
+  stored: string | null | undefined,
+  branch?: RetainedAnswers,
+): AnswersNote | undefined {
+  const note = noteSchema.safeParse(parseJsonObject(stored)).data;
+  const sets = note?.sets.filter((set) => branch == null || branch.all.includes(set));
+  return sets?.length ? { ...note, sets } : undefined;
+}
+
+/**
+ * How many characters of told answers a message repeats, four to a token: a hundredth of the
+ * window once the chat is half as long as where it is summarized. A summary in the middle of the
+ * run keeps what stands beside the newest message.
+ */
+export const readRepeatLimit = (
+  tokens: number,
+  maxContextTokens: number,
+  config?: SummarizationConfig | null,
+): number =>
+  tokens > halfCompactionSize(maxContextTokens, config) ? (maxContextTokens / 100) * 4 : 0;
+
+/**
+ * The answers from the oldest one that no message in `told` tells, so that a changed answer never
+ * comes before the one it replaces. One that was given again is told only by a message that tells
+ * it as often: between the two the person may have answered otherwise. With `repeatLimit` also
+ * the newest told ones that fit it, and the newest of all in any case.
+ */
+export function selectAnswers(
+  { note, all, sizes }: RetainedAnswers,
+  told: readonly (readonly string[])[],
+  repeatLimit = 0,
+): AnswersNote | undefined {
+  const count = (sets: readonly string[], text: string) =>
+    sets.filter((set) => set === text).length;
+  const sets = note?.sets ?? [];
+  if (note == null) return undefined;
+  const select = (from: number): AnswersNote => {
+    if (from === 0) return note;
+    const left = sizes.slice(0, all.length - sets.length + from);
+    const omitted = left.reduce((total, size) => total + size, 0);
+    return { sets: sets.slice(from), ...(repeatLimit > 0 && { omitted }) };
+  };
+  const untold = sets.findIndex((text, i) => {
+    const times = count(sets.slice(i), text);
+    return !told.some((message) => count(message, text) >= times);
+  });
+  const starts = untold < 0 ? [] : [untold];
+  if (repeatLimit > 0) {
+    const fits = sets.findIndex((_, i) => renderAnswersNote(select(i)).length <= repeatLimit);
+    starts.push(fits < 0 ? sets.length - 1 : fits);
+  }
+  return starts.length > 0 ? select(Math.min(...starts)) : undefined;
 }
 
 /** Config as the run reads it: on unless disabled, and a positive integer budget. */
@@ -467,13 +551,15 @@ async function readBranch({
 
 async function buildContext(
   input: RetainedAnswersInput & { countTokens: RetainedAnswerTokenCounter },
-): Promise<string | undefined> {
+): Promise<Pick<RetainedAnswers, 'note' | 'all' | 'sizes'>> {
   const { enabled, maxTokens } = resolveRetainedAnswersConfig(input.config);
   if (!enabled) {
-    return undefined;
+    return { all: [], sizes: [] };
   }
   const branch = 'branch' in input ? input.branch : await readBranch(input);
-  return renderRetainedAnswers(collectRetainedAnswers(branch), maxTokens, input.countTokens);
+  const sets = collectRetainedAnswers(branch);
+  const note = await fitRetainedAnswers(sets, maxTokens, input.countTokens);
+  return { note, all: sets.map(renderSet), sizes: sets.map(({ answers }) => answers.length) };
 }
 
 /** Bytes' worth of merge work one retained-answer text may cost to count exactly
@@ -584,7 +670,7 @@ export async function prepareRetainedAnswers(
     countTokens?: RetainedAnswerTokenCounter;
     encoding?: EncodingName;
   },
-): Promise<{ block?: string; tokenCount: number; tokenCounter?: TokenCounter }> {
+): Promise<RetainedAnswers & { tokenCounter?: TokenCounter }> {
   try {
     let tokenCounter: TokenCounter | undefined;
     const countTokens =
@@ -593,23 +679,26 @@ export async function prepareRetainedAnswers(
         tokenCounter ??= await createRetainedAnswerCounter(input.encoding ?? 'o200k_base');
         return tokenCounter(new HumanMessage(text));
       });
-    const block = await buildContext({ ...input, countTokens });
+    const { note, all, sizes } = await buildContext({ ...input, countTokens });
+    const block = note && renderAnswersNote(note);
     return {
+      all,
+      note,
+      sizes,
       block,
       tokenCount: block == null ? 0 : await measureTokens(block, countTokens),
       tokenCounter,
     };
   } catch (error) {
     logger.warn('[retainedAnswers] Block unavailable for this turn', getSafeErrorMetadata(error));
-    return { tokenCount: 0 };
+    return NO_ANSWERS;
   }
 }
 
 /**
- * Apply after SDK summary slicing and replay. Keep a dedicated ordinary human
- * message so neither user text nor synthetic provenance is modified. Its stable
- * ID lets warm invocation preparation relocate the block without accumulating
- * another copy. The caller's transcript remains unchanged for memory extraction.
+ * For a turn that sends no message which could keep the answers. Apply after SDK summary slicing
+ * and replay. Keep a dedicated ordinary human message so neither user text nor synthetic
+ * provenance is modified. The caller's transcript remains unchanged for memory extraction.
  */
 export function applyRetainedAnswers({
   block,
@@ -676,41 +765,76 @@ export function applyRetainedAnswers({
   }
 }
 
+/** The answers that the turn has to add on its own, as no message of the person tells them. */
+export const withoutToldAnswers = (
+  answers: RetainedAnswers,
+  context?: { plan: { missesAnswers: () => boolean } },
+): RetainedAnswers => (context == null || context.plan.missesAnswers() ? answers : NO_ANSWERS);
+
+/** What can follow a set in a note, or in the message of its own that earlier versions sent. */
+const SET_ENDS = [`${SEPARATOR}Q: `, '\n</context_update>'];
+
+/** The sets that a message tells, each as often as it stands there. */
+function readToldSets({ content }: BaseMessage, sets: ReadonlySet<string>): string[] {
+  const text =
+    typeof content === 'string'
+      ? content
+      : content.map((part) => (typeof part.text === 'string' ? part.text : '')).join(SEPARATOR);
+  const ends = (rest: string) => rest === '' || SET_ENDS.some((end) => rest.startsWith(end));
+  return [...sets].flatMap((set) =>
+    text
+      .split(set)
+      .slice(1)
+      .filter(ends)
+      .map(() => set),
+  );
+}
+
 /**
- * Replace the message list from the exact warm checkpoint in one invocation.
- * The SDK's ordinary ID replacement preserves the old position, so it cannot
- * refresh recency. Its remove-all reducer command preserves the supplied
- * transcript while moving retained context beside the new event. No checkpoint
- * write occurs here, and cold/no-answer turns need no additional read.
+ * The input of a run that goes on from its checkpoint: the new message alone, with the answers that
+ * the person's messages there do not tell. A run without summaries cuts its prompt but not the
+ * checkpoint, so only the newest messages that fit count. `store` keeps the answers with the
+ * message, for a later turn that is built from the history.
  */
 export async function prepareRetainedAnswerInvocationMessages(
   messages: BaseMessage[],
   warm: boolean,
   readCheckpoint: () => Promise<{ values: unknown }>,
+  answers?: RetainedAnswers,
+  store?: (entries: TurnContextUpdates['entries']) => void,
+  maxContextTokens: number = Infinity,
+  config?: SummarizationConfig | null,
 ): Promise<BaseMessage[]> {
   if (!warm) return messages;
   const latest = messages[messages.length - 1];
   if (latest == null) return [];
-  const retained = messages.find((message) => message.id === RETAINED_ANSWERS_MESSAGE_ID);
-  if (retained == null || retained === latest) return [latest];
+  if (answers?.note == null || latest.getType() !== 'human') return [latest];
   try {
     const snapshot = await readCheckpoint();
     const history = (snapshot.values as { messages?: unknown } | null)?.messages;
     if (!Array.isArray(history) || !history.every(BaseMessage.isInstance)) {
       throw new Error('Warm checkpoint messages unavailable');
     }
-    return [
-      createRemoveAllMessage(),
-      ...history.filter(
-        (message) => message.id !== retained.id && (latest.id == null || message.id !== latest.id),
-      ),
-      retained,
-      latest,
-    ];
+    const sets = new Set(answers.note.sets);
+    const told: string[][] = [];
+    let tokens = 0;
+    for (const message of [...history].reverse()) {
+      const calls = 'tool_calls' in message ? message.tool_calls : undefined;
+      tokens += JSON.stringify([message.content, calls]).length / 4;
+      const fits = tokens <= halfCompactionSize(maxContextTokens, config) * 2;
+      if (fits && message.getType() === 'human' && message.id !== (latest.id ?? null)) {
+        told.push(readToldSets(message, sets));
+      }
+    }
+    const limit = readRepeatLimit(tokens, maxContextTokens, config);
+    const note = selectAnswers(answers, told, limit);
+    if (note == null) return [latest];
+    const message = new HumanMessage({ ...latest, content: latest.content });
+    prependContextText(message, formatContextUpdate([renderAnswersNote(note)]), SEPARATOR);
+    store?.([{ key: ANSWERS_CONTEXT_KEY, value: JSON.stringify(note) }]);
+    return [message];
   } catch (error) {
-    // Leave checkpoint state intact on read failure; never replace it with an
-    // incomplete transcript or fail the event solely for retained context.
-    logger.warn('[retainedAnswers] Warm context refresh unavailable', getSafeErrorMetadata(error));
+    logger.warn('[retainedAnswers] Warm context unavailable', getSafeErrorMetadata(error));
     return [latest];
   }
 }

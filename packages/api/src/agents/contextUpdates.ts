@@ -233,6 +233,13 @@ export function dateTurnMessages<T extends { role: string }>(
   );
 }
 
+/** Keeps what a run told with its message after that was saved: the end of the turn saves it again. */
+export const storeContextUpdates =
+  (req: TurnTimestampRequest, messageId: string) =>
+  (entries: TurnContextUpdates['entries']): void => {
+    req.turnContextUpdates = { messageId, entries };
+  };
+
 /** The context changes that the message with this id announced, to be stored with it. */
 export function getContextUpdates(
   req: TurnTimestampRequest | null | undefined,

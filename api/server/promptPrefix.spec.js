@@ -124,6 +124,7 @@ describe('prompt prefix of a chat with Claude', () => {
   let base;
   let agent;
   let diary;
+  let painter;
   let script = [];
   let requests = [];
   let tokens = () => 1;
@@ -196,7 +197,7 @@ describe('prompt prefix of a chat with Claude', () => {
     script = answers;
     await api('POST', '/api/agents/chat/resume', {
       endpoint: 'agents',
-      agent_id: agent,
+      agent_id: chat.agent ?? agent,
       conversationId: chat.id,
       actionId: chat.action.actionId,
       ...choice,
@@ -212,6 +213,8 @@ describe('prompt prefix of a chat with Claude', () => {
       if (marked > 0 && at === -1) return [];
       return [{ request: i, block: at, was: sent[at], now: blocks[at] }];
     });
+
+  const countIn = (text) => (request) => JSON.stringify(request).split(text).length - 1;
 
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'prompt-prefix-'));
@@ -268,6 +271,8 @@ describe('prompt prefix of a chat with Claude', () => {
         ALLOW_SOCIAL_LOGIN: 'false',
         USE_REDIS: 'false',
         SCHEDULES_SINGLE_PROCESS: 'true',
+        AGENT_RUN_KEY_MAX: '100',
+        AGENT_RUN_USER_MAX: '100',
         MEILI_NO_SYNC: 'true',
       },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -301,6 +306,11 @@ describe('prompt prefix of a chat with Claude', () => {
     const dated = { name: 'Diary', provider: 'Claude', model: 'claude-opus-5-6' };
     const instructions = 'You keep a diary. It is {{current_datetime}}.';
     diary = (await api('POST', '/api/agents', { ...dated, instructions })).id;
+    const small = {
+      model_parameters: { maxContextTokens: 12_000 },
+      tools: ['sys__server__sys_mcp_facts', remember, 'ask_user_question'],
+    };
+    painter = (await api('POST', '/api/agents', { ...dated, ...small, name: 'Painter' })).id;
   }, 90_000);
 
   beforeEach(() => {
@@ -374,6 +384,31 @@ describe('prompt prefix of a chat with Claude', () => {
     await send(chat, 'And now?', [{ text: 'Still noted' }]);
     expect(requests).toHaveLength(5);
     expect(findRewrites()).toEqual([]);
+  });
+
+  it('still has the newest answer after a summary in the middle of a run, and then all', async () => {
+    const chat = { agent: painter };
+    for (const colour of ['Pale green', 'Soft grey', 'Deep blue']) {
+      const question = { id: 'go', question: 'Which colour?' };
+      const answer = `${colour}, and ${'keep it as it is, '.repeat(8)}please`;
+      await send(chat, 'Paint it', [{ call: ['ask_user_question', { questions: [question] }] }]);
+      await decide(chat, [{ text: 'Fine' }], { answers: { go: answer } });
+    }
+    await send(chat, 'Five more words for it. '.repeat(900), [{ text: 'Second' }]);
+    await send(chat, 'Three', [
+      { call: [remember, { fact: 'Paint dries slowly here. '.repeat(600) }] },
+      { text: 'So far we painted' },
+      { text: 'Third' },
+    ]);
+    const count = (request) =>
+      ['So far we painted', 'Five more', 'Pale green', 'Soft grey', 'Deep blue'].map((text) =>
+        countIn(text)(request),
+      );
+    expect(count(requests.at(-1))).toEqual([1, 0, 0, 0, 1]);
+    await send(chat, 'Four', [{ text: 'Fourth' }]);
+    expect(count(requests.at(-1))).toEqual([1, 0, 1, 1, 2]);
+    await send(chat, 'Five', [{ text: 'Fifth' }]);
+    expect(count(requests.at(-1))).toEqual([1, 0, 1, 1, 2]);
   });
 
   it('lists the tools to search for at the start, and tells a new one in a note', async () => {
@@ -690,6 +725,24 @@ describe('prompt prefix of a chat with Claude', () => {
       await writeFile(join(root, 'notes-down'), '');
       await run().finally(() => rm(join(root, 'notes-down')));
     };
+
+    it.each([
+      ['keeps what was sent in the three turns after an answered question', 1, [1, 2, 2, 2]],
+      ['tells an answer with every message of a long chat, and keeps them', 900, [1, 2, 3, 4]],
+    ])('%s', async (_name, length, told) => {
+      const chat = { agent: painter };
+      const question = { id: 'go', question: 'Which colour?' };
+      await send(chat, 'Paint it', [{ call: ['ask_user_question', { questions: [question] }] }]);
+      await decide(chat, [{ text: 'Blue it is' }], { answers: { go: 'Deep blue' } });
+      await ask(chat, 'Five more words for it. '.repeat(length), 'Second');
+      await ask(chat, 'Three', 'Third');
+      await ask(chat, 'Four', 'Fourth');
+      expect(requests).toHaveLength(5);
+      expect(requests.slice(1).map(countIn('Deep blue'))).toEqual(told);
+      /** The change to the API leaves out Claude's earlier thoughts, once. */
+      const first = way === 'the web chat' ? 1 : 3;
+      expect(findRewrites().filter(({ request }) => request >= first)).toEqual([]);
+    });
 
     it('answers while the notes of a server cannot be read, and keeps the stored start', async () => {
       const chat = {};

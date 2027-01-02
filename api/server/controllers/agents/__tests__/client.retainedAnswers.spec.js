@@ -81,7 +81,6 @@ async function buildPrompt(client, rows, parent) {
     ...built,
     prompt: applied.messages,
     counts: applied.indexTokenCountMap,
-    memoryMessages: formatted.messages,
   };
 }
 
@@ -270,11 +269,11 @@ describe('AgentClient retained answers', () => {
     expect(getMessages).toHaveBeenCalledTimes(1);
     expect(client.loadedHistoryRows).toBe(rows);
 
-    const { prompt, tokenCountMap, counts, memoryMessages } = await buildPrompt(client, cut, 'u3');
+    const { prompt, tokenCountMap, counts } = await buildPrompt(client, cut, 'u3');
 
     expect(getMessages).toHaveBeenCalledTimes(1);
     expect(client.loadedHistoryRows).toBeUndefined();
-    expect(JSON.stringify(memoryMessages)).not.toContain(ANSWER_LINE);
+    expect(JSON.stringify(client.memoryPayload)).not.toContain('A: staging');
     const text = prompt.map(contentText).join('\n');
     expect(text).toContain(ANSWER_LINE);
     expect(text.indexOf(ANSWER_LINE)).toBeLessThan(text.indexOf(LATEST_TEXT));
@@ -286,8 +285,11 @@ describe('AgentClient retained answers', () => {
     expect(tokenCountMap.a2).toBeLessThan(storedResponseTokens);
     expect(cut[1].text).toBe(LATEST_TEXT);
     expect(cut[1].content).toBeUndefined();
-    expect(counts[prompt.length - 1]).toBe(tokenCountMap.u3);
-    expect(contentText(memoryMessages[memoryMessages.length - 1])).not.toContain(ANSWER_LINE);
+    expect(counts[prompt.length - 1]).toBeGreaterThan(tokenCountMap.u3);
+    expect(client.options.req.turnContextUpdates).toMatchObject({
+      messageId: 'u3',
+      entries: [{ key: 'answers', value: JSON.stringify({ sets: [ANSWER_LINE] }) }],
+    });
   });
 
   it.each(['cold', 'warm'])(
@@ -299,8 +301,13 @@ describe('AgentClient retained answers', () => {
       client.user = 'user-123';
       getMessages.mockResolvedValue(compactedBranch());
       const cut = await client.loadHistory('convo-123', 'u3');
-      const built = await client.buildMessages(cut, 'u3', {});
+      client.parentMessageId = 'u3';
       client.eventActorContinuation = continuation;
+      const built = await client.buildMessages(
+        continuation === 'warm' ? cut.slice(-1) : cut,
+        'u3',
+        {},
+      );
       mockFormatAgentMessages.mockImplementationOnce(formatAgentMessages);
       const processStream = jest.fn().mockResolvedValue();
       mockCreateRun.mockResolvedValueOnce({
@@ -315,26 +322,26 @@ describe('AgentClient retained answers', () => {
 
       expect(mockCreateRun).toHaveBeenCalledTimes(1);
       const input = mockCreateRun.mock.calls[0][0];
-      expect(input.messages.map(contentText).join('\n')).toContain(ANSWER_LINE);
       expect(mockRuntimeCounter).toHaveBeenCalledTimes(1);
       expect(input.tokenCounter).toBe(mockRuntimeCounter.mock.results[0].value);
       if (continuation === 'warm') {
         expect(input.indexTokenCountMap).toEqual({});
-        expect(
-          input.tokenCounter(
-            input.messages.find((message) => message.id === 'librechat:retained-answers'),
-          ),
-        ).toBeGreaterThan(0);
       } else {
-        expect(input.indexTokenCountMap[input.messages.length - 1]).toBe(built.tokenCountMap.u3);
+        expect(contentText(input.messages.at(-1))).toContain(ANSWER_LINE);
+        expect(input.indexTokenCountMap[input.messages.length - 1]).toBeGreaterThan(
+          built.tokenCountMap.u3,
+        );
       }
       expect(client.runMemory).toHaveBeenCalledTimes(1);
       expect(contentText(client.runMemory.mock.calls[0][0].at(-1))).not.toContain(ANSWER_LINE);
-      expect(client.memoryPayload).toBeNull();
       expect(processStream).toHaveBeenCalledTimes(1);
-      expect(processStream.mock.calls[0][0].messages.map(contentText).join('\n')).toContain(
-        ANSWER_LINE,
-      );
+      const sent = contentText(processStream.mock.calls[0][0].messages.at(-1));
+      expect(sent).toContain(ANSWER_LINE);
+      expect(sent.endsWith(LATEST_TEXT)).toBe(true);
+      expect(client.options.req.turnContextUpdates).toMatchObject({
+        messageId: 'u3',
+        entries: [{ key: 'answers', value: JSON.stringify({ sets: [ANSWER_LINE] }) }],
+      });
     },
   );
 
@@ -375,9 +382,7 @@ describe('AgentClient retained answers', () => {
     const { prompt } = await buildPrompt(client, rows, 'u3');
 
     expect(getMessages).not.toHaveBeenCalled();
-    expect(
-      contentText(prompt.find((message) => message.id === 'librechat:retained-answers')),
-    ).toContain(ANSWER_LINE);
+    expect(contentText(prompt.at(-1))).toContain(ANSWER_LINE);
   });
 
   it('leaves the turn alone when the operator turned retained answers off', async () => {
@@ -395,12 +400,10 @@ describe('AgentClient retained answers', () => {
     client.eventActorContinuation = 'warm';
     getMessages.mockResolvedValue(compactedBranch());
 
-    const { prompt } = await buildPrompt(client, [latestUserMessage()], 'u3');
+    await client.buildMessages([latestUserMessage()], 'u3', {});
 
     expect(getMessages).toHaveBeenCalledWith(...ROW_QUERY);
-    expect(
-      contentText(prompt.find((message) => message.id === 'librechat:retained-answers')),
-    ).toContain(ANSWER_LINE);
+    expect(client.retainedAnswers.note).toEqual({ sets: [ANSWER_LINE] });
   });
 
   it('leaves an array-form user row and its memory copy untouched', async () => {
@@ -412,14 +415,12 @@ describe('AgentClient retained answers', () => {
     const shared = [{ type: ContentTypes.TEXT, text: LATEST_TEXT }];
     rows[4] = { ...rows[4], text: undefined, content: shared };
 
-    const { prompt, memoryMessages } = await buildPrompt(client, rows, 'u3');
+    const { prompt } = await buildPrompt(client, rows, 'u3');
 
-    expect(
-      contentText(prompt.find((message) => message.id === 'librechat:retained-answers')),
-    ).toContain(ANSWER_LINE);
+    expect(contentText(prompt.at(-1))).toContain(ANSWER_LINE);
     expect(shared).toEqual([{ type: ContentTypes.TEXT, text: LATEST_TEXT }]);
     expect(rows[4].content).toBe(shared);
-    expect(contentText(memoryMessages[memoryMessages.length - 1])).toBe(LATEST_TEXT);
+    expect(contentText(client.memoryPayload.at(-1))).toBe(LATEST_TEXT);
   });
 
   it('measures the block against a fresh count even when the stored count was calibrated', async () => {
@@ -436,10 +437,7 @@ describe('AgentClient retained answers', () => {
       role: 'user',
       content: [{ type: ContentTypes.TEXT, text: ANSWER_LINE }],
     });
-    expect(counts[prompt.length - 1]).toBe(5000);
-    expect(
-      counts[prompt.findIndex((message) => message.id === 'librechat:retained-answers')],
-    ).toBeGreaterThanOrEqual(blockOnly);
+    expect(counts[prompt.length - 1]).toBeGreaterThanOrEqual(5000 + blockOnly);
   });
 
   it('builds no memory copy when memory processing is inactive', async () => {
@@ -450,9 +448,7 @@ describe('AgentClient retained answers', () => {
 
     const { prompt } = await buildPrompt(client, rows, 'u3');
 
-    expect(
-      contentText(prompt.find((message) => message.id === 'librechat:retained-answers')),
-    ).toContain(ANSWER_LINE);
+    expect(contentText(prompt.at(-1))).toContain(ANSWER_LINE);
     expect(client.memoryPayload).toBeNull();
   });
 

@@ -197,4 +197,54 @@ describe('the turn context of a run outside the web chat', () => {
     expect(context?.notes).toBeUndefined();
     expect(run.memories.load).not.toHaveBeenCalled();
   });
+
+  describe('with an answer to a question before a summary', () => {
+    const question = {
+      type: 'tool_call',
+      tool_call: { id: 'call', name: 'ask_user_question', args: '{"question":"Which colour?"}' },
+    };
+    const row = (messageId: string, role: string, content: object[]): RunHistoryMessage => ({
+      messageId,
+      role,
+      content: content as RunHistoryMessage['content'],
+      isCreatedByUser: role === 'user',
+    });
+    const summarized = [
+      row('q', 'assistant', [
+        { ...question, tool_call: { ...question.tool_call, output: 'Blue' } },
+      ]),
+      row('s', 'assistant', [{ type: 'summary', text: 'Until now', tokenCount: 5 }]),
+    ];
+
+    it('tells it with the new message and keeps it there', async () => {
+      const run = setup({ earlier: summarized });
+      const context = await run.open();
+      expect(context?.notes?.get(2)).toContain('Q: Which colour?\nA: Blue');
+      expect(context?.missesAnswers).toBe(false);
+      const told = run.req.turnContextUpdates;
+      expect(told).toMatchObject({
+        messageId: 'asked',
+        entries: expect.arrayContaining([expect.objectContaining({ key: 'answers' })]),
+      });
+
+      const next = setup({
+        earlier: [
+          ...summarized,
+          { ...asked, isCreatedByUser: true, contextUpdates: told?.entries },
+        ],
+        sent: [{ ...asked, messageId: 'next' }],
+      });
+      const later = await next.open();
+      expect(later?.notes?.get(2)).toBe(context?.notes?.get(2));
+      expect(later?.notes?.get(3) ?? '').not.toContain('Blue');
+    });
+
+    it('says that it is missing when the turn has no message of the person', async () => {
+      const run = setup({ earlier: summarized, sent: [{ ...answered, role: 'tool' }] });
+      const context = await run.open();
+      expect(context?.missesAnswers).toBe(true);
+      expect(JSON.stringify([...(context?.notes ?? [])])).not.toContain('Blue');
+      expect(run.req.turnContextUpdates).toBeUndefined();
+    });
+  });
 });

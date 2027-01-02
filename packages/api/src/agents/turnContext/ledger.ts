@@ -2,6 +2,7 @@ import type { ContextEntry, ContextSource, SendSnapshot } from './registry';
 import type { RenderedAnchor, TurnContextMessage } from './anchor';
 import type { SummarySegment } from '../contextUpdates';
 import type { LiveToolGroups, ToolPlan } from './tools';
+import type { RetainedAnswers } from '../hitl/answers';
 import {
   findGone,
   readOwned,
@@ -13,6 +14,7 @@ import {
   collectLiveContext,
 } from './registry';
 import { collectAnchoredToolNames, findToolResets, isToolGroupKey, planTools } from './tools';
+import { ANSWERS_CONTEXT_KEY, selectAnswers, readAnswersNote } from '../hitl/answers';
 import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
 import { applyMemoryDiff, diffMemory, retractsMemory } from './memory';
 import { summarySegmentAt } from '../contextUpdates';
@@ -60,7 +62,13 @@ export interface TurnPlan {
     readable?: readonly string[],
   ) => void;
   /** First message index expected to survive SDK window pruning; updates before it are not assumed known. */
-  setRetainedFrom: (index: number) => void;
+  setRetainedFrom: (
+    index: number,
+    /** How many characters of answers told before the message sent this turn repeats. */
+    repeatLimit?: number,
+  ) => void;
+  /** Whether this turn, which sends no message, leaves out answers of the person. */
+  missesAnswers: () => boolean;
   /** Entries the message sent this turn announced, once rendered; undefined when none is sent. */
   currentEntries?: ContextEntry[];
   /**
@@ -328,6 +336,7 @@ export function planTurnContext({
   currentIndex,
   retainedFrom,
   regenerates = false,
+  answers,
 }: {
   messages: readonly TurnContextMessage[];
   segment?: Segment;
@@ -338,6 +347,8 @@ export function planTurnContext({
   retainedFrom?: number;
   /** The planned message is regenerated: it keeps the segment, without a declared reset. */
   regenerates?: boolean;
+  /** The answers the person gave on this branch. */
+  answers?: RetainedAnswers;
 }): TurnPlan & RenderedAnchor {
   let { carrier } = segment;
   const stored = carrier >= 0 ? messages[carrier].contextAnchor : conversationAnchor;
@@ -417,15 +428,28 @@ export function planTurnContext({
   const { eventsFrom } = segment;
   /** The files of earlier messages that are still there. */
   let readable: ReadonlySet<string> = new Set();
-  /** What a message told, without passages of files that are not there any more. */
+  /** What a message told, without passages of files and answers that are not there any more. */
   const readSent = ({ contextUpdates }: TurnContextMessage): ContextEntry[] =>
     readEntries(contextUpdates)
+      .map((entry) =>
+        entry.key === ANSWERS_CONTEXT_KEY
+          ? { ...entry, value: JSON.stringify(readAnswersNote(entry.value, answers)) ?? null }
+          : entry,
+      )
       .filter(
         ({ key, value }) =>
           key !== ContextPartKeys.rag ||
           readOwned(value ?? '').owners.every((id) => readable.has(id)),
       )
       .sort((a, b) => compareContextKeys(a.key, b.key));
+  let repeatLimit = 0;
+  const findAnswers = (limit?: number) => {
+    const told = messages.slice(windowStart, currentIndex).map(({ contextUpdates }) => {
+      const entry = contextUpdates?.find(({ key }) => key === ANSWERS_CONTEXT_KEY);
+      return readAnswersNote(entry?.value, answers)?.sets ?? [];
+    });
+    return answers && selectAnswers(answers, told, limit);
+  };
   let cachedToolPlan: { plan: ToolPlan | undefined } | undefined;
 
   const plan: TurnPlan & RenderedAnchor = {
@@ -464,9 +488,11 @@ export function planTurnContext({
         live.delete(ContextPartKeys.rag);
       }
     },
-    setRetainedFrom: (index) => {
+    setRetainedFrom: (index, limit = 0) => {
       windowStart = Math.max(segment.visibleFrom, index);
+      repeatLimit = limit;
     },
+    missesAnswers: () => currentIndex == null && findAnswers() != null,
     previewLines: (message, i) => {
       if (i === currentIndex) {
         const lines: string[] = [];
@@ -549,6 +575,10 @@ export function planTurnContext({
       const isCurrent = i === currentIndex;
       let entries: ContextEntry[];
       if (isCurrent) {
+        const note = findAnswers(repeatLimit);
+        if (note) {
+          live.set(ANSWERS_CONTEXT_KEY, JSON.stringify(note));
+        }
         entries = diffLive(retainedKnown, live, withheld, unavailable);
         plan.currentEntries = entries;
       } else {
