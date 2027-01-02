@@ -20,13 +20,14 @@ concurrency:
 
 jobs:
   unix-stub:
-    name: Unix installer and CLI (${{ matrix.os }})
+    name: Unix installer and CLI (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        part: ['1/2', '2/2']
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -46,4 +47,4 @@ jobs:
       - name: Fetch the pinned release and the one before it, whose files the tests install
         run: git fetch --no-tags --depth=1 origin $(sed -nE 's/^(RELEASE|PREVIOUS)_COMMIT=//p' install/pin.env)
       - name: Run Unix behavioral tests (stub docker)
-        run: bash install/tests/test-unix.sh
+        run: bash install/tests/test-unix.sh '${{ matrix.part }}'
