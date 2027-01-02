@@ -641,13 +641,17 @@ function Remove-OwnJob {
     if ($ids) { [void](Invoke-Docker (@('rm', '-f') + $ids) -Must 'Could not end a container of an earlier command.') }
 }
 
-# Somebody else's "docker compose run" can write to the data, so it has to finish first. Ours are
-# exactly those that Remove-OwnJob removes: the label has the value 1.
-function Assert-NoForeignRun {
+# Somebody else's "docker compose run". Ours are exactly those that Remove-OwnJob removes: the label has the value 1.
+function Get-ForeignRun {
     $format = '{{.Names}} [{{.Label "' + $JobLabel + '"}}]'
     $lines = (Invoke-Docker @('ps', '--filter', "label=com.docker.compose.project=$($Lc.Project)", '--filter', 'label=com.docker.compose.oneoff=True',
             '--format', $format) -Must 'Could not ask Docker for running commands.').Lines
-    $names = @($lines | Where-Object { $_ -notmatch '^\S+ \[1\]$' } | ForEach-Object { ($_ -split ' ')[0] }) -join ' '
+    $lines | Where-Object { $_ -notmatch '^\S+ \[1\]$' } | ForEach-Object { ($_ -split ' ')[0] }
+}
+
+# They can write to the data, so they have to finish first.
+function Assert-NoForeignRun {
+    $names = @(Get-ForeignRun) -join ' '
     if (-not $names) { return }
     throw ("A command that you started still runs in a container and can write to the data: $names. No data was changed.`nWait until it is finished, or end it with: docker stop $names`nThen run your command again.")
 }
@@ -973,9 +977,10 @@ function Show-AnyJournal {
     switch (Read-Journal) { 'ok' { Show-Journal } 'unknown' { Show-UnknownJournal } }
 }
 
-# Stops databases that ran only for a dump and starts what ran before.
+# Stops databases that ran only for a dump and starts what ran before. The databases stay when somebody
+# started LibreChat or a command of their own meanwhile, because that uses them.
 function Restore-Running {
-    if ($J.STARTED_DB) { Stop-Container ($J.STARTED_DB -split ' ') }
+    if ($J.STARTED_DB -and -not (@(Get-ContainerId $AppServices) + @(Get-ForeignRun))) { Stop-Container ($J.STARTED_DB -split ' ') }
     if ($J.ORIG_RUNNING) { Start-Container ($J.ORIG_RUNNING -split ' ') }
 }
 
@@ -992,8 +997,10 @@ function Complete-Command {
         if ((Get-WorkName) -match $Unchanged) {
             try {
                 Undo-Work
-                Write-Info "Your data was not changed. Running again as before: $(if ($J.ORIG_RUNNING) { $J.ORIG_RUNNING } else { 'nothing was running' })."
                 $explain = $false
+                try { Update-Running; $now = $Lc.Running -join ' ' } catch { $now = 'not known' }
+                if ($now -ceq $J.ORIG_RUNNING) { Write-Info "Your data was not changed. Running again as before: $(if ($now) { $now } else { 'nothing was running' })." }
+                else { Write-Info "Your data was not changed. Running now: $(if ($now) { $now } else { 'nothing' })." }
             } catch { Write-ErrLine "$($_.Exception.Message)" }
         }
         if ($explain) { Show-Journal }

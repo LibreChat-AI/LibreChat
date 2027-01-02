@@ -823,7 +823,7 @@ $Tests.started_by_hand = {
         Assert-Equal ((Get-ChildItem -LiteralPath "$D/backups").Name -join ' ') 'a.zip' 'no archive with mixed data is left'
         Invoke-Lc 'stop'
         Invoke-Lc $list @{ STUB_HAND = 'docker ps -q *service=rag_api' }; Assert-Exit 1 "stopped before: $name"; Assert-Said 'started by hand'; Assert-NotSaid 'Archive is complete: '
-        Assert-Store 'B'; Assert-NoJournal; Assert-Equal (Get-RunningName) 'api' 'what the user started is left alone'
+        Assert-Said 'Running now: api.'; Assert-Store 'B'; Assert-NoJournal; Assert-Equal (Get-RunningName) 'api' 'what the user started is left alone'
         Assert-Equal ((Get-ChildItem -LiteralPath "$D/backups").Name -join ' ') 'a.zip' 'no archive with mixed data is left'
         Invoke-Lc $list; Assert-Exit 0 "$name again"
     }
@@ -834,6 +834,12 @@ $Tests.started_by_hand = {
     Invoke-Lc @('update', '--timeout', '1') @{ STUB_HAND = 'docker stop *' }; Assert-Exit 1 'started before the copy of a rollback'; Assert-Said 'started by hand'; Assert-NotSaid 'Archive is complete: '
     Assert-Store 'C'; Assert-Equal (Get-Phase) 'update:rollback_save' 'still recorded'
     Invoke-Printed; Assert-Exit 1 'printed command'; Assert-Store 'B'; Assert-Version $Old; Assert-NoJournal
+    # LibreChat was stopped before: what the user started keeps its databases.
+    foreach ($how in @('STUB_HAND', 'STUB_RUN')) {
+        Use-Fresh; Invoke-Lc 'stop'
+        Invoke-Lc 'backup' @{ $how = '*mongodump*' }; Assert-Exit 1 'refused'; Assert-NoJournal; Assert-Said 'Running now: '; Assert-Said 'mongodb vectordb.'
+        Assert-Equal (Get-RunningName) 'api mongodb vectordb' 'the databases stay'
+    }
 }
 $Tests.database_does_not_stop = {
     Use-Fresh
