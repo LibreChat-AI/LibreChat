@@ -741,7 +741,7 @@ t_started_by_hand() {
     eq "$(ls "$D/backups")" "a.tar.gz" "no archive with mixed data is left"; eq "$(running)" "$ALL" "everything runs again"
     lc stop
     # shellcheck disable=SC2086
-    STUB_HAND='docker ps * -q *service=rag_api' lc $cmd; eq "$RC" 1 "stopped before: $cmd"; has "started by hand"; hasnt "Archive is complete: "; expect B; no_journal
+    STUB_HAND='docker ps * -q *service=rag_api' lc $cmd; eq "$RC" 1 "stopped before: $cmd"; has "started by hand"; hasnt "Archive is complete: "; has "Running now: api."; expect B; no_journal
     eq "$(ls "$D/backups")" "a.tar.gz" "no archive with mixed data is left"; eq "$(running)" "api" "what the user started is left alone"
     # shellcheck disable=SC2086
     lc $cmd; eq "$RC" 0 "$cmd again"
@@ -752,6 +752,11 @@ t_started_by_hand() {
   data C
   STUB_HAND='docker stop *' lc update --timeout 1; eq "$RC" 1 "started before the copy of a rollback"; has "started by hand"; hasnt "Archive is complete: "; expect C; eq "$(phase)" "update:rollback_save" "still recorded"
   printed; eq "$RC" 1 "printed command"; expect B; agrees "$OLD"; no_journal
+  # LibreChat was stopped before: what the user started keeps its databases.
+  for cmd in STUB_HAND STUB_RUN; do
+    fresh; lc stop
+    run env "$cmd=*mongodump*" "$H/bin/librechat" backup; eq "$RC" 1 "refused"; no_journal; eq "$(running)" "api mongodb vectordb" "the databases stay"; has "Running now: "; has "mongodb vectordb."
+  done
 }
 t_database_does_not_stop() {
   fresh

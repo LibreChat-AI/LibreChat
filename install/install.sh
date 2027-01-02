@@ -571,12 +571,15 @@ end_jobs() {
   [ -z "$ids" ] || docker rm -f $ids >/dev/null
 }
 
-# Somebody else's "docker compose run" can write to the data, so it has to finish first. Ours are
-# exactly those that end_jobs removes: the label has the value 1.
+# Somebody else's "docker compose run". Ours are exactly those that end_jobs removes: the label has the value 1.
+foreign_runs() {
+  project_ps --filter label=com.docker.compose.oneoff=True --format "{{.Names}} {{.Label \"$JOB_LABEL\"}}" | awk '$0 != $1 " 1" {printf " %s", $1}'
+}
+
+# They can write to the data, so they have to finish first.
 refuse_foreign_runs() {
   local names
-  names="$(project_ps --filter label=com.docker.compose.oneoff=True --format "{{.Names}} {{.Label \"$JOB_LABEL\"}}" | awk '$0 != $1 " 1" {printf " %s", $1}')" \
-    || die "Could not ask Docker for running commands."
+  names="$(foreign_runs)" || die "Could not ask Docker for running commands."
   [ -n "$names" ] || return 0
   log_err "A command that you started still runs in a container and can write to the data:$names. No data was changed."
   log_info "Wait until it is finished, or end it with: docker stop$names"
@@ -985,12 +988,15 @@ show_journal() {
   case "$rc" in 0) explain_journal ;; 2) unknown_journal ;; esac
 }
 
-# Stops databases that ran only for a dump and starts what ran before.
+# Stops databases that ran only for a dump and starts what ran before. The databases stay when somebody
+# started LibreChat or a command of their own meanwhile, because that uses them.
 services_back() {
-  # shellcheck disable=SC2086
-  if [ -n "$J_STARTED_DB" ] && ! stop_services $J_STARTED_DB; then
-    log_err "Could not stop $J_STARTED_DB."
-    return 1
+  local used
+  if [ -n "$J_STARTED_DB" ]; then
+    # shellcheck disable=SC2086
+    used="$(container_ids $APP_SERVICES && foreign_runs)" || { log_err "Could not ask Docker whether the databases are in use."; return 1; }
+    # shellcheck disable=SC2086
+    [ -n "$used" ] || stop_services $J_STARTED_DB || { log_err "Could not stop $J_STARTED_DB."; return 1; }
   fi
   # shellcheck disable=SC2086
   if [ -n "$J_ORIG_RUNNING" ] && ! start_services $J_ORIG_RUNNING; then
@@ -1006,14 +1012,19 @@ go_back() {
 }
 
 on_exit() {
-  local rc=$? dir
+  local rc=$? dir now
   trap - EXIT INT TERM HUP
   set +e
   if [ "$rc" -ne 0 ] && [ "$JOURNAL_LIVE" -eq 1 ]; then
     case "$J_OP:$J_PHASE" in
       backup:dump|restore:save|update:pull|update:backup)
         if go_back; then
-          log_info "Your data was not changed. Running again as before: ${J_ORIG_RUNNING:-nothing was running}."
+          now="$(query_running 2>/dev/null; keep_known "$RUNNING" "$ALL_SERVICES")" || now="not known"
+          if [ "$now" = "$(keep_known "$J_ORIG_RUNNING" "$ALL_SERVICES")" ]; then
+            log_info "Your data was not changed. Running again as before: ${now:-nothing was running}."
+          else
+            log_info "Your data was not changed. Running now: ${now:-nothing}."
+          fi
         else
           explain_journal
         fi
