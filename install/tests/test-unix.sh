@@ -413,6 +413,11 @@ t_override_of_backup() {
   lc restore "$x" --yes --use-backup-override; eq "$RC" 0 "restore"; eq "$(val "$D/.env" COMPOSE_FILE)" "$files.yaml" "the file of the backup"
   lc restore "$A" --yes; eq "$RC" 0 "restore"; eq "$(val "$D/.env" COMPOSE_FILE)" "$files.yaml" "the other file stays"
   lc rollback --yes; lc restore "$A" --yes --use-backup-override; eq "$RC" 0 "restore"; eq "$(val "$D/.env" COMPOSE_FILE)" "$files.yml" "the file of the first backup"
+  # No override file at all: only its own entry goes. The ones of the user stay, and so do the separators.
+  repack "$A" "$x" "sed 's/^COMPOSE_FILE=.*/COMPOSE_FILE=docker-compose.yml;docker-compose.override.yaml:my-docker-compose.override.yaml;my.yml/' env > e; mv e env"
+  lc restore "$x" --yes; eq "$(val "$D/.env" COMPOSE_FILE)" "docker-compose.yml;docker-compose.override.yml:my-docker-compose.override.yaml;my.yml" "only the whole name"
+  rm "$D/docker-compose.override.yml"
+  lc restore "$x" --yes; eq "$RC" 0 "restore"; eq "$(val "$D/.env" COMPOSE_FILE)" "docker-compose.yml:my-docker-compose.override.yaml;my.yml" "no override file"
 }
 api_settings() { printf 'services:\n  api:\n%s\n' "$1" > "$D/docker-compose.override.yml"; } # LINES of the service api
 EXTERNAL='    environment:

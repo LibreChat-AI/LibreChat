@@ -1251,17 +1251,21 @@ check_files() {
 }
 
 # env_from SRC: installs an .env and keeps the values that belong to this computer and install. The
-# override file can have another name than in SRC, and plain "docker compose" reads COMPOSE_FILE.
+# override file can have another name than in SRC or be missing, and plain "docker compose" reads COMPOSE_FILE.
 env_from() {
   local uid gid have was files
   uid="$(read_env_value "$INSTALL_DIR/.env" UID)"
   gid="$(read_env_value "$INSTALL_DIR/.env" GID)"
   have="$(override_file)" was="$(read_env_value "$1" COMPOSE_FILE)"
-  files="$was"
-  case "$have" in
-    *.yml) files="${was//docker-compose.override.yaml/docker-compose.override.yml}" ;;
-    *.yaml) files="${was//docker-compose.override.yml/docker-compose.override.yaml}" ;;
-  esac
+  # Every entry is read together with the separator before it, so the other ones stay as they are.
+  files="$(printf '%s' "$was" | awk -v have="${have##*/}" '{
+    left = ":" $0
+    while (match(left, /^[;:][^;:]*/)) {
+      entry = substr(left, 2, RLENGTH - 1); mark = substr(left, 1, 1); left = substr(left, RLENGTH + 1)
+      if (entry ~ /^docker-compose[.]override[.]ya?ml$/) { if (have == "") continue; entry = have }
+      out = out mark entry
+    }
+    print substr(out, 2) }')"
   {
     printf '%s\n' "COMPOSE_PROJECT_NAME=$PROJECT" "UID=${uid:-$(id -u)}" "GID=${gid:-$(id -g)}"
     [ "$files" = "$was" ] || printf '%s\n' "COMPOSE_FILE=$files"
