@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { callerMay } from 'librechat-data-provider';
+import { Constants, callerMay } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
@@ -568,6 +568,7 @@ export async function runRemoteResponse(
         },
       });
 
+      let durableParentId = previousMessageId;
       const previousMessages = request.previous_response_id
         ? await loadForegroundResponseHistory(
             {
@@ -576,6 +577,9 @@ export async function runRemoteResponse(
               previousResponseId: previousMessageId,
               ownBranch,
               withContext: isStableContextEnabled(appConfig),
+              onBranchTip: (tip) => {
+                if (durableParentId === Constants.NO_PARENT) durableParentId = tip;
+              },
             },
             { getMessages: deps.db.getMessages },
           )
@@ -600,7 +604,7 @@ export async function runRemoteResponse(
         pluginContext,
       );
       const inputChain = responseRuntime.inputChain(
-        buildResponseInputChain(submitted, previousMessageId, previousMessages),
+        buildResponseInputChain(submitted, durableParentId),
       );
       const { parentMessageId, lastStoredId } = inputChain;
       const requestBody = createMCPRuntimeRequestBody({

@@ -3096,7 +3096,7 @@ async function continueRequest({
                   user: userId,
                 },
                 {
-                  providerBlock: client.truncationSink?.intervention,
+                  ...providerBlockFields(client.truncationSink, true),
                   context:
                     'api/server/controllers/agents/request.js - HITL pause (persist unfinished)',
                 },

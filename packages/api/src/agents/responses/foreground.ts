@@ -292,6 +292,8 @@ export async function loadForegroundResponseHistory(
     ownBranch?: boolean;
     /** Also reads what the messages announced to the model (`promptCache.stableContext`). */
     withContext?: boolean;
+    /** Receives the unfiltered branch tip for durable ancestry before stopped turns are omitted. */
+    onBranchTip?: (messageId: string) => void;
   },
   deps: {
     getMessages: (
@@ -316,6 +318,7 @@ export async function loadForegroundResponseHistory(
     );
     if ((input.ownBranch || input.previousResponseId?.startsWith('resp_')) && branch.length === 0)
       throw new ResponsePersistenceError();
+    const branchTip = branch[branch.length - 1]?.messageId;
     const messages = withoutBlockedTurns(branch);
     // A source can hold a whole document, and the branch is known only after the first read. So
     // the private bytes come in a second one, for that branch, and only when it has files.
@@ -337,6 +340,7 @@ export async function loadForegroundResponseHistory(
       if (replayIds.some((id) => !envelopes.has(id))) throw new ResponsePersistenceError();
     }
     const sources = new Map<string, FunctionCallItem[]>();
+    if (branchTip) input.onBranchTip?.(branchTip);
     return messages.map((message) => {
       const content = internalHistoryContent(message);
       const calls =

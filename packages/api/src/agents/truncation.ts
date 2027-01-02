@@ -101,6 +101,45 @@ export interface OutputTruncationSink {
   thinking?: Record<string, ThinkingShare | undefined>;
 }
 
+export interface TruncationSinkJobUpdater {
+  updateMetadata?: (
+    streamId: string,
+    patch: { providerBlock: 'input' | 'output' },
+    expectedCreatedAt?: number,
+  ) => Promise<unknown>;
+}
+
+/** Build the per-turn truncation and guardrail sink from config and job state. */
+export function createTruncationSink({
+  intervention,
+  appConfig,
+  streamId,
+  jobCreatedAt,
+  jobUpdater,
+}: {
+  intervention?: 'input' | 'output';
+  appConfig?: {
+    endpoints?: { bedrock?: { guardrailConfig?: { streamProcessingMode?: string } } };
+  };
+  streamId?: string | null;
+  jobCreatedAt?: number;
+  jobUpdater?: TruncationSinkJobUpdater;
+}): OutputTruncationSink {
+  const streamProcessingMode = appConfig?.endpoints?.bedrock?.guardrailConfig?.streamProcessingMode;
+  const updateMetadata = jobUpdater?.updateMetadata;
+  const publishBlock =
+    streamId && typeof updateMetadata === 'function'
+      ? async (providerBlock: 'input' | 'output') => {
+          await updateMetadata.call(jobUpdater, streamId, { providerBlock }, jobCreatedAt);
+        }
+      : undefined;
+  return {
+    ...(intervention && { intervention }),
+    ...(streamProcessingMode && { streamProcessingMode }),
+    ...(publishBlock && { publishBlock }),
+  };
+}
+
 /** A response content part as far as settling needs to write one. */
 export interface TruncationContentPart {
   type?: string;

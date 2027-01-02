@@ -195,11 +195,13 @@ export type SharedMessagesPreflight = (
   snapshot: t.SharedMessagesResult,
   context?: {
     readonly canonicalMessages: readonly {
+      readonly messageId?: string;
       readonly text?: string;
       readonly isCreatedByUser?: boolean;
       readonly privacyRevision?: string;
       readonly privateTextTokens?: readonly string[];
       readonly providerBlock?: string;
+      readonly metadata?: Record<string, unknown>;
     }[];
   },
 ) => void | Promise<void>;

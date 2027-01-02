@@ -11,9 +11,59 @@ type CopyMessage = {
   readonly privateTextTokens?: readonly string[];
   readonly providerBlock?: string;
 };
+type ToolOrigin = { responseId: string; [key: string]: unknown };
+type CopiedResponseMeta = {
+  responseInputRole?: string;
+  responseClientToolOrigin?: ToolOrigin;
+};
 const storedMarker = new RegExp(PRIVATE_TEXT_MARKER, 'g');
 const copiedBlocks = new WeakMap<object, string>();
 const copiedTokens = new WeakMap<object, readonly string[]>();
+const copiedResponseMeta = new WeakMap<object, CopiedResponseMeta>();
+
+function readToolOrigin(value: unknown): ToolOrigin | undefined {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const responseId = Reflect.get(value, 'responseId');
+  return typeof responseId === 'string' && responseId.length > 0
+    ? { ...(value as Record<string, unknown>), responseId }
+    : undefined;
+}
+
+function prepareCopiedMessage<T extends object>(
+  source: CopyMessage,
+  clone: T,
+  nativeCopy: boolean,
+  idMapping?: ReadonlyMap<string, string>,
+): T {
+  const carried = nativeCopy ? copiedResponseMeta.get(source) : undefined;
+  const raw = (clone as { metadata?: unknown }).metadata;
+  const base =
+    raw != null && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : undefined;
+  const hasOrigin =
+    base != null && Object.prototype.hasOwnProperty.call(base, 'responseClientToolOrigin');
+  if (!carried && !hasOrigin) return clone;
+  const merged = carried ? { ...base, ...carried } : { ...base };
+  if (Object.prototype.hasOwnProperty.call(merged, 'responseClientToolOrigin')) {
+    if (!nativeCopy) {
+      delete merged.responseClientToolOrigin;
+    } else if (idMapping) {
+      const origin = readToolOrigin(merged.responseClientToolOrigin);
+      const mapped = origin ? idMapping.get(origin.responseId) : undefined;
+      if (origin && mapped) {
+        merged.responseClientToolOrigin = { ...origin, responseId: mapped };
+      } else {
+        delete merged.responseClientToolOrigin;
+      }
+    }
+  }
+  if (Object.keys(merged).length === 0) {
+    const { metadata: _omitted, ...withoutMetadata } = clone as T & { metadata?: unknown };
+    return withoutMetadata as T;
+  }
+  return { ...clone, metadata: merged };
+}
 
 /** Only native callers supply server-loaded source rows. External imports use the default. */
 export function saveCopiedMessage<T extends object>(
@@ -21,8 +71,9 @@ export function saveCopiedMessage<T extends object>(
   source: CopyMessage,
   clone: T,
   nativeCopy = false,
+  idMapping?: ReadonlyMap<string, string>,
 ): void {
-  const message = builder.saveMessage(clone);
+  const message = builder.saveMessage(prepareCopiedMessage(source, clone, nativeCopy, idMapping));
   if (!nativeCopy) {
     return;
   }
@@ -82,6 +133,8 @@ export function transferNativeCopyProvenance<T extends object>(source: object, t
   if (tokens != null) {
     copiedTokens.set(target, tokens);
   }
+  const meta = copiedResponseMeta.get(source);
+  if (meta != null) copiedResponseMeta.set(target, meta);
   return target;
 }
 
@@ -92,10 +145,35 @@ export function createNativeCopyPreflight(
   return async (snapshot, context) => {
     await preflight?.(snapshot, context);
     const trusted = getPrivateTextInspectionTokens(context?.canonicalMessages ?? []);
+    const canonicalToShared = new Map<string, string>();
     // The share projection anonymizes ids in place, preserving canonical row order.
     for (const [index, message] of snapshot.messages.entries()) {
-      const block = context?.canonicalMessages[index]?.providerBlock;
+      const canonicalId = context?.canonicalMessages[index]?.messageId;
+      if (typeof canonicalId === 'string' && typeof message.messageId === 'string') {
+        canonicalToShared.set(canonicalId, message.messageId);
+      }
+    }
+    for (const [index, message] of snapshot.messages.entries()) {
+      const canonical = context?.canonicalMessages[index];
+      const block = canonical?.providerBlock;
       if (block) copiedBlocks.set(message, block);
+      const canonicalMeta = canonical?.metadata;
+      if (
+        canonicalMeta != null &&
+        typeof canonicalMeta === 'object' &&
+        !Array.isArray(canonicalMeta)
+      ) {
+        const role = Reflect.get(canonicalMeta, 'responseInputRole');
+        const origin = readToolOrigin(Reflect.get(canonicalMeta, 'responseClientToolOrigin'));
+        const mapped = origin ? canonicalToShared.get(origin.responseId) : undefined;
+        const carried: CopiedResponseMeta = {
+          ...(typeof role === 'string' && { responseInputRole: role }),
+          ...(origin && mapped && { responseClientToolOrigin: { ...origin, responseId: mapped } }),
+        };
+        if (carried.responseInputRole != null || carried.responseClientToolOrigin != null) {
+          copiedResponseMeta.set(message, carried);
+        }
+      }
       const tokens: string[] = [];
       if (message.isCreatedByUser === true && typeof message.text === 'string') {
         for (const match of message.text.matchAll(storedMarker)) {

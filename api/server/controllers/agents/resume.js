@@ -374,7 +374,7 @@ async function persistRePauseProgress({
       user: userId,
     },
     {
-      providerBlock: client.truncationSink?.intervention,
+      ...providerBlockFields(client.truncationSink, true),
       context: 'api/server/controllers/agents/resume.js - re-pause progress persist',
       appendAttachments: append,
     },

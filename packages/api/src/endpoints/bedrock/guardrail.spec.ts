@@ -3,9 +3,9 @@ import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { Providers, getChatModelClass, formatAgentMessages } from '@librechat/agents';
 import type { ConverseStreamCommand, ConverseStreamOutput } from '@aws-sdk/client-bedrock-runtime';
 import type { OutputTruncationSink } from '~/agents/truncation';
+import { createTruncationSink, recordModelTruncation } from '~/agents/truncation';
 import { loadForegroundResponseHistory } from '~/agents/responses/foreground';
 import { resolveCheckpointMessage } from '~/agents/compaction';
-import { recordModelTruncation } from '~/agents/truncation';
 import { providerBlockFields } from '~/agents/intervention';
 import { orderHistory } from '~/messages/history';
 
@@ -352,4 +352,34 @@ it('keeps finished caller exchanges while leaving out the stopped turn and its t
       )
     ).map((row) => row.messageId),
   ).toEqual(['u0', 'a0']);
+});
+
+it('builds the guardrail sink from config and publishes updates through the injected job updater', async () => {
+  const updateMetadata = jest.fn().mockResolvedValue(undefined);
+  const sink = createTruncationSink({
+    appConfig: { endpoints: { bedrock: { guardrailConfig: { streamProcessingMode: 'async' } } } },
+    streamId: 'stream-1',
+    jobCreatedAt: 1234,
+    jobUpdater: { updateMetadata },
+  });
+  await recordModelTruncation(sink, {
+    response_metadata: streamed,
+    usage_metadata: { output_tokens: 5 },
+  });
+  expect(sink.intervention).toBe('output');
+  expect(updateMetadata).toHaveBeenCalledWith('stream-1', { providerBlock: 'output' }, 1234);
+
+  await recordModelTruncation(sink, {
+    response_metadata: streamed,
+    usage_metadata: { output_tokens: 0 },
+  });
+  expect(sink.intervention).toBe('input');
+  expect(updateMetadata).toHaveBeenLastCalledWith('stream-1', { providerBlock: 'input' }, 1234);
+
+  const withoutStream = createTruncationSink({
+    intervention: 'output',
+    jobUpdater: { updateMetadata },
+  });
+  expect(withoutStream.intervention).toBe('output');
+  expect(withoutStream.publishBlock).toBeUndefined();
 });

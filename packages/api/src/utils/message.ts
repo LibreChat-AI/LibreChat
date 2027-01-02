@@ -471,9 +471,26 @@ export function withoutServerRecords<T extends object>(
     imageEdit?: unknown;
     pluginContext?: unknown;
     content?: unknown;
+    metadata?: unknown;
   };
   if (Array.isArray(rest.content)) {
     rest.content = withoutServerParts(rest.content);
+  }
+  if (
+    rest.metadata != null &&
+    typeof rest.metadata === 'object' &&
+    !Array.isArray(rest.metadata) &&
+    Object.prototype.hasOwnProperty.call(rest.metadata, 'responseClientToolOrigin')
+  ) {
+    const { responseClientToolOrigin: _origin, ...metadata } = rest.metadata as Record<
+      string,
+      unknown
+    >;
+    if (Object.keys(metadata).length > 0) {
+      Object.assign(rest, { metadata });
+    } else {
+      delete rest.metadata;
+    }
   }
   return withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]) as Omit<
     T,

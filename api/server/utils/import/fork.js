@@ -68,7 +68,7 @@ function cloneMessagesWithTimestamps(
       delete clonedMessage.subagentTranscript;
     }
 
-    saveCopiedMessage(importBatchBuilder, source, clonedMessage, nativeCopy);
+    saveCopiedMessage(importBatchBuilder, source, clonedMessage, nativeCopy, idMapping);
   }
 
   return idMapping;

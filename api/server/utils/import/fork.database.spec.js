@@ -1,17 +1,19 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
-const { Constants, EModelEndpoint, ForkOptions } = require('librechat-data-provider');
+const { Constants, ContentTypes, EModelEndpoint, ForkOptions } = require('librechat-data-provider');
 const {
   assertModelBoundContent,
   createSessionHandoff,
   providerBlockFields,
   orderHistory,
+  loadForegroundResponseHistory,
   extractDiscoveredToolsFromHistory,
   isContentFilterError,
 } = require('@librechat/api');
 const { formatAgentMessages, formatMessage } = require('@librechat/agents');
 const {
   createModels,
+  createMethods,
   createHandoffStore,
   runAsSystem,
   tenantStorage,
@@ -31,8 +33,11 @@ const {
   forkConversation,
   readForkTranscript,
   duplicateConversation,
+  forkSharedConversation,
   forkConversationWithAnchor,
+  cloneMessagesWithTimestamps,
 } = require('./fork');
+const { createImportBatchBuilder } = require('./importBatchBuilder');
 
 const owner = 'fork-owner';
 const tenantId = 'fork-tenant';
@@ -217,6 +222,224 @@ describe('forkConversation with excludeFiles (database)', () => {
       );
       expect(orderHistory({ ...branch, purpose: 'prompt' })).toEqual([head]);
     }
+  });
+
+  it('remaps caller tool origins in native copies and keeps outside imports from setting stops or origins', async () => {
+    const toolConvoId = 'caller-tool-conversation';
+    const call = {
+      id: 'call-1',
+      name: 'lookup',
+      args: '{"q":"a"}',
+      type: ContentTypes.TOOL_CALL,
+      clientToolCall: true,
+    };
+    const toolRows = [
+      {
+        messageId: 'u0',
+        parentMessageId: Constants.NO_PARENT,
+        text: 'earlier question',
+        isCreatedByUser: true,
+        isUserSubmitted: true,
+        sender: 'User',
+        metadata: { responseInputRole: 'user' },
+      },
+      {
+        messageId: 'a0',
+        parentMessageId: 'u0',
+        text: 'earlier answer',
+        isCreatedByUser: false,
+        isUserSubmitted: false,
+        sender: 'Agent',
+      },
+      {
+        messageId: 'u1',
+        parentMessageId: 'a0',
+        text: 'stopped question',
+        isCreatedByUser: true,
+        isUserSubmitted: true,
+        sender: 'User',
+        metadata: { responseInputRole: 'user' },
+      },
+      {
+        messageId: 'r1',
+        parentMessageId: 'u1',
+        text: '',
+        isCreatedByUser: false,
+        isUserSubmitted: false,
+        sender: 'Agent',
+        content: [
+          { type: ContentTypes.TEXT, text: 'Looking up' },
+          { type: ContentTypes.TOOL_CALL, tool_call: call },
+        ],
+        metadata: {
+          responseReceipt: {
+            outputLayout: [
+              { id: 'fc-1', type: 'function_call', callId: 'call-1', pendingClientTool: true },
+            ],
+            status: 'completed',
+            error: null,
+            background: false,
+            previousResponseId: null,
+            createdAt: 1,
+            completedAt: 2,
+          },
+        },
+      },
+      {
+        messageId: 't1',
+        parentMessageId: 'r1',
+        text: '',
+        isCreatedByUser: false,
+        isUserSubmitted: true,
+        sender: 'Agent',
+        content: [
+          {
+            type: ContentTypes.TOOL_CALL,
+            tool_call: {
+              ...call,
+              clientToolCall: true,
+              output: 'tool result',
+              runStepStatus: 'completed',
+            },
+          },
+        ],
+        metadata: {
+          responseInputRole: 'assistant',
+          responseClientToolOrigin: { responseId: 'r1', callIds: ['call-1'] },
+        },
+      },
+      {
+        messageId: 'r2',
+        parentMessageId: 't1',
+        text: 'Unavailable',
+        isCreatedByUser: false,
+        isUserSubmitted: false,
+        sender: 'Agent',
+        providerBlock: 'input',
+      },
+    ];
+    await runAsSystem(async () => {
+      await mongoose.models.Conversation.create({
+        conversationId: toolConvoId,
+        user: owner,
+        tenantId,
+        title: 'Caller Tool Chat',
+        endpoint: EModelEndpoint.agents,
+        model: 'agent-1',
+      });
+      await mongoose.models.Message.insertMany(
+        toolRows.map((row, index) => ({
+          ...row,
+          conversationId: toolConvoId,
+          user: owner,
+          tenantId,
+          endpoint: EModelEndpoint.agents,
+          model: 'agent-1',
+          createdAt: new Date(Date.UTC(2026, 0, 2, 0, index)),
+        })),
+      );
+    });
+    const dbMethods = createMethods(mongoose);
+    const createdShare = await tenantStorage.run({ tenantId, userId: owner }, () =>
+      dbMethods.createSharedLink(owner, toolConvoId, 'r2'),
+    );
+    const copies = [
+      await tenantStorage.run({ tenantId, userId: owner }, () =>
+        forkConversation({
+          requestUserId: owner,
+          originalConvoId: toolConvoId,
+          targetMessageId: 'r2',
+          option: ForkOptions.DIRECT_PATH,
+          records: true,
+        }),
+      ),
+      await tenantStorage.run({ tenantId, userId: owner }, () =>
+        duplicateConversation({ userId: owner, conversationId: toolConvoId }),
+      ),
+      await tenantStorage.run({ tenantId, userId: owner }, () =>
+        forkSharedConversation({
+          shareId: createdShare.shareId,
+          requestUserId: owner,
+          userRole: 'USER',
+          userTenantId: tenantId,
+          loadSnapshot: (options) =>
+            dbMethods.getSharedForkSnapshot(createdShare.shareId, undefined, options),
+        }),
+      ),
+    ];
+
+    for (const [index, { conversation }] of copies.entries()) {
+      const rows = await runAsSystem(() =>
+        mongoose.models.Message.find({ conversationId: conversation.conversationId })
+          .select('+providerBlock')
+          .sort({ createdAt: 1 })
+          .lean(),
+      );
+      const r1Copy = rows.find(
+        (row) => !row.isCreatedByUser && !row.isUserSubmitted && row.text === '',
+      );
+      const t1Copy = rows.find((row) => !row.isCreatedByUser && row.isUserSubmitted);
+      const r2Copy = rows.find((row) => row.text === 'Unavailable');
+      expect(t1Copy.metadata?.responseClientToolOrigin).toEqual({
+        responseId: r1Copy.messageId,
+        callIds: ['call-1'],
+      });
+      expect(r1Copy.messageId).not.toBe('r1');
+      expect(
+        orderHistory({ purpose: 'prompt', messages: rows, parentMessageId: r2Copy.messageId }).map(
+          (row) => row.text,
+        ),
+      ).toEqual(['earlier question', 'earlier answer']);
+      if (index < 2) {
+        const apiHistory = await tenantStorage.run({ tenantId, userId: owner }, () =>
+          loadForegroundResponseHistory(
+            {
+              conversationId: conversation.conversationId,
+              userId: owner,
+              previousResponseId: r2Copy.messageId,
+              ownBranch: true,
+            },
+            { getMessages: dbMethods.getMessages },
+          ),
+        );
+        expect(apiHistory.map((row) => row.text)).toEqual(['earlier question', 'earlier answer']);
+      }
+    }
+
+    const partialFork = await tenantStorage.run({ tenantId, userId: owner }, () =>
+      forkConversation({
+        requestUserId: owner,
+        originalConvoId: toolConvoId,
+        targetMessageId: 't1',
+        latestMessageId: 'r2',
+        splitAtTarget: true,
+        option: ForkOptions.DIRECT_PATH,
+        records: true,
+      }),
+    );
+    const partialRows = await runAsSystem(() =>
+      mongoose.models.Message.find({ conversationId: partialFork.conversation.conversationId })
+        .sort({ createdAt: 1 })
+        .lean(),
+    );
+    expect(partialRows[0].metadata?.responseClientToolOrigin).toBeUndefined();
+
+    const imported = await tenantStorage.run({ tenantId, userId: owner }, async () => {
+      const builder = createImportBatchBuilder(owner);
+      builder.startConversation(EModelEndpoint.agents);
+      cloneMessagesWithTimestamps(toolRows, builder);
+      const result = builder.finishConversation('Imported', new Date());
+      await builder.saveBatch();
+      return result.conversation.conversationId;
+    });
+    const importedRows = await runAsSystem(() =>
+      mongoose.models.Message.find({ conversationId: imported })
+        .select('+providerBlock')
+        .sort({ createdAt: 1 })
+        .lean(),
+    );
+    expect(importedRows.every((row) => row.providerBlock == null)).toBe(true);
+    expect(importedRows.every((row) => row.metadata?.responseClientToolOrigin == null)).toBe(true);
   });
 
   it('leaves the remote agent’s context with the original chat', async () => {
