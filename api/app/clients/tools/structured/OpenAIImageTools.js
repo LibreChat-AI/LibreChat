@@ -1,16 +1,17 @@
 const axios = require('axios');
-const { v4 } = require('uuid');
 const OpenAI = require('openai');
 const FormData = require('form-data');
 const { logger } = require('@librechat/data-schemas');
 const { tool } = require('@librechat/agents/langchain/tools');
-const { ContentTypes, EImageOutputType } = require('librechat-data-provider');
+const { EImageOutputType } = require('librechat-data-provider');
 const {
   formatToolError,
   oaiToolkit,
   assertImagePrompt,
   extractBaseURL,
-  readImageResult,
+  runImageOrder,
+  usesOwnImageKey,
+  sendImageGeneration,
   applyAxiosProxyConfig,
   getOutboundDispatcher,
   configuredRequestBudget,
@@ -23,7 +24,7 @@ const {
   resolveImageOutputFormat,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { getFiles } = require('~/models');
+const db = require('~/models');
 
 const displayMessage =
   "The tool displayed an image. All generated images are already plainly visible, so don't repeat the descriptions in detail. Do not list download links as they are available in the UI already. The user may download the images by clicking on them, but do not mention anything about downloading to the user.";
@@ -50,12 +51,6 @@ function returnValue(value) {
     return [displayMessage, value];
   }
   return value;
-}
-
-function createAbortHandler() {
-  return function () {
-    logger.debug('[ImageGenOAI] Image generation aborted');
-  };
 }
 
 /**
@@ -118,6 +113,14 @@ function createOpenAIImageTools(fields = {}) {
   }
 
   const imageFiles = fields.imageFiles ?? [];
+  const order = {
+    req,
+    db,
+    model: imageModel,
+    display: displayMessage,
+    save: fields.saveBase64Image,
+    own: usesOwnImageKey(fields.agentKey, apiKey, process.env.IMAGE_GEN_OAI_API_KEY),
+  };
 
   /**
    * Image Generation Tool
@@ -150,24 +153,14 @@ function createOpenAIImageTools(fields = {}) {
         );
       });
 
-      let resp;
-      /** @type {AbortSignal} */
-      let derivedSignal = null;
-      /** @type {() => void} */
-      let abortHandler = null;
-
-      try {
-        if (runnableConfig?.signal) {
-          derivedSignal = AbortSignal.any([runnableConfig.signal]);
-          abortHandler = createAbortHandler();
-          derivedSignal.addEventListener('abort', abortHandler, { once: true });
-        }
-
-        resp = await openai.images.generate(
+      const count = Math.min(Math.max(1, n), 10);
+      const text = replaceUnwantedChars(prompt);
+      const generate = (signal) =>
+        openai.images.generate(
           {
             model: imageModel,
-            prompt: replaceUnwantedChars(prompt),
-            n: Math.min(Math.max(1, n), 10),
+            prompt: text,
+            n: count,
             background,
             output_format,
             output_compression:
@@ -177,58 +170,33 @@ function createOpenAIImageTools(fields = {}) {
             quality,
             size,
           },
-          {
-            signal: derivedSignal,
-          },
+          { signal },
+        );
+      try {
+        return returnValue(
+          await runImageOrder({
+            ...order,
+            quality,
+            size,
+            prompt: text,
+            n: count,
+            references: 0,
+            signal: runnableConfig?.signal,
+            configurable: runnableConfig?.configurable,
+            options: {
+              format: output_format,
+              read: readRemoteFileBuffer,
+              baseUrl: baseURL,
+              tool: 'image_gen_oai',
+              redact: imageGenTool.redact ?? fields.redact,
+              secrets: [apiKey],
+            },
+            send: (signal) => sendImageGeneration(generate(signal)),
+          }),
         );
       } catch (error) {
         return returnValue(formatToolError(error, 'OpenAI image generation'));
-      } finally {
-        if (abortHandler && derivedSignal) {
-          derivedSignal.removeEventListener('abort', abortHandler);
-        }
       }
-
-      if (!resp) {
-        return returnValue(
-          'Something went wrong when trying to generate the image. The OpenAI API may be unavailable',
-        );
-      }
-
-      // GPT image models answer with base64; compatible servers may answer with a URL
-      // TODO: handle cost in `resp.usage`
-      const image = await readImageResult({
-        response: resp,
-        format: output_format,
-        read: readRemoteFileBuffer,
-        baseUrl: baseURL,
-        signal: runnableConfig?.signal,
-        tool: 'image_gen_oai',
-        redact: imageGenTool.redact ?? fields.redact,
-        secrets: [apiKey],
-      });
-
-      if (!image.ok) {
-        return returnValue(image.message);
-      }
-
-      const content = [
-        {
-          type: ContentTypes.IMAGE_URL,
-          image_url: {
-            url: image.url,
-          },
-        },
-      ];
-
-      const file_ids = [v4()];
-      const response = [
-        {
-          type: ContentTypes.TEXT,
-          text: displayMessage + `\n\ngenerated_image_id: "${file_ids[0]}"`,
-        },
-      ];
-      return [response, { content, file_ids }];
     },
     oaiToolkit.image_gen_oai,
   );
@@ -245,7 +213,7 @@ function createOpenAIImageTools(fields = {}) {
 
       /** Set when this call edits the image the user selected an area of. */
       const gate = await resolveImageEdit(req, image_ids, imageFiles, (ids) =>
-        getFiles(
+        db.getFiles(
           {
             user: req.user.id,
             file_id: { $in: ids },
@@ -277,11 +245,6 @@ function createOpenAIImageTools(fields = {}) {
 
       /** @type {Record<FileSources, undefined | NodeStreamDownloader<File>>} */
       const streamMethods = {};
-
-      /** @type {AbortSignal | undefined} */
-      let derivedSignal;
-      /** @type {() => void} */
-      let abortHandler = null;
 
       try {
         let areaNote = '';
@@ -322,7 +285,8 @@ function createOpenAIImageTools(fields = {}) {
             contentType: imageFile.type,
           });
         }
-        formData.append('prompt', replaceUnwantedChars(prompt) + areaNote);
+        const text = replaceUnwantedChars(prompt) + areaNote;
+        formData.append('prompt', text);
 
         /** @type {import('axios').RawAxiosHeaders} */
         let headers = {
@@ -335,17 +299,10 @@ function createOpenAIImageTools(fields = {}) {
           headers['Authorization'] = `Bearer ${apiKey}`;
         }
 
-        if (runnableConfig?.signal) {
-          derivedSignal = AbortSignal.any([runnableConfig.signal]);
-          abortHandler = createAbortHandler();
-          derivedSignal.addEventListener('abort', abortHandler, { once: true });
-        }
-
         /** @type {import('axios').AxiosRequestConfig} */
         const axiosConfig = {
           headers,
           ...closureConfig,
-          ...configuredRequestBudget(req?.config, 'imageGenerationMs', derivedSignal),
           baseURL,
         };
 
@@ -357,52 +314,35 @@ function createOpenAIImageTools(fields = {}) {
             ...axiosConfig.params,
           };
         }
-        const response = await axios.post('/images/edits', formData, axiosConfig);
-
-        const image = await readImageResult({
-          response: response.data,
-          format: output_format,
-          read: readRemoteFileBuffer,
-          baseUrl: baseURL,
-          signal: derivedSignal,
-          tool: 'image_edit_oai',
-          redact: imageEditTool.redact ?? fields.redact,
-          secrets: [apiKey],
-        });
-        if (!image.ok) {
-          return returnValue(image.message);
-        }
-
-        const content = [
-          {
-            type: ContentTypes.IMAGE_URL,
-            image_url: {
-              url: image.url,
+        return returnValue(
+          await runImageOrder({
+            ...order,
+            quality,
+            size,
+            prompt: text,
+            n: 1,
+            references: gate.files.length,
+            attach: attachArea,
+            ids: image_ids,
+            signal: runnableConfig?.signal,
+            configurable: runnableConfig?.configurable,
+            options: {
+              format: output_format,
+              read: readRemoteFileBuffer,
+              baseUrl: baseURL,
+              tool: 'image_edit_oai',
+              redact: imageEditTool.redact ?? fields.redact,
+              secrets: [apiKey],
             },
-          },
-        ];
-
-        const file_ids = [v4()];
-        const textResponse = [
-          {
-            type: ContentTypes.TEXT,
-            text:
-              displayMessage +
-              `\n\ngenerated_image_id: "${file_ids[0]}"\nreferenced_image_ids: ["${image_ids.join('", "')}"]`,
-          },
-        ];
-        const artifact = { content, file_ids };
-        const signing = {
-          toolName: 'image_edit_oai',
-          setting: req?.config?.fileConfig?.imageGeneration,
-        };
-        return [textResponse, attachArea(artifact, signing)];
+            send: (signal) =>
+              axios.post('/images/edits', formData, {
+                ...axiosConfig,
+                ...configuredRequestBudget(req?.config, 'imageGenerationMs', signal),
+              }),
+          }),
+        );
       } catch (error) {
         return returnValue(formatToolError(error, 'OpenAI image editing'));
-      } finally {
-        if (abortHandler && derivedSignal) {
-          derivedSignal.removeEventListener('abort', abortHandler);
-        }
       }
     },
     oaiToolkit.image_edit_oai,

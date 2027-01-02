@@ -20,6 +20,7 @@ const {
   verifyBase64Image,
   formatToolError,
   getBalanceConfig,
+  imageUsage,
   getEnvProxyDispatcher,
   warnUnsupportedSocks,
   getTransactionsConfig,
@@ -463,7 +464,13 @@ function createGeminiImageTool(fields = {}) {
         runnableConfig?.configurable?.run_id ??
         runnableConfig?.configurable?.requestBody?.messageId;
       recordTokenUsage({
-        usageMetadata: apiResponse.usageMetadata,
+        usageMetadata: imageUsage(
+          apiResponse.usageMetadata,
+          fields.agentKey,
+          fields,
+          process.env,
+          req?.config,
+        ),
         req,
         userId,
         messageId,

@@ -116,6 +116,7 @@ const {
   processFileURL,
   uploadImageBuffer,
   readRemoteFileBuffer,
+  saveBase64Image,
 } = require('~/server/services/Files/process');
 const { primeFiles: primeSearchFiles } = require('~/app/clients/tools/util/fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
@@ -1484,6 +1485,7 @@ async function loadAgentTools({
       processFileURL,
       uploadImageBuffer,
       readRemoteFileBuffer,
+      saveBase64Image,
       returnMetadata: true,
       mcpPermissionContext,
       requestScopedConnections: getMCPRequestContext(req, res),
@@ -1957,6 +1959,7 @@ async function loadToolsForExecution({
         processFileURL,
         uploadImageBuffer,
         readRemoteFileBuffer,
+        saveBase64Image,
         returnMetadata: true,
         mcpAvailableTools,
         /** Initialization's COMPLETE audit snapshot — reused so a transient
