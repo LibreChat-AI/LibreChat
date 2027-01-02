@@ -33,7 +33,7 @@ const MAX_ABORT_TARGET_LENGTH = 512;
 
 /** The concrete stream id an abort request names, in the route's own order. The `new`
  *  placeholder names none: its fallback reads the active chat list, which holds no child. */
-function abortTargetId(body: unknown): string | null {
+export function abortTargetId(body: unknown): string | null {
   if (body == null || typeof body !== 'object') return null;
   const { streamId, conversationId, abortKey } = body as Record<string, unknown>;
   const prefix = typeof abortKey === 'string' ? abortKey.split(':')[0] : undefined;

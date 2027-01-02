@@ -1,5 +1,6 @@
 import { v4 } from 'uuid';
 import {
+  Constants,
   PermissionBits,
   codeOutputDownload,
   chatResume,
@@ -158,12 +159,18 @@ export function createChatBackend({
       request(`${path}/${encodeURIComponent(payload.endpoint ?? '')}`, payload, options?.signal),
     getStatus: (id, signal) =>
       request<ChatStreamStatus>(`${path}/status/${encodeURIComponent(id)}`, undefined, signal),
-    abort: ({ chatId, streamId, generationCreatedAt }) =>
-      request<ChatAbortResult>(`${path}/abort`, {
-        conversationId: chatId,
-        streamId,
-        generationCreatedAt,
-      }),
+    abort: ({ chatId, streamId, generationCreatedAt, clientRequestId }, options) =>
+      request<ChatAbortResult>(
+        `${path}/abort`,
+        chatId === Constants.NEW_CONVO && streamId == null && clientRequestId != null
+          ? { clientRequestId }
+          : {
+              conversationId: chatId,
+              streamId,
+              generationCreatedAt,
+            },
+        options?.signal,
+      ),
   });
   return {
     ...transport,

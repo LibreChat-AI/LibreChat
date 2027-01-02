@@ -9,9 +9,7 @@ import type {
   ChatStream,
   ChatTransport,
   ChatSendResult,
-  ChatAbortResult,
   ChatSendRequest,
-  ChatAbortRequest,
   ChatStreamStatus,
   ChatTransportError,
   ChatReconnectRequest,
@@ -60,7 +58,7 @@ export type GenerationTransportInit = {
   /** Starts a turn some other way than `start`; takes precedence over it. */
   sendMessages?: (request: ChatSendRequest) => Promise<ChatSendResult>;
   /** Stops a generation. Without it a stop is refused. */
-  abort?: (request: ChatAbortRequest) => Promise<ChatAbortResult>;
+  abort?: ChatTransport['abort'];
 };
 
 const transportError = (
@@ -442,13 +440,13 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
       }
       return null;
     },
-    abort(request) {
+    abort(...args) {
       if (init.abort == null) {
         return Promise.reject(
           transportError('This transport cannot stop a generation', 'ERR_VIEW_ONLY'),
         );
       }
-      return init.abort(request);
+      return init.abort(...args);
     },
     getStatus: (conversationId) => init.getStatus(conversationId),
   };

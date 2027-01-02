@@ -1,5 +1,4 @@
 import { useLocalize } from '@librechat/client';
-import { Constants } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import type { ChatMentionSource } from '../../react/mentions';
 import { ChatComposer } from '../composer/ChatComposer';
@@ -51,7 +50,7 @@ export function ChatPanelComposer({
           onStop={recovering ? stop : undefined}
           onSend={async (text) => {
             if (!submit) return false;
-            const result = await submit(text, tail ?? Constants.NO_PARENT);
+            const result = await submit(text, { tail });
             const accepted = !erred(result);
             if (accepted) refresh();
             return { accepted, cause: causeIn(result) };
