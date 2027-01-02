@@ -19,6 +19,9 @@ export interface MenuItemProps {
   shortcut?: string;
   show?: boolean;
   disabled?: boolean;
+  /** The item's own press is being carried out. It is disabled and keeps the focus, so that a
+   *  second press of Enter does nothing instead of reaching the next item. */
+  pending?: boolean;
   separate?: boolean;
   hideOnClick?: boolean;
   dialog?: React.ReactElement;
