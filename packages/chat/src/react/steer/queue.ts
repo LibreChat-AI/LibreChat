@@ -137,6 +137,13 @@ export const pendingQueuedTurnEnqueueIdsByConvoId: Family<string[]> = atomFamily
   (_conversationId: string) => atom<string[]>([]),
 );
 
+/** Server `queuedTurnId`s being handed off to `POST /steer` (or already retired by its 202),
+ * suppressed from receipt reconciliation so in-flight polls neither double-display nor collide
+ * with leftover conversion. */
+export const suppressedSteerQueuedTurnIdsByConvoId: Family<string[]> = atomFamily(
+  (_conversationId: string) => atom<string[]>([]),
+);
+
 /** The oldest terminal epoch in a queue of them, behind the nullable one-shot API stream writers
  * use: writing a signal appends it, writing `null` consumes only the visible (oldest) one, and
  * `RESET` clears them all. */
@@ -339,6 +346,7 @@ export function resetQueueFamilies(): void {
   clearFamily(queuedMessagesByConvoId);
   clearFamily(settledQueuedTurnReceiptsByConvoId);
   clearFamily(pendingQueuedTurnEnqueueIdsByConvoId);
+  clearFamily(suppressedSteerQueuedTurnIdsByConvoId);
   clearFamily(pendingRunEndsByConvoId);
   clearFamily(pendingRunEndByConvoId);
   clearFamily(drainAfterAbortByIndex);
@@ -360,6 +368,9 @@ export function clearQueueState(store: QueueStore): void {
   }
   for (const param of [...pendingQueuedTurnEnqueueIdsByConvoId.getParams()]) {
     store.set(pendingQueuedTurnEnqueueIdsByConvoId(param), []);
+  }
+  for (const param of [...suppressedSteerQueuedTurnIdsByConvoId.getParams()]) {
+    store.set(suppressedSteerQueuedTurnIdsByConvoId(param), []);
   }
   for (const param of [...pendingRunEndsByConvoId.getParams()]) {
     store.set(pendingRunEndsByConvoId(param), []);

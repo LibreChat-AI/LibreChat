@@ -1224,20 +1224,23 @@ describe('Queue', () => {
       expect(screen.getByLabelText('Remove message')).toBeDisabled();
     });
 
-    it('lets the owner remove an admission the server gave up confirming', () => {
-      renderQueue([
-        queued({
-          server: { id: 'server-q1', status: 'rejected', errorCode: 'ADMISSION_UNCONFIRMED' },
-        }),
-      ]);
+    it.each(['ADMISSION_UNCONFIRMED', 'STEER_DELIVERY_UNCERTAIN'] as const)(
+      'lets the owner remove a %s row with the unconfirmed-delivery label and hint',
+      (errorCode) => {
+        renderQueue([
+          queued({
+            server: { id: 'server-q1', status: 'rejected', errorCode },
+          }),
+        ]);
 
-      expect(screen.getByText('Delivery unconfirmed')).toHaveAttribute(
-        'title',
-        expect.stringContaining('Check the conversation before sending it again'),
-      );
-      expect(screen.queryByText('Awaiting reconciliation')).not.toBeInTheDocument();
-      expect(screen.getByLabelText('Remove message')).toBeEnabled();
-    });
+        expect(screen.getByText('Delivery unconfirmed')).toHaveAttribute(
+          'title',
+          expect.stringContaining('Check the conversation before sending it again'),
+        );
+        expect(screen.queryByText('Awaiting reconciliation')).not.toBeInTheDocument();
+        expect(screen.getByLabelText('Remove message')).toBeEnabled();
+      },
+    );
 
     it.each(['PARENT_NOT_FOUND', 'PREDECESSOR_ABORTED', 'PREDECESSOR_FAILED'])(
       'explains a promoted steer held after its run was interrupted (%s)',
@@ -1493,6 +1496,27 @@ describe('Queue', () => {
     it('offers nothing on a recovered row', () => {
       renderQueue([queued({ recoverySteerId: 'srv-1' })]);
       expect(screen.queryByTestId('queued-interrupt-now')).not.toBeInTheDocument();
+    });
+
+    it('disables Try again and Send anyway for server rows when Send now is unavailable', () => {
+      const refusal = { plugin: 'guard', failed: true, canSend: true } as const;
+      renderQueue(
+        [
+          queued({
+            id: 'srv-refused',
+            text: 'server row',
+            server: { id: 'qt-1', status: 'queued' },
+            refusal,
+          }),
+          queued({ id: 'local-refused', text: 'local row', refusal }),
+        ],
+        approvalPausedSteering,
+      );
+      const [serverRow, localRow] = screen.getAllByTestId('queued-message-row');
+      expect(within(serverRow).getByRole('button', { name: 'Try again' })).toBeDisabled();
+      expect(within(serverRow).getByRole('button', { name: 'Send anyway' })).toBeDisabled();
+      expect(within(localRow).getByRole('button', { name: 'Try again' })).toBeEnabled();
+      expect(within(localRow).getByRole('button', { name: 'Send anyway' })).toBeEnabled();
     });
   });
 

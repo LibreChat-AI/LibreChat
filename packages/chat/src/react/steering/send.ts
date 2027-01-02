@@ -114,6 +114,10 @@ export default function useQueuedSend({
       }
       const taken = origin.item;
       if (duringRunActive && canSteer) {
+        const queuedTurnId =
+          taken.server?.status === 'queued' || taken.server?.status === 'rejected'
+            ? taken.server.id
+            : undefined;
         const consumed = submitSteer(
           taken.text,
           taken.files,
@@ -121,6 +125,8 @@ export default function useQueuedSend({
           {
             ...(opts?.preempt === true && { preempt: true }),
             queuedOrigin: origin,
+            ...(queuedTurnId != null && { queuedTurnId }),
+            ...(taken.sendUnchecked === true && { sendUnchecked: true }),
           },
         );
         if (!consumed) {
@@ -199,12 +205,26 @@ export default function useQueuedSend({
   const sendQueuedNow = useCallback(
     (item: QueuedMessage, opts?: { preempt?: boolean }) => {
       /* A reasoning override belongs to the next provider request and cannot
-         be injected into the one already running. Refuse before cancelling a
-         durable server row, so it keeps its crash-safe ownership. */
-      if (duringRunActive && item.reasoningOverride != null) {
+         be injected into the one already running, and a paused/non-steerable
+         live run cannot take an immediate send either. Refuse before
+         cancelling a durable server row so it keeps its crash-safe ownership. */
+      if (
+        (duringRunActive && item.reasoningOverride != null) ||
+        (isSubmitting &&
+          (!duringRunActive ||
+            !canSteer ||
+            item.recoverySteerId != null ||
+            item.deliveryUncertain === true))
+      ) {
         return;
       }
-      if (item.server == null) {
+      if (
+        item.server == null ||
+        (duringRunActive &&
+          canSteer &&
+          item.server.id != null &&
+          (item.server.status === 'queued' || item.server.status === 'rejected'))
+      ) {
         sendLocalQueuedNow(item, opts);
         return;
       }
@@ -223,7 +243,7 @@ export default function useQueuedSend({
           queuedActionClaimsRef.current.delete(item.id);
         });
     },
-    [isSubmitting, duringRunActive, discardQueued, sendLocalQueuedNow],
+    [isSubmitting, duringRunActive, canSteer, discardQueued, sendLocalQueuedNow],
   );
 
   return useMemo(

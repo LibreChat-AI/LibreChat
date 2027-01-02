@@ -38,6 +38,9 @@ jest.mock('~/models', () => ({
   getFiles: jest.fn(),
   holdFiles: jest.fn(),
   updateFilesUsage: jest.fn(),
+  claimAgentQueuedTurnForSteer: jest.fn(),
+  confirmAgentQueuedTurnSteerLease: jest.fn(),
+  releaseAgentQueuedTurn: jest.fn(),
 }));
 
 const { Permissions, PermissionTypes, PermissionBits } = require('librechat-data-provider');
@@ -102,7 +105,15 @@ describe('SteerController (wrapper)', () => {
       { conversationId: 'c1', text: 'hello', files: [{ file_id: 'f1' }] },
       {
         generationProtocolVersion: 1,
+        pluginHookSource: undefined,
         signal: expect.any(AbortSignal),
+        queuedTurns: {
+          claim: expect.any(Function),
+          confirmLease: expect.any(Function),
+          release: expect.any(Function),
+          cancel: expect.any(Function),
+          expedite: expect.any(Function),
+        },
         getFiles: expect.any(Function),
         holdFiles: expect.any(Function),
         createChatExpirationDate: expect.any(Function),

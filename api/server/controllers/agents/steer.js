@@ -3,6 +3,7 @@ const {
   handleSteerRequest,
   handleSteerCancel,
   handleSteerArm,
+  getPluginHookSource,
 } = require('@librechat/api');
 const {
   logger,
@@ -97,6 +98,15 @@ const createAgentAccessCheck =
     });
   };
 
+const queuedTurns = {
+  claim: db.claimAgentQueuedTurnForSteer,
+  confirmLease: db.confirmAgentQueuedTurnSteerLease,
+  release: db.releaseAgentQueuedTurn,
+  cancel: (input) => require('~/server/services/Agents/triggers').cancelAgentQueuedTurn(input),
+  expedite: (input) =>
+    require('~/server/services/Agents/triggers').expediteCompletionWakeups(input),
+};
+
 /**
  * POST /api/agents/chat/steer
  *
@@ -122,8 +132,10 @@ const runSteerController = async (req, res, requireIdempotentDelivery) => {
     const { status, body } = await handleSteerRequest(req.user ?? {}, req.body ?? {}, {
       generationProtocolVersion,
       config: req.config,
+      pluginHookSource: getPluginHookSource(),
       signal: abortController.signal,
       ...(requireIdempotentDelivery && { requireIdempotentDelivery: true }),
+      queuedTurns,
       getFiles: db.getFiles,
       holdFiles: db.holdFiles,
       createChatExpirationDate,

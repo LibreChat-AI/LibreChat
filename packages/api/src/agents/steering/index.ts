@@ -24,6 +24,7 @@ export {
 export type {
   SteerRequestBody,
   SteerRequestDeps,
+  SteerQueuedTurnDeps,
   SteerRunContext,
   SteerCancelBody,
   SteerFileFetcher,

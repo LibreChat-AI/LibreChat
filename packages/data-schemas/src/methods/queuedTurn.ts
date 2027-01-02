@@ -44,6 +44,12 @@ const CLAIM_LANE_INDEX = 'agent_queued_turn_claim_lane';
 const ADMISSION_STARTED_LANE_INDEX = 'agent_queued_turn_admission_started_lane';
 const ACTIVE_CAPACITY_INDEX = 'agent_queued_turn_active_capacity';
 const NAMESPACE_EXISTS = 48;
+const STEER_CLAIM_BY = 'steer';
+const STEER_ENQUEUING_BY = 'steer:enqueuing';
+const STEER_UNCERTAIN_FAILURE = {
+  code: 'STEER_DELIVERY_UNCERTAIN',
+  message: 'Delivery could not be confirmed. Review this message before sending it again.',
+};
 
 /** A turn that waits for its sender because the run before it was stopped. */
 const HELD_BY_STOP = {
@@ -128,6 +134,14 @@ export interface AgentQueuedTurnOwnerScope {
   user: Types.ObjectId;
   tenantId?: string;
 }
+
+type AgentQueuedTurnUserRef = Types.ObjectId | string;
+type AgentQueuedTurnOwnerRef = Omit<AgentQueuedTurnOwnerScope, 'user'> & {
+  user: AgentQueuedTurnUserRef;
+};
+type AgentQueuedTurnClaimFenceRef = Omit<AgentQueuedTurnClaimFence, 'user'> & {
+  user: AgentQueuedTurnUserRef;
+};
 
 export interface AgentQueuedTurnConversationScope extends AgentQueuedTurnOwnerScope {
   conversationId: string;
@@ -349,11 +363,12 @@ export interface AgentQueuedTurnMethods {
     input: AgentQueuedTurnConversationScope & { queuedTurnId: string; at?: Date },
   ) => Promise<boolean>;
   cancelAgentQueuedTurn: (
-    input: AgentQueuedTurnOwnerScope & {
+    input: AgentQueuedTurnOwnerRef & {
       queuedTurnId: string;
       conversationId?: string;
       settledAt?: Date;
       resend?: boolean;
+      steerClaimId?: string;
     },
   ) => Promise<CancelAgentQueuedTurnResult>;
   getAgentQueuedTurnResentAt: (input: AgentQueuedTurnConversationScope) => Promise<Date | null>;
@@ -368,10 +383,23 @@ export interface AgentQueuedTurnMethods {
       abortedRunCreatedAt?: number;
     },
   ) => Promise<ClaimAgentQueuedTurnResult>;
+  claimAgentQueuedTurnForSteer: (
+    input: AgentQueuedTurnClaimFenceRef & { leaseUntil: Date },
+  ) => Promise<
+    | {
+        outcome: 'claimed';
+        availableAt: Date;
+        held?: { settledAt: Date; failure: AgentQueuedTurnFailure };
+      }
+    | { outcome: 'invalid' | 'not_found' | 'already_handled' | 'blocked' | 'not_steerable' }
+  >;
+  confirmAgentQueuedTurnSteerLease: (
+    input: AgentQueuedTurnClaimFenceRef & { now?: Date; leaseUntil: Date },
+  ) => Promise<boolean>;
   /** Whether a queued user turn owns the conversation's next admission. */
   hasPendingAgentQueuedTurn: (input: AgentQueuedTurnPrecedenceInput) => Promise<boolean>;
   releaseAgentQueuedTurn: (
-    input: AgentQueuedTurnClaimFence &
+    input: AgentQueuedTurnClaimFenceRef &
       (
         | { disposition: 'retry'; availableAt: Date; waiting?: true }
         | {
@@ -1627,24 +1655,31 @@ export function createAgentQueuedTurnMethods(
       );
     }
     const scope = conversationScope(input);
-    const [active, dead, known] = await Promise.all([
-      Turn()
-        .find({ ...scope, status: { $in: ['queued', 'claimed'] } })
-        .sort({ priority: -1, sequence: 1 })
-        .limit(MAX_ACTIVE_AGENT_QUEUED_TURNS)
-        .lean<IAgentQueuedTurn[]>(),
-      Turn()
-        .find({ ...scope, status: 'dead' })
-        .sort({ sequence: -1 })
-        .limit(MAX_ACTIVE_AGENT_QUEUED_TURNS)
-        .lean<IAgentQueuedTurn[]>(),
-      clientRequestIds.length === 0
-        ? Promise.resolve([])
-        : Turn()
-            .find({ ...scope, clientRequestId: { $in: clientRequestIds } })
-            .limit(clientRequestIds.length)
-            .lean<IAgentQueuedTurn[]>(),
-    ]);
+    const readReceipts = () =>
+      Promise.all([
+        Turn()
+          .find({ ...scope, status: { $in: ['queued', 'claimed'] } })
+          .sort({ priority: -1, sequence: 1 })
+          .limit(MAX_ACTIVE_AGENT_QUEUED_TURNS)
+          .lean<IAgentQueuedTurn[]>(),
+        Turn()
+          .find({ ...scope, status: 'dead' })
+          .sort({ sequence: -1 })
+          .limit(MAX_ACTIVE_AGENT_QUEUED_TURNS)
+          .lean<IAgentQueuedTurn[]>(),
+        clientRequestIds.length === 0
+          ? Promise.resolve([])
+          : Turn()
+              .find({ ...scope, clientRequestId: { $in: clientRequestIds } })
+              .limit(clientRequestIds.length)
+              .lean<IAgentQueuedTurn[]>(),
+      ]);
+    let [active, dead, known] = await readReceipts();
+    const now = new Date();
+    if ([...active, ...dead].some((turn) => isExpiredSteerClaim(turn, now))) {
+      await recoverExpiredSteerClaims(scope, now);
+      [active, dead, known] = await readReceipts();
+    }
     const turns = new Map<string, IAgentQueuedTurn>();
     for (const turn of [...active, ...dead, ...known]) {
       if (turn._id != null) {
@@ -1691,21 +1726,35 @@ export function createAgentQueuedTurnMethods(
   }
 
   async function cancelAgentQueuedTurn(
-    input: AgentQueuedTurnOwnerScope & {
+    input: AgentQueuedTurnOwnerRef & {
       queuedTurnId: string;
       conversationId?: string;
       settledAt?: Date;
       /** The sender takes the turn out of the queue to send it at once. */
       resend?: boolean;
+      /** Steer handoff fence: only this claim may cancel while `steer:enqueuing` is active. */
+      steerClaimId?: string;
     },
   ): Promise<CancelAgentQueuedTurnResult> {
     const settledAt = input.settledAt ?? new Date();
+    if (!mongoose.Types.ObjectId.isValid(input.user)) return { outcome: 'not_found', turn: null };
     const scope = {
-      ...ownerScope(input),
+      ...ownerScope({ ...input, user: new mongoose.Types.ObjectId(input.user) }),
       ...(input.conversationId != null && {
         conversationId: requireBoundedString(input.conversationId, 256),
       }),
     };
+    const steerFence =
+      input.steerClaimId != null
+        ? [
+            { claimBy: { $ne: STEER_ENQUEUING_BY } },
+            { claimId: requireBoundedString(input.steerClaimId, 128) },
+          ]
+        : [
+            { claimBy: { $ne: STEER_ENQUEUING_BY } },
+            { claimUntil: { $lte: settledAt } },
+            { claimUntil: { $exists: false } },
+          ];
     const turn = await Turn()
       .findOneAndUpdate(
         {
@@ -1713,6 +1762,7 @@ export function createAgentQueuedTurnMethods(
           _id: input.queuedTurnId,
           status: { $in: ['queued', 'claimed', 'dead'] },
           admissionStartedAt: { $exists: false },
+          $or: steerFence,
         },
         {
           $set: {
@@ -2224,9 +2274,15 @@ export function createAgentQueuedTurnMethods(
       throw new TypeError('Agent queued turn lease must end after claim time');
     }
     const scope = conversationScope(input);
-    const expected = await Turn()
+    let expected = await Turn()
       .findOne({ ...scope, _id: input.queuedTurnId })
       .lean<IAgentQueuedTurn>();
+    if (expected?.status === 'claimed' && isExpiredSteerClaim(expected, input.now)) {
+      await recoverExpiredSteerClaims(scope, input.now);
+      expected = await Turn()
+        .findOne({ ...scope, _id: input.queuedTurnId })
+        .lean<IAgentQueuedTurn>();
+    }
     if (
       expected == null ||
       expected.laneId == null ||
@@ -2244,7 +2300,7 @@ export function createAgentQueuedTurnMethods(
     if (laneExists == null) {
       return { outcome: 'missing', claim: null };
     }
-    const competingReservation = await Turn().exists({
+    const competingFilter: QueryFilter<IAgentQueuedTurnDocument> = {
       ...laneScope,
       _id: { $ne: input.queuedTurnId },
       $or: [
@@ -2258,9 +2314,19 @@ export function createAgentQueuedTurnMethods(
           'terminalReceipt.failure.code': 'ADMISSION_INDETERMINATE',
         },
       ],
-    });
+    };
+    const competingReservation = await Turn()
+      .findOne(competingFilter)
+      .select({ claimBy: 1, claimUntil: 1 })
+      .lean<Pick<IAgentQueuedTurn, 'claimBy' | 'claimUntil'>>();
     if (competingReservation != null) {
-      return { outcome: 'blocked', claim: null };
+      if (!isExpiredSteerClaim(competingReservation, input.now)) {
+        return { outcome: 'blocked', claim: null };
+      }
+      await recoverExpiredSteerClaims(scope, input.now);
+      if ((await Turn().exists(competingFilter)) != null) {
+        return { outcome: 'blocked', claim: null };
+      }
     }
     if (
       expected.status === 'claimed' &&
@@ -2342,6 +2408,7 @@ export function createAgentQueuedTurnMethods(
             { status: 'queued', admissionSlot: { $exists: false } },
             {
               status: 'claimed',
+              claimBy: { $ne: STEER_ENQUEUING_BY },
               claimUntil: { $lte: input.now },
               admissionStartedAt: { $exists: false },
             },
@@ -2386,6 +2453,161 @@ export function createAgentQueuedTurnMethods(
     return racedClaim == null
       ? { outcome: 'blocked', claim: null }
       : { outcome: 'replayed', claim: racedClaim };
+  }
+
+  function isExpiredSteerClaim(
+    turn: Pick<IAgentQueuedTurn, 'claimBy' | 'claimUntil'>,
+    now: Date,
+  ): boolean {
+    return (
+      (turn.claimBy === STEER_CLAIM_BY || turn.claimBy === STEER_ENQUEUING_BY) &&
+      turn.claimUntil != null &&
+      turn.claimUntil.getTime() <= now.getTime()
+    );
+  }
+
+  async function recoverExpiredSteerClaims(
+    scope: ReturnType<typeof conversationScope>,
+    now: Date,
+  ): Promise<void> {
+    await Promise.all([
+      Turn().updateMany(
+        { ...scope, status: 'claimed', claimBy: STEER_CLAIM_BY, claimUntil: { $lte: now } },
+        {
+          $set: { status: 'queued' },
+          $unset: { admissionSlot: 1, claimId: 1, claimBy: 1, claimUntil: 1 },
+        },
+      ),
+      Turn().updateMany(
+        { ...scope, status: 'dead', claimBy: STEER_CLAIM_BY, claimUntil: { $lte: now } },
+        { $unset: { claimId: 1, claimBy: 1, claimUntil: 1 } },
+      ),
+      Turn().updateMany(
+        {
+          ...scope,
+          status: { $in: ['claimed', 'dead'] },
+          claimBy: STEER_ENQUEUING_BY,
+          claimUntil: { $lte: now },
+        },
+        {
+          $set: {
+            status: 'dead',
+            terminalReceipt: { outcome: 'dead', settledAt: now, failure: STEER_UNCERTAIN_FAILURE },
+          },
+          $unset: { activeSlot: 1, admissionSlot: 1, claimId: 1, claimBy: 1, claimUntil: 1 },
+        },
+      ),
+    ]);
+  }
+
+  async function confirmAgentQueuedTurnSteerLease(
+    input: AgentQueuedTurnClaimFenceRef & { now?: Date; leaseUntil: Date },
+  ): Promise<boolean> {
+    if (!mongoose.Types.ObjectId.isValid(input.queuedTurnId)) return false;
+    if (!mongoose.Types.ObjectId.isValid(input.user)) return false;
+    const scope = conversationScope({ ...input, user: new mongoose.Types.ObjectId(input.user) });
+    const res = await Turn().updateOne(
+      {
+        ...scope,
+        _id: input.queuedTurnId,
+        status: { $in: ['claimed', 'dead'] },
+        claimId: requireBoundedString(input.claimId, 128),
+        claimBy: requireBoundedString(input.claimBy, 256),
+        claimUntil: { $gt: input.now ?? new Date() },
+      },
+      { $set: { claimBy: STEER_ENQUEUING_BY, claimUntil: input.leaseUntil } },
+    );
+    return res.modifiedCount === 1;
+  }
+
+  async function claimAgentQueuedTurnForSteer(
+    input: AgentQueuedTurnClaimFenceRef & { leaseUntil: Date },
+  ): ReturnType<AgentQueuedTurnMethods['claimAgentQueuedTurnForSteer']> {
+    if (!mongoose.Types.ObjectId.isValid(input.queuedTurnId)) return { outcome: 'invalid' };
+    if (!mongoose.Types.ObjectId.isValid(input.user)) return { outcome: 'not_found' };
+    const scope = conversationScope({ ...input, user: new mongoose.Types.ObjectId(input.user) });
+    const lease = {
+      claimId: requireBoundedString(input.claimId, 128),
+      claimBy: requireBoundedString(input.claimBy, 256),
+      claimUntil: input.leaseUntil,
+    };
+    const queued = await Turn()
+      .findOneAndUpdate(
+        {
+          ...scope,
+          _id: input.queuedTurnId,
+          status: 'queued',
+          admissionSlot: { $exists: false },
+          admissionStartedAt: { $exists: false },
+        },
+        { $set: { status: 'claimed', admissionSlot: true, ...lease } },
+        { returnDocument: 'before' },
+      )
+      .lean<IAgentQueuedTurn>()
+      .catch((e: unknown) =>
+        (e as DuplicateKeyError).code === DUPLICATE_KEY ? null : Promise.reject(e),
+      );
+    if (queued != null) {
+      return { outcome: 'claimed', availableAt: queued.availableAt };
+    }
+    const now = new Date();
+    const dead = await Turn()
+      .findOneAndUpdate(
+        {
+          ...scope,
+          _id: input.queuedTurnId,
+          status: 'dead',
+          claimBy: { $ne: STEER_ENQUEUING_BY },
+          admissionStartedAt: { $exists: false },
+          'terminalReceipt.failure': { $exists: true },
+          'terminalReceipt.failure.code': { $ne: 'ADMISSION_INDETERMINATE' },
+          $or: [{ claimUntil: { $exists: false } }, { claimUntil: { $lte: now } }],
+        },
+        { $set: lease },
+        { returnDocument: 'before' },
+      )
+      .lean<IAgentQueuedTurn>();
+    if (dead != null && dead.terminalReceipt?.failure != null) {
+      return {
+        outcome: 'claimed',
+        availableAt: dead.availableAt,
+        held: { settledAt: dead.terminalReceipt.settledAt, failure: dead.terminalReceipt.failure },
+      };
+    }
+    const cur = await Turn()
+      .findOne({ ...scope, _id: input.queuedTurnId })
+      .select({
+        status: 1,
+        claimBy: 1,
+        claimUntil: 1,
+        admissionStartedAt: 1,
+        'terminalReceipt.failure.code': 1,
+      })
+      .lean<
+        Pick<
+          IAgentQueuedTurn,
+          'status' | 'claimBy' | 'claimUntil' | 'admissionStartedAt' | 'terminalReceipt'
+        >
+      >();
+    if (!cur) return { outcome: 'not_found' };
+    const checkNow = new Date();
+    if (isExpiredSteerClaim(cur, checkNow)) {
+      await recoverExpiredSteerClaims(scope, checkNow);
+      return { outcome: 'blocked' };
+    }
+    if (cur.status === 'queued') return { outcome: 'blocked' };
+    if (
+      cur.status === 'dead' &&
+      cur.admissionStartedAt == null &&
+      cur.terminalReceipt?.failure?.code !== 'ADMISSION_INDETERMINATE'
+    ) {
+      return cur.claimUntil != null && cur.claimUntil.getTime() > checkNow.getTime()
+        ? { outcome: 'already_handled' }
+        : { outcome: 'blocked' };
+    }
+    return ['claimed', 'cancelled', 'admitted'].includes(cur.status)
+      ? { outcome: 'already_handled' }
+      : { outcome: 'not_steerable' };
   }
 
   /**
@@ -2505,7 +2727,7 @@ export function createAgentQueuedTurnMethods(
   }
 
   async function releaseAgentQueuedTurn(
-    input: AgentQueuedTurnClaimFence &
+    input: AgentQueuedTurnClaimFenceRef &
       (
         | { disposition: 'retry'; availableAt: Date; waiting?: true }
         | {
@@ -2515,10 +2737,15 @@ export function createAgentQueuedTurnMethods(
           }
       ),
   ): Promise<ReleaseAgentQueuedTurnResult> {
+    if (!mongoose.Types.ObjectId.isValid(input.user)) return { outcome: 'conflict', turn: null };
+    const scope = conversationScope({ ...input, user: new mongoose.Types.ObjectId(input.user) });
     const fence = {
-      ...conversationScope(input),
+      ...scope,
       _id: input.queuedTurnId,
-      status: 'claimed' as const,
+      status:
+        input.disposition === 'dead'
+          ? ({ $in: ['claimed', 'dead'] } as const)
+          : ('claimed' as const),
       claimId: requireBoundedString(input.claimId, 128),
       claimBy: requireBoundedString(input.claimBy, 256),
     };
@@ -2579,7 +2806,7 @@ export function createAgentQueuedTurnMethods(
       };
     }
     const current = await Turn()
-      .findOne({ ...conversationScope(input), _id: input.queuedTurnId })
+      .findOne({ ...scope, _id: input.queuedTurnId })
       .lean<IAgentQueuedTurn>();
     return {
       outcome: 'conflict',
@@ -3680,6 +3907,8 @@ export function createAgentQueuedTurnMethods(
     cancelAgentQueuedTurn,
     getAgentQueuedTurnResentAt,
     claimNextAgentQueuedTurn,
+    claimAgentQueuedTurnForSteer,
+    confirmAgentQueuedTurnSteerLease,
     hasPendingAgentQueuedTurn,
     beginAgentQueuedTurnAdmission,
     releaseAgentQueuedTurn,

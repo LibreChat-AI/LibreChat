@@ -1,10 +1,13 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { v4 } from 'uuid';
+import { useStore } from 'jotai';
 import type { TMessage, CodeApprovalMode } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
 import type {
   SteerAttempt,
   PendingSteer,
+  ChatSteerResult,
+  ChatTransportError,
   SubmitSteerOptions,
   QueuedMessageOrigin,
   QueuedMessageContext,
@@ -16,12 +19,14 @@ import type { QueueRows } from './rows';
 import {
   steerAttemptChip,
   routeSteerFailure,
+  getSteerErrorCode,
   canPromoteLeftover,
   readPluginRefusalError,
   carriedSteerContext,
   createSteerDispatch,
   supportsGenerationProtocolV2,
 } from '../../core';
+import { suppressedSteerQueuedTurnIdsByConvoId } from '../steer/queue';
 import { useSteerRehome } from './useSteerCancel';
 import useSteerConvert from './useSteerConvert';
 import { useSteerHost } from '../steer/host';
@@ -65,17 +70,31 @@ export default function useSubmitSteer({
   codeApprovalMode?: CodeApprovalMode;
 }): SubmitSteer {
   const host = useSteerHost();
+  const jotaiStore = useStore();
   const localize = host.useLocalize();
   const notify = host.useNotify();
   const convertSteersToQueued = useSteerConvert();
   /* The single boundary a steer's words return through, wherever the cancel
      that reclaimed them was decided. */
   const rehomeSteer = useSteerRehome(conversationId);
-  /** `mutate` is a stable callback; the mutation result objects are fresh
-   * every render and would defeat the memoized return value of the caller. */
+  /** `mutate` and `mutateAsync` are stable callbacks; the mutation result objects
+   * are fresh every render and would defeat the memoized return value of the caller. */
   const steerMessage = host.useSteerMessage();
+  const steerMessageAsync = host.useSteerMessageAsync();
   const cancelSteer = host.useCancelSteer();
+  const cancelQueuedTurn = host.useCancelQueuedTurn();
   const dispatchRef = useRef(createSteerDispatch());
+  const pendingQueuedRef = useRef<Set<{ convoId: string; cancel: () => void }>>(new Set());
+  useEffect(() => {
+    const pending = pendingQueuedRef.current;
+    return () => {
+      for (const entry of [...pending]) {
+        if (entry.convoId === conversationId) {
+          entry.cancel();
+        }
+      }
+    };
+  }, [conversationId]);
   const {
     upsertSteerChip,
     replaceSteerChip,
@@ -152,6 +171,11 @@ export default function useSubmitSteer({
       const createdAt = opts?.createdAt ?? Date.now();
       /** Rides every chip state so a terminal conversion (late ACK, run-end
        *  leftover report) can restore the queued item's full context. */
+      const queuedTurnId = opts?.queuedTurnId;
+      const steerOrigin =
+        queuedTurnId != null && opts?.queuedOrigin != null
+          ? { ...opts.queuedOrigin, item: { ...opts.queuedOrigin.item, server: undefined } }
+          : opts?.queuedOrigin;
       const attempt: SteerAttempt = {
         localId,
         text: trimmed,
@@ -160,7 +184,7 @@ export default function useSubmitSteer({
         generationCreatedAt: targetGenerationCreatedAt,
         generationProtocolVersion:
           opts?.generationProtocolVersion ?? activeGenerationProtocolVersion,
-        queuedOrigin: opts?.queuedOrigin,
+        queuedOrigin: steerOrigin,
         carried: carriedSteerContext(context),
         ...(codeApprovalMode != null && { codeApprovalMode }),
       };
@@ -213,8 +237,19 @@ export default function useSubmitSteer({
           restoreRejectedSteer();
         }
       };
-      if (opts?.queuedOrigin != null) {
-        registerQueuedOrigin(opts.queuedOrigin);
+      const unsuppressQueuedTurn = () => {
+        if (queuedTurnId == null) return;
+        jotaiStore.set(suppressedSteerQueuedTurnIdsByConvoId(conversationId), (prev) =>
+          prev.filter((id) => id !== queuedTurnId),
+        );
+      };
+      if (queuedTurnId != null) {
+        jotaiStore.set(suppressedSteerQueuedTurnIdsByConvoId(conversationId), (prev) =>
+          prev.includes(queuedTurnId) ? prev : [...prev, queuedTurnId],
+        );
+      }
+      if (steerOrigin != null) {
+        registerQueuedOrigin(steerOrigin);
       }
       upsertSteerChip(
         conversationId,
@@ -224,210 +259,285 @@ export default function useSubmitSteer({
           ...(preempt && { preempt: true }),
         }),
       );
+      let cancelled = false;
+      let pendingEntry: { convoId: string; cancel: () => void } | undefined;
+      if (queuedTurnId != null) {
+        pendingEntry = {
+          convoId: conversationId,
+          cancel: () => {
+            if (cancelled) return;
+            cancelled = true;
+            pendingQueuedRef.current.delete(pendingEntry!);
+            unsuppressQueuedTurn();
+            replaceSteerChip(conversationId, localId, null);
+            restoreRejectedSteer();
+          },
+        };
+        pendingQueuedRef.current.add(pendingEntry);
+      }
       dispatchRef.current(conversationId, (settleDispatch) => {
-        steerMessage(
-          {
-            conversationId,
-            clientSteerId: localId,
-            text: trimmed,
-            ...(files && { files }),
-            ...(carried.quotes && { quotes: carried.quotes }),
-            ...(preempt && { preempt }),
-            ...(canPromoteLeftover({ ...carried, queuedOrigin: opts?.queuedOrigin }) && {
-              promoteLeftover: true,
-              ...(codeApprovalMode != null && { codeApprovalMode }),
-            }),
-            generationCreatedAt: targetGenerationCreatedAt,
-          },
-          {
-            onSuccess: (response) => {
-              try {
-                /** The server's own record of this steer, as every later state names it. */
-                const accepted = (extra?: Partial<PendingSteer>) =>
-                  steerAttemptChip(attempt, {
-                    steerId: response.steerId,
-                    clientSteerId: localId,
-                    status: 'pending',
-                    ...extra,
-                  });
-                const acceptResponse = () => {
-                  /** A 202 without the echo means a pre-quotes replica queued
-                   *  the words without their excerpts. The quotes are NOT
-                   *  re-staged here: the steer has not injected yet, so they
-                   *  stay carried on the pending chip: a quote-less applied
-                   *  event re-stages them at the actual loss, and a terminal
-                   *  leftover conversion carries them onto the recovered row
-                   *  instead (its normal send delivers quotes on any server).
-                   *  Only a settled replay (an already-injected steer with no
-                   *  future event to re-home the chip) reclaims immediately. */
-                  const quotesRejected = carried.quotes != null && response.quotesAccepted !== true;
-                  const canUseV2Receipt =
-                    generationProtocolVersion === 2 && supportsGenerationProtocolV2(response);
-                  if (canUseV2Receipt && response.settled === true) {
-                    if (response.leftover === true) {
-                      queueRecoveredSteer(accepted());
-                    } else {
-                      if (quotesRejected) {
-                        reclaimRejectedChipQuotes(conversationId, [localId, response.steerId]);
-                      }
-                      settleReceiptReplay(conversationId, localId, response.steerId);
-                    }
-                    return;
+        if (cancelled) {
+          settleDispatch();
+          return;
+        }
+        if (pendingEntry != null) {
+          pendingQueuedRef.current.delete(pendingEntry);
+        }
+        const payload = {
+          conversationId,
+          clientSteerId: localId,
+          text: trimmed,
+          ...(files && { files }),
+          ...(carried.quotes && { quotes: carried.quotes }),
+          ...(preempt && { preempt }),
+          ...(canPromoteLeftover({ ...carried, queuedOrigin: opts?.queuedOrigin }) && {
+            promoteLeftover: true,
+            ...(codeApprovalMode != null && { codeApprovalMode }),
+          }),
+          ...(queuedTurnId != null && { queuedTurnId }),
+          ...(opts?.sendUnchecked === true && { sendUnchecked: true }),
+          generationCreatedAt: targetGenerationCreatedAt,
+        };
+        const handleSuccess = (response: ChatSteerResult) => {
+          try {
+            if (queuedTurnId != null && response.queuedTurnHandled !== true) {
+              void cancelQueuedTurn({ conversationId, queuedTurnId })
+                .catch(() => cancelQueuedTurn({ conversationId, queuedTurnId }))
+                .catch(() => unsuppressQueuedTurn());
+            }
+            /** The server's own record of this steer, as every later state names it. */
+            const accepted = (extra?: Partial<PendingSteer>) =>
+              steerAttemptChip(attempt, {
+                steerId: response.steerId,
+                clientSteerId: localId,
+                status: 'pending',
+                ...extra,
+              });
+            const acceptResponse = () => {
+              /** A 202 without the echo means a pre-quotes replica queued
+               *  the words without their excerpts. The quotes are NOT
+               *  re-staged here: the steer has not injected yet, so they
+               *  stay carried on the pending chip: a quote-less applied
+               *  event re-stages them at the actual loss, and a terminal
+               *  leftover conversion carries them onto the recovered row
+               *  instead (its normal send delivers quotes on any server).
+               *  Only a settled replay (an already-injected steer with no
+               *  future event to re-home the chip) reclaims immediately. */
+              const quotesRejected = carried.quotes != null && response.quotesAccepted !== true;
+              const canUseV2Receipt =
+                generationProtocolVersion === 2 && supportsGenerationProtocolV2(response);
+              if (canUseV2Receipt && response.settled === true) {
+                if (response.leftover === true) {
+                  queueRecoveredSteer(accepted());
+                } else {
+                  if (quotesRejected) {
+                    reclaimRejectedChipQuotes(conversationId, [localId, response.steerId]);
                   }
-                  /** Unsupported runs retain the words as Steer, but never silently
-                   * claim to have requested tool cancellation. */
-                  if (
-                    preempt &&
-                    response.preempt !== true &&
-                    visibleConversationRef.current === conversationId
-                  ) {
-                    notify({
-                      message: localize('com_ui_steer_preempt_unsupported'),
-                      status: 'warning',
-                    });
-                  }
-                  const acknowledged = accepted({
-                    ...(response.preempt === true && { preempt: true }),
-                    ...(response.preemptRevision != null && {
-                      preemptRevision: response.preemptRevision,
-                    }),
-                  });
-                  if (acknowledgeSteer(conversationId, localId, acknowledged)) {
-                    /** Terminal conversion re-homes the words as a queued
-                     *  follow-up that sends via `ask`; the carried quotes ride
-                     *  it there, so nothing is re-staged. */
-                    queueRecoveredSteer(acknowledged);
-                  }
-                };
-                if (hasPendingSteerCancel(conversationId, localId)) {
-                  void cancelSteer({
-                    conversationId,
-                    steerId: response.steerId,
-                    clientSteerId: localId,
-                    generationCreatedAt: targetGenerationCreatedAt,
-                  }).then(
-                    ({ removed }) => {
-                      clearPendingSteerCancel(conversationId, localId);
-                      if (removed === true) {
-                        /* Cancel won the race against its own POST. The words are
-                           off the server now, so they go back to the user through
-                           the same boundary as an immediate cancel: whole, and
-                           into the queue when the composer will not take them.
-                           Clearing the marker without this loses the message. */
-                        rehomeSteer(accepted());
-                        return;
-                      }
-                      /* The server kept the steer: it is live and will still
-                         reach the agent. The chip the optimistic cancel hid
-                         comes back through the ordinary acknowledgement, so it
-                         settles like any other accepted steer. */
-                      acceptResponse();
-                      notify({
-                        message: localize('com_ui_steer_already_applied'),
-                        status: 'info',
-                      });
-                    },
-                    () => {
-                      clearPendingSteerCancel(conversationId, localId);
-                      /* Unknown outcome, but the POST was accepted: treat the
-                         steer as live rather than claiming it is gone. */
-                      acceptResponse();
-                      notify({
-                        message: localize('com_ui_steer_cancel_failed'),
-                        status: 'warning',
-                      });
-                    },
-                  );
-                  return;
+                  settleReceiptReplay(conversationId, localId, response.steerId);
                 }
-                acceptResponse();
-              } finally {
-                settleDispatch();
+                return;
               }
-            },
-            onError: (error) => {
-              try {
-                clearPendingSteerCancel(conversationId, localId);
-                if (isSteerAcceptedOrSettled(conversationId, localId)) {
-                  replaceSteerChip(conversationId, localId, null);
-                  return;
-                }
-                const originStillVisible = visibleConversationRef.current === conversationId;
-                const route = routeSteerFailure(error, generationProtocolVersion);
-                const refusal = readPluginRefusalError(error);
-                if (route === 'send-after-run') {
-                  // The run finished before the steer landed. While the final SSE
-                  // is still settling, `ask()`'s in-flight guard would drop a
-                  // direct send: queue it so the run-end drain fires it instead.
-                  // The explicit empty array stops `ask` from vacuuming composer
-                  // files staged for a DIFFERENT draft. A refused send (`false`)
-                  // falls back to the queue too: the chip is already gone, so
-                  // dropping the text here would lose it silently.
-                  replaceSteerChip(conversationId, localId, null);
-                  if (!originStillVisible || isSubmittingRef.current) {
-                    restoreRejectedSteer();
+              /** Unsupported runs retain the words as Steer, but never silently
+               * claim to have requested tool cancellation. */
+              if (
+                preempt &&
+                response.preempt !== true &&
+                visibleConversationRef.current === conversationId
+              ) {
+                notify({
+                  message: localize('com_ui_steer_preempt_unsupported'),
+                  status: 'warning',
+                });
+              }
+              const acknowledged = accepted({
+                ...(response.preempt === true && { preempt: true }),
+                ...(response.preemptRevision != null && {
+                  preemptRevision: response.preemptRevision,
+                }),
+              });
+              if (acknowledgeSteer(conversationId, localId, acknowledged)) {
+                /** Terminal conversion re-homes the words as a queued
+                 *  follow-up that sends via `ask`; the carried quotes ride
+                 *  it there, so nothing is re-staged. */
+                queueRecoveredSteer(acknowledged);
+              }
+            };
+            if (hasPendingSteerCancel(conversationId, localId)) {
+              void cancelSteer({
+                conversationId,
+                steerId: response.steerId,
+                clientSteerId: localId,
+                generationCreatedAt: targetGenerationCreatedAt,
+              }).then(
+                ({ removed }) => {
+                  clearPendingSteerCancel(conversationId, localId);
+                  if (removed === true) {
+                    /* Cancel won the race against its own POST. The words are
+                       off the server now, so they go back to the user through
+                       the same boundary as an immediate cancel: whole, and
+                       into the queue when the composer will not take them.
+                       Clearing the marker without this loses the message. */
+                    rehomeSteer(accepted());
                     return;
                   }
-                  sendOrRestore();
-                  return;
-                }
-                if (route === 'send-when-idle') {
-                  replaceSteerChip(conversationId, localId, null);
-                  // The rejection can land AFTER the final SSE consumed the
-                  // run-end signal (common on an unsupported SDK near run end):
-                  // queueing then has nothing left to drain it, so mirror the
-                  // NO_ACTIVE_RUN fallback and send once submission settled:
-                  // queueing the refusal instead of dropping the text.
-                  if (originStillVisible && !isSubmittingRef.current) {
-                    sendOrRestore();
-                    return;
-                  }
-                  restoreRejectedSteer();
+                  /* The server kept the steer: it is live and will still
+                     reach the agent. The chip the optimistic cancel hid
+                     comes back through the ordinary acknowledgement, so it
+                     settles like any other accepted steer. */
+                  acceptResponse();
                   notify({
-                    message: localize('com_ui_steer_paused_queued'),
+                    message: localize('com_ui_steer_already_applied'),
                     status: 'info',
                   });
-                  return;
-                }
-                if (route === 'requeue') {
-                  /** A different live generation now owns this conversation. A
-                   * normal-send fallback would replace that newer run (especially
-                   * from a stale tab), so retain the instruction for its run-end
-                   * drain regardless of this tab's local submission state. */
-                  replaceSteerChip(conversationId, localId, null);
-                  restoreRejectedSteer();
+                },
+                () => {
+                  clearPendingSteerCancel(conversationId, localId);
+                  /* Unknown outcome, but the POST was accepted: treat the
+                     steer as live rather than claiming it is gone. */
+                  acceptResponse();
                   notify({
-                    message: localize('com_ui_steer_paused_queued'),
-                    status: 'info',
+                    message: localize('com_ui_steer_cancel_failed'),
+                    status: 'warning',
                   });
-                  return;
-                }
-                // A concrete origin 4xx proves the steer was rejected and keeps
-                // the ordinary failed controls (edit/queue/remove/retry); a
-                // transport or 5xx ambiguity gets the locked "delivery unknown"
-                // surface instead.
-                upsertSteerChip(
-                  conversationId,
-                  steerAttemptChip(attempt, {
-                    steerId: localId,
-                    status: 'failed',
-                    ...(route === 'uncertain' && { deliveryUncertain: true }),
-                    ...(refusal != null && { refusal }),
-                    ...(preempt && { preempt: true }),
-                  }),
-                );
-              } finally {
-                settleDispatch();
+                },
+              );
+              return;
+            }
+            acceptResponse();
+          } finally {
+            settleDispatch();
+          }
+        };
+        const handleError = (error: ChatTransportError) => {
+          try {
+            unsuppressQueuedTurn();
+            clearPendingSteerCancel(conversationId, localId);
+            if (isSteerAcceptedOrSettled(conversationId, localId)) {
+              replaceSteerChip(conversationId, localId, null);
+              return;
+            }
+            const originStillVisible = visibleConversationRef.current === conversationId;
+            const route = routeSteerFailure(error, generationProtocolVersion);
+            const refusal = readPluginRefusalError(error);
+            const serverBacked = queuedTurnId != null;
+            if (serverBacked) {
+              const code = getSteerErrorCode(error);
+              if (code === 'QUEUED_TURN_ALREADY_HANDLED' || code === 'QUEUED_TURN_NOT_FOUND') {
+                replaceSteerChip(conversationId, localId, null);
+                return;
               }
-            },
-          },
-        );
+              if (code === 'QUEUED_TURN_BUSY') {
+                replaceSteerChip(conversationId, localId, null);
+                restoreRejectedSteer();
+                if (originStillVisible) {
+                  notify({ message: localize('com_ui_steer_failed_inline'), status: 'info' });
+                }
+                return;
+              }
+            }
+            if (route === 'send-after-run') {
+              // The run finished before the steer landed. While the final SSE
+              // is still settling, `ask()`'s in-flight guard would drop a
+              // direct send: queue it so the run-end drain fires it instead.
+              // The explicit empty array stops `ask` from vacuuming composer
+              // files staged for a DIFFERENT draft. A refused send (`false`)
+              // falls back to the queue too: the chip is already gone, so
+              // dropping the text here would lose it silently.
+              replaceSteerChip(conversationId, localId, null);
+              if (serverBacked || !originStillVisible || isSubmittingRef.current) {
+                restoreRejectedSteer();
+                return;
+              }
+              sendOrRestore();
+              return;
+            }
+            if (route === 'send-when-idle') {
+              replaceSteerChip(conversationId, localId, null);
+              // The rejection can land AFTER the final SSE consumed the
+              // run-end signal (common on an unsupported SDK near run end):
+              // queueing then has nothing left to drain it, so mirror the
+              // NO_ACTIVE_RUN fallback and send once submission settled:
+              // queueing the refusal instead of dropping the text.
+              if (!serverBacked && originStillVisible && !isSubmittingRef.current) {
+                sendOrRestore();
+                return;
+              }
+              restoreRejectedSteer();
+              notify({
+                message: localize('com_ui_steer_paused_queued'),
+                status: 'info',
+              });
+              return;
+            }
+            if (route === 'requeue') {
+              /** A different live generation now owns this conversation. A
+               * normal-send fallback would replace that newer run (especially
+               * from a stale tab), so retain the instruction for its run-end
+               * drain regardless of this tab's local submission state. */
+              replaceSteerChip(conversationId, localId, null);
+              restoreRejectedSteer();
+              notify({
+                message: localize('com_ui_steer_paused_queued'),
+                status: 'info',
+              });
+              return;
+            }
+            if (serverBacked) {
+              replaceSteerChip(conversationId, localId, null);
+              const origin = opts?.queuedOrigin;
+              if (origin != null) {
+                const server = origin.item.server;
+                if (route === 'uncertain' && server != null) {
+                  restoreQueued({
+                    ...origin,
+                    item: {
+                      ...origin.item,
+                      server: { ...server, status: 'uncertain', uncertainSince: Date.now() },
+                    },
+                  });
+                } else if (refusal != null) {
+                  restoreQueued({ ...origin, item: { ...origin.item, refusal } });
+                } else {
+                  restoreQueued(origin);
+                }
+              }
+              if (route === 'failed' && refusal == null && originStillVisible) {
+                notify({ message: localize('com_ui_steer_failed_inline'), status: 'error' });
+              }
+              return;
+            }
+            // A concrete origin 4xx proves the steer was rejected and keeps
+            // the ordinary failed controls (edit/queue/remove/retry); a
+            // transport or 5xx ambiguity gets the locked "delivery unknown"
+            // surface instead.
+            upsertSteerChip(
+              conversationId,
+              steerAttemptChip(attempt, {
+                steerId: localId,
+                status: 'failed',
+                ...(route === 'uncertain' && { deliveryUncertain: true }),
+                ...(refusal != null && { refusal }),
+                ...(preempt && { preempt: true }),
+              }),
+            );
+          } finally {
+            settleDispatch();
+          }
+        };
+        if (queuedTurnId != null) {
+          void steerMessageAsync(payload).then(handleSuccess, (error) =>
+            handleError(error as ChatTransportError),
+          );
+          return;
+        }
+        steerMessage(payload, { onSuccess: handleSuccess, onError: handleError });
       });
       return true;
     },
     [
       hasRealConvoId,
       conversationId,
+      jotaiStore,
       upsertSteerChip,
       replaceSteerChip,
       acknowledgeSteer,
@@ -436,6 +546,7 @@ export default function useSubmitSteer({
       rehomeSteer,
       reclaimRejectedChipQuotes,
       steerMessage,
+      steerMessageAsync,
       sendNow,
       enqueue,
       restoreQueued,
@@ -445,6 +556,7 @@ export default function useSubmitSteer({
       hasPendingSteerCancel,
       clearPendingSteerCancel,
       cancelSteer,
+      cancelQueuedTurn,
       notify,
       localize,
       activeGenerationCreatedAt,

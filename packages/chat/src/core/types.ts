@@ -179,6 +179,7 @@ export type ChatSteerRequest = {
   sendUnchecked?: boolean;
   /** Sent with `promoteLeftover`: the mode a promoted turn must start under. */
   codeApprovalMode?: CodeApprovalMode;
+  queuedTurnId?: string;
 };
 
 /** The server queued the steer; `settled` and `leftover` mark a receipt replayed after the run ended. */
@@ -192,6 +193,7 @@ export type ChatSteerResult = {
   preemptRevision?: number;
   /** Whether the server kept the quotes; when absent they are restored to the composer. */
   quotesAccepted?: boolean;
+  queuedTurnHandled?: boolean;
   settled?: boolean;
   leftover?: boolean;
   replayed?: boolean;
