@@ -233,7 +233,7 @@ describe('role change consumer recovery', () => {
     await stop();
   });
 
-  it('logs persistent error codes once, retries every 60s, re-logs on code change or recovery, and recovers without restart', async () => {
+  it('logs persistent error codes once, retries at max(retryDelayMs, ttlMs), re-logs on code change or recovery, and recovers without restart', async () => {
     const delays: number[] = [];
     const realSetTimeout = global.setTimeout;
     const timeoutSpy = jest.spyOn(global, 'setTimeout').mockImplementation(((
@@ -250,6 +250,7 @@ describe('role change consumer recovery', () => {
     const { cache } = fixture();
     const unauthorized = Object.assign(new Error('not authorized on test\ndetail'), { code: 13 });
     const standalone = Object.assign(new Error('only supported on replica sets'), { code: 40573 });
+    const primaryLost = Object.assign(new Error('primary stepped down'), { code: 189 });
     const fail = (err: Error) => ({
       tryNext: () => Promise.reject(err),
       close: async () => undefined,
@@ -261,22 +262,23 @@ describe('role change consumer recovery', () => {
       .mockImplementationOnce(() => fail(unauthorized))
       .mockImplementationOnce(() => fail(unauthorized))
       .mockImplementationOnce(() => fail(standalone))
+      .mockImplementationOnce(() => fail(primaryLost))
       .mockReturnValueOnce(recovered)
       .mockImplementationOnce(() => fail(unauthorized))
       .mockReturnValue(finalCursor);
 
     try {
       const stop = await startRoleCacheInvalidation({
-        config: { ...config, retryDelayMs: 1_000 },
+        config: { ...config, ttlMs: 30_000, retryDelayMs: 1_000 },
         cache,
         open,
         onError: reportRoleCacheError,
       });
 
       await until(async () => recovered.calls === 1);
-      expect(delays).toEqual([60_000, 60_000, 60_000]);
-      // Logged once for code 13 (not twice) and once when code changed to 40573.
-      expect(warn).toHaveBeenCalledTimes(2);
+      expect(delays).toEqual([30_000, 30_000, 30_000, 1_000]);
+      // Logged once for code 13 (not twice), once for code 40573, and once for transient code 189.
+      expect(warn).toHaveBeenCalledTimes(3);
       expect(warn).toHaveBeenNthCalledWith(
         1,
         expect.any(String),
@@ -287,6 +289,11 @@ describe('role change consumer recovery', () => {
         expect.any(String),
         expect.objectContaining({ code: 40573, reason: 'Error: only supported on replica sets' }),
       );
+      expect(warn).toHaveBeenNthCalledWith(
+        3,
+        expect.any(String),
+        expect.objectContaining({ code: 189, reason: 'Error: primary stepped down' }),
+      );
 
       // Recovers without restart, rotates cache, then logs again if code 13 returns later.
       await (await cache.snapshot!()).set('USER:tenant', { stale: true });
@@ -296,69 +303,12 @@ describe('role change consumer recovery', () => {
 
       recovered.reject?.(unauthorized);
       await until(async () => finalCursor.calls === 1);
-      expect(warn).toHaveBeenCalledTimes(3);
-      expect(delays).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
+      expect(warn).toHaveBeenCalledTimes(4);
+      expect(delays).toEqual([30_000, 30_000, 30_000, 1_000, 30_000, 30_000]);
 
       await stop();
     } finally {
       warn.mockRestore();
-      timeoutSpy.mockRestore();
-    }
-  });
-
-  it('retries transient primary loss with growing waits capped at 10s and resets after recovery', async () => {
-    const delays: number[] = [];
-    const realSetTimeout = global.setTimeout;
-    const timeoutSpy = jest.spyOn(global, 'setTimeout').mockImplementation(((
-      fn: (...args: unknown[]) => void,
-      ms?: number,
-    ) => {
-      if (typeof ms === 'number' && ms >= 100) {
-        delays.push(ms);
-        return realSetTimeout(fn, 1);
-      }
-      return realSetTimeout(fn, ms);
-    }) as typeof setTimeout);
-    const { cache } = fixture();
-    const primaryLost = Object.assign(new Error('primary stepped down'), { code: 189 });
-    const fail = () => ({
-      tryNext: () => Promise.reject(primaryLost),
-      close: async () => undefined,
-    });
-    const recovered = new Cursor();
-    const open = jest
-      .fn()
-      .mockImplementationOnce(fail)
-      .mockImplementationOnce(fail)
-      .mockImplementationOnce(fail)
-      .mockImplementationOnce(fail)
-      .mockImplementationOnce(fail)
-      .mockReturnValue(recovered);
-    const onError = jest.fn();
-
-    try {
-      const stop = await startRoleCacheInvalidation({
-        config: { ...config, retryDelayMs: 1_000 },
-        cache,
-        open,
-        onError,
-      });
-
-      await until(async () => recovered.calls === 1);
-      expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, 10_000]);
-      expect(onError).toHaveBeenCalledTimes(5);
-
-      await (await cache.snapshot!()).set('USER:tenant', { stale: true });
-      recovered.resolve?.(null);
-      await until(async () => recovered.calls === 2);
-      expect(await cache.get('USER:tenant')).toBeUndefined();
-
-      recovered.reject?.(primaryLost);
-      await until(async () => delays.length === 6);
-      expect(delays[5]).toBe(1_000);
-
-      await stop();
-    } finally {
       timeoutSpy.mockRestore();
     }
   });

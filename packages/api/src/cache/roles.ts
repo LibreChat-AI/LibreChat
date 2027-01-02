@@ -12,8 +12,6 @@ import type { Keyv } from 'keyv';
 import type { cacheConfig } from './cacheConfig';
 import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
 
-const TRANSIENT_MAX_RETRY_MS = 10_000;
-const PERSISTENT_RETRY_MS = 60_000;
 /** Server rejections that will not clear on their own (standalone, unauthorized, unsupported). */
 const PERSISTENT_CHANGE_STREAM_CODES = new Set([13, 20, 59, 115, 303, 40324, 40573]);
 const ERROR_CODE_TEXT = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -221,10 +219,8 @@ export async function startRoleCacheInvalidation({
   if (!settings.changeStreamsEnabled) {
     return async () => undefined;
   }
-  const transientCapMs = Math.max(settings.retryDelayMs, TRANSIENT_MAX_RETRY_MS);
-  const persistentDelayMs = Math.max(settings.retryDelayMs, PERSISTENT_RETRY_MS);
+  const persistentDelayMs = Math.max(settings.retryDelayMs, settings.ttlMs);
   let closed = false;
-  let retryAttempt = 0;
   let loggedPersistentCode: number | undefined;
   let cursor: RoleChangeCursor | undefined;
   let resumeAfter: RoleChangeToken | undefined;
@@ -246,7 +242,6 @@ export async function startRoleCacheInvalidation({
             await cache.invalidate();
             onInvalidate?.(event ? 'change' : 'connected');
             established = true;
-            retryAttempt = 0;
             loggedPersistentCode = undefined;
           }
           if (event) {
@@ -262,11 +257,8 @@ export async function startRoleCacheInvalidation({
               onError(error);
             }
             delay = persistentDelayMs;
-            retryAttempt = 0;
           } else {
             onError(error);
-            delay = Math.min(transientCapMs, settings.retryDelayMs * 2 ** retryAttempt);
-            retryAttempt = Math.min(retryAttempt + 1, 30);
           }
           // Expired resume tokens recover by opening at the present and rotating the cache.
           resumeAfter = undefined;
