@@ -12,10 +12,10 @@ import logger from '~/config/winston';
 const INDEX_WAIT_MS = 10_000;
 /** Ceiling on the growing delay between replacements of a build that never settles. */
 const MAX_STUCK_BUILD_MS = 60_000;
-/** Growing retry pauses for startup 40333 conflicts, network faults, and stalled attempts. */
+/** Exponential retry pauses for startup 40333 conflicts and transient topology faults; fixed internal pacing so startup recovers quickly without flooding MongoDB or adding an operator setting. */
 const STARTUP_BACKOFF_BASE_MS = 200;
 const STARTUP_BACKOFF_MAX_MS = 5_000;
-/** Interval between reminder logs while a startup or background index build is still waiting. */
+/** Interval between reminder logs while a startup or background index build is still waiting; fixed as internal log throttling rather than a configurable timeout. */
 const STARTUP_LOG_INTERVAL_MS = 60_000;
 
 export class IndexesNotReadyError extends Error {
@@ -195,6 +195,7 @@ export async function waitForIndexGate(
   while (!shouldStop?.()) {
     if (beforeRetry) await beforeRetry();
     if (shouldStop?.()) return;
+    /** Wakes once per log interval (6x buildWaitMs, capped at 60s) to emit progress without starting another build. */
     const waitMs = replaced ? Math.min(buildWaitMs * 6, STARTUP_LOG_INTERVAL_MS) : buildWaitMs;
     try {
       await gate({ waitMs, buildWaitMs: replaced ? Infinity : buildWaitMs });

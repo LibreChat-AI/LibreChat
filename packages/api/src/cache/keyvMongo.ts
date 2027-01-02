@@ -25,7 +25,9 @@ interface CollectionClient {
 type Client = GridFSClient | CollectionClient;
 
 const storeMap = new Map<string, Client>();
+/** Bounds one background peer-build wait so a stuck DocumentDB slot never pins the task open; fixed because KeyvMongo serves traffic unindexed and retries later. */
 const KEYV_INDEX_PEER_DEADLINE_MS = 60_000;
+/** Prevents transient index errors from restarting both builds on every cache read or write; fixed because background cache indexing needs no operator setting. */
 const KEYV_INDEX_RETRY_COOLDOWN_MS = 60_000;
 const indexingStores = new WeakMap<Collection, Promise<void>>();
 const retryAfter = new WeakMap<Collection, number>();
