@@ -340,6 +340,7 @@ function Conversation({
     isActiveConvo,
     isUnseen,
     conversationId,
+    chatProjectId: conversation.chatProjectId ?? null,
     isPopoverActive,
     isGenerating,
     contextMenuPosition,
@@ -496,7 +497,11 @@ function Conversation({
           keyShortcuts={keyShortcuts}
           caption={
             workspace && conversation.channel ? (
-              <SlackMark channel={conversation.channel} labelId={slackLabelId} caption />
+              <SlackMark
+                channel={conversation.channel}
+                labelId={slackLabelId}
+                caption={!isSmallScreen}
+              />
             ) : undefined
           }
           describedBy={

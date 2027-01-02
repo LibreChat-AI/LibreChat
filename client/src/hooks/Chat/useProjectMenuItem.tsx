@@ -58,24 +58,23 @@ export default function useProjectMenuItem({
     if (pending) {
       return;
     }
-    assignMutation.mutate(
-      { conversationId, projectId },
-      {
-        onSuccess: () => {
-          onAssigned(projectId);
-          showToast({
-            message: localize('com_ui_project_updated'),
-            severity: NotificationSeverity.SUCCESS,
-            showIcon: true,
-          });
-        },
-        onError: () =>
-          showToast({
-            message: localize('com_ui_project_update_error'),
-            severity: NotificationSeverity.ERROR,
-            showIcon: true,
-          }),
+    /** Awaited rather than given callbacks: a list that only holds chats without a project drops
+     *  the row, and this menu with it, before the answer, and callbacks end with the menu. */
+    assignMutation.mutateAsync({ conversationId, projectId }).then(
+      () => {
+        onAssigned(projectId);
+        showToast({
+          message: localize('com_ui_project_updated'),
+          severity: NotificationSeverity.SUCCESS,
+          showIcon: true,
+        });
       },
+      () =>
+        showToast({
+          message: localize('com_ui_project_update_error'),
+          severity: NotificationSeverity.ERROR,
+          showIcon: true,
+        }),
     );
   };
 

@@ -87,7 +87,11 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useNavigateToConvo: () => ({ navigateToConvo: jest.fn() }),
   useNewConvo: () => ({ newConversation: mockNewConversation }),
+  useProjectsAccess: () => ({ canUse: false }),
 }));
+
+jest.mock('~/hooks/Messages/useCopyToClipboard', () => () => jest.fn());
+jest.mock('~/hooks/Chat/useProjectMenuItem', () => () => ({}));
 
 jest.mock('~/hooks/Conversations/useArchive', () => ({
   __esModule: true,

@@ -1,4 +1,4 @@
-import { useRef, useCallback, useLayoutEffect } from 'react';
+import { memo, useRef, useCallback, useLayoutEffect } from 'react';
 import { useStore, useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
@@ -7,6 +7,7 @@ import { sideChatAtom, requestSideChat } from '@librechat/chat/react';
 import { QueryKeys, isRetiredEndpoint } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { MouseEvent, MutableRefObject } from 'react';
+import type { MenuItemProps } from '~/common';
 import {
   useDeleteConversationMutation,
   usePinConversationMutation,
@@ -15,12 +16,17 @@ import {
 import { applyDraftApproval, fetchConversationRecord } from '~/utils/draftApproval';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { useLocalize, useNewConvo, useProjectsAccess } from '~/hooks';
+import useCopyToClipboard from '~/hooks/Messages/useCopyToClipboard';
+import useProjectMenuItem from '~/hooks/Chat/useProjectMenuItem';
 import useArchive from '~/hooks/Conversations/useArchive';
-import { useLocalize, useNewConvo } from '~/hooks';
 import { NotificationSeverity } from '~/common';
+import { chatUrl } from '../link';
 
 export type ConvoMenuHandlers = {
+  openTab: () => void;
   openBeside: () => void;
+  copyLink: () => void;
   pin: () => void;
   markUnread: () => void;
   archive: (e?: MouseEvent) => void;
@@ -34,30 +40,41 @@ export type ConvoMenuLoading = {
 };
 
 /**
- * The part of a row's overflow menu that costs something: four mutations, the route, the
- * chat context and the new-conversation machinery. The menu's trigger stays mounted on every
+ * The part of a row's overflow menu that costs something: five mutations, the projects, the route,
+ * the chat context and the new-conversation machinery. The menu's trigger stays mounted on every
  * row the pointer reaches, so it cannot carry these; they mount here only once the menu is
- * used and publish their handlers through `handlersRef` for the trigger's items to call.
+ * used and publish their handlers through `handlersRef` for the trigger's items to call, and the
+ * project row, which is a list of its own, through `onProjectItem`.
+ *
+ * Memoized because that row is new on every render: handing it over renders the menu again, and
+ * that must not render this again.
  */
 function ConvoMenuController({
   conversationId,
+  chatProjectId,
   isPinned,
   isArchived,
+  isMenuOpen,
   retainView,
   toggleNav,
   setIsPopoverActive,
   handlersRef,
   onLoadingChange,
+  onProjectItem,
 }: {
   conversationId: string | null;
+  chatProjectId: string | null;
   isPinned: boolean;
   isArchived: boolean;
+  isMenuOpen: boolean;
   retainView: () => void;
   /** Leaves the sidebar the way selecting a conversation does; see `ConvoOptions`. */
   toggleNav?: (afterSlide?: () => void) => void;
   setIsPopoverActive: (open: boolean) => void;
   handlersRef: MutableRefObject<ConvoMenuHandlers | null>;
   onLoadingChange: (loading: ConvoMenuLoading) => void;
+  /** The row that files the chat in a project, or `null` for a person without projects. */
+  onProjectItem: (item: MenuItemProps | null) => void;
 }) {
   const localize = useLocalize();
   const run = useSetAtom(runPlaygroundAction);
@@ -172,6 +189,35 @@ function ConvoMenuController({
     );
   }, [conversationId, markUnreadMutation, setIsPopoverActive, showToast, localize]);
 
+  const openTab = useCallback(() => {
+    if (conversationId) {
+      window.open(chatUrl(conversationId), '_blank', 'noopener');
+    }
+  }, [conversationId]);
+
+  const copy = useCopyToClipboard({ text: conversationId ? chatUrl(conversationId) : '' });
+  const copyLink = useCallback(() => {
+    if (copy(() => undefined)) {
+      showToast({
+        message: localize('com_ui_link_copied_private'),
+        severity: NotificationSeverity.SUCCESS,
+        showIcon: true,
+      });
+    }
+  }, [copy, localize, showToast]);
+
+  const { canUse: canUseProjects } = useProjectsAccess();
+  const canAssign = canUseProjects && conversationId != null && conversationId !== '';
+  const projectItem = useProjectMenuItem({
+    conversationId: conversationId ?? '',
+    chatProjectId,
+    enabled: isMenuOpen && canAssign,
+    onAssigned: () => setIsPopoverActive(false),
+  });
+  useLayoutEffect(() => {
+    onProjectItem(canAssign ? projectItem : null);
+  }, [canAssign, onProjectItem, projectItem]);
+
   /**
    * Opens the conversation beside the chat on screen. A side chat builds its turns from the
    * conversation's full record, which a sidebar row does not hold, so the record is read first.
@@ -252,7 +298,7 @@ function ConvoMenuController({
       );
   }, [conversationId, queryClient, setIsPopoverActive, setSideChat, showToast, localize, store]);
 
-  handlersRef.current = { openBeside, pin, markUnread, archive, instantDelete };
+  handlersRef.current = { openTab, openBeside, copyLink, pin, markUnread, archive, instantDelete };
 
   const pinLoading = pinConvoMutation.isLoading;
   const deleteLoading = deleteMutation.isLoading;
@@ -263,4 +309,4 @@ function ConvoMenuController({
   return null;
 }
 
-export default ConvoMenuController;
+export default memo(ConvoMenuController);
