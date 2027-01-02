@@ -20,7 +20,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
-import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { useAskBeforeSigningOut } from '~/components/Workspace/Page/guard';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { cn, openInNewTab, policyUrls } from '~/utils';
@@ -124,7 +124,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
     placement: collapsed ? `${railSide}-end` : 'top-start',
   });
   const handleEscape = useMenuEscape(menu);
-  const askBeforeLeaving = useAskBeforeLeaving();
+  const askBeforeSigningOut = useAskBeforeSigningOut();
 
   return (
     <Menu.MenuProvider store={menu}>
@@ -221,7 +221,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             onClick={() => {
               /** Staying returns focus to the account button, as the menu item is gone. */
               accountSettingsButtonRef.current?.focus({ preventScroll: true });
-              askBeforeLeaving(() => logout());
+              askBeforeSigningOut(() => logout());
             }}
             className={dropdownRowClasses}
           >

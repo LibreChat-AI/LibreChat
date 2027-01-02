@@ -18,6 +18,7 @@ export default function Back({
   backLabel,
   name,
   unsaved,
+  sending,
   onLeave,
   onSaveAndLeave,
   isSaving,
@@ -32,6 +33,8 @@ export default function Back({
   /** The item's name, already falling back to a placeholder when it has none. */
   name: string;
   unsaved: boolean;
+  /** A running save holds all of the edits. */
+  sending?: boolean;
   onLeave: () => void;
   /** Saves, then calls back once the save has landed. */
   onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
@@ -56,7 +59,7 @@ export default function Back({
     setAsking(true);
   }, []);
   /* Registered while unsaved, so a route change from the sidebar or browser history asks here. */
-  const guardId = useRegisterLeaveGuard(unsaved, guard);
+  const guardId = useRegisterLeaveGuard(unsaved, guard, { sending });
   const askOthers = useAskOtherLeaveGuards(guardId);
   const leave = target?.go ?? onLeave;
   const backRef = useRef<HTMLButtonElement>(null);

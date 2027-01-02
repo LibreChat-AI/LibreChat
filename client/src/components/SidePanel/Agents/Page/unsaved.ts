@@ -68,3 +68,16 @@ export function useUnsaved(): boolean {
     hasUnsavedEdits(dirtyFields, values, defaultValues)
   );
 }
+
+/** Whether the form still holds exactly what the running save sent, so that moving on loses
+ *  nothing. The stored agent kept beside the fields is not part of what was sent. */
+export function useSending(sent?: Fields): boolean {
+  const { control, getValues } = useFormContext<AgentForm>();
+  useWatch({ control });
+  if (sent == null) {
+    return false;
+  }
+  return Object.entries(getValues()).every(
+    ([key, value]) => key === 'agent' || isEqual(value ?? null, sent[key] ?? null),
+  );
+}

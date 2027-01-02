@@ -8,7 +8,7 @@ import { useRegisterLeaveGuard, useUnloadGuard } from '~/components/Workspace/Pa
 import { activePanelAtom, retainedPanelAtom } from '~/Providers/ActivePanelContext';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import Leave from '~/components/Workspace/Page/Leave';
-import { useUnsaved } from './unsaved';
+import { useSending, useUnsaved } from './unsaved';
 import { Panel } from '~/common';
 
 type Target = { go: (drop?: () => void) => void; cancel?: () => void; reason?: 'restore' };
@@ -19,12 +19,16 @@ type Target = { go: (drop?: () => void) => void; cancel?: () => void; reason?: '
 export default function Leaving({
   onSaveAndLeave,
   isSaving,
+  sent,
 }: {
   /** Saves, then calls back once the save has landed. */
   onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
   isSaving?: boolean;
+  /** The form as the running save sent it. */
+  sent?: AgentForm;
 }) {
   const unsaved = useUnsaved();
+  const sending = useSending(sent);
   const { reset, getValues } = useFormContext<AgentForm>();
   const retain = useSetAtom(retainedPanelAtom);
   const show = useSetAtom(activePanelAtom);
@@ -36,7 +40,7 @@ export default function Leaving({
     setTarget({ go, cancel, reason });
   }, []);
   useUnloadGuard(unsaved);
-  useRegisterLeaveGuard(unsaved, guard, { form: EModelEndpoint.agents });
+  useRegisterLeaveGuard(unsaved, guard, { form: EModelEndpoint.agents, sending });
   useEffect(() => {
     if (!unsaved) {
       return;

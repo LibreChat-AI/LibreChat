@@ -1,7 +1,7 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { NavLink } from '~/common';
 import { ActivePanelProvider, useActivePanel } from '~/Providers/ActivePanelContext';
 import AgentPanelSwitch from '../AgentPanelSwitch';
@@ -72,7 +72,16 @@ jest.mock('~/data-provider', () => {
       isLoading: false,
     }),
     useCreateAgentMutation: mutation,
-    useUpdateAgentMutation: mutation,
+    /** A save that stays in flight. */
+    useUpdateAgentMutation: () => {
+      const React = jest.requireActual('react');
+      const [isLoading, setLoading] = React.useState(false);
+      const mutateAsync = () => {
+        setLoading(true);
+        return new Promise(() => undefined);
+      };
+      return { ...mutation(), mutateAsync, isLoading };
+    },
     useUploadAgentAvatarMutation: mutation,
   };
 });
@@ -171,6 +180,24 @@ describe('agent builder replacing unsaved edits', () => {
     click('Pick Beta');
     click('com_agents_editor_leave_discard');
     expect(await screen.findByDisplayValue('Beta')).toBeInTheDocument();
+  });
+
+  it('asks about a running save only for what was typed after it was sent', async () => {
+    await openAlpha();
+    type('Sent');
+    await act(async () => {
+      fireEvent.submit(screen.getByRole('form', { name: 'Agent configuration form' }));
+    });
+
+    type('Sent!');
+    click('Pick Beta');
+    click('com_agents_editor_leave_keep');
+    expect(name()).toHaveValue('Sent!');
+
+    type('Sent');
+    click('Pick Beta');
+    expect(await screen.findByDisplayValue('Beta')).toBeInTheDocument();
+    expect(asked()).not.toBeInTheDocument();
   });
 
   it('asks before a restored version replaces them', async () => {

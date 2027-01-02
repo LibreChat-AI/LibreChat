@@ -22,6 +22,8 @@ interface GuardEntry {
   panel: boolean;
   /** Names a form that moves within its editor can replace, so such a move asks only it. */
   form?: string;
+  /** A running save carries every edit, so replacing the form or signing out loses none. */
+  sending?: boolean;
 }
 
 interface RouterBlockerEntry {
@@ -186,11 +188,12 @@ export const leaveGuardAtom = atom<LeaveGuard | null, [LeaveGuardUpdate], void>(
  * editors. Returns the entry id for `LeaveHistoryGuard` and `useAskOtherLeaveGuards`. An editor
  * rendered inside a sidebar section passes `panel`, so opening another section asks it too, and
  * one whose form other content can replace names it with `form`, for `useAskBeforeReplacing`.
+ * `sending` says a running save holds all of its edits.
  */
 export function useRegisterLeaveGuard(
   active: boolean,
   guard: LeaveGuard,
-  { panel = false, form }: { panel?: boolean; form?: string } = {},
+  { panel = false, form, sending }: { panel?: boolean; form?: string; sending?: boolean } = {},
 ): symbol {
   const idRef = useRef<symbol>(Symbol('leave-guard'));
   const setStack = useSetAtom(leaveGuardStackAtom);
@@ -199,9 +202,12 @@ export function useRegisterLeaveGuard(
       return;
     }
     const id = idRef.current;
-    setStack((prev) => [...prev.filter((entry) => entry.id !== id), { id, guard, panel, form }]);
+    setStack((prev) => [
+      ...prev.filter((entry) => entry.id !== id),
+      { id, guard, panel, form, sending },
+    ]);
     return () => setStack((prev) => prev.filter((entry) => entry.id !== id));
-  }, [active, guard, panel, form, setStack]);
+  }, [active, guard, panel, form, sending, setStack]);
   return idRef.current;
 }
 
@@ -401,16 +407,17 @@ export function useAskBeforePanelSwitch() {
 }
 
 /**
- * Puts other content into the form named `form` at once, or after its editor's question when it
- * holds unsaved edits. Other editors stay as they are, so they are not asked. The stack is read
+ * Asks the editors, or those of one `form`, whose edits no running save holds. The stack is read
  * when called, so an editor that has just dropped its edits is not asked again.
  */
-export function useAskBeforeReplacing(form: string) {
+function useAskUnsent(form?: string) {
   const store = useStore();
   return useCallback(
     (go: () => void, reason?: 'restore') => {
       const guard = composeGuards(
-        store.get(leaveGuardStackAtom).filter((entry) => entry.form === form),
+        store
+          .get(leaveGuardStackAtom)
+          .filter((entry) => !entry.sending && (form == null || entry.form === form)),
       );
       if (guard) {
         guard(go, undefined, reason);
@@ -420,4 +427,17 @@ export function useAskBeforeReplacing(form: string) {
     },
     [store, form],
   );
+}
+
+/**
+ * Puts other content into the form named `form` at once, or after its editor's question when it
+ * holds unsaved edits. Other editors stay as they are, so they are not asked.
+ */
+export function useAskBeforeReplacing(form: string) {
+  return useAskUnsent(form);
+}
+
+/** Signs out at once, or after the question of each editor that holds unsaved edits. */
+export function useAskBeforeSigningOut() {
+  return useAskUnsent();
 }

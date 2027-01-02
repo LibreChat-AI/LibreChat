@@ -1,5 +1,6 @@
 import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
 import isEqual from 'lodash/isEqual';
+import cloneDeep from 'lodash/cloneDeep';
 import { useNavigate } from 'react-router-dom';
 import { LockKeyhole, Plus } from 'lucide-react';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
@@ -807,6 +808,13 @@ function AgentPanelBody({
     current_agent_id ?? '',
   );
   const modelsError = selectedModelFailure != null;
+  /** The form as the last save sent it, copied because field edits change objects in place. */
+  const sentRef = useRef<AgentForm>();
+  const markSent = useCallback(() => {
+    /* The stored agent beside the fields holds rendered icons, which are not for copying. */
+    const { agent: _agent, ...fields } = getValues();
+    sentRef.current = cloneDeep(fields);
+  }, [getValues]);
   const submittedStartersRef = useRef<SubmittedStarters | null>(null);
   const submittedInstructionsRef = useRef<{
     agentId: string;
@@ -1206,6 +1214,7 @@ function AgentPanelBody({
           Object.keys(changes).every((key) => key === 'avatar_file')
         ) {
           try {
+            markSent();
             const uploaded = await handleAvatarUpload(agent_id);
             if (uploaded) {
               return 'saved';
@@ -1229,6 +1238,7 @@ function AgentPanelBody({
             : null;
         submittedStartersRef.current = { agentId: agent_id, starters: data.conversation_starters };
         promoteStarter();
+        markSent();
         await update.mutateAsync({ agent_id, data: changes }).catch(() => undefined);
         return 'pending';
       }
@@ -1272,6 +1282,7 @@ function AgentPanelBody({
       };
       submittedStartersRef.current = { agentId: '', starters: data.conversation_starters };
       promoteStarter();
+      markSent();
       await create
         .mutateAsync({
           ...basePayload,
@@ -1289,6 +1300,7 @@ function AgentPanelBody({
       endpointsConfig,
       handleAvatarUpload,
       instructionsPromptStatus,
+      markSent,
       models,
       isProviderReady,
       restoring,
@@ -1416,6 +1428,8 @@ function AgentPanelBody({
     update.isLoading ||
     isAvatarUploadInFlight ||
     uploadAvatarMutation.isLoading;
+  const sent =
+    create.isLoading || update.isLoading || isAvatarUploadInFlight ? sentRef.current : undefined;
   const saveFailed = create.isError || update.isError;
   const canChat = isPersistedAgent && !loading;
   /** Only a saved agent has a history. */
@@ -1558,6 +1572,7 @@ function AgentPanelBody({
         <Back
           name={agentName ?? ''}
           isSaving={isSaving}
+          sent={sent}
           onSaveAndLeave={saveThen}
           onBack={secretsOpen ? closeSecrets : undefined}
         />
@@ -1690,7 +1705,7 @@ function AgentPanelBody({
 
   return (
     <FormProvider {...methods}>
-      <Leaving isSaving={isSaving} onSaveAndLeave={saveThen} />
+      <Leaving isSaving={isSaving} sent={sent} onSaveAndLeave={saveThen} />
       {secretsPage && (
         <PanelTransition id={Panel.secrets}>
           <div className="px-3 pt-2 pb-3">
