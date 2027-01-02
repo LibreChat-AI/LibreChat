@@ -180,4 +180,27 @@ describe('Recents', () => {
     fireEvent.click(retry);
     await waitFor(() => expect(titles()).toHaveLength(2));
   });
+
+  it('says so when only the pinned chats failed to load, and a retry brings them', async () => {
+    let isDown = true;
+    mockList.mockReset().mockImplementation(async (params: ConversationListParams = {}) => {
+      if (params.pinned && isDown) {
+        throw new Error('down');
+      }
+      return {
+        conversations: params.pinned ? [chat(40, { pinned: true })] : chats(2),
+        nextCursor: null,
+      };
+    });
+    mount();
+
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(titles()).toHaveLength(2);
+    isDown = false;
+    fireEvent.click(retry);
+    expect(await screen.findByText('Chat 40')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument(),
+    );
+  });
 });

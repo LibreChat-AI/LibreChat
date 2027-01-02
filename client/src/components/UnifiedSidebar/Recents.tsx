@@ -93,13 +93,18 @@ function Recents() {
   });
   const loadFailure = useLoadFailure(listing, scope);
   const staleFailure = useStaleFailure(listing, scope);
-  const failure = loadFailure ?? staleFailure;
+  const listFailure = loadFailure ?? staleFailure;
 
   const loaded = useMemo(
     () => listing.data?.pages.flatMap((page) => page.conversations) ?? [],
     [listing.data],
   );
   const pinned = usePinnedConversationsQuery({ enabled: isAuthenticated });
+  const pinnedLoadFailure = useLoadFailure(pinned, 'pinned');
+  const pinnedStaleFailure = useStaleFailure(pinned, 'pinned');
+  const pinnedFailure = pinnedLoadFailure ?? pinnedStaleFailure;
+  /** Older pinned chats are missing above without their own request, so its failure counts too. */
+  const failure = listFailure ?? pinnedFailure;
   const pinnedChats = useMemo(
     () => collectPinnedConversations(pinned.data?.conversations, loaded),
     [pinned.data?.conversations, loaded],
@@ -148,8 +153,9 @@ function Recents() {
   const shown = recent.slice(0, SHOWN);
   const isEmpty = shown.length === 0;
   /** Both lists appear together, so that the pinned chats do not push the others down. */
-  const isFirstLoad = !failure && (pinned.isLoading || listing.isLoading);
-  const isPending = isFirstLoad || (!failure && isEmpty && (isShort || listing.isFetchingNextPage));
+  const isFirstLoad = !listFailure && ((!pinnedFailure && pinned.isLoading) || listing.isLoading);
+  const isPending =
+    isFirstLoad || (!listFailure && isEmpty && (isShort || listing.isFetchingNextPage));
 
   /** Only once the page is really left: a new tab or an answer to stay changes nothing here. */
   const showAll = (event: MouseEvent) => {
@@ -236,7 +242,7 @@ function Recents() {
                 />
               </div>
             )}
-            {failure && (
+            {!isPending && failure && (
               <div className="py-1">
                 <ErrorCard
                   inline={!isEmpty}
