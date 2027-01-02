@@ -394,6 +394,20 @@ t_control_codes() {
   typed "" 'to continue: ' no restore "$dir/backups/a.tar.gz" --dir "$dir"
   OUT="${OUT//$'\r'/}"; eq "$RC" 1 "answered with no"; check question "data in $H/odd. Type \"RESTORE\" to continue: "
 }
+t_unreadable_env() { # only its own secrets stay unknown: messages and results of Docker are the same
+  fresh
+  chmod 000 "$D/.env"
+  if [ -r "$D/.env" ]; then chmod 600 "$D/.env"; return; fi # root reads everything
+  STUB_FAIL='docker info*' STUB_FAIL_TEXT=$'Cannot connect\033[2J to Docker' lc status
+  has "daemon is not running"; hasnt "cannot access"
+  STUB_FAIL='docker ps*' STUB_FAIL_TEXT=$'no\033[2J answer' lc stop
+  eq "$RC" 1 "failed call"; has "no answer"
+  mkdir "$ROOT/warns"
+  printf '#!/bin/sh\necho "a warning" >&2\nexec "%s/docker" "$@"\n' "$BIN" > "$ROOT/warns/docker"; chmod +x "$ROOT/warns/docker"
+  run env PATH="$ROOT/warns:$BIN:$PATH" "$H/bin/librechat" stop
+  eq "$RC" 0 "stop with a warning of Docker"; has "a warning"; eq "$(running)" "" "services after stop"
+  chmod 600 "$D/.env"
+}
 t_early_keys() {
   fresh
   typed RESTORE 'to continue: ' no restore "$A"

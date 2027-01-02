@@ -1033,7 +1033,7 @@ fetch_verified_file() {
 docker() {
   local said rc=0
   { said="$(command docker "$@" 2>&1 >&3 3>&-)" || rc=$?; } 3>&1
-  [ -z "$said" ] || scrub_secrets <<<"$said" >&2
+  [ -z "$said" ] || scrub_secrets <<<"$said" >&2 || true
   return "$rc"
 }
 
@@ -1107,7 +1107,8 @@ compose_with() {
     case "$verb" in
       "pull --quiet") docker "$@" ;;
       pull*|logs*|--progress*) command docker "$@" ;;
-      up*) command docker "$@" 2>&1 | scrub_secrets >&2 ;;
+      # The path, because bash 3.2 turns every error of "command docker" in a pipe into 1.
+      up*) "$(type -P docker)" "$@" 2>&1 | scrub_secrets >&2 || exit "${PIPESTATUS[0]}" ;;
       *) docker "$@" ;;
     esac
   )
@@ -1451,11 +1452,12 @@ any_case() {
 SECRET_NAME='(KEY|SECRET|TOKEN|PASS|PASSWORD|PASSWD|PASSPHRASE|_PWD|CREDS|CREDS_IV|CREDENTIAL|AUTH|AUTHORIZATION|AUTH_HEADER|HEADERS|PRIVATE|JWK|ACCESS_KEY_ID|_STRING)S?(_?[0-9]+|_(PREVIOUS|OLD|NEW|BASE64|JSON|DEV|TEST|PROD))?$'
 
 # secret_values FILE...: every secret value of these .env files, the longest first. A value over several lines also
-# gives one for each line. From 8 characters on, or from 4 when the name says that it is a secret.
+# gives one for each line. From 8 characters on, or from 4 when the name says that it is a secret. A file that cannot
+# be read gives none: its secrets cannot be found, and text is still shown without control codes.
 secret_values() {
   local file
   for file in "$@"; do
-    if [ -f "$file" ]; then plain_text < "$file" || return 1; printf '\n'; fi
+    if [ -f "$file" ] && [ -r "$file" ]; then plain_text < "$file" || return 1; printf '\n'; fi
   done | LC_ALL=C awk -v secret="$SECRET_NAME" '
     # BSD sed takes only short lines, so a long value is cut. All parts stay long: none can be a word of its own.
     function cut(text, least,   size) {
