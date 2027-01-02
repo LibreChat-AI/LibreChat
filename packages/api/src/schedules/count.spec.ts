@@ -213,6 +213,59 @@ describe('schedules with a start or a number of runs', () => {
     expect((await stored())?.nextRunAt?.getTime()).toBeGreaterThan(Date.now());
   });
 
+  /** The last run has settled, and its server wrote nothing of it to the schedule yet. */
+  async function settledOnly(status: IScheduleRun['status'], error?: string) {
+    await make({ maxRuns: 1 });
+    await tick(server());
+    await database.models.ScheduleRun.updateMany({}, { status, error, bookkept: false });
+    const engine = startScheduleEngine(server().engineDeps);
+    await engine.reconcile();
+    return engine;
+  }
+
+  it.each([
+    ['missed', 'not_started'],
+    ['error', 'no_access'],
+    ['skipped_balance', undefined],
+  ] as const)('runs once more after a last run that never began: %s', async (status, error) => {
+    const engine = await settledOnly(status, error);
+    expect(await stored()).toMatchObject({ enabled: true, runsUsed: 1 });
+
+    /** That server never came back, so the sweep gives the run back in its place. */
+    await database.models.ScheduleRun.updateMany({}, { firedAt: new Date(Date.now() - HOUR_MS) });
+    await engine.reconcile();
+    await engine.reconcile();
+    engine.stop();
+    expect(await stored()).toMatchObject({ enabled: true, runsUsed: 0 });
+    expect((await stored())?.nextRunAt?.getTime()).toBeGreaterThan(Date.now());
+
+    await fallDue();
+    await tick(server());
+    await settle('success');
+    await fallDue();
+    await tick(server());
+    expect(await statuses()).toEqual([status, 'success']);
+    expect(await stored()).toMatchObject({
+      enabled: false,
+      runsUsed: 1,
+      finishedAt: expect.any(Date),
+    });
+  });
+
+  it.each([
+    ['success', undefined],
+    ['error', 'The model failed'],
+    ['interrupted', undefined],
+  ] as const)('ends after a last run that is %s, whoever sees it first', async (status, error) => {
+    const engine = await settledOnly(status, error);
+    engine.stop();
+    expect(await stored()).toMatchObject({
+      enabled: false,
+      runsUsed: 1,
+      finishedAt: expect.any(Date),
+    });
+  });
+
   it('keeps a schedule whose last run is given back while the sweep looks at it', async () => {
     const due = new Date(Date.now() - HOUR_MS);
     const over = { runsUsed: 1, runsUsedFor: [due], claimToken: 'done', nextRunAt: undefined };
