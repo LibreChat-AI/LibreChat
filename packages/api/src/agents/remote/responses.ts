@@ -829,6 +829,9 @@ export async function runRemoteResponse(
         ownerText && unlockResponseReasoning(ownerText, previousMessages, request.input),
       ]);
       hasVideo = prompt.hasVideo;
+      await responseRuntime.holdFiles(prompt.fileIds, (ids) =>
+        deps.db.getOwnedFiles(ids, principal),
+      );
 
       const {
         formattedMessages,

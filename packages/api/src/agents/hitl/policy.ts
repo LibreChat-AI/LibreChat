@@ -587,6 +587,8 @@ export const RESUME_CONTEXT_KEYS = [
 export type ResumeContext = Partial<Record<(typeof RESUME_CONTEXT_KEYS)[number], unknown>> & {
   /** Resolved model params captured at pause (sanitized); replayed by the resume route. */
   model_parameters?: Record<string, unknown>;
+  /** The files the run had when it paused. Never replayed: it goes on only while all are there. */
+  fileIds?: string[];
   /** Original conversation values hidden from the provider runtime override. */
   reasoningOverrideBase?: {
     key: TReasoningOverride['key'];

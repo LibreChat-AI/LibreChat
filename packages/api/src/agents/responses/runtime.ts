@@ -85,6 +85,7 @@ import { markNativeCodeToolApprovalRequests, resolveStoredCodeApprovalMode } fro
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { createsAutomation, resolveRunApproval } from '../automations/approval';
 import { captureAuthoredSkills, restoreAuthoredSkills } from '../authored';
+import { FileInputError, isMissingFileInput } from '../remote/documentUrl';
 import { createHandoffTitles, handoffOutcomes } from '../remote/handoffs';
 import { AgentRunBalanceError, getAgentErrorMetadata } from '../errors';
 import { isToolInputResume, readAnsweredInputs } from '../hitl/input';
@@ -109,6 +110,7 @@ import { isNothingToSendError } from '../remote/empty';
 import { isRunOfOwner, isRunOfPerson } from './person';
 import { collectReachableAgents } from '../traversal';
 import { copySubagentBuffers } from '../aggregation';
+import { readPausedFiles } from '../hitl/missing';
 import { readChatTurnState } from '../chat/state';
 import { pauseResponseForReview } from './pause';
 import { hasAskingTools } from '../hitl/asking';
@@ -228,6 +230,8 @@ export interface ResponseExecutionRuntime {
   /** Call with the run's own tool handler, not a wrapped one: the skills that the agent writes stay
    *  known to it after a pause. */
   keepAuthoredSkills: (handler: EventHandler) => void;
+  /** Keeps which files the run found, for its next pause. Ends one that lacks a file it paused with. */
+  holdFiles: (found: string[], read: (ids: string[]) => Promise<unknown[]>) => Promise<void>;
   /** A resumed checkpoint needs the same history prefix as the run that paused. */
   checkpointInstructions?: (present: boolean) => boolean | 'legacy';
   /** A rebuilt graph restores messages from its checkpoint, not from a fresh input turn. */
@@ -265,7 +269,7 @@ export interface ResponseExecutionRuntime {
 }
 
 /** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
-export function backgroundFailure(error: unknown, message: string): ResponseError {
+export function backgroundFailure(error: unknown, message: string, resumed = false): ResponseError {
   if (error instanceof AgentRunBalanceError) return { type: error.type, code: error.code, message };
   // A strict run refused because an MCP server it needs did not load, as a foreground one is.
   if (error instanceof PreflightError)
@@ -286,6 +290,12 @@ export function backgroundFailure(error: unknown, message: string): ResponseErro
     return { type: 'invalid_request', code: error.body.code, message };
   if (isNothingToSendError(error))
     return { type: 'invalid_request', code: ErrorTypes.EMPTY_MESSAGES, message };
+  if (resumed && isMissingFileInput(error))
+    return {
+      type: 'invalid_request',
+      code: ErrorTypes.FILE_UNAVAILABLE,
+      message: 'A file this answer needs is no longer available.',
+    };
   return { type: 'server_error', code: 'execution_failed', message };
 }
 
@@ -299,9 +309,13 @@ const NO_CALLS: ToolApprovalInterruptPayload = {
 };
 
 /** What a failed run is stored with. It has to end whatever the error is like to read. */
-function storedFailure(error: unknown, describe: (error: unknown) => string): ResponseError {
+function storedFailure(
+  error: unknown,
+  describe: (error: unknown) => string,
+  resumed: boolean,
+): ResponseError {
   try {
-    return backgroundFailure(error, describe(error));
+    return backgroundFailure(error, describe(error), resumed);
   } catch {
     return { type: 'server_error', code: 'execution_failed', message: UNEXPLAINED_FAILURE };
   }
@@ -473,6 +487,9 @@ export function createResponseExecutionRuntime(
   }
   let candidate: TerminalResponse | undefined;
   let failedTurn: { response: TerminalResponse; turnJSON: string } | undefined;
+  let heldFiles: string[] | undefined;
+  const describeEnd = (error: unknown) =>
+    storedFailure(error, continuation.describeFailure, admission?.resume != null);
   const completion = admission
     ? createResponseCompletion({
         storage: admission.storage,
@@ -663,12 +680,14 @@ export function createResponseExecutionRuntime(
             status: cancelled ? 'cancelled' : 'failed',
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
-            error: cancelled ? null : storedFailure(error, continuation.describeFailure),
+            error: cancelled ? null : describeEnd(error),
             ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
+          const lacksFile = result.error?.code === ErrorTypes.FILE_UNAVAILABLE;
           // Nothing of a resumed run was kept, so it ends as if it was stopped while it paused.
-          const paused = cancelled && !candidate ? current.review : undefined;
+          const paused =
+            (cancelled || lacksFile) && !candidate && !kept ? current.review : undefined;
           if (cancelled)
             final = {
               ...result,
@@ -678,6 +697,7 @@ export function createResponseExecutionRuntime(
               completed_at: Math.floor(Date.now() / 1000),
               error: null,
             };
+          else if (paused) final = { ...result, output: pausedOutput(paused.partialResponseJSON) };
           else if (
             (error || identity.outcome === 'error') &&
             (result.status === 'completed' || result.status === 'incomplete')
@@ -800,11 +820,7 @@ export function createResponseExecutionRuntime(
     if (!admission || !live) return;
     const { pending, output, kept } = written(admission.record, live);
     const response = {
-      ...failedResponse(
-        previous() ?? pending,
-        output,
-        storedFailure(error, continuation.describeFailure),
-      ),
+      ...failedResponse(previous() ?? pending, output, describeEnd(error)),
       ...kept,
     };
     failedTurn = { response, turnJSON: await prepareTurn(response) };
@@ -1204,6 +1220,7 @@ export function createResponseExecutionRuntime(
                   authoredSkills: captureAuthoredSkills(toolHandler),
                   responseParentMessageId,
                   responseHadInstructions,
+                  fileIds: heldFiles,
                 },
                 heldCredits: readChatTurnState(request).heldCredits,
               },
@@ -1232,6 +1249,14 @@ export function createResponseExecutionRuntime(
       );
       const authored = action?.resumeContext?.authoredSkills;
       if (Array.isArray(authored)) restoreAuthoredSkills(handler, authored);
+    },
+    async holdFiles(found, read) {
+      const review = admission?.resume && admission.record.review;
+      const paused = readPausedFiles(JSON.parse(review?.pendingActionJSON ?? 'null')) ?? [];
+      heldFiles = [...new Set([...paused, ...found])];
+      const missing = paused.filter((id) => !found.includes(id));
+      if (missing.length && (await read(missing)).length < missing.length)
+        throw new FileInputError('File not found.', 404);
     },
     checkpointInstructions: (present) => (responseHadInstructions ??= present),
     graphMessages: (messages) => (admission?.resume ? [] : messages),
@@ -1316,11 +1341,7 @@ export function createResponseExecutionRuntime(
       );
     },
     failed: (response, error) =>
-      failedResponse(
-        response,
-        stoppedOutput(response.output),
-        storedFailure(error, continuation.describeFailure),
-      ),
+      failedResponse(response, stoppedOutput(response.output), describeEnd(error)),
     answerPreview(execution) {
       const jobs = continuation.jobs;
       if (!admission || !jobs?.updateMetadata) return;

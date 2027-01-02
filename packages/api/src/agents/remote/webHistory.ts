@@ -63,8 +63,8 @@ async function readFiles(
   messages: readonly WebMessageExtras[],
   { req, principal, primaryConfig: agent, recipients, getOwnedFileContents }: WebHistoryHost,
   others: readonly AdmittedFileSize[],
-): Promise<{ files: IMongoFile[][]; toolFiles: (string | undefined)[] }> {
-  const none = { files: [], toolFiles: [] };
+): Promise<{ files: IMongoFile[][]; toolFiles: (string | undefined)[]; fileIds: string[] }> {
+  const none = { files: [], toolFiles: [], fileIds: [] };
   if (agent.resendFiles === false) return none;
   const seen = new Set(agent.excludedFiles);
   const idsByMessage = messages.map(({ files }) =>
@@ -128,6 +128,7 @@ async function readFiles(
     toolFiles: messages.map(({ files: own = [] }) =>
       describeToolFiles(own.map(({ file_id }) => storedById.get(file_id))),
     ),
+    fileIds: [...storedById.keys()],
   };
 }
 
@@ -181,15 +182,16 @@ async function encodeMedia(
  * Puts back into earlier messages of web chat what the model read with them there: their files,
  * quotes and events. Messages that came in through the API keep what `prepareStoredResponseFileTurn`
  * restored. `others` are the files of those and of the request itself, which count for the same size
- * limit. `files` are those that were sent again, for the checks on what reaches the model.
+ * limit. `files` are those that were sent again, for the checks on what reaches the model, `fileIds`
+ * all that were found.
  */
 export async function restoreWebMessages<T extends InternalMessage & WebMessageExtras>(
   messages: T[],
   host: WebHistoryHost,
   others: readonly AdmittedFileSize[] = [],
-): Promise<{ messages: T[]; files: IMongoFile[] }> {
-  if (!messages.some(hasExtras)) return { messages, files: [] };
-  const { files, toolFiles } = await readFiles(messages, host, others);
+): Promise<{ messages: T[]; files: IMongoFile[]; fileIds: string[] }> {
+  if (!messages.some(hasExtras)) return { messages, files: [], fileIds: [] };
+  const { files, toolFiles, fileIds } = await readFiles(messages, host, others);
   const restored = await Promise.all(
     messages.map(async (row, i) => {
       if (!hasExtras(row)) return row;
@@ -221,5 +223,5 @@ export async function restoreWebMessages<T extends InternalMessage & WebMessageE
       return { ...row, content: message.content };
     }),
   );
-  return { messages: restored, files: files.flat() };
+  return { messages: restored, files: files.flat(), fileIds };
 }

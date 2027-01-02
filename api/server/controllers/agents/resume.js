@@ -48,6 +48,7 @@ const {
   getResumeProvenance,
   stampApprovalDecisions,
   stampToolInputs,
+  readPausedFiles,
   getUserFacingResumeError,
   getPauseSaveErrorText,
   decrementPendingRequest,
@@ -1949,6 +1950,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           authoredSkills: job.metadata?.authoredSkills,
           // The branch's earlier skills (captured at pause), re-primed with the paused turn's.
           invokedSkills: job.metadata?.invokedSkills,
+          pausedFileIds: readPausedFiles(pendingAction),
           turnContextPin: job.metadata?.turnContextPin,
           activityPhaseSnapshot: job.metadata?.activityPhaseSnapshot,
           compactionSemanticIndex: job.metadata?.compactionSemanticIndex,

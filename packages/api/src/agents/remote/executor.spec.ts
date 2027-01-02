@@ -387,7 +387,13 @@ describe('createRemoteAgentExecutor', () => {
   it('gives the graph the options of its runtime, its SDK files and the history it continues', async () => {
     const edited = `sk-${'a1'.repeat(24)}`;
     const rows = [
-      { messageId: 'question', parentMessageId: null, isCreatedByUser: true, text: 'Hi' },
+      {
+        messageId: 'question',
+        parentMessageId: null,
+        isCreatedByUser: true,
+        text: 'Hi',
+        files: [{ file_id: 'kept' }, { file_id: 'gone' }],
+      },
       {
         messageId: 'answer',
         parentMessageId: 'question',
@@ -398,7 +404,13 @@ describe('createRemoteAgentExecutor', () => {
       },
     ];
     Object.assign(deps, {
-      db: { isSubagentOwnerAdmissible, getMessages: async () => rows },
+      db: {
+        isSubagentOwnerAdmissible,
+        getMessages: async () => rows,
+        getOwnedFileContents: async () => [
+          { file_id: 'kept', filename: 'kept.csv', type: 'text/csv', llmDeliveryPath: 'none' },
+        ],
+      },
       getOwnerText: () => undefined,
       getUsageKey: () => undefined,
       getMCPManager: () => ({}),
@@ -446,6 +458,7 @@ describe('createRemoteAgentExecutor', () => {
     const resumed = { processRun: jest.fn(), graphOptions: { sessionStartSource: 'resume' } };
     const seedAggregator = jest.fn();
     const keepAuthoredSkills = jest.fn();
+    const holdFiles = jest.fn();
     const primeSkills = jest.fn(async () => ({ initialSessions: skillSessions }));
     const sdkFiles = { session: { bind: jest.fn(), close: jest.fn() }, selectFiles: jest.fn() };
     const runFiles = { session: {}, getContext: jest.fn() };
@@ -456,7 +469,7 @@ describe('createRemoteAgentExecutor', () => {
       close: jest.fn(),
     };
     const emitAttachment = jest.fn();
-    const files = jest.fn((host: object) => host);
+    const files = jest.fn((host: object) => ({ ...host, req: {} }));
     const skillSessions = new Map([['code', { session_id: 'skills' }]]);
     const answerPreview = jest.fn();
     Object.assign(runtime, {
@@ -468,6 +481,7 @@ describe('createRemoteAgentExecutor', () => {
       pausedSkills: () => ['called'],
       pausedContextMeta: () => pausedContextMeta,
       keepAuthoredSkills,
+      holdFiles,
       inputChain: (chain: object) => chain,
       toolContext: () => ({ streamId: 'resp_1' }),
     });
@@ -499,6 +513,7 @@ describe('createRemoteAgentExecutor', () => {
 
     expect(seedAggregator).toHaveBeenCalledWith(expect.objectContaining({ textChunks: [] }));
     expect(primeSkills).toHaveBeenCalledWith(expect.objectContaining({ skillNames: ['called'] }));
+    expect(holdFiles).toHaveBeenCalledWith(['kept'], expect.any(Function));
     expect(keepAuthoredSkills).toHaveBeenCalledWith(
       expect.objectContaining({ handle: expect.anything() }),
     );
