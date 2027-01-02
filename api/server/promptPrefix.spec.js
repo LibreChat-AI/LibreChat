@@ -404,7 +404,13 @@ describe('prompt prefix of a chat with Claude', () => {
       expect(readList(request)).toBe('facts: remember_fact(…)');
       expect(JSON.stringify(request)).not.toContain('recall_fact');
     }
-    expect(findRewrites().map(({ request }) => request)).toEqual([3]);
+    await change({ tools: [own, 'ask_user_question'] });
+    await send(chat, 'Sixth', [{ text: 'Six' }]);
+    await send(chat, 'Seventh', [{ text: 'Seven' }]);
+    for (const request of requests.slice(5)) {
+      expect(JSON.stringify(request)).not.toContain('remember_fact');
+    }
+    expect(findRewrites().map(({ request }) => request)).toEqual([3, 5]);
   });
 
   it.each([['approve'], ['reject']])(

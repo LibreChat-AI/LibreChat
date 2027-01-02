@@ -1537,19 +1537,24 @@ describe('turnContext tool groups integration (#19022)', () => {
     const search = { name: 'tool_search', description: 'Searches.' };
     const LIST = 'Deferred tools (search to load, … = has parameters):\n';
 
-    const setup = (tools: { name: string }[]) => ({
+    const ALL = [find, make, post, plan].map(({ name }) => name);
+    const setup = (tools: { name: string }[], selectedToolNames = ALL) => ({
       id: 'a',
       provider: 'anthropic',
       toolDefinitions: [search, ...tools],
       toolRegistry: new Map([search, ...tools].map((tool) => [tool.name, tool])),
-      selectedToolNames: [find, make, post, plan].map(({ name }) => name),
+      selectedToolNames,
     });
     const describeSearch = (tools?: { name: string; description?: string }[]) =>
       tools?.find(({ name }) => name === search.name)?.description;
     /** A chat whose turns store what the server stores. */
     const startChat = (contextAnchor: ContextEntry[] | null = null) => {
       const rows: TurnContextMessage[] = [];
-      const access = { hidden: new Set<string>(), servers: new Set(['docs', 'mail']) };
+      const access = {
+        hidden: new Set<string>(),
+        servers: new Set(['docs', 'mail']),
+        selected: ALL,
+      };
       const readers = {
         getHiddenServers: async () => access.hidden,
         getAccessibleServers: jest.fn(async () => access.servers),
@@ -1557,7 +1562,7 @@ describe('turnContext tool groups integration (#19022)', () => {
       const send = async (...tools: { name: string }[]) => {
         jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
         const sent: TurnContextMessage = { messageId: `u${rows.length}`, isCreatedByUser: true };
-        const agent = setup(tools);
+        const agent = setup(tools, access.selected);
         const req = request({ resolvedConversation: { contextAnchor } });
         const messages = [...rows, sent];
         const context = await prepareTurnContext({
@@ -1623,12 +1628,13 @@ describe('turnContext tool groups integration (#19022)', () => {
       expect(await send(find, post)).toEqual({ ...without, reset: undefined });
     });
 
-    it('starts over once without a server that is hidden or no longer allowed', async () => {
-      for (const lose of ['hidden', 'revoked']) {
+    it('starts over once without a server that is hidden, not allowed or not selected', async () => {
+      for (const lose of ['hidden', 'revoked', 'removed']) {
         const { send, access } = startChat();
         await send(find, post);
         if (lose === 'hidden') access.hidden.add('mail');
-        else access.servers.delete('mail');
+        else if (lose === 'revoked') access.servers.delete('mail');
+        else access.selected = [find.name, `${Constants.mcp_server}${Constants.mcp_delimiter}mail`];
         const lost = await send(find);
         expect(lost).toEqual({
           start: `Searches.\n\n${LIST}docs: find(…)`,

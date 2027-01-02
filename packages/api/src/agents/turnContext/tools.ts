@@ -205,6 +205,10 @@ export function getToolGroupKey(
 function selectedGroupKeys(names: readonly string[], codeEnvAvailable?: boolean): Set<string> {
   const keys = new Set<string>();
   for (const name of names) {
+    /** Marks a server as added, and names none of its tools. */
+    if (name.startsWith(`${Constants.mcp_server}${Constants.mcp_delimiter}`)) {
+      continue;
+    }
     const mcpIndex = name.lastIndexOf(Constants.mcp_delimiter);
     if (isActionTool(name)) {
       keys.add(getToolGroupKey({ name }) as string);
@@ -279,9 +283,10 @@ export function isInaccessibleMCPGroup(
 ): boolean {
   if (toolGroups != null && isListKey(key)) {
     const server = toServerKey(key);
-    /** Loaded without these tools, or from no server: they are gone, not only away for now. */
-    const isGone = server === key || toolGroups.groups.has(server);
-    return !toolGroups.groups.has(key) && (isGone || isInaccessibleMCPGroup(server, toolGroups));
+    const { groups, unavailable } = toolGroups;
+    /** Away for now only while the agent selects tools of a server that is not loaded. */
+    const isAway = unavailable.has(server) && !groups.has(server);
+    return !groups.has(key) && (!isAway || isInaccessibleMCPGroup(server, toolGroups));
   }
   if (toolGroups == null || !isMcpKey(key)) {
     /** An action needs no connection: one that is not loaded was removed or is not allowed. */
