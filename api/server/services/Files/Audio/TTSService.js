@@ -3,6 +3,7 @@ const {
   genAzureEndpoint,
   logAxiosError,
   resolveConfigSecret,
+  normalizeSpeechApiKey,
   prepareOpenAITTSRequest,
   selectTTSVoice,
   getSpeechTransport,
@@ -148,9 +149,10 @@ class TTSService {
       voice: ttsSchema?.voices && ttsSchema.voices.length > 0 ? voice : undefined,
     };
 
+    const apiKey = normalizeSpeechApiKey(resolveConfigSecret(ttsSchema?.apiKey));
     const headers = {
       'Content-Type': 'application/json',
-      'api-key': ttsSchema.apiKey ? resolveConfigSecret(ttsSchema.apiKey) || '' : '',
+      ...(apiKey && { 'api-key': apiKey }),
     };
 
     return [url, data, headers];
@@ -186,7 +188,7 @@ class TTSService {
       pronunciation_dictionary_locators: ttsSchema?.pronunciation_dictionary_locators,
     };
 
-    const apiKey = resolveConfigSecret(ttsSchema?.apiKey) || '';
+    const apiKey = normalizeSpeechApiKey(resolveConfigSecret(ttsSchema?.apiKey));
     const headers = {
       'Content-Type': 'application/json',
       ...(apiKey && { 'xi-api-key': apiKey }),
@@ -222,7 +224,7 @@ class TTSService {
       backend: ttsSchema?.backend,
     };
 
-    const apiKey = resolveConfigSecret(ttsSchema?.apiKey) || '';
+    const apiKey = normalizeSpeechApiKey(resolveConfigSecret(ttsSchema?.apiKey));
     const headers = {
       'Content-Type': 'application/json',
       ...(apiKey && { Authorization: `Bearer ${apiKey}` }),

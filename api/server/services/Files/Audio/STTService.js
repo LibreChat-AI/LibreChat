@@ -10,6 +10,7 @@ const {
   getSafeErrorMetadata,
   configuredRequestBudget,
   resolveConfigSecret,
+  normalizeSpeechApiKey,
   getValidatedLanguageCode,
   prepareOpenAISTTRequest,
   getSpeechTransport,
@@ -208,7 +209,7 @@ class STTService {
       azureOpenAIApiDeploymentName: extractEnvVariable(sttSchema?.deploymentName),
     })}/audio/transcriptions?api-version=${extractEnvVariable(sttSchema?.apiVersion)}`;
 
-    const apiKey = sttSchema.apiKey ? resolveConfigSecret(sttSchema.apiKey) || '' : '';
+    const apiKey = normalizeSpeechApiKey(resolveConfigSecret(sttSchema?.apiKey));
 
     if (audioBuffer.byteLength > 25 * 1024 * 1024) {
       throw new STTRefusalError(413, 'The audio file size exceeds the limit of 25MB');

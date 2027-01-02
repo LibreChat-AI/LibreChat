@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { logger, scopedCacheKey } from '@librechat/data-schemas';
 import {
   Time,
+  envVarRegex,
   TTSProviders,
   getSpeechText,
   extractEnvVariable,
@@ -116,6 +117,21 @@ export interface OpenAITTSHeaders {
 }
 
 /**
+ * Drops blank values and unexpanded `${VAR}` placeholders after `resolveConfigSecret` so
+ * speech requests never emit `Bearer undefined` or literal `${VAR}` headers.
+ */
+export function normalizeSpeechApiKey(resolved?: string): string {
+  if (typeof resolved !== 'string') {
+    return '';
+  }
+  const trimmed = resolved.trim();
+  if (!trimmed || envVarRegex.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
+/**
  * Prepares the URL, JSON payload, and headers for an OpenAI-compatible TTS request.
  */
 export function prepareOpenAITTSRequest(
@@ -142,7 +158,7 @@ export function prepareOpenAITTSRequest(
     backend: schema?.backend,
   };
 
-  const apiKey = resolveConfigSecret(schema?.apiKey) || '';
+  const apiKey = normalizeSpeechApiKey(resolveConfigSecret(schema?.apiKey));
   const baseHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(apiKey && { Authorization: `Bearer ${apiKey}` }),

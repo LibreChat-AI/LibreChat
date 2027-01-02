@@ -35,6 +35,7 @@ jest.mock('@librechat/api', () => ({
   })),
   getSpeechTransport: jest.fn(),
   resolveConfigSecret: jest.fn((value) => value),
+  normalizeSpeechApiKey: jest.requireActual('@librechat/api').normalizeSpeechApiKey,
   /* Real OpenAI STT request preparation and language validation logic. */
   getValidatedLanguageCode: jest.requireActual('@librechat/api').getValidatedLanguageCode,
   prepareOpenAISTTRequest: jest.requireActual('@librechat/api').prepareOpenAISTTRequest,

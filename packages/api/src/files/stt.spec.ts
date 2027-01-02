@@ -196,13 +196,30 @@ describe('STT OpenAI request preparation', () => {
       }
     });
 
-    it('omits Authorization header when apiKey is missing or empty', () => {
-      const [, , headers] = prepareOpenAISTTRequest(
-        { url: baseSchema.url, model: 'whisper-1' },
-        Buffer.from('audio'),
-      );
-      expect(headers).toEqual({ 'Content-Type': 'multipart/form-data' });
-      expect(headers.Authorization).toBeUndefined();
+    it('omits Authorization header when apiKey is missing, empty, whitespace, or an unset env variable', () => {
+      const envName = 'UNSET_STT_OPENAI_API_KEY_SPEC';
+      const setEnvName = 'SET_STT_OPENAI_API_KEY_SPEC';
+      delete process.env[envName];
+      process.env[setEnvName] = 'sk-from-env';
+      try {
+        for (const apiKey of [undefined, '', '   ', `\${${envName}}`, ` \${${envName}} `]) {
+          const [, , headers] = prepareOpenAISTTRequest(
+            { url: baseSchema.url, model: 'whisper-1', ...(apiKey !== undefined && { apiKey }) },
+            Buffer.from('audio'),
+          );
+          expect(headers).toEqual({ 'Content-Type': 'multipart/form-data' });
+          expect(headers.Authorization).toBeUndefined();
+        }
+
+        const [, , resolvedHeaders] = prepareOpenAISTTRequest(
+          { url: baseSchema.url, model: 'whisper-1', apiKey: `\${${setEnvName}}` },
+          Buffer.from('audio'),
+        );
+        expect(resolvedHeaders.Authorization).toBe('Bearer sk-from-env');
+      } finally {
+        delete process.env[envName];
+        delete process.env[setEnvName];
+      }
     });
 
     it('prefers client language over schema language', () => {

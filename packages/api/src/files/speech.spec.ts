@@ -908,6 +908,44 @@ describe('prepareOpenAITTSRequest', () => {
     }
   });
 
+  it('omits Authorization header when apiKey is missing, empty, or an unset env variable', () => {
+    const envName = 'UNSET_TTS_OPENAI_API_KEY_SPEC';
+    const setEnvName = 'SET_TTS_OPENAI_API_KEY_SPEC';
+    delete process.env[envName];
+    process.env[setEnvName] = 'sk-tts-env';
+    try {
+      for (const apiKey of [undefined, '', '   ', `\${${envName}}`]) {
+        const [, , headers] = prepareOpenAITTSRequest(
+          {
+            url: 'http://localhost:8020/v1/audio/speech',
+            model: 'tts-1',
+            voices: ['alloy'],
+            ...(apiKey !== undefined && { apiKey }),
+          },
+          'hello',
+          'alloy',
+        );
+        expect(headers).toEqual({ 'Content-Type': 'application/json' });
+        expect(headers.Authorization).toBeUndefined();
+      }
+
+      const [, , resolvedHeaders] = prepareOpenAITTSRequest(
+        {
+          url: 'http://localhost:8020/v1/audio/speech',
+          apiKey: `\${${setEnvName}}`,
+          model: 'tts-1',
+          voices: ['alloy'],
+        },
+        'hello',
+        'alloy',
+      );
+      expect(resolvedHeaders.Authorization).toBe('Bearer sk-tts-env');
+    } finally {
+      delete process.env[envName];
+      delete process.env[setEnvName];
+    }
+  });
+
   it('rejects an unavailable voice when voices are restricted', () => {
     expect(() =>
       prepareOpenAITTSRequest(

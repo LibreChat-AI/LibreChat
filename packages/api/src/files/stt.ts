@@ -17,6 +17,7 @@ import { EmptyExtractedTextError } from './upload/errors';
 import { getOutboundTimeout } from '~/utils/timeouts';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { hasUsableExtractedText } from './extract';
+import { normalizeSpeechApiKey } from './speech';
 
 const DEFAULT_OPENAI_STT_URL = 'https://api.openai.com/v1/audio/transcriptions';
 
@@ -139,7 +140,7 @@ export function prepareOpenAISTTRequest(
     throw new Error('Missing transcription model for custom OpenAI endpoint');
   }
   const url = extractEnvVariable(schema?.url || '') || DEFAULT_OPENAI_STT_URL;
-  const apiKey = schema?.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
+  const apiKey = normalizeSpeechApiKey(resolveConfigSecret(schema?.apiKey));
 
   const data: OpenAISTTRequestData = {
     file: filename ? Object.assign(Readable.from(audio), { path: filename }) : audio,

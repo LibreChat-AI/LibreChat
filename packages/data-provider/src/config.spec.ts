@@ -4951,6 +4951,80 @@ describe('speech.stt.openai schema', () => {
     }
   });
 
+  it('accepts omitted apiKey on speech.stt.openai, speech.tts.openai, and speech.tts.localai while keeping Azure and ElevenLabs required', () => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          stt: {
+            openai: {
+              url: 'http://localhost:8000/v1/audio/transcriptions',
+              model: 'whisper-1',
+            },
+          },
+          tts: {
+            openai: {
+              url: 'http://localhost:8020/v1/audio/speech',
+              model: 'tts-1',
+              voices: ['alloy'],
+            },
+            localai: {
+              url: 'http://localhost:8080/tts',
+              voices: ['en'],
+              backend: 'piper',
+            },
+          },
+        },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          stt: {
+            azureOpenAI: {
+              instanceName: 'inst',
+              deploymentName: 'dep',
+              apiVersion: '2024-02-01',
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          tts: {
+            azureOpenAI: {
+              instanceName: 'inst',
+              deploymentName: 'dep',
+              apiVersion: '2024-02-01',
+              model: 'tts-1',
+              voices: ['alloy'],
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          tts: {
+            elevenlabs: {
+              model: 'eleven_monolingual_v1',
+              voices: ['Rachel'],
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
   it('works without optional language and extraParams fields', () => {
     const result = parseOpenAI();
     expect(result.success).toBe(true);

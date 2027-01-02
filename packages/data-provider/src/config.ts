@@ -4535,7 +4535,7 @@ const apiKeyPreviewSchema = z.string().optional();
 const ttsOpenaiSchema = z.object({
   url: z.string().optional(),
   headers: z.record(z.string(), z.string()).optional(),
-  apiKey: z.string(),
+  apiKey: z.string().optional(),
   apiKeyPreview: apiKeyPreviewSchema,
   model: z.string(),
   voices: z.array(z.string()),
@@ -4638,7 +4638,7 @@ const sttOpenaiSchema = z
   .object({
     url: z.string().optional(),
     headers: z.record(z.string(), z.string()).optional(),
-    apiKey: z.string(),
+    apiKey: z.string().optional(),
     apiKeyPreview: apiKeyPreviewSchema,
     model: z.string().nullish(),
     language: z.string().regex(STT_LANGUAGE_LOCALE_REGEX).optional(),
