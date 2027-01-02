@@ -344,8 +344,6 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
     chips,
     rows,
     enqueue,
-    discardQueued,
-    liveParentMessageId: serverQueueEnabled ? liveTail?.parentMessageId : undefined,
     codeApprovalMode,
   });
 

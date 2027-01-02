@@ -289,13 +289,21 @@ export function useResumeOnLoad(
       return;
     }
 
-    /** A 409 handoff holds the pane busy without a submission until history loads.
-     * A fresh status can replace its cached snapshot before a stream ever opens. */
+    /** A 409 handoff holds the pane busy while history loads. A status read can
+     * replace its cached snapshot before a stream opens. The job still names
+     * its generation when a missing message id prevents a terminal outcome. */
+    const terminalEpoch =
+      streamStatus.terminalOutcome?.createdAt ??
+      (streamStatus.status === 'complete' ||
+      streamStatus.status === 'aborted' ||
+      streamStatus.status === 'error'
+        ? streamStatus.createdAt
+        : undefined);
     if (
       epoch != null &&
       streamStatus.active === false &&
-      streamStatus.terminalOutcome != null &&
-      streamStatus.terminalOutcome.createdAt >= epoch &&
+      terminalEpoch != null &&
+      terminalEpoch >= epoch &&
       supportsGenerationProtocolV2(streamStatus) &&
       paneConversationId === conversationId &&
       jotaiStore.get(submissionByIndex(runIndex)) == null &&

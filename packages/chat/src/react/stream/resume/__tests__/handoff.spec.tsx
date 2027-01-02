@@ -582,9 +582,16 @@ describe('new-chat replacement generation handoff', () => {
     expect(ctx.connections[2].url).toContain('generationCreatedAt=3000');
   });
 
-  it.each([3000, 4000])(
-    'releases a handoff overtaken by terminal status %i during history load',
-    async (createdAt) => {
+  it.each([
+    { createdAt: 3000, status: 'receipt' },
+    { createdAt: 4000, status: 'receipt' },
+    { createdAt: 3000, status: 'complete' },
+    { createdAt: 4000, status: 'complete' },
+    { createdAt: 3000, status: 'aborted' },
+    { createdAt: 3000, status: 'error' },
+  ] as const)(
+    'releases a handoff overtaken by $status for generation $createdAt during history load',
+    async ({ createdAt, status }) => {
       const active: StreamStatusResponse = {
         active: true,
         status: 'running',
@@ -602,22 +609,36 @@ describe('new-chat replacement generation handoff', () => {
       expect(ctx.hook.result.current.submission).toBeNull();
       expect(ctx.hook.result.current.showStopButton).toBe(true);
 
-      const finish = (at: number) => ({
-        active: false,
-        generationProtocolVersion: 2,
-        terminalOutcome: {
-          createdAt: at,
-          status: 'complete',
-          userMessageId: 'u',
-          responseMessageId: 'r',
-        },
-      });
-      await act(async () => {
-        if (createdAt > 3000) {
-          ctx.queryClient.setQueryData(['streamStatus', SAVED_ID], finish(2000));
-          ctx.setLoaded(true);
+      const finish = (at: number): StreamStatusResponse => {
+        if (status !== 'receipt') {
+          return { active: false, generationProtocolVersion: 2, createdAt: at, status };
         }
-      });
+        return {
+          active: false,
+          generationProtocolVersion: 2,
+          terminalOutcome: {
+            createdAt: at,
+            status: 'complete',
+            userMessageId: 'u',
+            responseMessageId: 'r',
+          },
+        };
+      };
+      const inconclusive: StreamStatusResponse[] = [
+        finish(2000),
+        { active: false, generationProtocolVersion: 2 },
+        { active: false, generationProtocolVersion: 1, createdAt, status: 'complete' },
+        { active: false, generationProtocolVersion: 2, createdAt, status: 'requires_action' },
+      ];
+      if (createdAt > 3000) {
+        for (const snapshot of inconclusive) {
+          act(() => {
+            ctx.queryClient.setQueryData(['streamStatus', SAVED_ID], snapshot);
+            ctx.setLoaded(true);
+          });
+          expect(ctx.hook.result.current.showStopButton).toBe(true);
+        }
+      }
       expect(ctx.jotaiStore.get(epoch)).toBe(3000);
       expect(ctx.hook.result.current.isSubmitting).toBe(true);
       await act(async () => {

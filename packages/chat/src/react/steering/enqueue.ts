@@ -22,9 +22,6 @@ import { useSteerHost } from '../steer/host';
 /** How a follow-up enters the queue. */
 export type EnqueueOptions = {
   front?: boolean;
-  /** Retire a held server row only once its successor owns the words. */
-  onAccepted?: () => void;
-  onRejected?: () => void;
   files?: TMessage['files'];
   quotes?: string[];
   manualSkills?: string[];
@@ -195,18 +192,9 @@ export default function useQueueEnqueue({
           {
             onSuccess: (receipt) => {
               applyQueuedTurnReceipts([receipt], 'enqueue');
-              options?.onAccepted?.();
             },
             onError: (error) => {
               if (finishQueuedTurnEnqueue(clientRequestId)) {
-                return;
-              }
-              if (
-                options?.onRejected &&
-                (isDefiniteQueuedTurnRejection(error) || isDefiniteQueuedTurnsUnsupported(error))
-              ) {
-                updateQueuedMessage(item.id, () => null);
-                options.onRejected();
                 return;
               }
               const refusal = readPluginRefusalError(error);
