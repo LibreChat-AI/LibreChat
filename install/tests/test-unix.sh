@@ -502,6 +502,12 @@ t_folders_in_another_place() {
   # Killed when only the end is missing.
   killed 'rm *.librechat-journal' before restore "$H/apart.tar.gz" --yes
   lc restore "$H/apart.tar.gz" --yes; eq "$RC" 0 "go on"; has "but without uploads"
+  # A folder below, with a name that Compose puts in quotes. In the second one it cannot be read.
+  for text in "sub #1|Not in it: uploads." "😀|It is not known"; do
+    fresh
+    api_settings "    volumes:"$'\n'"      - $ROOT/disk:/app/uploads/${text%|*}"
+    lc backup; eq "$RC" 0 "backup"; has "${text#*|}"; hasnt "Archive is complete"
+  done
   # Nobody can tell.
   fresh
   STUB_FAIL='*folders.yml*' lc backup; eq "$RC" 0 "not known"; has "It is not known"; hasnt "Archive is complete"

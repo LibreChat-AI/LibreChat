@@ -104,6 +104,13 @@ def mounts_of(files, service, folder):
     return found
 
 
+def quoted(text):
+    """A path as Compose writes it."""
+    if max(map(ord, text)) > 0xFFFF:
+        return '"%s"' % "".join(c if ord(c) <= 0xFFFF else "\\U%08X" % ord(c) for c in text)
+    return "'%s'" % text if " #" in text else text
+
+
 def flag_values(args, name):
     return [args[i + 1] for i, a in enumerate(args) if a == name]
 
@@ -167,7 +174,7 @@ def compose(args):
         for service in known:
             print("  %s:\n    volumes:" % service if service != "api" else "    volumes:") if service in ("api", "librechat-folders") else None
             for target, source in mounts_of(files, service, folder).items() if service in ("api", "librechat-folders") else []:
-                print("      - type: bind\n        source: %s\n        target: %s" % (source, target))
+                print("      - type: bind\n        source: %s\n        target: %s" % (quoted(source), quoted(target)))
         print('  rag_api:\n    environment:\n      MONGO_URI: ""')
     elif command == "config":
         values = known.values() if "--images" in args else known.keys()

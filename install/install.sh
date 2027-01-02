@@ -1461,6 +1461,8 @@ find_apart() {
     /^      - / { source = ""; sub(/^      - /, "        ") }
     sub(/^        source: /, "") { source = $0; next }
     sub(/^        target: /, "") {
+      $0 = plain($0)
+      if (service == "  api:" && !/^\//) print "?"
       sub(/\/+$/, "")
       if (service == "  librechat-folders:") right[$0] = source
       else if (service == "  api:") { target[++count] = $0; from[count] = source }
