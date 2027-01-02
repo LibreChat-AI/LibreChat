@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import { Alert, Button } from '@librechat/client';
 import { PermissionBits } from 'librechat-data-provider';
-import { Pause, Play, Trash2, Unplug } from 'lucide-react';
+import { Pause, Play, Trash2, Unplug, ExternalLink } from 'lucide-react';
 import type { AdminConnection } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { Line, Picture } from '~/components/Nav/Settings/Place';
+import { Line, Notice, Picture, recovery } from '~/components/Nav/Settings/Place';
 import { useEventTokenMutations } from '~/data-provider/Events';
 import useNotify from '~/components/Channels/useNotify';
 import { Hooks } from '~/components/Events/Tokens';
@@ -12,6 +12,37 @@ import Share from '~/components/Events/Share';
 import { useLocalize } from '~/hooks';
 import { isHeld } from './Follow';
 import Confirm from './Confirm';
+
+export function Paused({
+  id,
+  busy,
+  onResume,
+}: {
+  id: string;
+  busy: boolean;
+  onResume: () => void;
+}) {
+  const localize = useLocalize();
+  return (
+    <Notice
+      text={localize('com_ui_integrations_paused')}
+      action={
+        <Button
+          type="button"
+          variant="alert-action"
+          size="bare"
+          aria-labelledby={`${id}-resume ${id}`}
+          id={`${id}-resume`}
+          disabled={busy}
+          onClick={onResume}
+        >
+          <Play className="size-4" aria-hidden />
+          {localize('com_ui_events_connection_resume')}
+        </Button>
+      }
+    />
+  );
+}
 
 /**
  * One event connection as a row: an organization's install, or an account that delivers events
@@ -66,6 +97,7 @@ export function Item({
     shares ||
     hooks ||
     (token && ((connection.access?.permissions ?? 0) & PermissionBits.DELETE) !== 0);
+  const resume = canManage && isHeld(connection);
   const Toggle = held ? Play : Pause;
   let note = token ? localize('com_ui_events_connection_token') : undefined;
   if (!active) {
@@ -82,7 +114,7 @@ export function Item({
           picture={<Picture square={!token} name={name} avatar={connection.avatar} dim={!active} />}
           name={name}
           muted={!active}
-          note={note}
+          note={resume ? undefined : note}
         >
           {opens && (
             <Button
@@ -98,22 +130,14 @@ export function Item({
             </Button>
           )}
         </Line>
-        {canManage && isHeld(connection) && (
-          <Alert variant="warning">
-            <Button
-              type="button"
-              variant="alert-action"
-              size="bare"
-              aria-labelledby={`${id}-resume ${id}`}
-              id={`${id}-resume`}
-              disabled={busy}
-              onClick={() => onMark('active', () => triggerRef.current?.focus())}
-            >
-              <Play className="size-4" aria-hidden />
-              {localize('com_ui_events_connection_resume')}
-            </Button>
-          </Alert>
+        {resume && (
+          <Paused
+            id={id}
+            busy={busy}
+            onResume={() => onMark('active', () => triggerRef.current?.focus())}
+          />
         )}
+        <Faults connection={connection} />
       </li>
     );
   return (
@@ -227,4 +251,24 @@ export function Disconnect({
       />
     </>
   );
+}
+
+export function Faults({ connection }: { connection?: AdminConnection }) {
+  const localize = useLocalize();
+  const failed = connection?.hooks?.filter((hook) => hook.status === 'failed');
+  const path = connection?.integration ? 'applications' : 'tokens';
+  const href = `https://github.com/settings/${path}`;
+  return failed?.length ? (
+    <Alert variant="warning" className="@container wrap-anywhere">
+      <Hooks hooks={failed} />
+      <div className={recovery}>
+        <Button variant="alert-action" size="bare" asChild>
+          <a href={href} target="_blank" rel="noopener noreferrer">
+            {localize('com_ui_pr_open_in_github')}
+            <ExternalLink className="size-3" aria-hidden />
+          </a>
+        </Button>
+      </div>
+    </Alert>
+  ) : null;
 }

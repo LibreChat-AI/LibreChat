@@ -163,9 +163,7 @@ test.describe('connecting an account for agent events from the app', () => {
     // Closing the GitHub dialog shows GitHub among the connected integrations.
     await dialog.getByRole('button', { name: 'Close' }).first().click();
     await expect(dialog).toBeHidden();
-    await expect(
-      settings.getByText(`Events from ${ACCOUNT}. Your account isn’t connected`),
-    ).toBeVisible();
+    await expect(settings.getByText('Your account isn’t connected')).toBeVisible();
 
     await page.reload();
     await page.goto(path);

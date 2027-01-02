@@ -23,6 +23,7 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'u1' } }) }));
 
 const mockHttp = {
+  connectIntegration: jest.fn(),
   updateLangfuseConnection: jest.fn(),
   getStartupConfig: jest.fn(),
   getPullRequestConnection: jest.fn(),
@@ -41,6 +42,7 @@ jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
+    connectIntegration: (...args: unknown[]) => mockHttp.connectIntegration(...args),
     getIntegrations: async () => mockState.integrations,
     getLangfuseConnection: () => mockHttp.getLangfuseConnection(),
     updateLangfuseConnection: (data: object) => mockHttp.updateLangfuseConnection(data),
@@ -130,6 +132,42 @@ describe('Integrations', () => {
   afterEach(() => {
     Object.assign(mockState, initial);
     mockAgents.agentsConfig = discordConfig;
+  });
+
+  it('reconnects only the eligible account even if another disconnect failed and pull status is offline', async () => {
+    const account = {
+      provider: 'github',
+      status: 'expired',
+      account: { login: 'sam' },
+      defaults: { pulls: false },
+      features: { pulls: true },
+    };
+    mockState.pull = new Error('offline');
+    mockState.integrations = {
+      providers: [{ provider: 'github', features: ['pulls'] }],
+      accounts: [
+        { ...account, id: 'left', disconnectFailed: true },
+        { ...account, id: 'right', account: { login: 'pat' } },
+      ],
+    };
+    const popup = { closed: false, location: { href: '' }, close: jest.fn() };
+    const open = jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+    mockHttp.connectIntegration.mockRejectedValueOnce(new Error('offline'));
+    try {
+      renderList();
+      expect(await screen.findByText('com_ui_pr_account_status_error')).toBeVisible();
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'com_ui_integrations_account_reconnect' }),
+      );
+      await waitFor(() =>
+        expect(mockHttp.connectIntegration).toHaveBeenCalledWith('github', {
+          features: ['pulls'],
+          account: 'right',
+        }),
+      );
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it('keeps a pull request grant reachable after its app was removed', async () => {
@@ -273,7 +311,7 @@ describe('Integrations', () => {
     const text = (key: string) => screen.getByText(key);
     const before = (a: HTMLElement, b: HTMLElement) =>
       (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    const shared = await screen.findByText(/com_ui_integrations_github_shared_connect.*octocat/);
+    const shared = await screen.findByText('com_ui_integrations_github_shared');
     const connected = text('com_ui_integrations_connected');
     const available = text('com_ui_integrations_available');
     expect(before(connected, shared)).toBe(true);

@@ -42,12 +42,17 @@ async function mockConnection(page: Page, initial: Status) {
   return state;
 }
 
-async function openConnectedAccounts(page: Page) {
+async function openIntegrations(page: Page) {
   await page.goto('/c/new', { timeout: 10000 });
   await (await accountButton(page)).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/i });
   await settings.getByRole('tab', { name: 'Integrations' }).click();
+  return settings;
+}
+
+async function openConnectedAccounts(page: Page) {
+  const settings = await openIntegrations(page);
   await settings.getByTestId('integration-github').click();
   const github = page.getByRole('dialog', { name: 'GitHub', exact: true });
   const row = github.getByRole('group', { name: 'GitHub' });
@@ -127,17 +132,15 @@ test.describe('connected accounts', () => {
     page,
   }) => {
     const state = await mockConnection(page, 'error');
-    const row = await openConnectedAccounts(page);
-
-    await expect(row.getByRole('alert')).toContainText("Couldn't load your account", {
+    const settings = await openIntegrations(page);
+    await expect(settings.getByText("Couldn't load connection status")).toBeVisible({
       timeout: 20000,
     });
+    await expect(settings.getByTestId('integration-github')).toHaveCount(0);
     state.status = connected;
-    const retry = row.getByRole('button', { name: 'Retry' });
-    await retry.click();
-
-    await expect(row.getByRole('status')).toHaveText('mona-lane');
-    await expect(row.getByRole('button', { name: 'Manage mona-lane' })).toBeFocused();
+    await settings.getByRole('button', { name: 'Retry' }).click();
+    await settings.getByTestId('integration-github').click();
+    await expect(page.getByRole('button', { name: 'Manage mona-lane' })).toBeVisible();
   });
 
   test('a connect request the server rejects explains the failure in the row @scenario:connected-accounts-connect-failed', async ({
