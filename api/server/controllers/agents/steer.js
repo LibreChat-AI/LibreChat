@@ -119,11 +119,24 @@ const runSteerController = async (req, res, requireIdempotentDelivery) => {
     const generationProtocolVersion = getHostGenerationProtocol(req);
     const checkAgentAccess = createAgentAccessCheck(req);
     const expectedAgentId = requireIdempotentDelivery ? req.body?.agentId : undefined;
+    const triggers =
+      !requireIdempotentDelivery && req.body?.queuedTurnId != null
+        ? require('~/server/services/Agents/triggers')
+        : null;
     const { status, body } = await handleSteerRequest(req.user ?? {}, req.body ?? {}, {
       generationProtocolVersion,
       config: req.config,
       signal: abortController.signal,
       ...(requireIdempotentDelivery && { requireIdempotentDelivery: true }),
+      ...(triggers && {
+        queuedTurns: {
+          claim: db.claimAgentQueuedTurnForSteer,
+          confirmLease: db.confirmAgentQueuedTurnSteerLease,
+          release: db.releaseAgentQueuedTurn,
+          cancel: triggers.cancelAgentQueuedTurn,
+          expedite: triggers.expediteCompletionWakeups,
+        },
+      }),
       getFiles: db.getFiles,
       holdFiles: db.holdFiles,
       createChatExpirationDate,

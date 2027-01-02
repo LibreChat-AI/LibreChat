@@ -16,6 +16,7 @@ import type { QueueRows } from './rows';
 import {
   steerAttemptChip,
   routeSteerFailure,
+  getSteerErrorCode,
   canPromoteLeftover,
   readPluginRefusalError,
   carriedSteerContext,
@@ -75,6 +76,7 @@ export default function useSubmitSteer({
    * every render and would defeat the memoized return value of the caller. */
   const steerMessage = host.useSteerMessage();
   const cancelSteer = host.useCancelSteer();
+  const cancelQueuedTurn = host.useCancelQueuedTurn();
   const dispatchRef = useRef(createSteerDispatch());
   const {
     upsertSteerChip,
@@ -152,6 +154,11 @@ export default function useSubmitSteer({
       const createdAt = opts?.createdAt ?? Date.now();
       /** Rides every chip state so a terminal conversion (late ACK, run-end
        *  leftover report) can restore the queued item's full context. */
+      const queuedTurnId = opts?.queuedTurnId;
+      const steerOrigin =
+        queuedTurnId != null && opts?.queuedOrigin != null
+          ? { ...opts.queuedOrigin, item: { ...opts.queuedOrigin.item, server: undefined } }
+          : opts?.queuedOrigin;
       const attempt: SteerAttempt = {
         localId,
         text: trimmed,
@@ -160,7 +167,7 @@ export default function useSubmitSteer({
         generationCreatedAt: targetGenerationCreatedAt,
         generationProtocolVersion:
           opts?.generationProtocolVersion ?? activeGenerationProtocolVersion,
-        queuedOrigin: opts?.queuedOrigin,
+        queuedOrigin: steerOrigin,
         carried: carriedSteerContext(context),
         ...(codeApprovalMode != null && { codeApprovalMode }),
       };
@@ -213,8 +220,8 @@ export default function useSubmitSteer({
           restoreRejectedSteer();
         }
       };
-      if (opts?.queuedOrigin != null) {
-        registerQueuedOrigin(opts.queuedOrigin);
+      if (steerOrigin != null) {
+        registerQueuedOrigin(steerOrigin);
       }
       upsertSteerChip(
         conversationId,
@@ -237,11 +244,17 @@ export default function useSubmitSteer({
               promoteLeftover: true,
               ...(codeApprovalMode != null && { codeApprovalMode }),
             }),
+            ...(queuedTurnId != null && { queuedTurnId }),
             generationCreatedAt: targetGenerationCreatedAt,
           },
           {
             onSuccess: (response) => {
               try {
+                if (queuedTurnId != null && response.queuedTurnHandled !== true) {
+                  void cancelQueuedTurn({ conversationId, queuedTurnId }).catch(() =>
+                    cancelQueuedTurn({ conversationId, queuedTurnId }).catch(() => undefined),
+                  );
+                }
                 /** The server's own record of this steer, as every later state names it. */
                 const accepted = (extra?: Partial<PendingSteer>) =>
                   steerAttemptChip(attempt, {
@@ -355,6 +368,37 @@ export default function useSubmitSteer({
                 const originStillVisible = visibleConversationRef.current === conversationId;
                 const route = routeSteerFailure(error, generationProtocolVersion);
                 const refusal = readPluginRefusalError(error);
+                if (queuedTurnId != null) {
+                  replaceSteerChip(conversationId, localId, null);
+                  const code = getSteerErrorCode(error);
+                  const origin = opts?.queuedOrigin;
+                  if (
+                    code !== 'QUEUED_TURN_ALREADY_HANDLED' &&
+                    code !== 'QUEUED_TURN_NOT_FOUND' &&
+                    origin != null
+                  ) {
+                    const server = origin.item.server;
+                    restoreQueued(
+                      route === 'uncertain' && server != null
+                        ? {
+                            ...origin,
+                            item: {
+                              ...origin.item,
+                              server: {
+                                ...server,
+                                status: 'uncertain',
+                                uncertainSince: Date.now(),
+                              },
+                            },
+                          }
+                        : origin,
+                    );
+                    if (route === 'send-when-idle' || route === 'requeue') {
+                      notify({ message: localize('com_ui_steer_paused_queued'), status: 'info' });
+                    }
+                  }
+                  return;
+                }
                 if (route === 'send-after-run') {
                   // The run finished before the steer landed. While the final SSE
                   // is still settling, `ask()`'s in-flight guard would drop a
@@ -445,6 +489,7 @@ export default function useSubmitSteer({
       hasPendingSteerCancel,
       clearPendingSteerCancel,
       cancelSteer,
+      cancelQueuedTurn,
       notify,
       localize,
       activeGenerationCreatedAt,

@@ -1049,5 +1049,78 @@ describe('chat transport boundary', () => {
       await waitFor(() => expect(result.current.chat.status).toBe('error'));
       expect(result.current.chat.error?.message).toContain('Generation failed');
     });
+
+    it('keeps a server queued row across reload in the Send now gap and cancels it on an old server', async () => {
+      const queuedRow = {
+        queuedTurnId: 'qt-1',
+        clientRequestId: 'req-1',
+        conversationId: 'convo-1',
+        parentMessageId: 'msg-parent',
+        text: 'Follow up after reload',
+        status: 'queued' as const,
+        revision: 1,
+        createdAt: new Date(1000).toISOString(),
+        updatedAt: new Date(1000).toISOString(),
+        files: [{ file_id: 'file-1', filename: 'notes.txt', type: 'text/plain' }],
+        quotes: ['important excerpt'],
+        manualSkills: ['research'],
+      };
+      const fake = createFakeTransport({
+        listQueued: jest.fn(async () => [queuedRow]),
+        steer: jest.fn(async () => {
+          throw { response: { status: 404, data: { code: 'NO_ACTIVE_RUN' } } };
+        }),
+      });
+      const first = renderPane(fake.transport);
+      await sendTurn(first.result, fake);
+      await waitFor(() => expect(first.result.current.queue).toHaveLength(1));
+
+      act(() => first.result.current.steering.sendQueuedNow(first.result.current.queue[0]));
+      await waitFor(() => expect(fake.transport.steer).toHaveBeenCalledTimes(1));
+      expect(fake.transport.cancelQueued).not.toHaveBeenCalled();
+      expect(fake.transport.steer).toHaveBeenCalledWith(
+        expect.objectContaining({ queuedTurnId: 'qt-1' }),
+      );
+
+      first.unmount();
+      resetQueueFamilies();
+      resetSteerFamilies();
+      const reloaded = renderPane(
+        createFakeTransport({ listQueued: jest.fn(async () => [queuedRow]) }).transport,
+      );
+      await waitFor(() => expect(reloaded.result.current.queue).toHaveLength(1));
+      expect(reloaded.result.current.queue[0]).toMatchObject({
+        text: queuedRow.text,
+        files: [expect.objectContaining({ file_id: 'file-1', filename: 'notes.txt' })],
+        quotes: ['important excerpt'],
+        manualSkills: ['research'],
+      });
+      expect(sendNow).not.toHaveBeenCalled();
+      reloaded.unmount();
+      resetQueueFamilies();
+      resetSteerFamilies();
+
+      const oldServer = createFakeTransport({
+        listQueued: jest.fn(async () => [queuedRow]),
+        steer: jest.fn(async () => ({
+          status: 'queued' as const,
+          steerId: 'srv-1',
+          position: 1,
+          conversationId: 'convo-1',
+          generationProtocolVersion: 2,
+        })),
+        cancelQueued: jest.fn(async () => ({ ...queuedRow, status: 'cancelled' as const })),
+      });
+      const rolling = renderPane(oldServer.transport);
+      await sendTurn(rolling.result, oldServer);
+      await waitFor(() => expect(rolling.result.current.queue).toHaveLength(1));
+      act(() => rolling.result.current.steering.sendQueuedNow(rolling.result.current.queue[0]));
+      await waitFor(() =>
+        expect(oldServer.transport.cancelQueued).toHaveBeenCalledWith({
+          conversationId: 'convo-1',
+          queuedTurnId: 'qt-1',
+        }),
+      );
+    });
   });
 });

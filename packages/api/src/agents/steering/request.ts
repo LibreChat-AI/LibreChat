@@ -41,6 +41,8 @@ export const STEER_MAX_FILES = 10;
  */
 const STEER_DISARM_ACK_TIMEOUT_MS = 1000;
 
+const STEER_CLAIM_LEASE_MS = 15_000;
+
 /** Character cap for a single steer message (env-overridable). */
 export function getSteerMaxLength(): number {
   return parseInt(process.env.STEER_MAX_LENGTH ?? '', 10) || DEFAULT_STEER_MAX_LENGTH;
@@ -74,6 +76,7 @@ export interface SteerRequestBody {
   promoteLeftover?: unknown;
   /** The sender's code approval mode, carried onto a promoted turn. */
   codeApprovalMode?: unknown;
+  queuedTurnId?: unknown;
 }
 
 /** `undefined` when the sender named no mode, `null` when it named one this
@@ -147,6 +150,32 @@ export interface SteerRunContext {
   endpoint?: string;
 }
 
+type SteerTurnScope = {
+  user: string;
+  tenantId?: string;
+  conversationId: string;
+  queuedTurnId: string;
+};
+type SteerTurnFence = SteerTurnScope & { claimId: string; claimBy: string };
+type SteerTurnFailure = { code: string; message: string };
+type SteerTurnClaim =
+  | { outcome: 'claimed'; availableAt: Date; held?: { settledAt: Date; failure: SteerTurnFailure } }
+  | { outcome: 'invalid' | 'not_found' | 'already_handled' | 'blocked' | 'not_steerable' };
+
+export interface SteerQueuedTurnDeps {
+  claim: (input: SteerTurnFence & { leaseUntil: Date }) => Promise<SteerTurnClaim>;
+  confirmLease?: (input: SteerTurnFence & { leaseUntil: Date }) => Promise<boolean>;
+  cancel: (input: SteerTurnScope & { settledAt: Date }) => Promise<unknown>;
+  release: (
+    input: SteerTurnFence &
+      (
+        | { disposition: 'retry'; availableAt: Date }
+        | { disposition: 'dead'; settledAt: Date; failure: SteerTurnFailure }
+      ),
+  ) => Promise<{ outcome: string } | unknown>;
+  expedite?: (input: { user: string; conversationId: string; settled: true }) => void;
+}
+
 /**
  * Host-injected dependencies for the steer guard ladder. All optional — a
  * host that omits them gets shape-level sanitization only (pre-round-13
@@ -196,6 +225,7 @@ export interface SteerRequestDeps {
   config?: Parameters<typeof admitSubmission>[1] & {
     interfaceConfig?: AppConfig['interfaceConfig'];
   };
+  queuedTurns?: SteerQueuedTurnDeps;
 }
 
 interface SanitizedFilesResult {
@@ -471,7 +501,145 @@ export async function handleSteerRequest(
     value: protocolFromOptions(deps),
     expose: Object.prototype.hasOwnProperty.call(deps, 'generationProtocolVersion'),
   };
-  return attachProtocol(await handleSteerRequestInternal(user, body, deps, protocol), protocol);
+  const result =
+    body.queuedTurnId != null
+      ? await handleQueuedSteerRequest(user, body, deps, protocol)
+      : await handleSteerRequestInternal(user, body, deps, protocol);
+  return attachProtocol(result, protocol);
+}
+
+const CLAIM_ERRORS = {
+  invalid: [400, 'INVALID_QUEUED_TURN_ID'],
+  not_found: [404, 'QUEUED_TURN_NOT_FOUND'],
+  blocked: [409, 'RUN_REPLACED'],
+  not_steerable: [409, 'QUEUED_TURN_NOT_STEERABLE'],
+} as const;
+
+const UNCERTAIN_FAILURE: SteerTurnFailure = {
+  code: 'STEER_DELIVERY_UNCERTAIN',
+  message: 'Delivery could not be confirmed. Review this message before sending it again.',
+};
+
+async function handleQueuedSteerRequest(
+  user: SteerRequestUser,
+  body: SteerRequestBody,
+  deps: SteerRequestDeps,
+  protocol: SteerProtocolContext,
+): Promise<SteerRequestResult> {
+  const { queuedTurnId, conversationId } = body;
+  if (typeof queuedTurnId !== 'string' || !queuedTurnId || queuedTurnId.length > 128)
+    return { status: 400, body: { code: 'INVALID_QUEUED_TURN_ID' } };
+  if (typeof conversationId !== 'string' || !conversationId || conversationId === 'new')
+    return { status: 400, body: { code: 'INVALID_CONVERSATION' } };
+  const qt = deps.queuedTurns;
+  if (!qt) return { status: 501, body: { code: 'QUEUED_TURNS_UNSUPPORTED' } };
+  if (!user.id) return { status: 403, body: { code: 'UNAUTHORIZED' } };
+  const jobs = deps.jobs ?? GenerationJobManager;
+  const clientSteerId =
+    typeof body.clientSteerId === 'string' &&
+    body.clientSteerId.length > 0 &&
+    body.clientSteerId.length <= 128 &&
+    /^[A-Za-z0-9_-]+$/.test(body.clientSteerId)
+      ? body.clientSteerId
+      : undefined;
+  const scope: SteerTurnScope = {
+    user: user.id,
+    ...(user.tenantId != null && { tenantId: user.tenantId }),
+    conversationId,
+    queuedTurnId,
+  };
+  const finish = async (res: SteerRequestResult): Promise<SteerRequestResult> => {
+    if (res.status !== 202) return res;
+    try {
+      await qt.cancel({ ...scope, settledAt: new Date() });
+      return { ...res, body: { ...res.body, queuedTurnHandled: true } };
+    } catch (error) {
+      logger.warn(`[handleSteerRequest] Failed to retire queued turn ${queuedTurnId}`, error);
+      return res;
+    }
+  };
+  const claimId = clientSteerId ?? randomUUID();
+  let claimBy: 'steer' | 'steer:enqueuing' = 'steer';
+  const fence = (): SteerTurnFence => ({ ...scope, claimId, claimBy });
+  const claimed = await qt.claim({
+    ...fence(),
+    leaseUntil: new Date(Date.now() + STEER_CLAIM_LEASE_MS),
+  });
+  if (claimed.outcome !== 'claimed') {
+    if (claimed.outcome === 'already_handled') {
+      if (
+        protocol.value === 2 &&
+        clientSteerId &&
+        (await jobs.steering.getReceipt(conversationId, clientSteerId))
+      )
+        return finish(await handleSteerRequestInternal(user, body, deps, protocol));
+      return {
+        status: 409,
+        body: { code: 'QUEUED_TURN_ALREADY_HANDLED', queuedTurnHandled: true },
+      };
+    }
+    const [status, code] = CLAIM_ERRORS[claimed.outcome];
+    return { status, body: { code } };
+  }
+  const release = (uncertain?: boolean) => {
+    if (uncertain) {
+      return qt.release({
+        ...fence(),
+        disposition: 'dead',
+        settledAt: new Date(),
+        failure: UNCERTAIN_FAILURE,
+      });
+    }
+    return qt.release(
+      claimed.held
+        ? { ...fence(), disposition: 'dead', ...claimed.held }
+        : { ...fence(), disposition: 'retry', availableAt: claimed.availableAt },
+    );
+  };
+  let enqueueAttempted = false;
+  let leaseLost = false;
+  let result: SteerRequestResult;
+  try {
+    result = await handleSteerRequestInternal(user, body, deps, protocol, async () => {
+      if (qt.confirmLease) {
+        const confirmed = await qt.confirmLease({
+          ...fence(),
+          leaseUntil: new Date(Date.now() + STEER_CLAIM_LEASE_MS),
+        });
+        if (!confirmed) {
+          leaseLost = true;
+          return false;
+        }
+        claimBy = 'steer:enqueuing';
+      }
+      enqueueAttempted = true;
+      return true;
+    });
+  } catch (error) {
+    const receipt =
+      enqueueAttempted && protocol.value === 2 && clientSteerId
+        ? await jobs.steering.getReceipt(conversationId, clientSteerId).catch(() => undefined)
+        : undefined;
+    if (receipt) return finish(await handleSteerRequestInternal(user, body, deps, protocol));
+    await release(enqueueAttempted && receipt === undefined).catch((e) =>
+      logger.warn(`[handleSteerRequest] Failed to release queued turn ${queuedTurnId}`, e),
+    );
+    throw error;
+  }
+  if (result.status === 202) return finish(result);
+  const released = await release();
+  if (leaseLost) {
+    const outcome =
+      released && typeof released === 'object' && 'outcome' in released
+        ? (released as { outcome: string }).outcome
+        : undefined;
+    return outcome === 'conflict'
+      ? { status: 409, body: { code: 'QUEUED_TURN_ALREADY_HANDLED', queuedTurnHandled: true } }
+      : { status: 409, body: { code: 'RUN_REPLACED' } };
+  }
+  if (result.body.code === 'NO_ACTIVE_RUN' && !claimed.held)
+    qt.expedite?.({ user: scope.user, conversationId, settled: true });
+  return result;
 }
 
 async function handleSteerRequestInternal(
@@ -479,6 +647,7 @@ async function handleSteerRequestInternal(
   body: SteerRequestBody,
   deps: SteerRequestDeps,
   protocol: SteerProtocolContext,
+  beforeEnqueue?: () => Promise<boolean>,
 ): Promise<SteerRequestResult> {
   const jobs = deps.jobs ?? GenerationJobManager;
   const conversationId = body.conversationId;
@@ -770,6 +939,9 @@ async function handleSteerRequestInternal(
   let depth: number;
   let persistedItem: SteerQueueItem = item;
   let preemptRevision: number | undefined;
+  if (beforeEnqueue && !(await beforeEnqueue())) {
+    return { status: 409, body: { code: 'RUN_REPLACED' } };
+  }
   if (protocol.value === 2 && typeof clientSteerId === 'string') {
     const result = await jobs.steering.enqueueWithReceipt(
       streamId,

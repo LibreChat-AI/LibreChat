@@ -3248,16 +3248,12 @@ describe('useSteering', () => {
       expect(result.current.steering.canSendQueuedNow).toBe(true);
     });
 
-    it('decides a server row’s send on the run state after its cancel, not at the click', async () => {
-      let confirmCancel: (receipt: { status: 'cancelled' }) => void = () => undefined;
-      mockCancelQueuedTurn.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            confirmCancel = resolve;
-          }),
-      );
+    it('steers a queued server row with queuedTurnId without cancelling it first, and restores it on refusal', async () => {
+      mockMutate.mockImplementationOnce((_params, opts) => {
+        opts?.onError?.({ response: { status: 404, data: { code: 'NO_ACTIVE_RUN' } } });
+      });
       const params: HookParams = {};
-      const { result, rerender, sendNow } = setupWithState(params);
+      const { result, sendNow } = setupWithState(params);
       const item: QueuedMessage = {
         id: 'server-row',
         text: 'sent before the stop',
@@ -3273,31 +3269,15 @@ describe('useSteering', () => {
       act(() => {
         result.current.steering.sendQueuedNow(item);
       });
-      act(() => {
-        getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 41 });
-      });
-      await act(async () => {
-        confirmCancel({ status: 'cancelled' });
-      });
 
-      expect(mockMutate).not.toHaveBeenCalled();
-      expect(sendNow).not.toHaveBeenCalled();
-      expect(result.current.queue).toEqual([
-        expect.objectContaining({ id: 'server-row', text: 'sent before the stop' }),
-      ]);
-      expect(result.current.queue[0].server).toBeUndefined();
-
-      params.isSubmitting = false;
-      rerender();
-      act(() => {
-        result.current.steering.sendQueuedNow(result.current.queue[0]);
-      });
-      expect(mockMutate).not.toHaveBeenCalled();
-      expect(sendNow).toHaveBeenCalledWith(
-        'sent before the stop',
-        [],
-        expect.objectContaining({ expectedPredecessorCreatedAt: 41 }),
+      expect(mockCancelQueuedTurn).not.toHaveBeenCalled();
+      expect(mockMutate).toHaveBeenCalledWith(
+        expect.objectContaining({ queuedTurnId: 'queued-turn-1', text: 'sent before the stop' }),
+        expect.any(Object),
       );
+      expect(sendNow).not.toHaveBeenCalled();
+      expect(result.current.queue).toEqual([item]);
+      expect(result.current.queue[0].server).toEqual(item.server);
     });
 
     it('sends a row the server held as an ordinary message, whatever ran since', async () => {

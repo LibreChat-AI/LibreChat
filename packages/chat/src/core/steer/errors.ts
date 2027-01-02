@@ -15,6 +15,7 @@ export type SteerErrorCode =
 export type SubmitSteerOptions = {
   preempt?: boolean;
   queuedOrigin?: QueuedMessageOrigin;
+  queuedTurnId?: string;
   /** Stable across transport retries so the server can dedupe a committed POST. */
   clientSteerId?: string;
   /** Preserve the generation identity on retries instead of targeting a newer

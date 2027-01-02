@@ -1,15 +1,17 @@
-import { sendWhenReady } from '@librechat/chat';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiBaseUrl, EModelEndpoint } from 'librechat-data-provider';
+import { sendWhenReady, getSteerErrorCode, routeSteerFailure } from '@librechat/chat';
 import type {
   Agents,
   TMessage,
   ToolInputAnswer,
   TEphemeralAgent,
   CodeApprovalMode,
+  TAgentQueuedTurnReceipt,
 } from 'librechat-data-provider';
 import type { AbortStreamParams, AbortStreamResponse } from '@librechat/chat/react';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
+import { agentQueuedTurnsQueryKey } from './queuedTurns';
 import { postGenerationRequest } from './protocol';
 
 export type { AbortStreamParams, AbortStreamResponse } from '@librechat/chat/react';
@@ -205,6 +207,7 @@ export interface SteerMessageParams {
   promoteLeftover?: boolean;
   /** Sent with `promoteLeftover`: the code approval mode a promoted turn starts under. */
   codeApprovalMode?: CodeApprovalMode;
+  queuedTurnId?: string;
 }
 
 /** Successful steer ACK: the server queued the message for mid-run injection. */
@@ -221,6 +224,7 @@ export interface SteerMessageResponse {
    *  pre-quotes server (which 202s while dropping them) — the client then
    *  re-stages the excerpts as composer chips instead of losing them. */
   quotesAccepted?: boolean;
+  queuedTurnHandled?: boolean;
   /** Receipt replay after this item already left the durable queue. */
   settled?: boolean;
   /** Settled specifically by terminal drain; restore as a queued follow-up. */
@@ -246,9 +250,31 @@ export const steerMessage = async (params: SteerMessageParams): Promise<SteerMes
 /** React Query mutation hook for steering, through the host's transport; the injection
  *  arrives on the SSE. */
 export function useSteerMessageMutation() {
+  const queryClient = useQueryClient();
   const transport = useChatTransport();
   return useMutation({
     mutationFn: transport.steer,
+    onMutate: ({ conversationId, queuedTurnId }) => {
+      if (queuedTurnId != null) {
+        void queryClient.cancelQueries({ queryKey: agentQueuedTurnsQueryKey(conversationId) });
+      }
+    },
+    onSettled: (result, error, { conversationId, queuedTurnId }) => {
+      if (queuedTurnId == null) return;
+      const queryKey = agentQueuedTurnsQueryKey(conversationId);
+      const code = error != null ? getSteerErrorCode(error) : undefined;
+      if (
+        result?.queuedTurnHandled === true ||
+        code === 'QUEUED_TURN_ALREADY_HANDLED' ||
+        code === 'QUEUED_TURN_NOT_FOUND' ||
+        (error != null && routeSteerFailure(error, 2) === 'uncertain')
+      ) {
+        queryClient.setQueryData<TAgentQueuedTurnReceipt[]>(queryKey, (prev) =>
+          prev?.filter((item) => item.queuedTurnId !== queuedTurnId),
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey });
+    },
   });
 }
 

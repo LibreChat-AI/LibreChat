@@ -114,6 +114,10 @@ export default function useQueuedSend({
       }
       const taken = origin.item;
       if (duringRunActive && canSteer) {
+        const queuedTurnId =
+          taken.server?.status === 'queued' || taken.server?.status === 'rejected'
+            ? taken.server.id
+            : undefined;
         const consumed = submitSteer(
           taken.text,
           taken.files,
@@ -121,6 +125,7 @@ export default function useQueuedSend({
           {
             ...(opts?.preempt === true && { preempt: true }),
             queuedOrigin: origin,
+            ...(queuedTurnId != null && { queuedTurnId }),
           },
         );
         if (!consumed) {
@@ -204,7 +209,13 @@ export default function useQueuedSend({
       if (duringRunActive && item.reasoningOverride != null) {
         return;
       }
-      if (item.server == null) {
+      if (
+        item.server == null ||
+        (duringRunActive &&
+          canSteer &&
+          item.server.id != null &&
+          (item.server.status === 'queued' || item.server.status === 'rejected'))
+      ) {
         sendLocalQueuedNow(item, opts);
         return;
       }
@@ -223,7 +234,7 @@ export default function useQueuedSend({
           queuedActionClaimsRef.current.delete(item.id);
         });
     },
-    [isSubmitting, duringRunActive, discardQueued, sendLocalQueuedNow],
+    [isSubmitting, duringRunActive, canSteer, discardQueued, sendLocalQueuedNow],
   );
 
   return useMemo(
