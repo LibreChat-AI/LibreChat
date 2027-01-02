@@ -2528,7 +2528,7 @@ function Invoke-InstallCommand {
         $separator = [System.IO.Path]::PathSeparator
         Set-EnvValue $example (InFolder '.env') ([ordered]@{
                 COMPOSE_PROJECT_NAME = $Lc.Project
-                COMPOSE_FILE = @('docker-compose.yml', 'docker-compose.pin.yml', 'docker-compose.override.yml') -join $separator
+                COMPOSE_FILE = @('docker-compose.yml', 'docker-compose.pin.yml', (Split-Path -Leaf (Get-OverrideFile))) -join $separator
                 PORT = $port; ADMIN_PANEL_PORT = $adminPort
                 DOMAIN_CLIENT = "http://localhost:$port"; DOMAIN_SERVER = "http://localhost:$port"
                 UID = '1000'; GID = '1000'

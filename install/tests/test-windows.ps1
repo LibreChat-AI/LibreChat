@@ -277,13 +277,16 @@ $Tests.schedules_setting = {
         Invoke-Lc @('restore', "$H/own.zip", '--yes'); Assert-Exit 0 'restore'
         Assert-Equal (@([System.IO.File]::ReadAllLines("$D/.env") | Where-Object { $_ -match '^SCHEDULES' }) -join '+') $own 'the .env of the backup'
     }
-    # An install that ended before .env was written; then the user adds an own database.
+    # An install that ended before .env was written; then the user adds an own database, also in a file with the other name.
+    $name = 'docker-compose.override.yml'
     foreach ($own in @('- MONGO_URI=mongodb://db.example.com/LibreChat', $NextLineUri)) {
         Use-Fresh
-        Remove-Any @("$D/.env", "$D/data-node", "$D/images", "$D/uploads"); Clear-Container
-        Write-Text "$D/docker-compose.override.yml" "services:`n  api:`n    environment:`n      $own`n"
+        Remove-Any @("$D/.env", "$D/data-node", "$D/images", "$D/uploads", "$D/docker-compose.override.yml"); Clear-Container
+        Write-Text "$D/$name" "services:`n  api:`n    environment:`n      $own`n"
         Invoke-Installer @('-PinFile', $NewPin); Assert-Exit 0 'install'
         Assert-True ((Read-Text "$D/.env") -notmatch '(?m)^SCHEDULES') "written with an external database: $own"
+        Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') (@('docker-compose.yml', 'docker-compose.pin.yml', $name) -join [System.IO.Path]::PathSeparator) 'files of plain docker compose'
+        $name = 'docker-compose.override.yaml'
     }
 }
 $Tests.embedded_pin = {
