@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In a wide browser window, a narrower `ChatPanel` now keeps its messages in line with the composer instead of letting them sit closer to the panel's sides.
 - An answer that is complete no longer says that it stopped before it finished when the page is loaded again in the moment it ends.
 - Two queued messages that are answered quickly one after the other no longer leave the chat at "Generating a reply…". It stayed there for half a minute or longer, and a message sent from the queue waited with it.
 
