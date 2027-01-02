@@ -68,6 +68,13 @@ const LEASE_SKEW_MARGIN_MS = 30_000;
  * possible crash-replay, while the array stays bounded.
  */
 const COUNTED_FOR_WINDOW = 64;
+/** Runs that settled without having begun, whose count `returnRun` gives back right after. */
+const GIVEN_BACK: QueryFilter<IScheduleRun> = {
+  $or: [
+    { status: { $in: ['missed', 'skipped_balance'] } },
+    { error: { $in: [...runRefusedReasons] } },
+  ],
+};
 /** Missed occurrences a schedule holds while their run rows cannot be written. */
 const PENDING_MISSED_WINDOW = 20;
 /** Stretches of waiting a schedule keeps: each one after the first took a server being away. */
@@ -3668,12 +3675,19 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     };
     const row = await Schedule()
       .findOne(over)
-      .select('claimToken cadence maxRuns runsUsed')
+      .select('claimToken cadence maxRuns runsUsed runsUsedFor')
       .lean<ISchedule>();
     if (
       row == null ||
       !isOver(row) ||
-      (await ScheduleRun().exists({ scheduleId: id, status: { $in: ACTIVE_RUN_STATUSES } }))
+      (await ScheduleRun().exists({
+        scheduleId: id,
+        $or: [
+          { status: { $in: ACTIVE_RUN_STATUSES } },
+          // Its count is still to be given back, by its own server or by the replay after a crash.
+          { bookkept: false, scheduledFor: { $in: row.runsUsedFor ?? [] }, ...GIVEN_BACK },
+        ],
+      }))
     ) {
       return false;
     }
