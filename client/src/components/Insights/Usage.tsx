@@ -23,6 +23,9 @@ const endpointSlots: Record<string, number> = {
   assistants: 7,
 };
 
+/** Relative tolerance for floating-point drift when summing shown values against a total. */
+const tolerance = 16 * Number.EPSILON;
+
 /**
  * Where the period's spend went, by the model that ran; responses when no spend is recorded.
  * The list is trimmed to the ranking limit, so the whole comes from the period's own totals and
@@ -48,7 +51,7 @@ export function Models({ data, locale }: { data: TInsightsResponse; locale: stri
     display: display(measure(row)),
     slot: index + 1,
   }));
-  if (rest > 0) {
+  if (rest > total * tolerance) {
     slices.push({
       id: 'other',
       label: localize('com_insights_other_share'),
