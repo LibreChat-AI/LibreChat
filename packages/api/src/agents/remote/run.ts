@@ -41,6 +41,7 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { RetainedAnswerSource } from '../hitl/answers';
 import type { AgentExecutionEnrollment } from './lifecycle';
+import type { OutputTruncationSink } from '../truncation';
 import type { UsageMeter, UsageRecord } from '../meter';
 import type { AgentRunPrincipal } from '../envelope';
 import type { RefusedCall } from '../hitl/refusals';
@@ -71,6 +72,7 @@ import { createMcpServerNameResolver } from '../mcpIdentity';
 import { createToolTimingAdapter } from '../toolTiming';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getForegroundOptions } from './foreground';
+import { recordIntervention } from '../truncation';
 import { resolveRecursionLimit } from '../config';
 import { readChatTurnState } from '../chat/state';
 import { createUsageCharger } from '../charger';
@@ -327,6 +329,7 @@ export interface RemoteRunParams
 }
 
 export interface RemoteRun {
+  readonly intervention?: OutputTruncationSink['intervention'];
   run: RunLoop['run'];
   /** Runs the model and its tools to the end, then settles what the run used. Returns why the run
    *  ended early, for one that reached a limit: what it wrote until then is its answer. */
@@ -400,6 +403,7 @@ function collectAnswer(
   handlers: RunParams['customHandlers'],
   ending: RunEnding,
   live: LiveAnswer,
+  streamProcessingMode?: string,
   preview?: AnswerPreview,
   children?: {
     subagents: SubagentBuffers;
@@ -435,12 +439,14 @@ function collectAnswer(
       return summarized?.handle(name, data, ...rest);
     },
   };
+  const interventions: OutputTruncationSink = { streamProcessingMode };
   const signatures: GoogleThoughtSignatures = {};
   const modelEnd = handlers?.[GraphEvents.CHAT_MODEL_END];
   collecting[GraphEvents.CHAT_MODEL_END] = {
     handle: (name, data: ModelEnd | undefined, metadata, ...rest) => {
       spent = true;
       ending.record(data?.output, metadata);
+      recordIntervention(interventions, data?.output, metadata);
       collectGoogleThoughtSignatures(signatures, data?.output);
       return modelEnd?.handle(name, data, metadata, ...rest);
     },
@@ -563,6 +569,7 @@ function collectAnswer(
     contentParts,
     handlers: collecting,
     isSpent: () => spent,
+    interventions,
     readSummary: () => summary,
     readCauses: () => causes,
     readRatings: () => ratings,
@@ -672,6 +679,11 @@ export async function createRemoteRun(
     handlers,
     ending,
     execution.live,
+    (
+      appConfig?.endpoints?.bedrock as
+        | { guardrailConfig?: { streamProcessingMode?: string } }
+        | undefined
+    )?.guardrailConfig?.streamProcessingMode,
     preview,
     subagents && { subagents, resolveServer: createMcpServerNameResolver(agentToolContexts) },
     meter,
@@ -789,6 +801,9 @@ export async function createRemoteRun(
     run: loop.run,
     execute,
     isSpent: answer.isSpent,
+    get intervention() {
+      return answer.interventions.intervention;
+    },
     readSummary: answer.readSummary,
     readCauses: answer.readCauses,
     readRatings: answer.readRatings,

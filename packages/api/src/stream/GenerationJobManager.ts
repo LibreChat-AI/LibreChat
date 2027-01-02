@@ -3845,6 +3845,7 @@ class GenerationJobManagerClass {
         compactionSemanticIndex: jobData.compactionSemanticIndex,
         turnContextPin: jobData.turnContextPin,
         contextMeta: jobData.contextMeta,
+        providerBlock: jobData.providerBlock,
         // Surface the owning replica's seal capability so the steer route can
         // honour it instead of probing its own (possibly older) SDK.
         assistantProtected: jobData.assistantProtected,
@@ -5938,6 +5939,8 @@ class GenerationJobManagerClass {
       try {
         const refreshed = await this.jobStore.getJob(streamId);
         if (refreshed?.createdAt === jobData.createdAt) {
+          if (refreshed.providerBlock)
+            jobData = { ...jobData, providerBlock: refreshed.providerBlock };
           if (refreshed.contextMeta != null)
             jobData = { ...jobData, contextMeta: refreshed.contextMeta };
           // Output can arrive after the initial read, but only after admission writes this pair.

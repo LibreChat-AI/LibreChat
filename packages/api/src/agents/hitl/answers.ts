@@ -16,13 +16,14 @@ import { getSafeErrorMetadata } from '~/utils';
 
 /** The projection a stored-row loader needs; nothing else is read. */
 export const RETAINED_ANSWER_ROW_FIELDS =
-  'messageId parentMessageId content isCreatedByUser isUserSubmitted userSubmittedPaths userSubmittedMessageFieldPaths';
+  'messageId parentMessageId content isCreatedByUser isUserSubmitted userSubmittedPaths userSubmittedMessageFieldPaths providerBlock';
 
 /** Identifies the one retained-context message when relocating warm checkpoint history. */
 export const RETAINED_ANSWERS_MESSAGE_ID = 'librechat:retained-answers';
 
 /** The fields the scan reads from a stored row or an in-memory message. */
 export interface RetainedAnswerSource {
+  providerBlock?: string;
   messageId?: string | null;
   parentMessageId?: string | null;
   content?: unknown;
@@ -208,6 +209,7 @@ export function collectRetainedAnswers(
 ): RetainedAnswerSet[] {
   const sets: RetainedAnswerSet[] = [];
   for (const source of sources) {
+    if (source?.providerBlock) continue;
     if (
       source?.isUserSubmitted === true ||
       source?.isCreatedByUser === true ||

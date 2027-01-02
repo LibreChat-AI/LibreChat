@@ -95,6 +95,8 @@ const {
   saveTerminalUserMessage,
   persistPausedUserMessage,
   getTurnSaveMetadata,
+  providerBlockFields,
+  readReusableActorContext,
   withContextAnchorRead,
   withInputModel,
   inputForStream,
@@ -2882,7 +2884,7 @@ async function continueRequest({
               readAppliedAction: readAppliedEventAction,
               readSuspension: () =>
                 eventActorDetachedAction?.readSuspension() ?? client.readEventActorSuspension(),
-              readResultContext: () => client.getEventActorContext(),
+              readResultContext: () => readReusableActorContext(client),
             },
           };
         } else if (usesCheckpointStrategy) {
@@ -2899,7 +2901,7 @@ async function continueRequest({
               signal: job.abortController.signal,
               checkpointer: req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer,
               resolveContext: (state) => client.prepareEventActorContext(state),
-              readResultContext: () => client.getEventActorContext(),
+              readResultContext: () => readReusableActorContext(client),
               invoke: async (actorContext) => {
                 client.checkpointNamespace = actorContext.checkpointNamespace;
                 client.eventActorCheckpointId = actorContext.checkpointId;
@@ -3089,10 +3091,12 @@ async function continueRequest({
                 {
                   ...response,
                   endpoint: endpointOption.endpoint,
+                  isCreatedByUser: false,
                   unfinished: true,
                   user: userId,
                 },
                 {
+                  ...providerBlockFields(client.truncationSink, true),
                   context:
                     'api/server/controllers/agents/request.js - HITL pause (persist unfinished)',
                 },
@@ -3353,6 +3357,7 @@ async function continueRequest({
             }),
           },
           {
+            ...providerBlockFields(client.truncationSink, responseIsUnfinished),
             context: responseIsUnfinished
               ? 'api/server/controllers/agents/request.js - terminal response unfinished'
               : 'api/server/controllers/agents/request.js - resumable response end',

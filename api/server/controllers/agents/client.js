@@ -2172,6 +2172,7 @@ class AgentClient extends BaseClient {
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
+      purpose: 'prompt',
       omit: excludeAssistantPrefix,
       ...createHistoryRowMapping(createMultiAgentMapper(this.options.agent, this.agentConfigs)),
     });

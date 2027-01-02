@@ -106,7 +106,7 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
     },
     finish: ({ timing, stopped, client, ready }) => {
       detach();
-      if (stopped) {
+      if (stopped || client.truncationSink?.intervention) {
         attempt.stop();
       } else if (timing !== 'immediate') {
         start(client, ready, false);

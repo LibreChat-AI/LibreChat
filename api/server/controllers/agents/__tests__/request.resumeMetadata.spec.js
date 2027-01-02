@@ -315,6 +315,8 @@ jest.mock('@librechat/api', () => ({
   persistPausedUserMessage: (...args) =>
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
+  providerBlockFields: jest.requireActual('@librechat/api').providerBlockFields,
+  readReusableActorContext: jest.requireActual('@librechat/api').readReusableActorContext,
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   withContextAnchorRead: jest.requireActual('@librechat/api').withContextAnchorRead,
   withInputModel: jest.requireActual('@librechat/api').withInputModel,

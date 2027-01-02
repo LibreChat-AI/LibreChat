@@ -290,7 +290,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'messageId and agentId are required' });
     }
 
-    const sourceMessage = await db.getMessage({ user: userId, messageId });
+    const sourceMessage = await db.getMessage({ user: userId, messageId }, { forBranch: true });
     if (!sourceMessage) {
       return res.status(404).json({ error: 'Source message not found' });
     }
@@ -408,7 +408,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
         interfaceConfig: req?.config?.interfaceConfig,
       },
       newMessage,
-      { context: 'POST /api/messages/branch' },
+      { context: 'POST /api/messages/branch', providerBlock: sourceMessage.providerBlock },
     );
 
     if (!savedMessage) {

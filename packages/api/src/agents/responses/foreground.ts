@@ -37,6 +37,7 @@ import type { ResponseReasoningReceipt } from './reasoning';
 import type { TurnContextRecord } from '../turnContext/pin';
 import type { McpIdentityAgent } from '../mcpIdentity';
 import type { SkillPrimeContentPart } from '../skills';
+import type { Intervention } from '../intervention';
 import type { EventTrigger } from '../events/turn';
 import type { InternalMessage } from './service';
 import type { UsageRecord } from '../meter';
@@ -57,6 +58,7 @@ import {
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getContextUpdates, getTurnSentAt } from '../contextUpdates';
+import { beforeBlockedTurn, blockedSummary } from '../intervention';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
@@ -129,10 +131,12 @@ export interface ResponseHistoryMessage
   extends StoredResponseMessage,
     Pick<
       IMessage,
+      | 'sender'
       | 'files'
       | 'quotes'
       | 'trigger'
       | 'pluginContext'
+      | 'providerBlock'
       | 'contextUpdates'
       | 'contextAnchor'
       | 'tokenCount'
@@ -249,6 +253,23 @@ export function bindStoredClientResults(
   ];
 }
 
+function withoutBlockedTurns(rows: ResponseHistoryMessage[]): ResponseHistoryMessage[] {
+  if (!rows.some((row) => row.providerBlock)) return rows;
+  const byId = new Map(rows.map((row) => [row.messageId, row]));
+  const skipped = new Set<string>();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!row.providerBlock || row.isCreatedByUser || skipped.has(row.messageId)) continue;
+    skipped.add(row.messageId);
+    beforeBlockedTurn(row, byId, skipped);
+  }
+  return rows.flatMap((row): ResponseHistoryMessage[] => {
+    if (!skipped.has(row.messageId)) return [row];
+    const summary = blockedSummary(row);
+    return summary ? [summary] : [];
+  });
+}
+
 function historyRole(message: ResponseHistoryMessage): InternalMessage['role'] {
   const role = message.isUserSubmitted ? message.metadata?.responseInputRole : undefined;
   if (role === 'system' || role === 'assistant') return role;
@@ -271,6 +292,8 @@ export async function loadForegroundResponseHistory(
     ownBranch?: boolean;
     /** Also reads what the messages announced to the model (`promptCache.stableContext`). */
     withContext?: boolean;
+    /** Receives the unfiltered branch tip for durable ancestry before stopped turns are omitted. */
+    onBranchTip?: (messageId: string) => void;
   },
   deps: {
     getMessages: (
@@ -285,15 +308,18 @@ export async function loadForegroundResponseHistory(
 ): Promise<ForegroundHistoryMessage[]> {
   try {
     const query = { conversationId: input.conversationId, user: input.userId };
-    const messages = selectResponseHistory(
-      (await (input.withContext
-        ? deps.getMessages(query, TURN_CONTEXT_SELECT)
-        : deps.getMessages(query))) ?? [],
+    const branch = selectResponseHistory(
+      (await deps.getMessages(
+        query,
+        '+providerBlock' + (input.withContext ? TURN_CONTEXT_SELECT : ''),
+      )) ?? [],
       input.previousResponseId,
       input.ownBranch,
     );
-    if ((input.ownBranch || input.previousResponseId?.startsWith('resp_')) && messages.length === 0)
+    if ((input.ownBranch || input.previousResponseId?.startsWith('resp_')) && branch.length === 0)
       throw new ResponsePersistenceError();
+    const branchTip = branch[branch.length - 1]?.messageId;
+    const messages = withoutBlockedTurns(branch);
     // A source can hold a whole document, and the branch is known only after the first read. So
     // the private bytes come in a second one, for that branch, and only when it has files.
     const replayIds = messages
@@ -314,6 +340,7 @@ export async function loadForegroundResponseHistory(
       if (replayIds.some((id) => !envelopes.has(id))) throw new ResponsePersistenceError();
     }
     const sources = new Map<string, FunctionCallItem[]>();
+    if (branchTip) input.onBranchTip?.(branchTip);
     return messages.map((message) => {
       const content = internalHistoryContent(message);
       const calls =
@@ -859,7 +886,7 @@ export interface ResponsePersistenceDependencies {
   saveMessage: (
     context: ConversationWriteContext,
     message: InputMessage | OutputMessage,
-    options: { context: string; createdAtOnInsert?: Date },
+    options: { context: string; createdAtOnInsert?: Date; providerBlock?: string },
   ) => Promise<StoredReply | null>;
   saveConvo: (
     context: ConversationWriteContext,
@@ -885,6 +912,7 @@ export interface ResponsePersistenceDependencies {
 
 /** The shared turn's storage and transport inputs; terminal ownership is selected separately. */
 export interface ResponseStageInput {
+  intervention?: Intervention | (() => Intervention | undefined);
   terminal: Pick<ForegroundResponseTerminal<StoredReply>, 'stage'>;
   request: CompletionRequest;
   response: Response;
@@ -922,6 +950,7 @@ export interface ResponseStageInput {
 
 /** Only missing, immutable projection facts; private output stays in the terminal receipt. */
 export interface ResponseTurnIntent {
+  providerBlock?: string;
   projectionState?: ReturnType<typeof captureResponseProjectionState>;
   version: 1 | 2 | 3;
   inputs: {
@@ -963,6 +992,7 @@ export function createResponsePersistence(
     agent,
     codeEnvironmentDecision,
     messages,
+    intervention,
     parentMessageId,
     visibleOutputTokens,
     mcpIdentityRoots,
@@ -976,6 +1006,8 @@ export function createResponsePersistence(
   deps: ResponsePersistenceDependencies,
 ) {
   const context = getConversationWriteContext(request);
+  const readIntervention = (): Intervention | undefined =>
+    typeof intervention === 'function' ? intervention() : intervention;
   /** Saved as the time the conversation starts, so its next turn is dated the same. */
   const { conversationCreatedAt } = request;
   const resolveOutputServerNames = (result: Response): Record<string, string> | undefined =>
@@ -1042,6 +1074,7 @@ export function createResponsePersistence(
       const inputs = saved ? [] : messages;
       const intent: ResponseTurnIntent = {
         version: inputs.some((m) => m.responseFileReplay) ? 3 : 2,
+        providerBlock: readIntervention(),
         projectionState: captureResponseProjectionState(result),
         inputs: inputs.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
@@ -1163,7 +1196,7 @@ export function createResponsePersistence(
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
             ...(attachments && { attachments }),
           },
-          { context: 'Responses API - save assistant response' },
+          { context: 'Responses API - save assistant response', providerBlock: readIntervention() },
         ),
         { conversationId, messageId: result.id },
       ).then((saved) => {

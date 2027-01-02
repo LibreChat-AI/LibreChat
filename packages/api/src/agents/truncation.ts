@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { GraphNodeKeys } from '@librechat/agents';
 import {
   APPROVAL_EXPIRED_ERROR,
@@ -9,6 +10,7 @@ import {
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { AssistantRun } from '../protection/assistant';
 import type { ThinkingShare } from './completion';
+import { bedrockIntervention } from './intervention';
 import { readThinkingShare } from './completion';
 
 /**
@@ -91,9 +93,51 @@ const ENDING_ERRORS: Partial<Record<ModelCallEnding, ErrorTypes>> = {
 
 /** The latest answer call's ending per agent node, filled at model end. */
 export interface OutputTruncationSink {
+  intervention?: 'input' | 'output';
+  streamProcessingMode?: string;
+  publishBlock?: (block: 'input' | 'output') => Promise<void>;
   calls?: Record<string, ModelCallEnding>;
   /** What the call of an agent that wrote no answer spent on thinking, where that was reported. */
   thinking?: Record<string, ThinkingShare | undefined>;
+}
+
+export interface TruncationSinkJobUpdater {
+  updateMetadata?: (
+    streamId: string,
+    patch: { providerBlock: 'input' | 'output' },
+    expectedCreatedAt?: number,
+  ) => Promise<unknown>;
+}
+
+/** Build the per-turn truncation and guardrail sink from config and job state. */
+export function createTruncationSink({
+  intervention,
+  appConfig,
+  streamId,
+  jobCreatedAt,
+  jobUpdater,
+}: {
+  intervention?: 'input' | 'output';
+  appConfig?: {
+    endpoints?: { bedrock?: { guardrailConfig?: { streamProcessingMode?: string } } };
+  };
+  streamId?: string | null;
+  jobCreatedAt?: number;
+  jobUpdater?: TruncationSinkJobUpdater;
+}): OutputTruncationSink {
+  const streamProcessingMode = appConfig?.endpoints?.bedrock?.guardrailConfig?.streamProcessingMode;
+  const updateMetadata = jobUpdater?.updateMetadata;
+  const publishBlock =
+    streamId && typeof updateMetadata === 'function'
+      ? async (providerBlock: 'input' | 'output') => {
+          await updateMetadata.call(jobUpdater, streamId, { providerBlock }, jobCreatedAt);
+        }
+      : undefined;
+  return {
+    ...(intervention && { intervention }),
+    ...(streamProcessingMode && { streamProcessingMode }),
+    ...(publishBlock && { publishBlock }),
+  };
 }
 
 /** A response content part as far as settling needs to write one. */
@@ -277,6 +321,23 @@ export function getModelCallEnding(output?: ModelOutputWithFinishReason | null):
   return getStopEnding(reason);
 }
 
+export function recordIntervention(
+  sink: OutputTruncationSink,
+  output?: ModelOutputWithFinishReason | null,
+  metadata?: ModelCallMetadata | null,
+): void {
+  const name = metadata?.langgraph_node;
+  if (typeof name === 'string' && name.startsWith(GraphNodeKeys.SUMMARIZE)) return;
+  // A later tool round or handoff must not erase a block earlier in the run.
+  const meta = output?.response_metadata;
+  const intervention = hasGoogleBlockReason(meta)
+    ? 'input'
+    : bedrockIntervention(meta, output?.usage_metadata?.output_tokens, sink.streamProcessingMode);
+  if (intervention === 'input' || (intervention && !sink.intervention)) {
+    sink.intervention = intervention;
+  }
+}
+
 /**
  * Records a model call's ending under its agent node, so each agent keeps only its latest call: a
  * later call that completes clears that agent's earlier truncation, parallel agents do not
@@ -287,15 +348,23 @@ export function recordModelTruncation(
   sink: OutputTruncationSink | null | undefined,
   output: ModelOutputWithFinishReason | null | undefined,
   metadata?: ModelCallMetadata | null,
-): void {
-  if (sink == null || isUnseenCall(metadata)) {
-    return;
-  }
+): void | Promise<void> {
+  if (sink == null) return;
+  const previous = sink.intervention;
+  recordIntervention(sink, output, metadata);
+  const published =
+    sink.intervention && previous !== sink.intervention
+      ? sink.publishBlock?.(sink.intervention).catch(() => {
+          logger.warn('[recordModelTruncation] Could not update the paused run metadata');
+        })
+      : undefined;
+  if (isUnseenCall(metadata)) return published;
   const node = typeof metadata?.langgraph_node === 'string' ? metadata.langgraph_node : '';
   const ending = getModelCallEnding(output);
   const thinking = ending === 'exhausted' ? readThinkingShare(output?.usage_metadata) : undefined;
   sink.calls = { ...sink.calls, [node]: ending };
   if (thinking || sink.thinking) sink.thinking = { ...sink.thinking, [node]: thinking };
+  return published;
 }
 
 /**

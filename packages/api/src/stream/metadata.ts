@@ -290,6 +290,9 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.compactionSemanticIndex) {
     patch.compactionSemanticIndex = metadata.compactionSemanticIndex;
   }
+  if (metadata.providerBlock === 'input' || metadata.providerBlock === 'output') {
+    patch.providerBlock = metadata.providerBlock;
+  }
   if (metadata.contextMeta) {
     patch.contextMeta = metadata.contextMeta;
   }
