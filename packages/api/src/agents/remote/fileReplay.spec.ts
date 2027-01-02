@@ -11,7 +11,6 @@ import { createKeylessText, createTestText } from '~/protection/private/keys.hel
 import { buildResponseInputChain } from '../responses/persistence';
 import { convertInputToMessages } from '../responses/service';
 import { prepareStoredResponseFileTurn } from './fileReplay';
-import { TURN_CONTEXT_SELECT } from '~/messages/history';
 
 jest.mock('node-fetch', () => ({
   ...jest.requireActual('node-fetch'),
