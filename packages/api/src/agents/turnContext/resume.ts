@@ -13,11 +13,12 @@ import type { TurnContextMessage } from './anchor';
 import type { TurnContextPin } from './pin';
 import type { ToolPlan } from './tools';
 import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
+import { findHiddenGroups, isServerKey, isToolGroupKey, planTools } from './tools';
+import { collectLiveContext, createSendSnapshot, findGone } from './registry';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
 import { hydrateMissingMCPAccess, sampleToolGroups } from './prepare';
-import { isStableContextEnabled } from '../promptCache';
+import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '../errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isToolGroupKey, planTools } from './tools';
 import { ContextPartKeys } from '../systemParts';
 import { getMessageFilterPii } from '../policy';
 
@@ -37,7 +38,7 @@ export interface ResumeRequest extends TurnContextRequest {
 }
 
 /** The database methods a resume uses. */
-export interface ResumeDb extends Pick<TurnContextDb, 'getConvoContextAnchor'> {
+export interface ResumeDb extends Pick<TurnContextDb, 'getConvoContextAnchor' | 'getRoleByName'> {
   getMessages?: (
     filter: { conversationId: string; user: string; messageId: string },
     select: string,
@@ -104,8 +105,7 @@ function assertPinnedMemoryUpdatesAllowed(
  * Reads the anchor a paused turn rendered its system prompt from, as the pause pinned it on the
  * job: from the pin itself when the turn opened the segment, else from the conversation the
  * resume already read or the summary message (at most one read). Memory switched off at the pause
- * stays withheld. Undefined, leaving the prompt live, without a pin or when the anchor is gone;
- * synchronously without the setting.
+ * stays withheld. Undefined, leaving the prompt live, without a pin or when the anchor is gone.
  */
 export function prepareResumedTurnContext({
   req,
@@ -135,21 +135,6 @@ export function prepareResumedTurnContext({
   }
   const memoryUpdates = getPinnedMemoryUpdates(pin);
   const hasMemoryUpdates = pin.hasMemoryUpdates === true || memoryUpdates.length > 0;
-  if (!isStableContextEnabled(req.config)) {
-    if (!hasMemoryUpdates) {
-      return undefined;
-    }
-    return (async () => {
-      if (canUseMemories != null) {
-        const allowed = await checkResumeMemoryAccess(canUseMemories);
-        if (!allowed) {
-          throw new ResumeMemoryAccessError();
-        }
-      }
-      assertPinnedMemoryUpdatesAllowed(req, memoryUpdates, onTraversalFailure);
-      return undefined;
-    })();
-  }
   return readPinnedContext({
     req,
     agent,
@@ -227,10 +212,6 @@ async function readPinnedContext({
     );
     throw error;
   }
-  if (anchor == null) {
-    logger.warn('[turnContext] The paused turn context anchor is gone; the prompt stays live');
-    return undefined;
-  }
   const entries = readEntries(anchor);
   const withheld = new Set(pin.withheld);
   if (
@@ -243,9 +224,40 @@ async function readPinnedContext({
       withheld.add(ContextPartKeys.memory);
     }
   }
+  const updates = readEntries(pin.updates);
+  const groups = await hydrateMissingMCPAccess(
+    [...entries, ...updates],
+    await toolGroupsPromise,
+    resolveMCPConfig,
+    readers,
+    req.user,
+    db.getRoleByName,
+  );
+  /** The project was compared before the run was claimed, and files are looked up again later. */
+  const live = collectLiveContext(createSendSnapshot({ agent, req, toolGroups: groups }));
+  const isSkills = ({ key }: ContextEntry) => key === ContextPartKeys.skills;
+  const isKept = (entry: ContextEntry) => isSkills(entry) || isToolGroupKey(entry.key);
+  /** As with memory: the checkpointed messages cannot be changed any more. */
+  if (
+    findGone(updates.filter(isKept), live).size > 0 ||
+    (groups && findHiddenGroups(updates, groups).length > 0)
+  ) {
+    throw new Error('Access to something this run was told of was revoked while it was paused');
+  }
+  if (findGone(entries.filter(isSkills), live).size > 0) {
+    withheld.add(ContextPartKeys.skills);
+  }
   const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);
-  const groups = await toolGroupsPromise;
-  await hydrateMissingMCPAccess(entries, groups, resolveMCPConfig, readers, req.user);
+  if (!groups && updates.some(({ key, value }) => value != null && isServerKey(key))) {
+    throw Object.assign(
+      new Error('Access to the MCP servers of this run could not be checked. Try again.'),
+      { code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE, status: 503 },
+    );
+  }
+  if (anchor == null) {
+    logger.warn('[turnContext] The paused turn context anchor is gone; the prompt stays live');
+    return undefined;
+  }
   const dispatch = pin.dispatch === true;
   const hasAnchoredGroups = entries.some(({ key }) => isToolGroupKey(key));
   const tools =

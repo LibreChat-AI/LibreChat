@@ -1,5 +1,4 @@
-import { resolvePayloadPromptPrefix } from '@librechat/chat';
-import type { TMessage, TUser } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
 import {
   getRegenerateSubmissionMessages,
   getPreliminaryRegenerateResponseMessageId,
@@ -126,21 +125,5 @@ describe('regenerate response targeting', () => {
         .map((message) => message.messageId)
         .sort(),
     ).toEqual(['assistant-1b', 'user-1']);
-  });
-});
-
-describe('resolvePayloadPromptPrefix', () => {
-  const user = { name: 'Ada' } as TUser;
-  const template = 'Hi {{current_user}}, today is {{current_date}}.';
-  const resolved = /^Hi Ada, today is \d{4}-\d{2}-\d{2} \(\w+\)\.$/;
-
-  it('sends the raw template on the agents route with stableContext', () => {
-    expect(resolvePayloadPromptPrefix({ promptPrefix: template, user, stableContext: true })).toBe(
-      template,
-    );
-  });
-
-  it('resolves in the browser without stableContext', () => {
-    expect(resolvePayloadPromptPrefix({ promptPrefix: template, user })).toMatch(resolved);
   });
 });

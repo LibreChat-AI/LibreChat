@@ -1,5 +1,6 @@
 import { nanoid } from 'nanoid';
 import { Types } from 'mongoose';
+import { resolveDisplayToolCall } from 'librechat-data-provider';
 import type { QueryFilter, Model } from 'mongoose';
 import type { SharedLinkContentPreflight } from './share';
 import type * as t from '~/types';
@@ -102,7 +103,7 @@ type Chat = Pick<t.IConversation, 'conversationId' | 'chatProjectId'> & { user?:
 const ROW = 'projectId author conversationId title snapshotFiles detached createdAt updatedAt';
 /** Only what `getProjectChatStatus` counts; a chat can be long. */
 const COUNTED =
-  'messageId parentMessageId createdAt files attachments content.type content.files content.tool_call.name';
+  'messageId parentMessageId createdAt files attachments content.type content.files content.tool_call.name content.tool_call.dispatched.name';
 
 const toProjectChat = (row: Row): ProjectChat => ({
   chatId: row._id.toString(),
@@ -129,7 +130,10 @@ function toolNames(messages: readonly t.IMessage[]): string[] {
     for (const part of content ?? []) {
       const call =
         part != null && typeof part === 'object' && 'tool_call' in part ? part.tool_call : null;
-      const name = call != null && typeof call === 'object' && 'name' in call ? call.name : null;
+      const name =
+        call != null && typeof call === 'object' && 'name' in call
+          ? resolveDisplayToolCall(call as { name?: string }).name
+          : null;
       if (typeof name === 'string' && name) {
         names.add(name);
       }

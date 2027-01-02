@@ -32,10 +32,11 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
+              "toolCount": 3,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_plain": "<estimate>"
               }
@@ -237,13 +238,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
+              "toolCount": 3,
               "toolMessageTokenCounts": {
                 "echo_mcp_plain": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_plain": "<estimate>"
               }
@@ -392,23 +394,6 @@
                 "type": "text"
               }
             ],
-            "contextMeta": {
-              "calibrationRatio": "<estimate>",
-              "encoding": "o200k_base",
-              "fading": {
-                "budgetTokens": "<estimate>",
-                "masked": false,
-                "v": 2
-              },
-              "fadingTiers": [
-                {
-                  "agentId": "<agent main>",
-                  "budgetTokens": "<estimate>",
-                  "masked": false,
-                  "v": 2
-                }
-              ]
-            },
             "conversationId": "<id:1>",
             "endpoint": "agents",
             "isCreatedByUser": false,
@@ -426,16 +411,14 @@
                   "instructionTokens": "<estimate>",
                   "maxContextTokens": 30400,
                   "messageCount": 3,
-                  "messageTokens": "<estimate>",
+                  "messageTokens": 0,
                   "summaryTokens": 0,
                   "systemMessageTokens": 0,
-                  "toolCount": 2,
-                  "toolMessageTokenCounts": {
-                    "echo_mcp_plain": "<estimate>"
-                  },
-                  "toolMessageTokens": "<estimate>",
+                  "toolCount": 3,
+                  "toolMessageTokens": 0,
                   "toolSchemaTokens": "<estimate>",
                   "toolTokenCounts": {
+                    "call_tool": "<estimate>",
                     "check_background_task": "<estimate>",
                     "echo_mcp_plain": "<estimate>"
                   }
@@ -508,7 +491,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -544,7 +527,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -588,7 +571,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1103,
         "output": 103
@@ -601,6 +584,28 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:builtin:background",
+            "value": "{\"tools\":[{\"name\":\"check_background_task\",\"description\":\"Check, control, and retrieve tasks dispatched with run_in_background: true.\\n\\nGive a background_task_id to poll one task; omit it to list every task in this thread. A task is finished only when its status is \\\"completed\\\", \\\"error\\\", or \\\"cancelled\\\". Results are not pushed to you; collect them here, passing wait_s to wait for a running task instead of polling repeatedly or sleeping in a shell. A subagent returns activity: its turns and tool calls folded to one line each, addressed by stable paths (3 is turn 3, 3.2 its second call). Pass since: activity.cursor for only newer nodes, or expand: a path or range (\\\"3.2\\\", \\\"1-14\\\") to unfold one node. Cancel applies to subagents, and to ordinary tools when the deployment allows; steer, queue, interrupt, and cancel_message apply only to subagents. Live controls do not survive a restart of the owning process. A completed subagent thread may be continued through the subagent tool's thread id.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"background_task_id\":{\"type\":\"string\",\"maxLength\":256,\"description\":\"The id returned when the tool or subagent was dispatched. Omit to list all background tasks in this thread.\"},\"action\":{\"type\":\"string\",\"enum\":[\"poll\",\"steer\",\"queue\",\"interrupt\",\"cancel\",\"cancel_message\"],\"description\":\"Defaults to poll. Cancel applies to subagents and may apply to ordinary tools when enabled by the deployment; other controls apply only to subagents.\"},\"message\":{\"type\":\"string\",\"description\":\"Required for steer, queue, or interrupt. At most 65536 characters.\"},\"control_id\":{\"type\":\"string\",\"maxLength\":256,\"description\":\"Required for cancel_message; use the id returned by a prior control action.\"},\"since\":{\"type\":\"string\",\"maxLength\":64,\"description\":\"Subagent poll: activity.cursor from an earlier check; returns only newer nodes.\"},\"expand\":{\"type\":\"string\",\"maxLength\":64,\"description\":\"Subagent poll: a path or range from activity.nodes (\\\"3\\\", \\\"3.2\\\", \\\"1-14\\\"); returns that node with its children.\"},\"wait_s\":{\"type\":\"number\",\"minimum\":0,\"maximum\":300,\"description\":\"Poll only. Holds the call up to this many seconds until the task finishes (without an id: until any running task finishes), then returns the usual result plus timed_out. Use it instead of polling repeatedly or sleeping in a shell. The server may cap it below 300.\"}},\"required\":[]}}]}"
+          },
+          {
+            "key": "tool:mcp:plain",
+            "value": "{\"serverName\":\"plain\",\"tools\":[{\"name\":\"echo_mcp_plain\",\"description\":\"Returns its value (echo).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"},\"run_in_background\":{\"type\":\"boolean\",\"description\":\"Set true to run this tool call in the background: it returns immediately with a background_task_id instead of blocking, so you can keep working while it runs. Poll check_background_task with that id to collect the result. The task persists on this server, so you may collect it later in this turn or in a following turn (it does not survive a server restart). Use for a slow call whose result you do not need right away.\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -624,6 +629,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -685,23 +691,6 @@
             "type": "text"
           }
         ],
-        "contextMeta": {
-          "calibrationRatio": "<estimate>",
-          "encoding": "o200k_base",
-          "fading": {
-            "budgetTokens": "<estimate>",
-            "masked": false,
-            "v": 2
-          },
-          "fadingTiers": [
-            {
-              "agentId": "<agent main>",
-              "budgetTokens": "<estimate>",
-              "masked": false,
-              "v": 2
-            }
-          ]
-        },
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -724,16 +713,14 @@
               "instructionTokens": "<estimate>",
               "maxContextTokens": 30400,
               "messageCount": 3,
-              "messageTokens": "<estimate>",
+              "messageTokens": 0,
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
-              "toolMessageTokenCounts": {
-                "echo_mcp_plain": "<estimate>"
-              },
-              "toolMessageTokens": "<estimate>",
+              "toolCount": 3,
+              "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_plain": "<estimate>"
               }
@@ -767,6 +754,7 @@
         "user": "<user>"
       },
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -798,23 +786,6 @@
             "type": "text"
           }
         ],
-        "contextMeta": {
-          "calibrationRatio": "<estimate>",
-          "encoding": "o200k_base",
-          "fading": {
-            "budgetTokens": "<estimate>",
-            "masked": false,
-            "v": 2
-          },
-          "fadingTiers": [
-            {
-              "agentId": "<agent main>",
-              "budgetTokens": "<estimate>",
-              "masked": false,
-              "v": 2
-            }
-          ]
-        },
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -837,16 +808,14 @@
               "instructionTokens": "<estimate>",
               "maxContextTokens": 30400,
               "messageCount": 5,
-              "messageTokens": "<estimate>",
+              "messageTokens": 0,
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
-              "toolMessageTokenCounts": {
-                "echo_mcp_plain": "<estimate>"
-              },
-              "toolMessageTokens": "<estimate>",
+              "toolCount": 3,
+              "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_plain": "<estimate>"
               }

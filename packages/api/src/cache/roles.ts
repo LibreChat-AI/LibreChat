@@ -10,13 +10,39 @@ import type {
 import type { TCustomConfig } from 'librechat-data-provider';
 import type { Keyv } from 'keyv';
 import type { cacheConfig } from './cacheConfig';
-import { getSafeErrorMetadata } from '~/utils/errors';
+import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
+
+/** Server rejections that will not clear on their own (standalone, unauthorized, unsupported). */
+const PERSISTENT_CHANGE_STREAM_CODES = new Set([13, 20, 59, 115, 303, 40324, 40573]);
+const ERROR_CODE_TEXT = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function errorCodeOf(error: unknown): number | string | undefined {
+  if (error == null || typeof error !== 'object') {
+    return undefined;
+  }
+  let raw: unknown;
+  try {
+    raw = (error as { code?: unknown }).code;
+    if (raw != null && typeof raw === 'object' && typeof raw.valueOf === 'function') {
+      raw = raw.valueOf();
+    }
+  } catch {
+    return undefined;
+  }
+  if (typeof raw === 'number' && Number.isInteger(raw)) {
+    return raw;
+  }
+  return typeof raw === 'string' && ERROR_CODE_TEXT.test(raw) ? raw : undefined;
+}
 
 export function reportRoleCacheError(error: unknown): void {
-  logger.warn(
-    '[roleCache] Invalidation or caching failed; bounded expiry remains active:',
-    getSafeErrorMetadata(error),
-  );
+  const code = errorCodeOf(error);
+  const reason = getSafeErrorText(error).split(/\r?\n/, 1)[0].trim();
+  logger.warn('[roleCache] Invalidation or caching failed; bounded expiry remains active:', {
+    ...getSafeErrorMetadata(error),
+    ...(code !== undefined && { code }),
+    ...(reason && reason !== 'UnknownError' && { reason }),
+  });
 }
 
 export function reportRoleCacheInvalidation(reason: 'connected' | 'change'): void {
@@ -193,7 +219,9 @@ export async function startRoleCacheInvalidation({
   if (!settings.changeStreamsEnabled) {
     return async () => undefined;
   }
+  const persistentDelayMs = Math.max(settings.retryDelayMs, settings.ttlMs);
   let closed = false;
+  let loggedPersistentCode: number | undefined;
   let cursor: RoleChangeCursor | undefined;
   let resumeAfter: RoleChangeToken | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -201,6 +229,7 @@ export async function startRoleCacheInvalidation({
 
   const run = async (): Promise<void> => {
     while (!closed) {
+      let delay = settings.retryDelayMs;
       try {
         cursor = open({ resumeAfter, maxAwaitTimeMs: settings.maxAwaitTimeMs });
         let established = false;
@@ -213,6 +242,7 @@ export async function startRoleCacheInvalidation({
             await cache.invalidate();
             onInvalidate?.(event ? 'change' : 'connected');
             established = true;
+            loggedPersistentCode = undefined;
           }
           if (event) {
             resumeAfter = event.token;
@@ -220,7 +250,16 @@ export async function startRoleCacheInvalidation({
         }
       } catch (error) {
         if (!closed) {
-          onError(error);
+          const code = errorCodeOf(error);
+          if (typeof code === 'number' && PERSISTENT_CHANGE_STREAM_CODES.has(code)) {
+            if (loggedPersistentCode !== code) {
+              loggedPersistentCode = code;
+              onError(error);
+            }
+            delay = persistentDelayMs;
+          } else {
+            onError(error);
+          }
           // Expired resume tokens recover by opening at the present and rotating the cache.
           resumeAfter = undefined;
         }
@@ -237,7 +276,7 @@ export async function startRoleCacheInvalidation({
       if (!closed) {
         await new Promise<void>((resolve) => {
           wake = resolve;
-          timer = setTimeout(resolve, settings.retryDelayMs);
+          timer = setTimeout(resolve, delay);
           timer.unref?.();
         });
       }

@@ -92,6 +92,13 @@ type PageSkill = {
 };
 
 describe('extractInvokedSkillsFromPayload', () => {
+  it('finds a skill that was called through call_tool', () => {
+    const args = { name: 'skill', arguments: JSON.stringify({ skillName: 'bake' }) };
+    const call = { type: 'tool_call', tool_call: { id: 'c1', name: 'call_tool', args } };
+    const payload = [{ role: 'assistant', content: [call] }];
+    expect([...extractInvokedSkillsFromPayload(payload)]).toEqual(['bake']);
+  });
+
   it('extracts skill names from assistant messages with skill tool_calls', () => {
     const payload = [
       { role: 'user', content: 'Analyze this' },

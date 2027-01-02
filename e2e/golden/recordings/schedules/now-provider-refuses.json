@@ -89,7 +89,7 @@
       "model": "golden-main",
       "outcome": "refused",
       "stream": true,
-      "tools": ["echo_mcp_bound", "echo_mcp_parented"]
+      "tools": ["call_tool", "echo_mcp_bound", "echo_mcp_parented"]
     }
   ],
   "stored": {
@@ -98,6 +98,28 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:bound",
+            "value": "{\"serverName\":\"bound\",\"tools\":[{\"name\":\"echo_mcp_bound\",\"description\":\"Returns its value (echo).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "tool:mcp:parented",
+            "value": "{\"serverName\":\"parented\",\"tools\":[{\"name\":\"echo_mcp_parented\",\"description\":\"Returns its value (echo).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:3>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -121,6 +143,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:3>",
         "createdAt": "<time>",
         "endpoint": "agents",

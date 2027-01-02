@@ -57,7 +57,6 @@ export function areMessageFieldsEqual(
     prevMsg.iconURL === nextMsg.iconURL &&
     prevMsg.feedback === nextMsg.feedback &&
     prevMsg.metadata?.usage === nextMsg.metadata?.usage &&
-    prevMsg.metadata?.promptCacheReset === nextMsg.metadata?.promptCacheReset &&
     prevMsg.metadata?.mcpRefused === nextMsg.metadata?.mcpRefused &&
     prevMsg.metadata?.pdfImageLimit === nextMsg.metadata?.pdfImageLimit &&
     areMessageFilesEqual(prevMsg.files, nextMsg.files) &&

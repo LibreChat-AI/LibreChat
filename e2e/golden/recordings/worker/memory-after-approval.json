@@ -32,10 +32,11 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "delete_memory": "<estimate>",
                 "guarded_mcp_plain": "<estimate>",
                 "set_memory": "<estimate>"
@@ -275,13 +276,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokenCounts": {
                 "guarded_mcp_plain": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "delete_memory": "<estimate>",
                 "guarded_mcp_plain": "<estimate>",
                 "set_memory": "<estimate>"
@@ -452,13 +454,14 @@
                   "messageTokens": "<estimate>",
                   "summaryTokens": 0,
                   "systemMessageTokens": "<estimate>",
-                  "toolCount": 3,
+                  "toolCount": 4,
                   "toolMessageTokenCounts": {
                     "guarded_mcp_plain": "<estimate>"
                   },
                   "toolMessageTokens": "<estimate>",
                   "toolSchemaTokens": "<estimate>",
                   "toolTokenCounts": {
+                    "call_tool": "<estimate>",
                     "delete_memory": "<estimate>",
                     "guarded_mcp_plain": "<estimate>",
                     "set_memory": "<estimate>"
@@ -533,7 +536,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["delete_memory", "guarded_mcp_plain", "set_memory"],
+      "tools": ["call_tool", "delete_memory", "guarded_mcp_plain", "set_memory"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -573,7 +576,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["delete_memory", "guarded_mcp_plain", "set_memory"],
+      "tools": ["call_tool", "delete_memory", "guarded_mcp_plain", "set_memory"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -586,6 +589,36 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:builtin:memory",
+            "value": "{\"tools\":[{\"name\":\"delete_memory\",\"description\":\"Deletes specific memory data about the user using the provided key. For updating existing memories, use the `set_memory` tool instead\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\",\"description\":\"The key identifier of the memory to delete\"}},\"required\":[\"key\"]}},{\"name\":\"set_memory\",\"description\":\"Saves important information about the user into memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\",\"description\":\"The key identifier for this memory. To update an existing memory, use its key exactly as it is stored. A new key must only contain lowercase letters, numbers, and underscores.\"},\"value\":{\"type\":\"string\",\"description\":\"Value MUST be a complete sentence that fully describes relevant user information.\"}},\"required\":[\"key\",\"value\"]}}]}"
+          },
+          {
+            "key": "tool:mcp:plain",
+            "value": "{\"serverName\":\"plain\",\"tools\":[{\"name\":\"guarded_mcp_plain\",\"description\":\"Returns its value (guarded).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "memory_guard",
+            "value": "Only use the `set_memory` and `delete_memory` tools when the user explicitly asks you to remember, update, or forget something (e.g. \"remember that...\", \"don't forget...\", \"forget...\"). Never store information merely because the user mentioned it in conversation."
+          },
+          {
+            "key": "memory",
+            "value": "Persistent memory is available across conversations within the current memory scope. Saved memories, if any, are shown below. No entries shown here does not mean memory is unavailable. Use memory tools only if provided; claim a memory was saved or deleted only after the action is confirmed.\n\n# Existing memory about the user:\n1. [2026-01-01]. [\"key\": \"golden_old_note\"] [1 tokens]. [\"value\": \"They like green paint\"]"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -609,6 +642,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -684,13 +718,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokenCounts": {
                 "guarded_mcp_plain": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "delete_memory": "<estimate>",
                 "guarded_mcp_plain": "<estimate>",
                 "set_memory": "<estimate>"

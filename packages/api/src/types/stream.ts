@@ -179,7 +179,7 @@ export interface GenerationJobMetadata {
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
-  /** The paused turn's context anchor (`promptCache.stableContext`), so the resume renders the same system prompt. */
+  /** The paused turn's context anchor, so the resume renders the same system prompt. */
   turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;

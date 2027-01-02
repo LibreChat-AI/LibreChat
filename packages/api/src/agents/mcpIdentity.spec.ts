@@ -8,6 +8,13 @@ import {
 } from './mcpIdentity';
 
 describe('stampMcpServerIdentities', () => {
+  it('names the server of a tool that was called through call_tool', () => {
+    const args = JSON.stringify({ name: 'search_mcp_docs', arguments: '{}' });
+    const contentParts = [{ tool_call: { name: 'call_tool', args, mcpServerName: undefined } }];
+    stampMcpServerIdentities({ contentParts, roots: [] });
+    expect(contentParts[0].tool_call.mcpServerName).toBe('docs');
+  });
+
   it('preserves exact nested execution identity over an ambiguous parsed boundary', () => {
     const contentParts = [
       {

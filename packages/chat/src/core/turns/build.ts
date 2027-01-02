@@ -6,11 +6,9 @@ import {
   getDefaultParamsEndpoint,
   isAgentsEndpoint,
   parseCompactConvo,
-  replaceSpecialVars,
   withoutFilePlaces,
 } from 'librechat-data-provider';
 import type {
-  TUser,
   TMessage,
   TModelSpec,
   TSubmission,
@@ -31,26 +29,6 @@ import {
 import { createDualMessageContent, withEditedPart } from '../content';
 import { partitionComposerFiles } from '../files';
 
-/**
- * Prompt prefix as sent in the request payload. With `stableContext` the Agents route
- * receives the template and resolves it against the conversation start, so the text is
- * the same on every turn; otherwise the browser resolves it.
- */
-export function resolvePayloadPromptPrefix({
-  promptPrefix,
-  user,
-  stableContext,
-}: {
-  promptPrefix: string;
-  user?: TUser | null;
-  stableContext?: boolean;
-}): string {
-  if (stableContext === true) {
-    return promptPrefix;
-  }
-  return replaceSpecialVars({ text: promptPrefix, user });
-}
-
 /** What `ask` hands the turn builder once it has decided the send may go ahead. */
 export type BuildTurnInput = {
   text: string;
@@ -68,7 +46,6 @@ export type BuildTurnInput = {
   routeProjectId: string | null;
   endpointsConfig?: TEndpointsConfig;
   modelSpecs?: TModelSpec[];
-  user?: TUser;
   isTemporary: boolean;
   ephemeralAgent: TEphemeralAgent | null;
   getSender: (endpointOption: TEndpointOption) => string;
@@ -148,7 +125,6 @@ export function buildTurn({
   routeProjectId,
   endpointsConfig,
   modelSpecs,
-  user,
   isTemporary,
   ephemeralAgent,
   getSender,
@@ -191,14 +167,6 @@ export function buildTurn({
   const codeWorkspaces = code.workspaces;
 
   let currentMessages: TMessage[] = overrideMessages ?? cachedMessages ?? [];
-
-  if (conversation?.promptPrefix) {
-    conversation.promptPrefix = resolvePayloadPromptPrefix({
-      promptPrefix: conversation.promptPrefix,
-      user,
-      stableContext: endpointsConfig?.[EModelEndpoint.agents]?.stableContext,
-    });
-  }
 
   const chatProjectId =
     conversationId === Constants.NEW_CONVO ? routeProjectId : (conversation?.chatProjectId ?? null);

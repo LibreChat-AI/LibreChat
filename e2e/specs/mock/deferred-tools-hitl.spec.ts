@@ -109,7 +109,7 @@ async function selectAgent(page: Page, agentName: string) {
 }
 
 test.describe('deferred tools across HITL resume', () => {
-  test('binds the discovered tool and lists only remaining tools on resume @scenario:deferred-catalog', async ({
+  test('calls a found tool after the resume and keeps the tools it is offered as they were @scenario:deferred-catalog', async ({
     page,
   }) => {
     test.setTimeout(120000);
@@ -164,9 +164,9 @@ test.describe('deferred tools across HITL resume', () => {
       expect(body.endpoint).toBe('agents');
       expect(resumeResponse.ok()).toBeTruthy();
 
-      /** The fake provider checks the deferred tool's exact JSON schema after
-       * tool_search and again after resume, while a second deferred tool stays
-       * unbound as a negative control. It invokes real MCP only if all pass. */
+      /** The fake provider checks that tool_search gives the found tool's exact parameters, and
+       * that neither deferred tool is added to the tools it is offered, before and after the
+       * resume. It then calls the found one through `call_tool`, which runs real MCP. */
       const expectedFinal =
         `E2E deferred HITL passed ${label}: ` + `E2E slow echo: resume-${label}`;
       const terminal = chat.getByText(

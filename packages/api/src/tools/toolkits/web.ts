@@ -1,5 +1,4 @@
 import { Tools, replaceSpecialVars } from 'librechat-data-provider';
-import type { PromptCacheConfig } from '~/agents/promptCache';
 import type { PromptClock } from '~/agents/contextUpdates';
 import { getPromptTime, isDatedByConversation } from '~/agents/promptCache';
 
@@ -34,15 +33,15 @@ export function buildWebSearchDynamicContext(now?: string | number | Date): stri
 Conversation Date & Time: ${replaceSpecialVars({ text: '{{iso_datetime}}', now })}`.trim();
 }
 
-/** Only stableContext can replay the anchored clock and announce day changes in history.
- * Otherwise the SDK can move runtime context next to the newest user message each turn. */
+/** A conversation is dated by its start, and later messages announce a new day. A request
+ * without one has nothing to replay and states the date of the turn. */
 export function setWebSearchContext(
-  req: (PromptClock & { config?: PromptCacheConfig }) | undefined,
+  req: PromptClock | undefined,
   toolContextMap: Record<string, string>,
   dynamicToolContextMap: Record<string, string>,
 ): void {
-  const now = getPromptTime(req?.config, req);
-  if (isDatedByConversation(req?.config, req)) {
+  const now = getPromptTime(req);
+  if (isDatedByConversation(req)) {
     toolContextMap[Tools.web_search] = buildWebSearchContext();
     dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(now);
     return;

@@ -75,12 +75,14 @@ describe('admitRemoteAgentRun', () => {
 
     const admission = await admit(undefined, new Date(400));
 
-    expect(services.publish).toHaveBeenCalledWith({ turnStartedAt: 400 });
+    expect(services.publish).toHaveBeenCalledWith({
+      turnStartedAt: 400,
+      conversationCreatedAt: new Date(400).toISOString(),
+    });
     expect(admission).toMatchObject({ ok: true, value: { runtime: { turnStartedAt: 400 } } });
   });
 
   describe('the time the prompts of a conversation are dated by', () => {
-    const stable = { endpoints: { agents: { promptCache: { stableContext: true } } } };
     const createdAt = new Date('2026-08-25T10:00:00.123Z');
     const getConvo = jest.fn(async () => ({
       conversationId: 'conversation-1',
@@ -91,12 +93,11 @@ describe('admitRemoteAgentRun', () => {
     const continued = { conversationId: 'conversation-1', rejectSubagentThread: true };
 
     it.each([
-      ['the request, for a new one', stable, undefined, 5000, '1970-01-01T00:00:05.000Z'],
-      ['its start, for a continued one', stable, continued, 5000, createdAt.toISOString()],
-      ['none where the caller sends the history', stable, continued, undefined, undefined],
-      ['none without a stable context', {}, continued, 5000, undefined],
-    ])('is %s', async (_label, appConfig, given, startedAt, expected) => {
-      const { admit } = createRun({ appConfig, getConvo });
+      ['the request, for a new one', undefined, 5000, '1970-01-01T00:00:05.000Z'],
+      ['its start, for a continued one', continued, 5000, createdAt.toISOString()],
+      ['none where the caller sends the history', continued, undefined, undefined],
+    ])('is %s', async (_label, given, startedAt, expected) => {
+      const { admit } = createRun({ getConvo });
 
       const admission = await admit(given, startedAt);
 

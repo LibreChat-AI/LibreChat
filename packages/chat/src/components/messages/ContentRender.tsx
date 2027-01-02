@@ -3,7 +3,6 @@ import type { TMessage } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
 import type { TMessageProps, TMessageChatContext } from '../../react/messages/types';
 import type { MessageIconData } from '../../react/messages/host';
-import PromptCacheResetNotice, { hasPromptCacheReset } from '../parts/PromptCacheResetNotice';
 import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentFilterNotice';
 import PdfImageLimitNotice, { getPdfImageLimitFiles } from '../parts/PdfImageLimitNotice';
 import RefusedServersNotice, { getRefusedServers } from '../parts/RefusedServersNotice';
@@ -200,7 +199,6 @@ const ContentRender: NamedExoticComponent<ContentRenderProps> = memo(function Co
           : undefined
       }
       notice={(() => {
-        const showReset = !msg.isCreatedByUser && hasPromptCacheReset(msg);
         const showRefused = !msg.isCreatedByUser && getRefusedServers(msg).length > 0;
         const showPdfImageLimit = !msg.isCreatedByUser && getPdfImageLimitFiles(msg).length > 0;
         const pending = isSubmitting || isResuming;
@@ -210,12 +208,11 @@ const ContentRender: NamedExoticComponent<ContentRenderProps> = memo(function Co
           msg.content != null && !edit && !pending && shouldShowUnfinishedNotice(msg);
         const showFiltered =
           msg.content != null && !pending && !showUnfinished && isContentFilteredMessage(msg);
-        if (!showReset && !showRefused && !showPdfImageLimit && !showUnfinished && !showFiltered) {
+        if (!showRefused && !showPdfImageLimit && !showUnfinished && !showFiltered) {
           return undefined;
         }
         return (
           <>
-            {showReset && <PromptCacheResetNotice message={msg} />}
             {showRefused && <RefusedServersNotice message={msg} />}
             {showPdfImageLimit && <PdfImageLimitNotice message={msg} />}
             {showUnfinished && <UnfinishedMessage message={msg} />}

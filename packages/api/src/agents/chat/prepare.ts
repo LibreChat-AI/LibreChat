@@ -54,7 +54,6 @@ import { resolveRunConversation } from '~/agents/conversation';
 import { hasOtherReaders, updateChatTurnState } from './state';
 import { grantExecution } from '~/agents/authority/execution';
 import { mergeDeploymentSkillIds } from '~/skills/deployment';
-import { withContextAnchorRead } from '~/agents/turnContext';
 import { admitResolvedAgent } from '~/conversations/handoff';
 import { createSubagentCodeRouting } from '~/code/targets';
 import { collectTurnSkills } from '~/agents/skillFiles';
@@ -293,7 +292,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     request: scope,
     conversationId,
     loadConversation: (conversationId) =>
-      db.getConvo(user.id, conversationId, withContextAnchorRead(appConfig)),
+      db.getConvo(user.id, conversationId, { contextAnchor: true }),
   });
 
   const enabledCapabilities = new Set<string>(agentsConfig?.capabilities);

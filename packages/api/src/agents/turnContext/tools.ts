@@ -1,4 +1,5 @@
 import * as agentsSdk from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import {
   Constants,
   TOOL_DISPATCHER_NAME,
@@ -33,17 +34,36 @@ export function hasSdkToolDispatcher(): boolean {
 
 /**
  * Ledger key prefix of a tool group: `tool:builtin:<capability>`, `tool:mcp:<server>`,
- * `tool:action:<domain>`, `tool:agent:<tool>`.
+ * `tool:action:<domain>`, `tool:agent:<tool>`; and `tool:search:<server>`, whose value is that
+ * server's line in the list of deferred tools.
  */
 export const TOOL_GROUP_PREFIX = 'tool:';
 
-const GroupKinds = { builtin: 'builtin', mcp: 'mcp', action: 'action', agent: 'agent' } as const;
+const GroupKinds = {
+  builtin: 'builtin',
+  mcp: 'mcp',
+  action: 'action',
+  agent: 'agent',
+  search: 'search',
+} as const;
 
 export const isToolGroupKey = (key: string): boolean => key.startsWith(TOOL_GROUP_PREFIX);
 
 const groupKey = (kind: string, name: string) => `${TOOL_GROUP_PREFIX}${kind}:${name}`;
 const isBuiltinKey = (key: string) => key.startsWith(groupKey(GroupKinds.builtin, ''));
-const isMcpKey = (key: string) => key.startsWith(groupKey(GroupKinds.mcp, ''));
+const ACTION_PREFIX = groupKey(GroupKinds.action, '');
+const isMcpKey = (key: string): boolean => key.startsWith(groupKey(GroupKinds.mcp, ''));
+const LIST_PREFIX = groupKey(GroupKinds.search, '');
+const isListKey = (key: string) => key.startsWith(LIST_PREFIX);
+/** The line of deferred tools that come from no server. */
+const OTHER_TOOLS = `${LIST_PREFIX}other`;
+/** The group of the server that a list line is about; any other key as it is. */
+const toServerKey = (key: string) =>
+  isListKey(key) && key !== OTHER_TOOLS
+    ? groupKey(GroupKinds.mcp, key.slice(LIST_PREFIX.length))
+    : key;
+/** Whether a group tells of an MCP server. */
+export const isServerKey = (key: string): boolean => isMcpKey(toServerKey(key));
 const isAgentToolKey = (key: string) => key.startsWith(groupKey(GroupKinds.agent, ''));
 const builtinName = (key: string) => key.slice(groupKey(GroupKinds.builtin, '').length);
 
@@ -138,6 +158,20 @@ function mcpServerOf(definition: LCTool): string | undefined {
   return index > 0 ? definition.name.slice(index + Constants.mcp_delimiter.length) : undefined;
 }
 
+/** The tools a search can find, one line for each server; empty when names break the listing. */
+export function listDeferredTools(registry: LCToolRegistry | undefined): string {
+  try {
+    return agentsSdk.getDeferredToolsListing(registry, true);
+  } catch {
+    logger.warn('[tools] Could not list deferred tools, keeping the search instructions');
+    return '';
+  }
+}
+
+/** The list as the model reads it, behind the description of `tool_search` or in an update. */
+export const describeDeferredTools = (listing: string): string =>
+  `Deferred tools (search to load, … = has parameters):\n${listing}`;
+
 /** The group a tool belongs to; undefined for a tool no group owns, which stays live. */
 export function getToolGroupKey(
   definition: LCTool,
@@ -171,6 +205,10 @@ export function getToolGroupKey(
 function selectedGroupKeys(names: readonly string[], codeEnvAvailable?: boolean): Set<string> {
   const keys = new Set<string>();
   for (const name of names) {
+    /** Marks a server as added, and names none of its tools. */
+    if (name.startsWith(`${Constants.mcp_server}${Constants.mcp_delimiter}`)) {
+      continue;
+    }
     const mcpIndex = name.lastIndexOf(Constants.mcp_delimiter);
     if (isActionTool(name)) {
       keys.add(getToolGroupKey({ name }) as string);
@@ -243,8 +281,16 @@ export function isInaccessibleMCPGroup(
   toolGroups: LiveToolGroups | undefined,
   rawServerNames?: string | readonly string[],
 ): boolean {
+  if (toolGroups != null && isListKey(key)) {
+    const server = toServerKey(key);
+    const { groups, unavailable } = toolGroups;
+    /** Away for now only while the agent selects tools of a server that is not loaded. */
+    const isAway = unavailable.has(server) && !groups.has(server);
+    return !groups.has(key) && (!isAway || isInaccessibleMCPGroup(server, toolGroups));
+  }
   if (toolGroups == null || !isMcpKey(key)) {
-    return false;
+    /** An action needs no connection: one that is not loaded was removed or is not allowed. */
+    return toolGroups?.groups.has(key) === false && key.startsWith(ACTION_PREFIX);
   }
   const names = normalizeRawServerNames(rawServerNames);
   if (names != null && names.length > 0 && toolGroups.rawServers != null) {
@@ -306,7 +352,9 @@ export function hasMissingAnchoredMCPGroup(
   toolGroups: LiveToolGroups,
 ): boolean {
   for (const { key, value } of anchor) {
-    if (!isMcpKey(key)) {
+    /** As loaded now: its servers are there, without reading the value. */
+    const server = toServerKey(key);
+    if (!isMcpKey(server) || toolGroups.groups.get(key)?.value === value) {
       continue;
     }
     const names = anchoredServerNames(readGroupValue(value));
@@ -320,11 +368,36 @@ export function hasMissingAnchoredMCPGroup(
       }
       continue;
     }
-    if (!toolGroups.groups.has(key) && !toolGroups.hidden.has(key)) {
+    const { groups, hidden } = toolGroups;
+    if (!groups.has(key) && !groups.has(server) && !hidden.has(server)) {
       return true;
     }
   }
   return false;
+}
+
+/** Tools of servers and actions come and go one by one; the others are LibreChat's own. */
+const isRemovable = (key: string) => isMcpKey(key) || key.startsWith(ACTION_PREFIX);
+
+/** Names of the tools in a stored group that a person can lose or remove. */
+export function listRemovableTools(key: string, value: string): string[] {
+  if (isListKey(key)) {
+    const names = value.slice(value.indexOf(': ') + 2).split(', ');
+    return names.map((name) => name.replace('(…)', ''));
+  }
+  return (isRemovable(key) && readGroupValue(value)?.tools.map(({ name }) => name)) || [];
+}
+
+/** Keys of the groups in `told` whose server or action the acting user may not use. */
+export function findHiddenGroups(
+  told: readonly IContextEntry[],
+  toolGroups: LiveToolGroups,
+): string[] {
+  const isHidden = ({ key, value }: IContextEntry) =>
+    value != null &&
+    toolGroups.groups.get(key)?.value !== value &&
+    isInaccessibleMCPGroup(key, toolGroups, anchoredServerNames(readGroupValue(value)));
+  return told.filter(isHidden).map(({ key }) => key);
 }
 
 /**
@@ -421,6 +494,11 @@ export async function collectToolGroups({
       tools: definitions.map(toSchema).sort(byName),
     };
     groups.set(key, { value: JSON.stringify(value), definitions });
+  }
+  const listing = listDeferredTools(agent.liveTools?.toolRegistry ?? agent.toolRegistry);
+  for (const line of listing ? listing.split('\n') : []) {
+    const key = `${LIST_PREFIX}${line.slice(0, line.indexOf(': '))}`;
+    groups.set(key, { value: line, definitions: [] });
   }
   const unavailable = new Set(
     [...selectedGroupKeys(agent.selectedToolNames ?? [], agent.codeEnvAvailable)].filter(
@@ -596,6 +674,14 @@ export function renderToolGroupUpdate(
   lastSeen: string | null = null,
   anchored: boolean | string | ReadonlySet<string> | null = true,
 ): string {
+  if (isListKey(key)) {
+    const server = key.slice(LIST_PREFIX.length);
+    if (value == null) {
+      return `Deferred tools of \`${server}\` are not available for now.`;
+    }
+    const changed = wasKnown ? `Deferred tools of \`${server}\` changed.\n` : '';
+    return `${changed}${describeDeferredTools(value)}`;
+  }
   const label = describeGroup(key);
   if (value == null) {
     return `Tools of ${label} were switched off; calls to them will fail.`;
@@ -653,6 +739,20 @@ const byToolName = (groups: ReadonlyMap<string, LiveToolGroup>) =>
     ),
   );
 
+/** The list that a start tells of, without what is gone since: a paused run keeps its start. */
+function readStartList(anchor: readonly IContextEntry[], toolGroups?: LiveToolGroups): string {
+  const gone = new Set(toolGroups != null ? findHiddenGroups(anchor, toolGroups) : []);
+  const lines = anchor.flatMap(({ key, value }) => {
+    if (!isListKey(key) || value == null || gone.has(key)) {
+      return [];
+    }
+    const now = toolGroups?.groups.get(key)?.value ?? value;
+    const left = new Set(listRemovableTools(key, now));
+    return listRemovableTools(key, value).every((name) => left.has(name)) ? value : now;
+  });
+  return lines.join('\n');
+}
+
 /** What a turn binds, derived from the segment anchor and the live tool groups. */
 export interface ToolPlan {
   toolDefinitions: PlanToolDefinition[];
@@ -700,6 +800,7 @@ export function planTools({
       definition,
     ]),
   );
+  const list = readStartList(anchor, toolGroups);
   const bound: PlanToolDefinition[] = [];
   const registryEntries: PlanToolDefinition[] = [];
   const instructions: Record<string, string> = {};
@@ -754,8 +855,12 @@ export function planTools({
       liveGroup == null && toolGroups?.unavailable.has(key) !== true
         ? 'switched off'
         : 'unavailable';
+    const removable = liveGroup != null && isRemovable(key);
     for (const tool of group.tools) {
       const liveTool = liveByName.get(tool.name);
+      if (removable && !loadedByName.has(tool.name)) {
+        continue;
+      }
       const loadedNonBindable = liveTool == null ? loadedByName.get(tool.name) : undefined;
       const allowsDirect =
         loadedNonBindable != null &&
@@ -789,7 +894,10 @@ export function planTools({
       const definition: PlanToolDefinition = {
         ...liveTool,
         name: tool.name,
-        description: tool.description,
+        description:
+          list && tool.name === agentsSdk.Constants.TOOL_SEARCH
+            ? `${tool.description ?? ''}\n\n${describeDeferredTools(list)}`
+            : tool.description,
         parameters: tool.parameters,
       };
       if (liveTool == null) {
@@ -1025,6 +1133,9 @@ export function findToolResets(
   const liveByName = byToolName(toolGroups.groups);
   const anchored = new Set<string>();
   for (const { key, value } of anchor) {
+    if (isListKey(key) && isInaccessibleMCPGroup(key, toolGroups)) {
+      reasons.add('mcp_hidden');
+    }
     const group = isToolGroupKey(key) ? readGroupValue(value) : undefined;
     if (group == null) {
       continue;

@@ -160,7 +160,6 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         maxRecursionLimit,
         fileSharing,
         linkedInstructions,
-        promptCache,
         schedule,
         subscribe,
         events,
@@ -246,7 +245,8 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         },
         /** Only the switch and ceiling reach the client; the limits stay server-side. */
         skills: { learning: { enabled: learning.enabled, maxMode: learning.maxMode } },
-        ...(promptCache?.stableContext === true && { stableContext: true }),
+        /** For tabs that still run the page of the last release, which else resolves dates itself. */
+        stableContext: true,
         ...(defaultDeferLoading === true && { defaultDeferLoading: true }),
         ...(a2aAgents.length > 0 && { a2aAgents }),
         ...(getServingConfig(appConfig) && { a2aServing: true }),

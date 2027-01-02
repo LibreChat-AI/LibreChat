@@ -285,15 +285,14 @@ describe('when the messages of a stored conversation were sent', () => {
   });
 
   it('says once that the date has changed, to an agent that was told a date', () => {
-    const config = { endpoints: { agents: { promptCache: { stableContext: true } } } };
-    const [first, , second, third] = run({ ...clock, config }, agent({ web_search: 'Today' }));
+    const [first, , second, third] = run({ ...clock, config: {} }, agent({ web_search: 'Today' }));
     expect(first).toBe('First?');
     expect(JSON.stringify(second)).toContain('Current date changed to: 2026-03-02 (Mon');
     expect(third).toBe('Third?');
-    expect(run({ ...clock, config })[3]).toBe('Third?');
+    expect(run({ ...clock, config: {} })[3]).toBe('Third?');
   });
 
-  it('is left out when neither setting asks for it, or nothing is stored', () => {
+  it('is left out when nothing asks for it, or nothing is stored', () => {
     const plain = ['First?', 'Yes', [{ type: 'text', text: 'Second?' }], 'Third?'];
     expect(run({ ...clock, config: {} })).toEqual(plain);
     expect(run(undefined)).toEqual(plain);

@@ -726,11 +726,10 @@ describe('ToolService - Action Capability Gating', () => {
       expect(callArgs.tools).not.toContain(actionToolName);
     });
 
-    it('puts the local turn date in the web search instructions by default', async () => {
+    it('puts the local turn date in the web search instructions of a request without a conversation', async () => {
       const capabilities = [AgentCapabilities.tools, AgentCapabilities.web_search];
       const req = createMockReq(capabilities);
       req.body = { timezone: 'America/Los_Angeles' };
-      req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
       req.turnStartedAt = Date.parse('2026-08-31T06:20:00.000Z');
       mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
 
@@ -747,10 +746,9 @@ describe('ToolService - Action Capability Gating', () => {
       expect(result.dynamicToolContextMap?.[Tools.web_search]).toBeUndefined();
     });
 
-    it('dates the web search context by the conversation start with stableContext', async () => {
+    it('dates the web search context by the conversation start', async () => {
       const capabilities = [AgentCapabilities.tools, AgentCapabilities.web_search];
       const req = createMockReq(capabilities);
-      req.config.endpoints[EModelEndpoint.agents].promptCache = { stableContext: true };
       req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
       req.turnStartedAt = Date.parse('2026-08-31T06:20:00.000Z');
       mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));

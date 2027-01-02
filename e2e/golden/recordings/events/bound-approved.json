@@ -123,7 +123,7 @@
       "model": "golden-child",
       "outcome": "answered",
       "stream": true,
-      "tools": ["guarded_mcp_plain"],
+      "tools": ["call_tool", "guarded_mcp_plain"],
       "usage": {
         "input": 1201,
         "output": 201
@@ -159,7 +159,7 @@
       "model": "golden-child",
       "outcome": "answered",
       "stream": true,
-      "tools": ["guarded_mcp_plain"],
+      "tools": ["call_tool", "guarded_mcp_plain"],
       "usage": {
         "input": 1202,
         "output": 202
@@ -172,12 +172,26 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:5>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "expiredAt": null,
         "files": [],
-        "generationWriteEpoch": 1840917433595904,
+        "generationWriteEpoch": 1841991773137920,
         "initial_agent_id": "<agent main>",
         "isArchived": false,
         "isMarkedUnread": false,
@@ -202,6 +216,24 @@
         "agent_id": "<agent child>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:plain",
+            "value": "{\"serverName\":\"plain\",\"tools\":[{\"name\":\"guarded_mcp_plain\",\"description\":\"Returns its value (guarded).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-child\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:2>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -249,12 +281,13 @@
     ],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:5>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
         "expiredAt": null,
-        "generationWriteEpoch": 1840917433595904,
+        "generationWriteEpoch": 1841991773137920,
         "isCreatedByUser": true,
         "isTemporary": false,
         "messageId": "<id:8>",
@@ -280,7 +313,7 @@
         "endpoint": "agents",
         "error": false,
         "expiredAt": null,
-        "generationWriteEpoch": 1840917433595904,
+        "generationWriteEpoch": 1841991773137920,
         "isCreatedByUser": false,
         "isTemporary": false,
         "isUserSubmitted": false,
@@ -338,6 +371,7 @@
         "user": "<user>"
       },
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -429,13 +463,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 1,
+              "toolCount": 2,
               "toolMessageTokenCounts": {
                 "guarded_mcp_plain": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
               }
             },

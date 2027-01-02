@@ -57,7 +57,8 @@ export function listRunFiles(client: {
   );
   const own = [...currentRequestAttachments, ...steered].flatMap(({ file_id }) => file_id ?? []);
   const kept = client.pausedFileIds ?? client.checkpointFileIds ?? [];
-  return [...new Set([...kept, ...earlier.filter((id) => !excludedFiles?.includes(id)), ...own])];
+  const ids = new Set([...kept, ...earlier, ...own]);
+  return [...ids].filter((id) => !excludedFiles?.includes(id));
 }
 
 /** The list that a pause kept. Earlier releases kept none. */

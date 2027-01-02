@@ -315,7 +315,7 @@ describe('loadAgent', () => {
       /** `applyContextToAgent` reads this straight off the body and prefers it
        *  over the agent's tools when loading `serverInstructions`: the hidden
        *  pick is gone, the spec's pin stays. */
-      expect(body.ephemeralAgent.mcp).toEqual(['visible', 'hidden']);
+      expect(body.ephemeralAgent.mcp).toEqual(['hidden', 'visible']);
     });
 
     const pinsBoth = {
@@ -350,7 +350,7 @@ describe('loadAgent', () => {
         'pins-both',
       );
 
-      expect(selectedServerNames()).toEqual(['visible', 'hidden']);
+      expect(selectedServerNames()).toEqual(['hidden', 'visible']);
       expect(result?.tools).toEqual(
         expect.arrayContaining(['tool_mcp_visible', 'tool_mcp_hidden']),
       );
@@ -364,15 +364,15 @@ describe('loadAgent', () => {
 
       /** Without a catalog the pickable and non-pickable servers cannot be told
        *  apart, so none of the spec's servers is treated as deselected. */
-      expect(selectedServerNames()).toEqual(['visible', 'hidden']);
-      expect(body.ephemeralAgent.mcp).toEqual(['visible', 'hidden']);
+      expect(selectedServerNames()).toEqual(['hidden', 'visible']);
+      expect(body.ephemeralAgent.mcp).toEqual(['hidden', 'visible']);
     });
 
     test('classifies the selection and the spec servers with one catalog lookup', async () => {
       await loadEphemeral(pinsBoth, { ephemeralAgent: { mcp: ['visible'] } }, 'pins-both');
 
       expect(mockGetAccessibleMCPServers).toHaveBeenCalledTimes(1);
-      expect(selectedServerNames()).toEqual(['visible', 'hidden']);
+      expect(selectedServerNames()).toEqual(['hidden', 'visible']);
     });
   });
 
