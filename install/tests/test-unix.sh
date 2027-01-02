@@ -1210,13 +1210,25 @@ t_signup_refusals() {
   printf 'ALLOW_REGISTRATION=false\n' > "$D/own.env"; printf 'services:\n  api:\n    env_file: own.env\n' > "$D/docker-compose.override.yml"
   before="$(sha "$D/.env")"; lc signup open; eq "$RC $(sha "$D/.env")" "1 $before" "another env_file"; has "sets ALLOW_REGISTRATION"
   # Closed already, so nothing starts again, but the other ways are still open.
-  fresh; echo '{"registrationEnabled":false,"ldap":{"enabled":true},"openidLoginEnabled":true}' > "$S/config"
-  for _ in 1 2; do lc signup closed; eq "$RC" 0 "closed already"; has "through: LDAP, OpenID"; done
+  fresh; echo '{"registrationEnabled":false,"samlLoginEnabled":true,"openidLoginEnabled":true}' > "$S/config"
+  for _ in 1 2; do lc signup closed; eq "$RC" 0 "closed already"; has "through: OpenID, SAML"; done
   # The override file wins over .env here too.
   echo '{"registrationEnabled":false,"socialLoginEnabled":true}' > "$S/config"
   printf 'services:\n  api:\n    environment:\n      ALLOW_SOCIAL_REGISTRATION: "true"\n' > "$D/docker-compose.override.yml"
   lc signup closed; has "through: social login"
   rm "$D/docker-compose.override.yml"; lc signup closed; hasnt "social login"
+}
+t_signup_with_ldap() { # LibreChat says closed then, whatever the setting is, so only a new container counts
+  local before
+  fresh; echo '{"registrationEnabled":false,"ldap":{"enabled":true}}' > "$S/config"
+  before="$(sha "$D/.env")"
+  lc signup; has "does not say whether sign-up is open. The settings say open."; has "through: LDAP"
+  lc signup open; eq "$RC $(sha "$D/.env")" "1 $before" "open"; has "Sign-up is still closed"; hasnt "does not answer"
+  lc signup closed; eq "$RC $(signup_in)" "0 False" "closed"; hasnt "confirms"; has "through: LDAP"
+  # The file says it already, the running LibreChat does not.
+  fresh; sed 's/^ALLOW_REGISTRATION=.*/ALLOW_REGISTRATION=false/' "$D/.env" > "$ROOT/e"; cat "$ROOT/e" > "$D/.env"
+  eq "$(signup_in)" True "at first"; echo '{"registrationEnabled":false,"ldap":{"enabled":true}}' > "$S/config"
+  lc signup closed; eq "$RC $(signup_in)" "0 False" "closed in the file only"
 }
 t_signup_goes_back() {
   local before once="[ -e '$S/once' ] && : > '$S/sick' || { touch '$S/once';"

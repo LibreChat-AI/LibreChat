@@ -1356,11 +1356,15 @@ public_config() {
   curl -fsS --noproxy '*' --connect-timeout 2 --max-time 6 "http://127.0.0.1:$(get_port)/api/config" 2>/dev/null
 }
 
+# With LDAP, LibreChat always hides the sign-up form and calls it closed, whatever ALLOW_REGISTRATION is.
+has_ldap() { local re='"ldap":[{]"enabled":true'; [[ "$1" =~ $re ]]; }
+
 # signup_state CONFIG: open, closed, or ? when LibreChat did not say it.
 signup_state() {
   local re='"registrationEnabled":(true|false)'
   if ! [[ "$1" =~ $re ]]; then printf '?'
   elif [ "${BASH_REMATCH[1]}" = true ]; then printf open
+  elif has_ldap "$1"; then printf '?'
   else printf closed; fi
 }
 
@@ -1385,7 +1389,7 @@ accounts() {
 # Other ways to get an account than the sign-up form, as LibreChat names them.
 other_signup() {
   local out="" re
-  re='"ldap":[{]"enabled":true'; ! [[ "$1" =~ $re ]] || out="$out, LDAP"
+  ! has_ldap "$1" || out="$out, LDAP"
   re='"openidLoginEnabled":true'; ! [[ "$1" =~ $re ]] || out="$out, OpenID"
   re='"samlLoginEnabled":true'; ! [[ "$1" =~ $re ]] || out="$out, SAML"
   re='"socialLoginEnabled":true'
@@ -1800,7 +1804,7 @@ signup_undo() {
 # The sign-up setting did not work, or the command ends before that is known: the old bytes go back, and LibreChat
 # starts again unless it is still the container from before. Says which state is in force.
 signup_back() {
-  local id="" now old=1
+  local id="" now old=1 config
   [ -n "$SIGNUP_OLD" ] || return 0
   signup_undo || old=0
   [ -n "$SIGNUP_ID" ] || return 0
@@ -1810,9 +1814,11 @@ signup_back() {
     detail "Starting LibreChat with the setting from before..."
     { compose up -d --no-deps --force-recreate api && wait_for_ready; } || true
   fi
-  now="$(signup_state "$(public_config)")"
+  config="$(public_config)" || config=""
+  now="$(signup_state "$config")"
   if [ "$now" = '?' ]; then
     [ "$old" -eq 0 ] || log_info "The old setting is back in .env."
+    if has_ldap "$config"; then log_info "$(signup_now '?')"; return 0; fi
     log_err "LibreChat does not answer, so it is not known whether sign-up is open."
     offer "Start LibreChat" "To start it, run:" "$(cmd_line start)"
   elif [ "$old" -eq 1 ]; then
@@ -3156,7 +3162,7 @@ cmd_signup() {
   if [ -n "$id" ]; then config="$(public_config)" || config=""; now="$(signup_state "$config")"; fi
   if [ "$(signup_next ALLOW_REGISTRATION)" = "$want" ] && [ "$now" = "$want" ]; then say_signup "$want" "$config"; return 0; fi
 
-  if [ "$want" = closed ] && [ "$now" != closed ]; then
+  if [ "$want" = closed ] && [ "$now" != closed ] && ! has_ldap "$config"; then
     case "$(accounts)" in
       some) ;;
       0) ask_close "There is no account yet. With sign-up closed, nobody can create the first one." ;;
@@ -3197,6 +3203,8 @@ cmd_signup() {
     wait_for_ready || signup_failed
     config="$(public_config)" || config=""
     now="$(signup_state "$config")"
+    # The container is new and nothing wins over its .env, so "closed" is true now. The form stays hidden with "open".
+    if [ "$now" = '?' ] && has_ldap "$config"; then now=closed; fi
     if [ "$now" = '?' ]; then cause "LibreChat did not say whether sign-up is $want."; signup_failed; fi
     if [ "$now" != "$want" ]; then
       log_err "Sign-up is still $now. Another setting decides this, not ALLOW_REGISTRATION in .env. That can be LDAP, for example."
@@ -3215,7 +3223,7 @@ signup_failed() {
   exit 1
 }
 
-say_signup() { detail "Sign-up is $1. LibreChat confirms it."; step_ok "Sign-up is $1"; say_others "$1" "$2"; }
+say_signup() { detail "Sign-up is $1.$(has_ldap "$2" || printf ' LibreChat confirms it.')"; step_ok "Sign-up is $1"; say_others "$1" "$2"; }
 # say_others open|closed CONFIG: "closed" is the form for email and password.
 say_others() {
   local others
@@ -3248,6 +3256,11 @@ show_signup() {
   if [ -z "$(container_ids api)" ]; then log_info "LibreChat is not running. Sign-up is $next from the next start."; return 0; fi
   config="$(public_config)" || config=""
   now="$(signup_state "$config")"
+  if has_ldap "$config"; then
+    log_info "With LDAP, LibreChat does not say whether sign-up is open. The settings say $next."
+    say_others closed "$config"
+    return 0
+  fi
   [ "$now" != '?' ] || die "LibreChat does not answer, so it is not known whether sign-up is open."
   log_info "Sign-up is $now."
   say_others "$now" "$config"
@@ -3483,7 +3496,7 @@ home_item() { MENU[${#MENU[@]}]="$1" NOTE[${#NOTE[@]}]="$2" ACTION[${#ACTION[@]}
 
 # Returns 1 when this is no terminal with somebody in front of it, or nothing is installed here.
 cmd_home() {
-  local version port out id="" now next mark="" at=0 i rc ACTION
+  local version port out id="" now next config="" mark="" at=0 i rc ACTION
   INSTALL_DIR="$(abs_dir "$INSTALL_DIR")"
   { [ -f "$INSTALL_DIR/.librechat-managed" ] && (load_project) 2>/dev/null; } || return 1
   ui_start home
@@ -3518,7 +3531,8 @@ cmd_home() {
         home_title "$version" odd "does not answer"
       else
         home_title "$version" on "running" "http://localhost:$port"
-        now="$(signup_state "$(public_config)")"
+        config="$(public_config)" || config=""
+        now="$(signup_state "$config")"
       fi
       show_journal
       [ "$OFFERS" -eq 0 ] || blank
@@ -3528,7 +3542,7 @@ cmd_home() {
       elif [ "$OFFERS" -eq 0 ]; then home_item "Start" "" start; fi
       case "$now" in
         '') out="$next from the next start" ;;
-        '?') out="not known" ;;
+        '?') out="not known$(! has_ldap "$config" || printf ' with LDAP (the settings say %s)' "$next")" ;;
         "$next") out="$now (a change restarts LibreChat)" ;;
         *) out="$now (the settings say $next)" ;;
       esac
