@@ -273,9 +273,6 @@ export async function checkBalance(
     inputTokenCount: tokenType === 'prompt' ? amount : undefined,
   });
   const tokenCost = amount * multiplier;
-  const reservationId = handoverId ?? randomUUID();
-  const ttlMs = getReservationTtlMs(deps.balanceConfig);
-
   logger.debug('[Balance.check] Reserving token cost', {
     user,
     model,
@@ -288,37 +285,13 @@ export async function checkBalance(
     endpointTokenConfig: !!endpointTokenConfig,
   });
 
-  const expiresAt = new Date(Date.now() + ttlMs);
-  const result = await deps.reserveBalance({
-    user,
-    reservationId,
-    amount: tokenCost,
-    expiresAt,
-    ...getBalanceTerms(user, deps.balanceConfig),
-  });
-
-  if (result?.reserved) {
-    return holdReservation(
-      {
-        user,
-        reservationId,
-        amount: tokenCost,
-        ttlMs,
-        expiresAt,
-        renewed: handoverId == null,
-      },
-      deps,
-    );
-  }
-
-  if (!result) {
-    logger.debug('[Balance.check] No balance record found for user', { user });
-  }
+  const result = await reserveCredits(user, tokenCost, deps, deps.balanceConfig, handoverId);
+  if (result.reservation) return result.reservation;
 
   const type = ViolationTypes.TOKEN_BALANCE;
   const errorMessage: Record<string, unknown> = {
     type,
-    balance: Math.max(0, result?.balance ?? 0),
+    balance: Math.max(0, result.balance),
     tokenCost,
     promptTokens: txData.amount,
   };
@@ -329,6 +302,45 @@ export async function checkBalance(
 
   await deps.logViolation(req, res, type, errorMessage, 0);
   throw new Error(JSON.stringify(errorMessage));
+}
+
+/** Reserve an already priced amount without treating a declined order as a violation. */
+export async function reserveCredits(
+  user: string,
+  tokenCost: number,
+  deps: Pick<
+    CheckBalanceDeps,
+    'reserveBalance' | 'renewBalanceReservation' | 'releaseBalanceReservation'
+  >,
+  balanceConfig?: BalanceConfig,
+  handoverId?: string,
+): Promise<{ balance: number; reservation?: HeldBalance }> {
+  const reservationId = handoverId ?? randomUUID();
+  const ttlMs = getReservationTtlMs(balanceConfig);
+
+  const expiresAt = new Date(Date.now() + ttlMs);
+  const result = await deps.reserveBalance({
+    user,
+    reservationId,
+    amount: tokenCost,
+    expiresAt,
+    ...getBalanceTerms(user, balanceConfig),
+  });
+
+  if (!result) logger.debug('[Balance.check] No balance record found for user', { user });
+  if (!result?.reserved) return { balance: result?.balance ?? 0 };
+  const reservation = holdReservation(
+    {
+      user,
+      reservationId,
+      amount: tokenCost,
+      ttlMs,
+      expiresAt,
+      renewed: handoverId == null,
+    },
+    deps,
+  );
+  return { balance: result.balance, reservation };
 }
 
 export interface TakeOverBalanceDeps

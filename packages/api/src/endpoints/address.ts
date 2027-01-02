@@ -137,10 +137,10 @@ function remember<T>(map: Map<string, T>, key: string, value: T): void {
   map.set(key, value);
 }
 
-/** Logs a warning at most once in {@link REPORT_TTL_MS}, however many requests meet its cause. */
-export function warnOnce(message: string): void {
+/** Logs a warning at most once per interval, however many requests meet its cause. */
+export function warnOnce(message: string, interval: number = REPORT_TTL_MS): void {
   const now = Date.now();
-  if (now - (reported.get(message) ?? -Infinity) < REPORT_TTL_MS) {
+  if (now - (reported.get(message) ?? -Infinity) < interval) {
     return;
   }
   reported.delete(message);
