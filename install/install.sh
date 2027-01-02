@@ -2751,9 +2751,10 @@ cmd_install() {
       printf '\n%s\n%s\n' "# Only right while one LibreChat process uses this database." SCHEDULES_SINGLE_PROCESS=true >> "$TEMP_WORK/env.example"
     fi
     write_override_if_missing
+    have="$(override_file)"
     set_env_values "$TEMP_WORK/env.example" "$INSTALL_DIR/.env" <<EOF
 COMPOSE_PROJECT_NAME=$PROJECT
-COMPOSE_FILE=docker-compose.yml:docker-compose.pin.yml:docker-compose.override.yml
+COMPOSE_FILE=docker-compose.yml:docker-compose.pin.yml:${have##*/}
 PORT=$port
 ADMIN_PANEL_PORT=$admin_port
 DOMAIN_CLIENT=http://localhost:$port

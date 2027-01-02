@@ -213,12 +213,16 @@ t_schedules_setting_of_the_user() {
     echo 'SCHEDULES_SINGLE_PROCESS=true' >> "$D/.env"
     lc restore "$H/own.tar.gz" --yes; eq "$RC" 0 "restore"; eq "$(grep '^SCHEDULES' "$D/.env" || true)" "$line" "the .env of the backup"
   done
-  # Killed before .env was written; then the user adds an own database.
+  # Killed before .env was written; then the user adds an own database, also in a file with the other name.
+  local name=docker-compose.override.yml
   for own in '- MONGO_URI=mongodb://db.example.com/LibreChat' "$NEXT_LINE_URI"; do
     reset_state
     run env STUB_KILL="mv *env.new $D/.env" bash "$SCRIPT" --dir "$D" --bin-dir "$H/bin" --pin-file "$NEW_PIN"; eq "$RC" 137 "killed"
-    printf 'services:\n  api:\n    environment:\n      %s\n' "$own" > "$D/docker-compose.override.yml"
+    rm "$D/docker-compose.override.yml"
+    printf 'services:\n  api:\n    environment:\n      %s\n' "$own" > "$D/$name"
     install --pin-file "$NEW_PIN"; eq "$RC" 0 "install"; no "written with an external database: $own" grep -q '^SCHEDULES' "$D/.env"
+    eq "$(val "$D/.env" COMPOSE_FILE)" "docker-compose.yml:docker-compose.pin.yml:$name" "files of plain docker compose"
+    name=docker-compose.override.yaml
   done
 }
 t_embedded_pin() {
