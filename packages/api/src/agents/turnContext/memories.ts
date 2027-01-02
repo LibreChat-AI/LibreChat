@@ -6,14 +6,11 @@ import { ContextPartKeys } from '../systemParts';
 
 export const isMemory = ({ key }: ContextEntry): boolean => key === ContextPartKeys.memory;
 
-const isOld = (readAt: Date | string | undefined, until: Date | null): boolean =>
-  until != null && new Date(readAt ?? 0) < until;
-
-/** The pin without memories that were read before `until`; the resumed run reads them anew. */
-function currentPin(pin: TurnContextPin, until: Date | null): TurnContextPin {
+/** The pin without memories that are not stored any more; the resumed run reads them anew. */
+function currentPin(pin: TurnContextPin, live: readonly string[]): TurnContextPin {
   const { memory, memoryUpdates, hasMemoryUpdates: _told, anchor, ...kept } = pin;
   const tells = memory != null || memoryUpdates != null || anchor?.some(isMemory) === true;
-  if (!tells || !isOld(memory?.readAt, until)) return pin;
+  if (!tells || memory?.sources.every((source) => live.includes(source))) return pin;
   return {
     ...kept,
     ...(anchor && { anchor: anchor.filter((entry) => !isMemory(entry)) }),
@@ -23,10 +20,10 @@ function currentPin(pin: TurnContextPin, until: Date | null): TurnContextPin {
 
 /** What a pause kept, as the run that goes on may use it. */
 export async function readPausedPin(
-  db: Pick<AllMethods, 'getMemoryCutoff'>,
+  db: Pick<AllMethods, 'getMemorySources'>,
   pin: TurnContextPin | undefined,
 ): Promise<TurnContextPin | undefined> {
-  return pin?.memory ? currentPin(pin, await db.getMemoryCutoff(pin.memory.userId)) : pin;
+  return pin?.memory ? currentPin(pin, await db.getMemorySources(pin.memory.userId)) : pin;
 }
 
 /** What a run's checkpoints keep beside the state, so that its memories can be taken out again. */
@@ -36,16 +33,16 @@ export function checkpointMemory(pin: TurnContextPin | undefined): CheckpointMem
     : undefined;
 }
 
-/** Takes memories read before `until` out of what the jobs of a person's paused runs keep. */
+/** Takes memories that are not among `live` out of what the jobs of a person's paused runs keep. */
 export function createPausedMemoryCleaner(
   jobs: Pick<GenerationJobManagerClass, 'getAccountCleanupJobIdsForUser' | 'getJobStore'>,
-): (userId: string, tenantId: string | undefined, until: Date) => Promise<void> {
-  return async (userId, tenantId, until) => {
+): (userId: string, tenantId: string | undefined, live: string[]) => Promise<void> {
+  return async (userId, tenantId, live) => {
     const store = jobs.getJobStore();
     for (const id of await jobs.getAccountCleanupJobIdsForUser(userId, tenantId)) {
       const job = await store.getJob(id);
       const pin = job?.turnContextPin;
-      const turnContextPin = pin && currentPin(pin, until);
+      const turnContextPin = pin && currentPin(pin, live);
       if (job && turnContextPin !== pin) {
         await store.updateJob(id, { turnContextPin }, job.createdAt);
       }

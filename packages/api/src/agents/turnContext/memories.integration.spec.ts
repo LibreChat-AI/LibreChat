@@ -195,7 +195,7 @@ beforeEach(async () => {
   });
   manager.initialize();
   methods = createMethods(mongoose, { cleanPausedMemory: createPausedMemoryCleaner(manager) });
-  manager.setMemoryRecheck(methods.recheckMemory);
+  manager.setMemories(methods);
   await methods.createMemory({ userId: user, key: 'home', value: OLD });
 });
 afterEach(async () => {
@@ -239,6 +239,16 @@ describe('a chat after one of its memories changed', () => {
     expect(updates.mock.calls.length).toBeLessThanOrEqual(2);
     expect((await chat.turn()).text).toContain('city 5');
     expect(await keeps('city 4')).toEqual([]);
+  });
+
+  it.each([1, -1])('keeps nothing old when clocks differ by %i hours', async (hours) => {
+    const chat = openChat();
+    pass(hours * 60 * MINUTE);
+    await chat.turn();
+    pass(-hours * 60 * MINUTE);
+    await change(NEW);
+    await settle();
+    expect(await keeps(OLD)).toEqual([]);
   });
 
   it('still tells the memories when an answer is made again', async () => {
@@ -306,13 +316,11 @@ describe('a paused run', () => {
     expect(resumed?.keepLiveMemory).toBe(true);
   });
 
-  it('is cleaned when its pause is stored after the change', async () => {
+  it('does not keep it when its pause is stored after the change', async () => {
     const chat = openChat();
     const { context } = await chat.turn(() => change(NEW));
     await settle();
     await pauseJob(chat.conversationId, context.pin);
-    expect(await isPending()).toBe(true);
-    await cleanLater();
     expect(JSON.stringify(await pinOf(chat.conversationId))).not.toContain(OLD);
   });
 });

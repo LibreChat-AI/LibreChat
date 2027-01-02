@@ -39,7 +39,8 @@ export type RunContextDb = Pick<
   | 'getUserMemories'
   | 'getFormattedMemories'
   | 'getConvoContextAnchor'
-  | 'getMemoryCutoff'
+  | 'hadMemoryErased'
+  | 'getMemorySources'
   | 'setConvoContextAnchor'
   | 'setMessageContextAnchor'
 >;

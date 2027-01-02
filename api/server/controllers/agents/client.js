@@ -2846,7 +2846,7 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * @returns {Promise<{ withKeys?: string; withoutKeys?: string; readAt?: Date } | undefined>}
+   * @returns {Promise<{ withKeys?: string; withoutKeys?: string; sources?: string[] } | undefined>}
    */
   async useMemory() {
     const user = this.options.req.user;
@@ -3034,9 +3034,9 @@ class AgentClient extends BaseClient {
 
     this.processMemory = processMemory;
     let withKeys = withoutKeys;
-    let readAt;
+    let sources;
     try {
-      ({ withKeys, readAt } = await getRequestMemories({
+      ({ withKeys, sources } = await getRequestMemories({
         req: this.options.req,
         userId,
         agentId: memoryAgentId,
@@ -3048,7 +3048,7 @@ class AgentClient extends BaseClient {
         getSafeErrorMetadata(error),
       );
     }
-    return { withKeys, withoutKeys, readAt };
+    return { withKeys, withoutKeys, sources };
   }
 
   /** Reuses the exact memory authorization/load promise for planning and prompt construction. */

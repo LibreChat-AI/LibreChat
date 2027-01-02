@@ -17,7 +17,8 @@ jest.mock('~/config/winston', () => ({
 const TEXT = 'lives in Lisbon';
 const MINUTE = 60_000;
 const ago = (ms: number) => new Date(Date.now() - ms);
-const entry = (readAt?: Date, value = TEXT): IContextEntry => ({ key: 'memory', value, readAt });
+const GONE = ['gone'];
+const entry = (sources?: string[]): IContextEntry => ({ key: 'memory', value: TEXT, sources });
 const other: IContextEntry = { key: 'artifacts', value: 'kept' };
 
 let server: MongoMemoryServer;
@@ -26,7 +27,6 @@ let user: string;
 const cleanPausedMemory = jest.fn(async () => undefined);
 
 const rows = (name: string) => mongoose.connection.collection(name);
-const mark = () => methods.getMemoryCutoff(user);
 const pending = async () =>
   (await mongoose.models.MemoryErasure.findById(user).lean<{ since?: Date }>())?.since != null;
 /** Every document of every collection, so that no copy is missed. */
@@ -55,18 +55,18 @@ const wait = (fields = ['since', 'at']) =>
     { $set: Object.fromEntries(fields.map((name) => [name, ago(2 * MINUTE)])) },
   );
 
-async function chat(readAt: Date | undefined = ago(MINUTE), owner = user) {
+async function chat(sources: string[] | undefined = GONE, owner = user) {
   const conversationId = crypto.randomUUID();
   const updatedAt = ago(5 * MINUTE);
   const shared = { user: owner, conversationId, updatedAt, createdAt: updatedAt };
   await rows('conversations').insertOne({
     ...shared,
     title: 'Chat',
-    contextAnchor: [other, entry(readAt)],
+    contextAnchor: [other, entry(sources)],
   });
   await rows('messages').insertMany([
-    { ...shared, messageId: crypto.randomUUID(), contextUpdates: [entry(readAt)] },
-    { ...shared, messageId: crypto.randomUUID(), contextAnchor: [entry(readAt), other] },
+    { ...shared, messageId: crypto.randomUUID(), contextUpdates: [entry(sources)] },
+    { ...shared, messageId: crypto.randomUUID(), contextAnchor: [entry(sources), other] },
   ]);
   return { conversationId, updatedAt };
 }
@@ -110,8 +110,11 @@ describe('a memory that is deleted or changed', () => {
 
   it.each(ways)('is removed from what chats keep when %s', async (_way, change) => {
     await methods.createMemory({ userId: user, key: 'home', value: TEXT });
-    const { conversationId, updatedAt } = await chat();
-    await chat(undefined);
+    const { conversationId, updatedAt } = await chat(await methods.getMemorySources(user));
+    await rows('conversations').insertOne({
+      user,
+      contextAnchor: [{ key: 'memory', value: TEXT }],
+    });
 
     await change();
     await settled();
@@ -123,12 +126,16 @@ describe('a memory that is deleted or changed', () => {
     expect(
       messages.map(({ contextUpdates, contextAnchor }) => contextUpdates ?? contextAnchor),
     ).toEqual([[], [other]]);
-    expect(cleanPausedMemory).toHaveBeenCalledWith(user, 'tenant', await mark());
+    expect(cleanPausedMemory).toHaveBeenCalledWith(
+      user,
+      'tenant',
+      await methods.getMemorySources(user),
+    );
   });
 
   it('is removed when it gets another key', async () => {
     await methods.createMemory({ userId: user, key: 'home', value: TEXT });
-    await chat();
+    await chat(await methods.getMemorySources(user));
     await methods.setMemoryById({ userId: user, id: await idOf(), key: 'place', value: TEXT });
     await settled();
     expect(await stored()).toEqual(['memoryentries']);
@@ -136,10 +143,21 @@ describe('a memory that is deleted or changed', () => {
 
   it('leaves the chats of other people alone', async () => {
     await methods.createMemory({ userId: user, key: 'home', value: TEXT });
-    await chat(ago(MINUTE), String(new mongoose.Types.ObjectId()));
+    await chat(GONE, String(new mongoose.Types.ObjectId()));
     await methods.deleteMemory({ userId: user, key: 'home' });
     await settled();
     expect(await stored()).toEqual(['conversations', 'messages', 'messages']);
+  });
+});
+
+describe('another memory that is deleted', () => {
+  it('leaves what chats keep of the ones that stay', async () => {
+    await methods.createMemory({ userId: user, key: 'home', value: TEXT });
+    await chat(await methods.getMemorySources(user));
+    await methods.createMemory({ userId: user, key: 'job', value: 'cook', agentId: 'agent' });
+    await methods.deleteMemory({ userId: user, key: 'job', agentId: 'agent' });
+    await settled();
+    expect(await stored()).toEqual(['conversations', 'memoryentries', 'messages', 'messages']);
   });
 });
 
@@ -179,6 +197,16 @@ describe('cleaning', () => {
     await methods.eraseStoredMemories();
     expect(await pending()).toBe(false);
     expect(await methods.getUserMemories({ userId: user })).toEqual([]);
+  });
+
+  it('deletes nothing when the mark cannot be written', async () => {
+    jest
+      .spyOn(mongoose.models.MemoryErasure, 'updateOne')
+      .mockRejectedValueOnce(new Error('connection lost') as never);
+    await expect(methods.deleteMemory({ userId: user, key: 'home' })).rejects.toThrow(
+      'connection lost',
+    );
+    expect(await methods.getUserMemories({ userId: user })).toHaveLength(1);
   });
 
   it('is done by the next server when one stops before it', async () => {
@@ -237,36 +265,38 @@ describe('cleaning', () => {
 });
 
 describe('a turn that stores what it read before a change', () => {
-  const save = async (readAt: Date) => {
-    const conversationId = crypto.randomUUID();
-    const messageId = crypto.randomUUID();
-    await methods.saveConvo({ userId: user }, { conversationId, title: 'Chat' } as never);
-    await methods.saveMessage(
-      { userId: user },
-      { conversationId, messageId, text: 'Hi', isCreatedByUser: true, sender: 'User' },
-      { contextUpdates: [entry(readAt)] },
-    );
-    await methods.setMessageContextAnchor({ user, messageId, anchor: [entry(readAt)] });
-    await methods.setConvoContextAnchor({ user, conversationId, anchor: [entry(readAt), other] });
+  const save = async () => {
+    const sources = await methods.getMemorySources(user);
+    return async () => {
+      const conversationId = crypto.randomUUID();
+      const messageId = crypto.randomUUID();
+      await methods.saveConvo({ userId: user }, { conversationId, title: 'Chat' } as never);
+      await methods.saveMessage(
+        { userId: user },
+        { conversationId, messageId, text: 'Hi', isCreatedByUser: true, sender: 'User' },
+        { contextUpdates: [entry(sources)] },
+      );
+      await methods.setMessageContextAnchor({ user, messageId, anchor: [entry(sources)] });
+      await methods.setConvoContextAnchor({
+        user,
+        conversationId,
+        anchor: [entry(sources), other],
+      });
+    };
   };
 
-  it('has it removed, while later turns keep theirs', async () => {
+  it('does not keep it, while later turns keep theirs', async () => {
     await methods.createMemory({ userId: user, key: 'home', value: TEXT });
-    await methods.deleteMemory({ userId: user, key: 'home' });
+    const early = await save();
+    await methods.setMemory({ userId: user, key: 'home', value: 'new' });
     await settled();
-
-    await save(ago(MINUTE));
-    expect(await pending()).toBe(true);
-    await wait();
-    await methods.eraseStoredMemories();
+    await early();
     expect(await stored()).toEqual([]);
     expect(await pending()).toBe(false);
 
-    await save(new Date(Date.now() + 5_000));
-    expect(await pending()).toBe(false);
-    await wait(['at']);
-    await methods.eraseStoredMemories();
-    expect(await stored()).toHaveLength(2);
+    const late = await save();
+    await late();
+    expect(await stored()).toEqual(['conversations', 'messages']);
   });
 });
 
@@ -276,7 +306,10 @@ describe('checkpoints', () => {
   const text = (lines: string[]) =>
     `<context_update>\n${['Date', ...lines].join('\n')}\n</context_update>\nHello`;
   const bytes = (value: unknown) => ({ type: 'json', bytes: Buffer.from(JSON.stringify(value)) });
-  const save = async (readAt: Date, checkpointNs = createCheckpointNamespace(user, 'tenant')) => {
+  const save = async (
+    sources: string[],
+    checkpointNs = createCheckpointNamespace(user, 'tenant'),
+  ) => {
     const repository = createMongoCheckpointRepository();
     const identity = { threadId: 'thread', checkpointNs, checkpointId: 'one' };
     const state = { messages: [text([line, longer]), 'answer'] };
@@ -287,7 +320,7 @@ describe('checkpoints', () => {
         checkpoint: bytes(state),
         metadata: bytes({}),
         metadataSearch: {},
-        memory: { userId: user, readAt, lines: [line, longer] },
+        memory: { userId: user, sources, lines: [line, longer] },
       },
       {},
     );
@@ -307,31 +340,45 @@ describe('checkpoints', () => {
     };
   };
   const cleaned = { messages: [text([]), 'answer'] };
-  const change = async () => {
+  const remember = async () => {
     await methods.createMemory({ userId: user, key: 'home', value: TEXT });
+    return methods.getMemorySources(user);
+  };
+  const forget = async () => {
     await methods.deleteMemory({ userId: user, key: 'home' });
     await settled();
   };
 
   it('lose exactly the lines of the memory', async () => {
-    const read = await save(ago(MINUTE));
-    await change();
+    const read = await save(await remember());
+    expect(await stored()).toHaveLength(3);
+    await forget();
     expect(await stored()).toEqual([]);
     expect(await read()).toEqual([cleaned, cleaned]);
   });
 
   it('give no old memory to a run that goes on before they are cleaned', async () => {
-    await change();
-    const read = await save(ago(MINUTE));
-    expect(await pending()).toBe(true);
+    const read = await save(await remember());
+    await rows('memoryentries').deleteMany({});
     expect(await read()).toEqual([cleaned, cleaned]);
     expect(await stored()).toEqual([]);
   });
 
-  it('keep the lines of a memory that was read after the change', async () => {
-    await change();
-    await save(new Date(Date.now() + 5_000));
-    expect(await pending()).toBe(false);
-    expect(await stored()).toHaveLength(2);
+  it('do not keep a memory that changed before they were stored', async () => {
+    const sources = await remember();
+    await forget();
+    await save(sources);
+    const row = await rows('checkpoints').findOne({});
+    const text = Buffer.from(row!.checkpoint.value()).toString('utf8');
+    expect(JSON.parse(text)).toEqual(cleaned);
+    expect(row).not.toHaveProperty('lc_memory');
+  });
+
+  it('keep the lines of a memory that stays', async () => {
+    await save(await remember());
+    await methods.createMemory({ userId: user, key: 'job', value: 'cook' });
+    await methods.deleteMemory({ userId: user, key: 'job' });
+    await settled();
+    expect(await stored()).toHaveLength(3);
   });
 });

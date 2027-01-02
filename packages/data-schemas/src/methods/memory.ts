@@ -1,7 +1,12 @@
 import { Types } from 'mongoose';
 import type { MemoryErasureDeps } from './memoryErasure';
 import type * as t from '~/types';
-import { createMemoryErasure, getMemoryCutoff, recheckMemory } from './memoryErasure';
+import {
+  memorySource,
+  hadMemoryErased,
+  getMemorySources,
+  createMemoryErasure,
+} from './memoryErasure';
 import logger from '~/config/winston';
 
 /**
@@ -45,8 +50,10 @@ export function createMemoryMethods(
     agentId,
   }: t.GetFormattedMemoriesParams) => Promise<t.FormattedMemoriesResult>;
   deleteAllUserMemories: (userId: string | Types.ObjectId) => Promise<number>;
-  getMemoryCutoff: (userId: string) => Promise<Date | null>;
-  recheckMemory: (userId: string, readAt: Date | string | undefined) => Promise<void>;
+  /** The versions of all memories of a person. */
+  getMemorySources: (userId: string) => Promise<string[]>;
+  /** Whether a memory of the person was ever changed or deleted. */
+  hadMemoryErased: (userId: string) => Promise<boolean>;
   /** Cleans the chats that still wait for it; `startMemoryErasure` does so every minute. */
   eraseStoredMemories: (limit?: number) => Promise<void>;
   startMemoryErasure: () => () => Promise<void>;
@@ -334,7 +341,6 @@ export function createMemoryMethods(
     userId,
     agentId,
   }: t.GetFormattedMemoriesParams): Promise<t.FormattedMemoriesResult> {
-    const readAt = new Date();
     try {
       const memories = await getUserMemories({ userId, agentId });
 
@@ -342,6 +348,7 @@ export function createMemoryMethods(
         return {
           withKeys: '',
           withoutKeys: '',
+          sources: [],
           totalTokens: 0,
           tokenCountsByKey: new Map<string, number>(),
         };
@@ -376,7 +383,8 @@ export function createMemoryMethods(
         })
         .join('\n\n');
 
-      return { withKeys, withoutKeys, readAt, totalTokens, tokenCountsByKey };
+      const sources = memories.map(memorySource);
+      return { withKeys, withoutKeys, sources, totalTokens, tokenCountsByKey };
     } catch (error) {
       logger.error('Failed to get formatted memories:', error);
       /** Keep the current error handling without presenting a read failure
@@ -418,8 +426,8 @@ export function createMemoryMethods(
     getUserMemories,
     getFormattedMemories,
     deleteAllUserMemories,
-    getMemoryCutoff: (userId) => getMemoryCutoff(mongoose, userId),
-    recheckMemory: (userId, readAt) => recheckMemory(mongoose, userId, readAt),
+    getMemorySources: (userId) => getMemorySources(mongoose, userId),
+    hadMemoryErased: (userId) => hadMemoryErased(mongoose, userId),
     eraseStoredMemories: erasure.repair,
     startMemoryErasure: erasure.start,
   };

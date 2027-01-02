@@ -177,6 +177,10 @@ function isAtlasUnauthorizedError(error: unknown): boolean {
   );
 }
 
+/** Whether the login lacks the right for a command, as opposed to any other failure. */
+export const isUnauthorizedError = (error: unknown): boolean =>
+  getErrorCode(error) === 13 || isAtlasUnauthorizedError(error);
+
 function isNonTransientIndexError(error: unknown): boolean {
   const code = getErrorCode(error);
   return (

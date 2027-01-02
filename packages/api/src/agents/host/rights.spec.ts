@@ -482,3 +482,42 @@ describe('a command without a right', () => {
     expect(JSON.stringify(logged.mock.calls)).not.toContain(secret);
   });
 });
+
+describe('with the rights from before chats were cleaned of memories', () => {
+  const updateRole = (privileges: ReturnType<typeof createRunPrivileges>) =>
+    web.connection.getClient().db('admin').command({ updateRole: 'run', privileges });
+
+  beforeAll(() =>
+    updateRole(
+      createRunPrivileges('test').filter(
+        ({ resource }) => resource.collection !== 'memoryerasures',
+      ),
+    ),
+  );
+  afterAll(() => updateRole(createRunPrivileges('test')));
+
+  it('memories still change, and chats keep nothing of them', async () => {
+    const warned = jest.spyOn(logger, 'warn');
+    const old = createMethods(mongoose);
+    const keepsGreen = () =>
+      rows('conversations').countDocuments({ 'contextAnchor.value': 'likes green' });
+    for (const change of [
+      () => old.setMemory({ userId: user, key: 'paint', value: 'blue', bundled: true }),
+      () => old.deleteMemory({ userId: user, key: 'paint', bundled: true }),
+    ]) {
+      await all.setMemory({ userId: user, key: 'paint', value: 'green' });
+      const conversationId = new Types.ObjectId().toString();
+      await old.saveConvo({ userId: user }, { conversationId, endpoint: 'agents' });
+      const { sources } = await old.getFormattedMemories({ userId: user });
+      const anchor = [{ key: 'memory', value: 'likes green', sources }];
+      await old.setConvoContextAnchor({ user, conversationId, anchor });
+      expect(await keepsGreen()).toBe(1);
+      await expect(change()).resolves.toEqual({ ok: true });
+      for (let i = 0; i < 200 && (await keepsGreen()); i++) await new Promise(setImmediate);
+      expect(await keepsGreen()).toBe(0);
+    }
+    expect(await old.hadMemoryErased(user)).toBe(true);
+    const told = warned.mock.calls.filter(([text]) => String(text).includes('agent-host:rights'));
+    expect(told).toHaveLength(1);
+  });
+});

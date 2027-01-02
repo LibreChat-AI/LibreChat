@@ -27,8 +27,8 @@ export interface IMemoryEntryLean {
 export interface IMemoryErasure {
   /** The person. */
   _id: string;
-  /** What was read before this time may hold text that is gone. */
-  until: Date;
+  /** Counts the changes. */
+  revision: number;
   /** Set while chats may still keep such text. */
   since?: Date;
   /** When the last cleaning began. */
@@ -88,8 +88,8 @@ export type FormattedMemoriesResult =
   | {
       withKeys: string;
       withoutKeys: string;
-      /** When the read began; only set when there are memories. */
-      readAt?: Date;
+      /** The version of each memory that was read. */
+      sources?: string[];
       totalTokens?: number;
       tokenCountsByKey?: Map<string, number>;
       readFailed?: false;
@@ -97,7 +97,7 @@ export type FormattedMemoriesResult =
   | {
       withKeys: undefined;
       withoutKeys: undefined;
-      readAt?: undefined;
+      sources?: undefined;
       totalTokens?: number;
       tokenCountsByKey?: Map<string, number>;
       readFailed: true;

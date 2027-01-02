@@ -13,9 +13,9 @@ import type {
 } from './types';
 import type { IndexedModel } from '../utils/retry';
 import { checkpointStorageKey, CHECKPOINT_STORAGE_COLLECTION } from './catalog';
-import { getMemoryCutoff, recheckMemory } from '../methods/memoryErasure';
 import { createIndexGate, createOptionalIndexGate } from '../utils/gate';
 import { checkpointOwnerNamespacePrefix } from './identity';
+import { isCurrent } from '../methods/memoryErasure';
 import { collectionIndex } from '../utils/retry';
 import { cutCheckpointMemory } from './memory';
 
@@ -244,10 +244,9 @@ class MongoCheckpointRepository implements CheckpointRepository {
   }
   /** A run that goes on must not read a memory that changed since, even before chats are cleaned. */
   private async withoutOldMemory(row: WithId<CheckpointRow>): Promise<WithId<CheckpointRow>> {
-    if (!row.lc_memory) return row;
-    const { userId, readAt } = row.lc_memory;
-    const until = await getMemoryCutoff(mongoose, userId);
-    return until && new Date(readAt) < until ? cutCheckpointMemory(this.db, this, row) : row;
+    return (await isCurrent(mongoose, row.lc_memory))
+      ? row
+      : cutCheckpointMemory(this.db, this, row);
   }
   async *list(selection: CheckpointSelection): AsyncGenerator<SerializedCheckpoint> {
     const query: Filter<CheckpointRow> = {
@@ -312,13 +311,16 @@ class MongoCheckpointRepository implements CheckpointRepository {
           checkpoint: checkpoint.checkpoint.bytes,
           metadata: checkpoint.metadata.bytes,
           metadata_search: checkpoint.metadataSearch,
-          ...(memory && { lc_memory: { ...memory, readAt: new Date(memory.readAt) } }),
+          ...(memory && { lc_memory: memory }),
         },
         ...(this.timestamps ? { $currentDate: { upserted_at: true as const } } : {}),
       },
       { upsert: true },
     );
-    if (memory) await recheckMemory(mongoose, memory.userId, memory.readAt);
+    /** Reading it back takes out a memory that changed before this was stored. */
+    if (!(await isCurrent(mongoose, memory))) {
+      await this.get({ ...key, checkpointId: checkpoint.identity.checkpointId });
+    }
   }
   async saveWrites(
     key: CheckpointIdentity & { checkpointId: string },

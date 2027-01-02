@@ -42,11 +42,11 @@ export async function cutCheckpointMemory(
   return { ...row, checkpoint, lc_memory: undefined };
 }
 
-/** Takes memories read before `until` out of every checkpoint of a person. */
+/** Takes memories that are not among `live` out of every checkpoint of a person. */
 export async function cutStoredMemory(
   userId: string,
   tenantId: string | undefined,
-  until: Date,
+  live: string[],
 ): Promise<void> {
   const db = checkpointDatabase();
   const owners = (tenantId ? [tenantId, undefined] : [undefined]).map((tenant) =>
@@ -59,7 +59,7 @@ export async function cutStoredMemory(
       writes: storage.checkpointWritesCollectionName,
     };
     const rows = db.collection<CheckpointRow>(names.checkpoints).find({
-      'lc_memory.readAt': { $lt: until },
+      'lc_memory.sources': { $elemMatch: { $nin: live } },
       $or: [
         ...owners.map((owner) => ({ checkpoint_ns: { $regex: `^${owner}` } })),
         { lc_owner: { $in: owners } },

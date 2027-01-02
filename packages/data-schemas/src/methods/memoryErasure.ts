@@ -1,58 +1,104 @@
-import type { Model } from 'mongoose';
-import type { IContextEntry, IConversation, IMemoryErasure, IMessage, IUser } from '~/types';
+import { createHash } from 'crypto';
+import type { ClientSession, Model } from 'mongoose';
+import type {
+  IUser,
+  IMessage,
+  IContextEntry,
+  IConversation,
+  IMemoryErasure,
+  IMemoryEntryLean,
+} from '~/types';
 import { startStorageRepair } from '~/utils/storageRepair';
 import { cutStoredMemory } from '~/checkpoints/memory';
 import { runAsSystem } from '~/config/tenantContext';
+import { isUnauthorizedError } from '~/utils/seed';
 import logger from '~/config/winston';
 
 type Mongoose = typeof import('mongoose');
 type UserId = string | { toString(): string };
 
-/** How far the clocks of two servers may be apart. */
-const SKEW_MS = 1_000;
 /** The least time between two cleanings of one person that nobody asked for. */
 const REST_MS = 60_000;
 const BATCH = 32;
 
-const marksOf = (mongoose: Mongoose): Model<IMemoryErasure> | undefined =>
-  mongoose.models.MemoryErasure;
+/**
+ * Names one version of a memory. Text is kept only while every version it was made from is still
+ * stored. No times are compared, so clocks that differ cannot leave old text behind: where the
+ * order of a change and a read is unclear, too much is removed and the chat is read in full again.
+ */
+export const memorySource = ({ _id, key, value }: IMemoryEntryLean): string =>
+  createHash('sha256')
+    .update(JSON.stringify([String(_id), key, value]))
+    .digest('base64url')
+    .slice(0, 12);
 
-/** When a memory of the person last changed: what was read before then may hold the old text. */
-export async function getMemoryCutoff(mongoose: Mongoose, userId: UserId): Promise<Date | null> {
-  const mark = await marksOf(mongoose)?.findById(String(userId)).lean<IMemoryErasure>();
-  return mark?.until ?? null;
+export async function getMemorySources(mongoose: Mongoose, userId: UserId): Promise<string[]> {
+  /** Workers ask as well, outside the tenant of a request. */
+  const memories = await runAsSystem(async () =>
+    mongoose.models.MemoryEntry.find({ userId: String(userId) })
+      .select('key value')
+      .read('primary')
+      .lean<IMemoryEntryLean[]>(),
+  );
+  return memories.map(memorySource);
 }
 
-/**
- * Called by whoever has just stored text of memories read at `readAt`: if one changed since, the
- * next cleaning removes it. Storing first and asking then leaves no gap between the two.
- */
-export async function recheckMemory(
+export async function isCurrent(
   mongoose: Mongoose,
-  userId: UserId,
-  readAt: Date | string | null | undefined,
-): Promise<void> {
-  if (readAt == null) return;
+  told: { userId: UserId; sources: string[] } | undefined,
+): Promise<boolean> {
+  if (!told?.sources.length) return true;
+  const live = new Set(await getMemorySources(mongoose, told.userId));
+  return told.sources.every((source) => live.has(source));
+}
+
+/** True as well for a login that may not see it: then chats may have been cleaned. */
+export async function hadMemoryErased(mongoose: Mongoose, userId: UserId): Promise<boolean> {
   try {
-    await marksOf(mongoose)?.updateOne(
-      { _id: String(userId), until: { $gt: new Date(readAt) } },
-      { $set: { since: new Date() } },
-    );
+    return (await mongoose.models.MemoryErasure.exists({ _id: String(userId) })) != null;
+  } catch (error) {
+    if (!isUnauthorizedError(error)) throw error;
+    return true;
+  }
+}
+
+/** Entries that tell of a memory which is not stored any more, or do not say which they tell of. */
+const goneEntries = (live: string[]) => ({
+  key: 'memory',
+  $or: [{ sources: { $exists: false } }, { sources: { $elemMatch: { $nin: live } } }],
+});
+
+/**
+ * Call after entries were stored: takes the memory out again if it changed before that. Storing
+ * first and asking then leaves no gap, as a later change cleans what is stored.
+ */
+export async function recheckEntries(
+  mongoose: Mongoose,
+  name: 'Message' | 'Conversation',
+  row: { user: string } & ({ _id: unknown } | { messageId: string } | { conversationId: string }),
+  entries: readonly IContextEntry[] | undefined,
+  session?: ClientSession,
+): Promise<void> {
+  const sources = entries?.find(({ key }) => key === 'memory')?.sources;
+  if (!sources?.length) return;
+  try {
+    const live = await getMemorySources(mongoose, row.user);
+    if (sources.every((source) => live.includes(source))) return;
+    const gone = goneEntries(live);
+    const $pull = { contextAnchor: gone, ...(name === 'Message' && { contextUpdates: gone }) };
+    await mongoose.models[name].updateMany(row, { $pull }, { timestamps: false, session });
   } catch (error) {
     logger.error('[memory] Could not check whether a stored memory is still current', error);
   }
 }
 
-export const recheckEntries = (
-  mongoose: Mongoose,
-  userId: UserId,
-  entries: readonly IContextEntry[] | undefined,
-): Promise<void> =>
-  recheckMemory(mongoose, userId, entries?.find(({ readAt }) => readAt != null)?.readAt);
-
 export interface MemoryErasureDeps {
-  /** Takes memories read before `until` out of the person's paused runs. */
-  cleanPausedMemory?: (userId: string, tenantId: string | undefined, until: Date) => Promise<void>;
+  /** Takes memories that are not among `live` out of the person's paused runs. */
+  cleanPausedMemory?: (
+    userId: string,
+    tenantId: string | undefined,
+    live: string[],
+  ) => Promise<void>;
 }
 
 /** Removes changed and deleted memories from what the chats of their person keep. */
@@ -68,43 +114,53 @@ export function createMemoryErasure(
   const marks = () => mongoose.models.MemoryErasure as Model<IMemoryErasure>;
   const running = new Map<string, Promise<void>>();
 
-  function touch() {
-    const now = Date.now();
-    return { $max: { until: new Date(now + SKEW_MS) }, $min: { since: new Date(now) } };
-  }
+  /** Set once the login turned out to have no right to marks. */
+  let refused = false;
+
+  const touch = () => ({ $inc: { revision: 1 }, $min: { since: new Date() } });
   const rested = () => ({
     $or: [{ at: { $exists: false } }, { at: { $lt: new Date(Date.now() - REST_MS) } }],
   });
 
   /** Call before the memory goes: a server that stops afterwards leaves the work to the next one. */
   async function mark(userId: UserId): Promise<void> {
-    await marks().updateOne({ _id: String(userId) }, touch(), { upsert: true });
+    if (refused) return;
+    try {
+      await marks().updateOne({ _id: String(userId) }, touch(), { upsert: true });
+    } catch (error) {
+      if (!isUnauthorizedError(error)) throw error;
+      refused = true;
+      logger.warn(
+        '[memory] This database login has no right to `memoryerasures`, so chats are cleaned right after each change and not again if that fails. `npm run --silent agent-host:rights -- <database>` prints the rights for its role.',
+      );
+    }
   }
 
   async function clean(user: string): Promise<void> {
-    const found = await marks().findById(user).lean<IMemoryErasure>();
-    if (!found?.since) return;
-    const { until, since } = found;
+    const found = refused ? null : await marks().findById(user).lean<IMemoryErasure>();
+    if (!refused && !found?.since) return;
+    const live = await getMemorySources(mongoose, user);
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const Message = mongoose.models.Message as Model<IMessage>;
     const User = mongoose.models.User as Model<IUser>;
-    const old = { key: 'memory', readAt: { $not: { $gte: until } } };
-    const holds = { $elemMatch: old };
+    const gone = goneEntries(live);
+    const holds = { $elemMatch: gone };
     /** Stored text only: neither the order of the chats nor the search index changes. */
     await Conversation.updateMany(
       { user, contextAnchor: holds },
-      { $pull: { contextAnchor: old } },
+      { $pull: { contextAnchor: gone } },
       { timestamps: false },
     );
     await Message.updateMany(
       { user, $or: [{ contextUpdates: holds }, { contextAnchor: holds }] },
-      { $pull: { contextUpdates: old, contextAnchor: old } },
+      { $pull: { contextUpdates: gone, contextAnchor: gone } },
       { timestamps: false },
     );
     const owner = await User.findById(user).select('tenantId').lean<Pick<IUser, 'tenantId'>>();
-    await cutStoredMemory(user, owner?.tenantId, until);
-    await cleanPausedMemory?.(user, owner?.tenantId, until);
-    await marks().updateOne({ _id: user, until, since }, { $unset: { since: 1 } });
+    await cutStoredMemory(user, owner?.tenantId, live);
+    await cleanPausedMemory?.(user, owner?.tenantId, live);
+    if (!found) return;
+    await marks().updateOne({ _id: user, revision: found.revision }, { $unset: { since: 1 } });
   }
 
   /** One cleaning of a person at a time. One that waited for another often finds nothing left. */
@@ -112,7 +168,7 @@ export function createMemoryErasure(
     const next = (running.get(user) ?? Promise.resolve())
       .then(() => runAsSystem(() => clean(user)))
       .catch((error) => {
-        logger.error('[memory] Cleaning what chats keep will be retried', error);
+        logger.error('[memory] Cleaning what chats keep failed', error);
       })
       .finally(() => {
         if (running.get(user) === next) running.delete(user);
@@ -128,6 +184,7 @@ export function createMemoryErasure(
   function settle(userId: UserId, bundled = false): void {
     const _id = String(userId);
     const begin = async () => {
+      if (refused) return run(_id);
       const claimed = await marks().updateOne(
         { _id, ...(bundled && rested()) },
         { ...touch(), $set: { at: new Date() } },

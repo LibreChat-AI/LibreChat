@@ -4189,7 +4189,7 @@ export function createConversationMethods(
       ),
     );
     if (result.modifiedCount === 1) {
-      await recheckEntries(mongoose, user, anchor);
+      await recheckEntries(mongoose, 'Conversation', { user, conversationId }, anchor);
       return true;
     }
     const anchored = await Conversation.exists({

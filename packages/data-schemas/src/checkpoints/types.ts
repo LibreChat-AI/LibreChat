@@ -26,7 +26,7 @@ export interface CheckpointPayload {
 /** The lines of a state that tell of memories, exactly as the prompt wrote them. */
 export interface CheckpointMemory {
   userId: string;
-  readAt: Date | string;
+  sources: string[];
   lines: string[];
 }
 

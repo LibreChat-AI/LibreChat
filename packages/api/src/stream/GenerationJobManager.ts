@@ -60,6 +60,7 @@ import type {
 import type { ConversationClaim, createConversationClaims } from '../schedules/claim';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AgentStartupTelemetry } from '~/agents/startup';
 import type { StepEvent, WrittenArgs } from './internal/args';
 import type { RecoveredSteerPayload } from './SteerRecovery';
@@ -105,6 +106,7 @@ import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './S
 import { endLostProviders, LOST_PROVIDER_SWEEP_MS } from './internal/lostProvider';
 import { getSafeErrorText, getSafeErrorMetadata } from '~/utils/errors';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
+import { readPausedPin } from '~/agents/turnContext/memories';
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
 import { terminalOutcome } from './terminalOutcome';
@@ -1235,7 +1237,7 @@ class GenerationJobManagerClass {
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
   private generationEndHandler?: (streamId: string, createdAt: number, at?: number) => void;
   private lostRunHandler: LostRunHandler | undefined;
-  private memoryRecheck: MemoryMethods['recheckMemory'] | undefined;
+  private memories: Pick<MemoryMethods, 'getMemorySources'> | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
   /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
   private lostRunSweep: Promise<void> | null = null;
@@ -1545,9 +1547,24 @@ class GenerationJobManagerClass {
     this.generationEndHandler = handler;
   }
 
-  /** Asked after a pause is stored: a memory it keeps may have changed meanwhile. */
-  setMemoryRecheck(recheck?: MemoryMethods['recheckMemory']): void {
-    this.memoryRecheck = recheck;
+  setMemories(memories?: Pick<MemoryMethods, 'getMemorySources'>): void {
+    this.memories = memories;
+  }
+
+  /** Takes memories that changed before the pause was stored out of it again. */
+  private async recheckPause(id: string, createdAt: number, pin: TurnContextPin): Promise<void> {
+    if (!this.memories) return;
+    try {
+      const turnContextPin = await readPausedPin(this.memories, pin);
+      if (turnContextPin !== pin) {
+        await this.jobStore.updateJob(id, { turnContextPin }, createdAt);
+      }
+    } catch (error) {
+      logger.error(
+        '[GenerationJobManager] Could not check the memories of a pause',
+        getSafeErrorMetadata(error),
+      );
+    }
   }
 
   setLostRunHandler(handler?: LostRunHandler): void {
@@ -1649,7 +1666,7 @@ class GenerationJobManagerClass {
           },
           epoch,
         )) ?? false,
-      onMemoryKept: async (userId, readAt) => this.memoryRecheck?.(userId, readAt),
+      onMemoryKept: (...pause) => this.recheckPause(...pause),
       onPaused: (streamId, createdAt, actionId) => {
         this.releaseJobOwnership(streamId, createdAt);
         const runtime = this.runtimeState.get(streamId);

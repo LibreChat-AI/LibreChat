@@ -31,8 +31,8 @@ export interface ApprovalLifecycleCallbacks {
   revokePausedWrites?: (job: SerializableJobData, epoch: number) => Promise<boolean>;
   hasProviderDrain?: (streamId: string, createdAt: number, provider: string) => Promise<boolean>;
   onPaused?: (streamId: string, createdAt: number, actionId: string) => void;
-  /** The pause is stored with memories that the turn read at `readAt`. */
-  onMemoryKept?: (userId: string, readAt: Date | string) => Promise<void>;
+  /** The pause is stored with memories, which may have changed meanwhile. */
+  onMemoryKept?: (streamId: string, createdAt: number, pin: TurnContextPin) => Promise<void>;
   onResumed?: (streamId: string, createdAt: number, fenced?: boolean) => void | Promise<void>;
   /** Every decision on a tool call passes here, right before it takes effect. */
   auditDecision?: DecisionAuditor;
@@ -215,8 +215,9 @@ export class ApprovalLifecycle {
     }
     if (ok) {
       this.callbacks.onPaused?.(streamId, expectedCreatedAt, pendingAction.actionId);
-      const memory = options.turnContextPin?.memory;
-      if (memory) await this.callbacks.onMemoryKept?.(memory.userId, memory.readAt);
+      if (options.turnContextPin?.memory) {
+        await this.callbacks.onMemoryKept?.(streamId, expectedCreatedAt, options.turnContextPin);
+      }
       logger.debug(
         `[ApprovalLifecycle] paused for review: ${streamId} action=${pendingAction.actionId}`,
       );

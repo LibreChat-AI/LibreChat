@@ -5,7 +5,7 @@ import type { IMemoryErasure } from '~/types/memory';
 const memoryErasureSchema: Schema<IMemoryErasure> = new Schema<IMemoryErasure>(
   {
     _id: { type: String, required: true },
-    until: { type: Date, required: true },
+    revision: { type: Number, required: true },
     since: Date,
     at: Date,
   },

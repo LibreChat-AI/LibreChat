@@ -824,15 +824,15 @@ export function getRequestMemories({
   return read;
 }
 
-export type LoadedMemories = Pick<FormattedMemoriesResult, 'withKeys' | 'withoutKeys' | 'readAt'>;
+export type LoadedMemories = Pick<FormattedMemoriesResult, 'withKeys' | 'withoutKeys' | 'sources'>;
 
 /** What a turn may read from memory, or `undefined` when it cannot be loaded, which is logged. */
 export async function loadRequestMemories(
   params: Parameters<typeof getRequestMemories>[0],
 ): Promise<LoadedMemories | undefined> {
   try {
-    const { withKeys, withoutKeys, readAt } = await getRequestMemories(params);
-    return { withKeys, withoutKeys, readAt };
+    const { withKeys, withoutKeys, sources } = await getRequestMemories(params);
+    return { withKeys, withoutKeys, sources };
   } catch (error) {
     logger.error('[memory] Error loading memories', getSafeErrorMetadata(error));
     return undefined;
