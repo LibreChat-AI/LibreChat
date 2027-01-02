@@ -18,6 +18,7 @@ import { measurePiiRegex } from '~/protection/programSize';
 import { serviceRequestBudget } from '~/utils/timeouts';
 import { checkConfigPolicyLinks } from './interface';
 import { expandCustomEndpoint } from './params';
+import { runFailureShutdown } from './shutdown';
 import { checkConfigTheme } from './theme';
 
 export type CustomConfigLoadMode = 'startup' | 'reload';
@@ -289,10 +290,11 @@ function isFetchTimeout(error: unknown): boolean {
  * HTTP error carries the response body.
  */
 function describeSourceError(error: unknown): string | undefined {
-  if (!(error instanceof Error)) {
+  if (error == null || typeof error !== 'object') {
     return undefined;
   }
-  const { name, reason, mark, code, response } = error as Error & {
+  const { name, reason, mark, code, response } = error as {
+    name?: unknown;
     reason?: unknown;
     mark?: { line: number; column: number };
     code?: unknown;
@@ -340,6 +342,7 @@ export function createCustomConfigLoader({
       message: string,
       cause?: unknown,
       startupLogLevel: 'error' | 'info' = 'error',
+      startupHint?: string,
     ): null => {
       const detail = describeSourceError(cause);
       const summary = detail == null ? message : `${message}, ${detail}`;
@@ -354,7 +357,7 @@ export function createCustomConfigLoader({
         )
       ) {
         const unavailable = 'Deployment config unavailable for storage selection';
-        throw new ConfigReloadError(detail == null ? unavailable : `${unavailable}. ${summary}`);
+        throw new ConfigReloadError(`${unavailable}. ${summary}`);
       }
       if (options.storageSelection) storageSource = 'absent';
       if (mode === 'reload') {
@@ -362,7 +365,7 @@ export function createCustomConfigLoader({
         throw new ConfigReloadError(summary);
       }
       if (!hasLoggedSourceFailure) {
-        logger[startupLogLevel](summary);
+        logger[startupLogLevel](startupHint ? `${summary}${startupHint}` : summary);
         hasLoggedSourceFailure = true;
       }
       return null;
@@ -384,11 +387,11 @@ export function createCustomConfigLoader({
         loadedConfig = loadLocal(configPath);
         if (!loadedConfig) {
           return failSourceLoad(
-            'Custom config file missing or YAML format invalid.\n\n' +
-              'Check out the latest config file guide for configurable options and features.\n' +
-              'https://www.librechat.ai/docs/configuration/librechat_yaml\n\n',
+            `Custom config file is empty or missing: ${address}`,
             undefined,
             'info',
+            '.\n\nCheck out the latest config file guide for configurable options and features.\n' +
+              'https://www.librechat.ai/docs/configuration/librechat_yaml\n\n',
           );
         }
         if (
@@ -406,6 +409,9 @@ export function createCustomConfigLoader({
           loadedConfig = yaml.load(loadedConfig);
         } catch (error) {
           return failSourceLoad(`Failed to parse the YAML config from ${address}`, error, 'info');
+        }
+        if (loadedConfig == null) {
+          return failSourceLoad(`Remote config file is empty: ${address}`, undefined, 'info');
         }
       }
 
@@ -517,6 +523,7 @@ export function createCustomConfigLoader({
         logger.error(
           'Exiting due to invalid configuration. Set CONFIG_BYPASS_VALIDATION=true to bypass this check.',
         );
+        await runFailureShutdown();
         process.exit(1);
       }
 

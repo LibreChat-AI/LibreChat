@@ -1,9 +1,12 @@
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { inspect } from 'util';
 import { logger } from '@librechat/data-schemas';
 import { setPiiRegexProgramSizer } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
 import { createCustomConfigLoader, ConfigReloadError, hashCustomConfig } from './loader';
+import { registerShutdownTask, __resetShutdownStateForTests } from './shutdown';
 import { loadYaml } from '~/utils/yaml';
 
 const fixture = (name: string) => path.join(__dirname, '__fixtures__', 'theme', `${name}.yaml`);
@@ -203,6 +206,7 @@ describe('createCustomConfigLoader interface.theme', () => {
   });
 
   afterEach(() => {
+    __resetShutdownStateForTests();
     jest.restoreAllMocks();
     if (originalConfigPath === undefined) {
       delete process.env.CONFIG_PATH;
@@ -368,6 +372,7 @@ describe('createCustomConfigLoader policy links', () => {
   });
 
   afterEach(() => {
+    __resetShutdownStateForTests();
     jest.restoreAllMocks();
     if (originalConfigPath === undefined) {
       delete process.env.CONFIG_PATH;
@@ -420,6 +425,7 @@ describe('createCustomConfigLoader retired schedule tool policy', () => {
   });
 
   afterEach(() => {
+    __resetShutdownStateForTests();
     jest.restoreAllMocks();
     if (originalConfigPath === undefined) {
       delete process.env.CONFIG_PATH;
@@ -504,6 +510,7 @@ describe('createCustomConfigLoader remote fetch failures', () => {
   });
 
   afterEach(() => {
+    __resetShutdownStateForTests();
     jest.restoreAllMocks();
     if (originalConfigPath === undefined) {
       delete process.env.CONFIG_PATH;
@@ -665,6 +672,79 @@ describe('createCustomConfigLoader source errors', () => {
       expect(inspect(failure, { depth: Infinity })).not.toContain(secret);
     },
   );
+
+  it('names file and reason for empty configs and uncoded fetch errors without leaking content', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lc-loader-'));
+    try {
+      const emptyFile = path.join(dir, 'empty.yaml');
+      fs.writeFileSync(emptyFile, '# only a comment\n', 'utf8');
+      process.env.CONFIG_PATH = emptyFile;
+      await expect(createLoader()(false, { storageSelection: true })).rejects.toThrow(
+        `Deployment config unavailable for storage selection. Custom config file is empty or missing: ${emptyFile}`,
+      );
+
+      process.env.CONFIG_PATH = address;
+      const remote = (fetchRemote: () => Promise<unknown>) =>
+        createCustomConfigLoader({
+          loadLocal: loadYaml,
+          defaultConfigPath: fixture('valid'),
+          fetchRemote,
+        });
+      await expect(
+        remote(async () => '# empty\n')(false, { storageSelection: true }),
+      ).rejects.toThrow(
+        `Deployment config unavailable for storage selection. Remote config file is empty: ${address}`,
+      );
+      const uncoded = await remote(async () => {
+        throw new Error(`network failure containing ${secret}`);
+      })(false, { storageSelection: true }).catch((cause: unknown) => cause);
+      expect(uncoded).toMatchObject({
+        message: `Deployment config unavailable for storage selection. Failed to fetch the remote config file from ${address}`,
+      });
+      expect(inspect(uncoded, { depth: Infinity })).not.toContain(secret);
+
+      const badFile = path.join(dir, 'broken.yaml');
+      fs.writeFileSync(badFile, `version: 1.3.0\napiKey: '${secret}' broken\n`, 'utf8');
+      process.env.CONFIG_PATH = badFile;
+      const storageErr = await createLoader()(false, { storageSelection: true }).catch(
+        (c: unknown) => c,
+      );
+      expect(storageErr).toMatchObject({
+        message: `Deployment config unavailable for storage selection. Config file YAML format is invalid: ${badFile}, line 2, column 43: bad indentation of a mapping entry`,
+      });
+      expect(inspect(storageErr, { depth: Infinity })).not.toContain(secret);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs registered shutdown tasks before exiting on invalid startup configuration', async () => {
+    __resetShutdownStateForTests();
+    const order: string[] = [];
+    const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      order.push(`exit:${code}`);
+      throw new Error(`process.exit(${code})`);
+    }) as never);
+    registerShutdownTask('cleanup-before-exit', async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      order.push('shutdown-task');
+    });
+    process.env.CONFIG_PATH = '/virtual/invalid.yaml';
+    const load = createCustomConfigLoader({
+      loadLocal: () => ({ version: '1.3.0', unknownKey: true }),
+      defaultConfigPath: '/virtual/invalid.yaml',
+    });
+    try {
+      await expect(load(false)).rejects.toThrow('process.exit(1)');
+      expect(order).toEqual(['shutdown-task', 'exit:1']);
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Exiting due to invalid configuration. Set CONFIG_BYPASS_VALIDATION=true to bypass this check.',
+      );
+    } finally {
+      __resetShutdownStateForTests();
+    }
+  });
 });
 
 describe('createCustomConfigLoader onLoad', () => {
@@ -676,6 +756,7 @@ describe('createCustomConfigLoader onLoad', () => {
   });
 
   afterEach(() => {
+    __resetShutdownStateForTests();
     jest.restoreAllMocks();
     if (originalConfigPath === undefined) {
       delete process.env.CONFIG_PATH;
@@ -864,6 +945,7 @@ describe('createCustomConfigLoader filters', () => {
   const originalConfigPath = process.env.CONFIG_PATH;
 
   afterEach(() => {
+    __resetShutdownStateForTests();
     jest.restoreAllMocks();
     if (originalConfigPath === undefined) {
       delete process.env.CONFIG_PATH;

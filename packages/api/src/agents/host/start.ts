@@ -124,6 +124,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
  * A start that fails closes what it had opened and ends the process.
  */
 export async function startRunHost(deps: RunHostDependencies): Promise<Server> {
+  setupGracefulShutdown();
   registerShutdownTask('artifact checker', deps.close, { phase: 'pre-drain' });
   /* The leader's work, such as removing expired files, is started by web processes only. */
   abstainFromLeadership();

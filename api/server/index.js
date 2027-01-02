@@ -185,7 +185,11 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
 });
 
 const startServer = async () => {
+  setupGracefulShutdown();
   await waitForKeyvRedisClient();
+  if (isShutdownInProgress() === true) {
+    return;
+  }
   const { metricsMiddleware, metricsRouter } = createMetrics({
     collectAgentEventActorStorageMetrics: () =>
       runAsSystem(async () => {
@@ -209,6 +213,9 @@ const startServer = async () => {
     axios.defaults.headers.common['Accept-Encoding'] = 'gzip';
   }
   await connectDb();
+  if (isShutdownInProgress() === true) {
+    return;
+  }
 
   logger.info('Connected to MongoDB');
   indexSync().catch((err) => {
@@ -238,6 +245,9 @@ const startServer = async () => {
   }
 
   await runAsSystem(seedDatabase);
+  if (isShutdownInProgress() === true) {
+    return;
+  }
   /* Agent event connections made before they were shared credentials get their owner and
    * stay usable by their whole tenant. Awaited, so no delivery is refused for an unowned one. */
   await require('./services/Events/sharing')
@@ -252,6 +262,9 @@ const startServer = async () => {
   });
   await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
   registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
+  if (isShutdownInProgress() === true) {
+    return;
+  }
   const appConfig = await getAppConfig({ baseOnly: true });
   /** Merges the stored base config once, which reports the stored addresses that are refused. */
   void getAppConfig().catch(() => undefined);
@@ -646,6 +659,9 @@ const startServer = async () => {
     phase: 'pre-drain',
     priority: 105,
   });
+  if (isShutdownInProgress() === true) {
+    return;
+  }
   const server = app.listen(port, host, async (err) => {
     if (err) {
       logger.error('Failed to start server:', err);
@@ -654,6 +670,10 @@ const startServer = async () => {
         fallbackCleanup: [closeArtifactChecker, closeFavorites],
       });
       process.exit(1);
+      return;
+    }
+    if (isShutdownInProgress() === true) {
+      server.close?.();
       return;
     }
 
