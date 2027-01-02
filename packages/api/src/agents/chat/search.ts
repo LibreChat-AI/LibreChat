@@ -22,7 +22,7 @@ import { getThreadData } from '~/utils/message';
 import { isEnabled } from '~/utils/common';
 import { isRagEnabled } from '~/files/rag';
 
-type RagHandlers = NonNullable<ReturnType<typeof createRagContextHandlers>>;
+type RagHandlers = Omit<NonNullable<ReturnType<typeof createRagContextHandlers>>, 'retrieve'>;
 type SearchFile = Parameters<RagHandlers['processFile']>[0];
 
 export type FileSearchDb = Pick<FileMethods, 'getFiles'> & {

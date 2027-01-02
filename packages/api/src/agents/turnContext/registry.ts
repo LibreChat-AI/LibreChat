@@ -74,6 +74,8 @@ export interface ContextSource {
    * is LibreChat's own.
    */
   items?: (value: string, key: string) => readonly string[];
+  /** With `message`: a value the model still reads in an earlier message is not told again. */
+  once?: boolean;
   /** Preserve the order `collect` emitted keys in rather than sorting by key name. */
   keepOrder?: boolean;
   /** A change in this source breaks the cached prefix and re-anchors the segment instead of emitting an update. */
@@ -145,6 +147,9 @@ export function createSendSnapshot({
 
 /** Key prefix of the source of what the provider bills as one prompt prefix: model, agent setup, provider tools. */
 export const SEGMENT_KEY_PREFIX = 'segment:';
+
+/** Key prefix of the files whose whole text the model is told. */
+export const FILE_KEY_PREFIX: string = `${ContextPartKeys.rag}:`;
 
 /** System prompt parts the anchor owns for an agent whose context is ledgered. */
 export const LEDGER_PART_KEYS: readonly string[] = [
@@ -368,6 +373,19 @@ const SOURCES: ContextSource[] = [
     /** Retrieval finishes after the history pass; the plan adds it (`setRetrievedContext`). */
     collect: () => [],
     renderUpdate: (_key, value) => (value ? readOwned(value).text : ''),
+  },
+  {
+    /** No anchor holds it, so it stays with its message also where the prompt starts over. */
+    key: FILE_KEY_PREFIX,
+    kind: 'message',
+    once: true,
+    keepOrder: true,
+    /** The plan adds them, as with passages. */
+    collect: () => [],
+    renderUpdate: (_key, value, previous) =>
+      previous == null || previous === value
+        ? (value ?? '')
+        : `This replaces the earlier text of the same file:\n${value}`,
   },
   {
     key: QUEUED_CODE_FILES_CONTEXT_KEY,

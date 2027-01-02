@@ -1,5 +1,6 @@
 import { ArtifactModes, ContentTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { ContextEntry, SendSnapshot, TurnContextAgent } from './registry';
+import type { RetrievedFile } from '~/files/rag/context';
 import type { TurnContextMessage } from './anchor';
 import type { TurnPlan } from './ledger';
 import { assembleSystemPrompt, contributeContext, ContextPartKeys } from '../systemParts';
@@ -32,6 +33,8 @@ interface State {
   images?: string;
   queued?: string;
   rag?: string;
+  /** Files told whole, or why one could not be read. */
+  whole?: RetrievedFile[];
   /** The files the passages were looked for in. */
   ragFiles?: string[];
   /** The files of earlier messages that are still there. */
@@ -134,7 +137,8 @@ class Conversation {
       snapshot: snapshotOf(state),
       currentIndex: messages.length - 1,
     });
-    plan.setRetrievedContext(state.rag, state.ragFiles, state.earlierFiles);
+    const { rag: text, ragFiles: fileIds, whole: files, earlierFiles } = state;
+    plan.setRetrievedContext({ text, fileIds, files }, earlierFiles ?? files?.map(({ id }) => id));
     const texts = renderUpdates(plan, messages);
     this.store(plan, user);
     const reply: Row = {
@@ -586,6 +590,123 @@ describe('planTurnContext', () => {
       expect(turn4.texts.join('\n')).not.toContain('Passage 7919');
       expect(turn4.texts[4]).toBe(last(turn3.texts));
       expect(turn4.plan.block).toBe(turn2.plan.block);
+    });
+  });
+
+  describe('whole files', () => {
+    const plan = { id: 'plan', text: 'Text of the plan' };
+    const offer = { id: 'offer', text: 'Text of the offer' };
+    const down = { id: 'plan', error: new Error('The search is down') };
+    const note = (text: string) => `<context_update>\n${text}\n</context_update>`;
+    const told = ({ texts }: ReturnType<Conversation['send']>) => texts.filter(Boolean);
+    const stored = (convo: Conversation) => convo.rows.flatMap((row) => row.contextUpdates ?? []);
+
+    it('tells each once, and again only what changed', () => {
+      const convo = new Conversation();
+      const first = convo.send({ ...base, whole: [plan] }, minutes(0));
+      expect(told(first)).toEqual([note(plan.text)]);
+      expect(told(convo.send({ ...base, whole: [plan] }, minutes(1)))).toEqual(told(first));
+      const second = convo.send({ ...base, whole: [plan, offer] }, minutes(2));
+      expect(told(second)).toEqual([note(plan.text), note(offer.text)]);
+
+      const changed = { ...plan, text: 'New text of the plan' };
+      const third = convo.send({ ...base, whole: [changed, offer] }, minutes(3));
+      const replaced = note(`This replaces the earlier text of the same file:\n${changed.text}`);
+      expect(told(third)).toEqual([...told(second), replaced]);
+      const fourth = convo.send({ ...base, whole: [changed, offer] }, minutes(4));
+      expect(told(fourth)).toEqual(told(third));
+      expect(fourth.plan.ragTexts).toHaveLength(3);
+      expect(fourth.plan.block).toBe(first.plan.block);
+      expect(stored(convo)).toEqual([
+        { key: 'rag:plan', value: plan.text },
+        { key: 'rag:offer', value: offer.text },
+        { key: 'rag:plan', value: changed.text },
+      ]);
+    });
+
+    it.each([
+      ['a file that is gone', { whole: [offer] }, [note(offer.text)]],
+      ['all of them once File Search is off', { earlierFiles: ['plan', 'offer'] }, []],
+    ])('leaves out %s, and keeps the start', (_, state, left) => {
+      const convo = new Conversation();
+      const whole = [plan, offer];
+      const first = convo.send({ ...base, whole: [plan] }, minutes(0));
+      const second = convo.send({ ...base, whole }, minutes(1));
+      const next = convo.send({ ...base, ...state }, minutes(2));
+      expect(told(next)).toEqual(left);
+      expect(next.plan.block).toBe(first.plan.block);
+      /** Once it is back it is read where it was told first. */
+      expect(told(convo.send({ ...base, whole }, minutes(3)))).toEqual(told(second));
+    });
+
+    it('keeps what it told of a file that cannot be read now, and raises for one never told', () => {
+      const convo = new Conversation();
+      const first = convo.send({ ...base, whole: [plan] }, minutes(0));
+      const second = convo.send({ ...base, whole: [down] }, minutes(1));
+      expect(told(second)).toEqual(told(first));
+      expect(told(convo.send({ ...base, whole: [plan] }, minutes(2)))).toEqual(told(first));
+      expect(stored(convo)).toHaveLength(1);
+
+      const state = { ...base, whole: [plan, { ...down, id: 'offer' }] };
+      expect(() => convo.send(state, minutes(3))).toThrow(down.error);
+      /** Nor is a text that was told before its file was lost to the chat there again. */
+      expect(() =>
+        convo.send({ ...base, whole: [down], earlierFiles: ['offer'] }, minutes(4)),
+      ).toThrow(down.error);
+    });
+
+    it.each([
+      ['as it is now', plan],
+      ['as it was told, if it cannot be read', down],
+    ])('tells a file again once after a summary, %s', (_, file) => {
+      const convo = new Conversation();
+      convo.send({ ...base, whole: [plan] }, minutes(0), { summary: true });
+      const next = convo.send({ ...base, whole: [file] }, minutes(1));
+      expect(told(next)).toEqual([note(plan.text)]);
+      expect(last(next.texts)).toBe(note(plan.text));
+      expect(told(convo.send({ ...base, whole: [plan] }, minutes(2)))).toEqual(told(next));
+    });
+
+    it('tells it again when its message no longer fits, and does not count it twice before', () => {
+      const user = (messageId: string) => ({ messageId, isCreatedByUser: true });
+      const contextUpdates = [{ key: 'rag:plan', value: plan.text }];
+      const messages = [{ ...user('u1'), contextUpdates }, user('u2')];
+      const tell = (retainedFrom: number) => {
+        const snapshot = snapshotOf(base);
+        const planned = planTurnContext({
+          messages,
+          snapshot,
+          currentIndex: 1,
+          conversationAnchor: [],
+        });
+        planned.setRetrievedContext({ files: [plan] }, ['plan']);
+        expect(planned.previewLines(messages[1], 1)?.join() ?? '').not.toContain(plan.text);
+        planned.setRetainedFrom(retainedFrom);
+        planned.lines(messages[0], 0);
+        return planned.lines(messages[1], 1)?.join() ?? '';
+      };
+      expect(tell(0)).not.toContain(plan.text);
+      expect(tell(1)).toContain(plan.text);
+    });
+
+    it('stays where it was told when the prompt starts over, also without a new message', () => {
+      const convo = new Conversation();
+      const first = convo.send({ ...base, project: 'Be kind.', whole: [plan] }, minutes(0));
+      const messages = convo.branch('u1');
+      const again = planTurnContext({
+        messages,
+        conversationAnchor: convo.anchor,
+        snapshot: snapshotOf({ ...base, project: 'Be brief.', projectId: 'p2' }),
+        regenerates: true,
+      });
+      again.setRetrievedContext({ files: [plan] }, ['plan']);
+      expect(again.block).toContain('Be brief.');
+      expect(renderUpdates(again, messages)).toEqual(first.texts);
+
+      const moved = { project: 'Be brief.', projectId: 'p2', whole: [plan] };
+      const next = convo.send({ ...base, ...moved }, minutes(1));
+      expect(next.plan.reset).toEqual(['project']);
+      expect(told(next)).toEqual(told(first));
     });
   });
 });

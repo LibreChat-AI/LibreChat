@@ -6,8 +6,14 @@ import { at, readJson } from './json.mts';
 export class Search {
   /** What was searched for in which file, oldest first. Without a query, all of it was read. */
   readonly asked: Json[] = [];
+  /** It answers that it is out of order. */
+  down = false;
   private server = http.createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
+    if (this.down) {
+      res.writeHead(503).end('{}');
+      return;
+    }
     const whole = /^\/documents\/([^/]+)\/context$/.exec(req.url ?? '');
     if (whole) {
       this.asked.push({ file: whole[1] });

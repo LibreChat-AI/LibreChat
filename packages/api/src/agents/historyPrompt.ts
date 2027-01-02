@@ -7,6 +7,7 @@ import type { TextPolicy } from '~/protection/private/redact';
 import type { countFormattedMessageTokens } from './client';
 import type { NoteFilters } from './hooks/submission';
 import type { SentFiles } from '~/files/encode/utils';
+import type { Retrieved } from '~/files/rag/context';
 import type { EventTrigger } from './events/turn';
 import {
   appendEvent,
@@ -187,10 +188,8 @@ export function createHistoryPrompt({
   complete: (
     prompt: PromptRow[],
     counts: Record<number, number>,
-    rag?: string,
+    retrieved?: Retrieved,
     lateLedger?: HistoryLedger,
-    /** The files that `rag` was looked for in. */
-    ragFiles?: readonly string[],
   ) => number;
 } {
   const policy = readTextPolicy(req?.config);
@@ -301,11 +300,15 @@ export function createHistoryPrompt({
         }),
       );
     },
-    complete(prompt, counts, rag, lateLedger, ragFiles) {
+    complete(prompt, counts, retrieved, lateLedger) {
+      const activeLedger = lateLedger ?? ledger;
+      const failed = retrieved?.files?.find((file) => 'error' in file);
+      if (failed && activeLedger == null) {
+        throw failed.error;
+      }
       if (deferredIndices.size === 0) {
         return 0;
       }
-      const activeLedger = lateLedger ?? ledger;
       const activeNote =
         lateLedger !== undefined || deferAll
           ? createHistoryContextNote({ req, messages, agents, ledger: activeLedger })
@@ -318,7 +321,7 @@ export function createHistoryPrompt({
       const readable = earlier.flatMap(({ file_id }) =>
         file_id != null && !excludedFiles?.includes(file_id) ? [file_id] : [],
       );
-      activeLedger?.setRetrievedContext?.(rag, ragFiles, readable.concat(ragFiles ?? []));
+      activeLedger?.setRetrievedContext?.(retrieved, readable.concat(retrieved?.fileIds ?? []));
       const notes = renderHistoryNotes({
         req,
         messages,

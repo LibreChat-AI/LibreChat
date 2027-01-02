@@ -6836,7 +6836,7 @@ describe('AgentClient - titleConvo', () => {
       const memoryContext = deferred();
       const mcpConfig = deferred();
       client.contextHandlers = {
-        createContext: jest.fn(() => ragContext.promise),
+        retrieve: jest.fn(() => ragContext.promise),
       };
       client.useMemory = jest.fn(() => memoryContext.promise);
       resolveConfigServers.mockReturnValueOnce(mcpConfig.promise);
@@ -6855,11 +6855,11 @@ describe('AgentClient - titleConvo', () => {
         {},
       );
 
-      expect(client.contextHandlers.createContext).toHaveBeenCalledTimes(1);
+      expect(client.contextHandlers.retrieve).toHaveBeenCalledTimes(1);
       expect(client.useMemory).toHaveBeenCalledTimes(1);
       expect(resolveConfigServers).toHaveBeenCalledWith(mockReq);
 
-      ragContext.resolve('Retrieved context');
+      ragContext.resolve({ text: 'Retrieved context' });
       memoryContext.resolve(undefined);
       mcpConfig.resolve({});
       const { prompt } = await buildPromise;
@@ -9642,7 +9642,9 @@ describe('AgentClient - titleConvo', () => {
       it('builds the prompt, its counts and the memory copy in one turn', async () => {
         mockReq.config.endpoints = {};
         client.options.agent.additional_instructions = 'Agent context';
-        client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+        client.contextHandlers = {
+          retrieve: jest.fn().mockResolvedValue({ text: 'Passage 7919' }),
+        };
         client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
 
         const result = await client.buildMessages(history(), 'msg-3', {});
@@ -9887,7 +9889,9 @@ describe('AgentClient - titleConvo', () => {
         });
 
         it('keeps the retrieved context of a regenerated message stored without updates, and stores nothing', async () => {
-          client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+          client.contextHandlers = {
+            retrieve: jest.fn().mockResolvedValue({ text: 'Passage 7919' }),
+          };
           client.reusedUserMessage = { id: 'msg-3' };
 
           const regenerated = await client.buildMessages(
@@ -9969,8 +9973,7 @@ describe('AgentClient - titleConvo', () => {
 
         it('binds the retrieved context to the sent message, counted once, for every agent reading the conversation', async () => {
           client.contextHandlers = {
-            createContext: jest.fn().mockResolvedValue('Passage 7919'),
-            fileIds: ['f1'],
+            retrieve: jest.fn().mockResolvedValue({ text: 'Passage 7919', fileIds: ['f1'] }),
           };
           const handoffAgent = handoff();
           client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
@@ -10000,6 +10003,31 @@ describe('AgentClient - titleConvo', () => {
             expect.arrayContaining(['Passage 1', 'Passage 7919']),
           );
           expect(client.memoryPayload[2].content).toBe('Next question');
+        });
+
+        describe('while the text of a file cannot be read', () => {
+          const error = new Error('The search is down');
+          const build = (firstUpdates) => {
+            const files = [{ id: 'f1', error }];
+            const retrieve = jest.fn().mockResolvedValue({ text: '', fileIds: ['f1'], files });
+            client.contextHandlers = { retrieve };
+            return client.buildMessages(conversationHistory({ firstUpdates }), 'msg-3', {});
+          };
+          const told = [{ key: 'rag:f1', value: 'Whole text 7919' }];
+
+          it('goes on with what the chat was told, and ends if that is nothing', async () => {
+            const { prompt } = await build(told);
+            expect(promptText(prompt[0])).toContain('Whole text 7919');
+            expect(promptText(prompt[2])).not.toContain('Whole text');
+            await expect(build([])).rejects.toBe(error);
+          });
+
+          it('checks what the chat was told with the content filter', async () => {
+            const customPatterns = [{ id: 'text', label: 'text', regex: 'Whole text 7919' }];
+            const pii = { starterPatterns: [], customPatterns, fields: ['content'] };
+            mockReq.config.filters = { files: { pii } };
+            await expect(build(told)).rejects.toMatchObject({ code: 'content_filter_block' });
+          });
         });
 
         it('gives a handoff target on the primary memory partition the anchored memory, not a live per-turn copy', async () => {

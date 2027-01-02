@@ -115,6 +115,48 @@ describe('legacy RAG context', () => {
   });
 });
 
+describe('whole files one by one', () => {
+  it('gives the text of each and why one could not be read', async () => {
+    const { handlers, httpClient, logAxiosError } = setup('', 'true');
+    const error = new Error('backend unavailable');
+    httpClient.get
+      .mockResolvedValueOnce({ data: 'First text' })
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ data: 'Third text' });
+    for (const file of files) await handlers?.processFile(file);
+    const found = await handlers?.retrieve();
+    expect(found).toMatchObject({
+      text: expect.stringMatching(/^The user has attached 2 files [^]*First text[^]*Third text/),
+      fileIds: ['file-0', 'file-1', 'file-2'],
+      files: [
+        {
+          id: 'file-0',
+          text: expect.stringMatching(/^The user has attached a file [^]*First text/),
+        },
+        { id: 'file-1', error },
+        { id: 'file-2', text: expect.stringContaining('Third text') },
+      ],
+    });
+    expect(found?.files?.[0]).not.toMatchObject({ text: expect.stringContaining('Third text') });
+    expect(logAxiosError).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the same of one file as the whole prompt does', async () => {
+    const { handlers } = setup('', 'true');
+    await handlers?.processFile(files[0]);
+    const whole = await handlers?.createContext();
+    const text = whole?.trim();
+    expect(await handlers?.retrieve()).toMatchObject({ text: whole, files: [{ text }] });
+  });
+
+  it('gives passages as one text', async () => {
+    const { handlers } = setup('question');
+    await handlers?.processFile(files[0]);
+    const text = await handlers?.createContext();
+    expect(await handlers?.retrieve()).toEqual({ text, fileIds: ['file-0'] });
+  });
+});
+
 describe('legacy RAG context for files embedded under an agent', () => {
   interface Store {
     /** Who holds each file's vectors. */
