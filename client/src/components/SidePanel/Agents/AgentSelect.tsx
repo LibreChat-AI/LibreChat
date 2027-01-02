@@ -4,6 +4,7 @@ import { EarthIcon } from 'lucide-react';
 import { ControlCombobox } from '@librechat/client';
 import { useFormContext, Controller } from 'react-hook-form';
 import {
+  EModelEndpoint,
   AgentCapabilities,
   normalizeAgentSelectorLimit,
   defaultAgentFormValues,
@@ -13,6 +14,7 @@ import type { UseMutationResult, QueryObserverResult } from '@tanstack/react-que
 import type { TAgentCapabilities, AgentForm } from '~/common';
 import { cn, createProviderOption, processAgentOption, getDefaultAgentFormValues } from '~/utils';
 import { useListAgentsQuery, useGetStartupConfig } from '~/data-provider';
+import { useAskBeforeReplacing } from '~/components/Workspace/Page/guard';
 import { useLocalize, useAgentDefaultPermissionLevel } from '~/hooks';
 import MineFilterToggle from '~/components/Agents/MineFilterToggle';
 import { mergeDirtyToolsWithServerActions } from './agentTools';
@@ -240,6 +242,18 @@ function AgentSelect({
     [agents, createMutation, setCurrentAgentId, reset, defaultStatefulCodeEnvironment],
   );
 
+  const askBeforeReplacing = useAskBeforeReplacing(EModelEndpoint.agents);
+  const pickAgent = useCallback(
+    (selectedId: string) => {
+      if (selectedId === selectedAgentId) {
+        onSelect(selectedId);
+        return;
+      }
+      askBeforeReplacing(() => onSelect(selectedId));
+    },
+    [askBeforeReplacing, onSelect, selectedAgentId],
+  );
+
   // Cached data can be available before the parent form has subscribed to resets.
   useEffect(() => setMounted(true), []);
 
@@ -294,7 +308,7 @@ function AgentSelect({
           popoverMaxHeight={SELECTOR_MAX_HEIGHT}
           unsearchedLimit={selectorLimit}
           SelectIcon={field?.value?.icon}
-          setValue={onSelect}
+          setValue={pickAgent}
           items={
             agents?.map((agent) => ({
               label: agent.name ?? '',
