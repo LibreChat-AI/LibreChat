@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+import { createTxMethods } from '@librechat/data-schemas';
 import { AuthKeys, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Response } from 'express';
@@ -14,15 +16,17 @@ import {
   createTokenConfigController,
   getGoogleBillingConfig,
 } from './tokenConfig';
+import { matchModelName, findMatchingPattern } from '~/utils';
 import { createLoadConfigModels } from './config/models';
 import { createModelsService } from './config/service';
 import { SCOPED_TOKEN_CONFIG_KEY_PREFIX } from './keys';
 
-const deps: TokenomicsDeps = {
-  getValueKey: () => 'value-key',
-  getMultiplier: ({ tokenType }) => (tokenType === 'prompt' ? 5 : 15),
-  getCacheMultiplier: () => null,
-};
+const { getValueKey, getMultiplier, getCacheMultiplier } = createTxMethods(mongoose, {
+  matchModelName: (model, endpoint) => matchModelName(model, endpoint as EModelEndpoint),
+  findMatchingPattern: (model, values) => findMatchingPattern(model, values) ?? undefined,
+});
+
+const deps: TokenomicsDeps = { getValueKey, getMultiplier, getCacheMultiplier };
 
 function appConfigWith(custom: unknown[], contextCost = true): AppConfig {
   return {
@@ -95,6 +99,7 @@ describe('resolveTokenConfigMap', () => {
       prompt: 0,
       completion: 0,
       cacheRead: 0,
+      cacheWrite: 0,
     });
   });
 
@@ -109,7 +114,7 @@ describe('resolveTokenConfigMap', () => {
       userId: 'user-1',
     };
     const map = await resolveTokenConfigMap(params, deps);
-    expect(map.google['gemini-2.5-pro']).toMatchObject({ prompt: 5, completion: 15 });
+    expect(map.google['gemini-2.5-pro']).toMatchObject({ prompt: 1.25, completion: 10 });
     appConfig.interfaceConfig = { ...appConfig.interfaceConfig, contextCost: false };
     const hidden = await resolveTokenConfigMap(params, deps);
     expect(hidden.google['gemini-2.5-flash']).toEqual({ context: 1000000 });
