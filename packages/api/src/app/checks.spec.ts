@@ -7,12 +7,13 @@ jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
+    info: jest.fn(),
     warn: jest.fn(),
   },
 }));
 
 import { handleRateLimits } from './limits';
-import { checkHealth, checkWebSearchConfig } from './checks';
+import { checkHealth, checkVariables, checkWebSearchConfig } from './checks';
 import { logger } from '@librechat/data-schemas';
 import { extractVariableName as extract } from 'librechat-data-provider';
 
@@ -433,5 +434,96 @@ describe('handleRateLimits', () => {
 
     expect(process.env.PROMPT_RESOLVE_USER_MAX).toEqual('30');
     expect(process.env.PROMPT_RESOLVE_USER_WINDOW).toEqual('2');
+  });
+});
+
+describe('checkVariables startup warnings', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env = {
+      ...originalEnv,
+      JWT_SECRET: 'a'.repeat(64),
+      JWT_REFRESH_SECRET: 'b'.repeat(64),
+    };
+    delete process.env.LDAP_URL;
+    delete process.env.LDAP_STARTTLS;
+    delete process.env.ALLOW_PASSWORD_RESET;
+    delete process.env.CHECK_BALANCE;
+    delete process.env.START_BALANCE;
+    delete process.env.GOOGLE_API_KEY;
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it.each([
+    ['single remote ldap://', 'ldap://directory.example.com:389'],
+    ['remote ldap:// alongside ldaps://', 'ldaps://primary.example.com ldap://backup.example.com'],
+    ['comma-separated local and remote ldap://', 'ldap://127.0.0.1:389, ldap://remote.example.com'],
+    ['non-loopback 128.0.0.1', 'ldap://128.0.0.1:389'],
+    ['localhost prefix spoofing', 'ldap://localhost.example.com:389'],
+  ])('warns at startup for %s without StartTLS', (_label, ldapUrl) => {
+    process.env.LDAP_URL = ldapUrl;
+
+    checkVariables();
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const [message] = (logger.warn as jest.Mock).mock.calls[0];
+    expect(message).toContain('LDAP_URL');
+    expect(message).toContain('LDAP_STARTTLS');
+    expect(message).not.toContain('example.com');
+  });
+
+  it.each([
+    ['missing LDAP_URL', undefined, undefined],
+    ['blank LDAP_URL', '   ', undefined],
+    ['ldaps://', 'ldaps://directory.example.com:636', undefined],
+    ['ldap:// with StartTLS enabled', 'ldap://directory.example.com:389', 'true'],
+    ['localhost', 'ldap://localhost:389', undefined],
+    ['127.0.0.0/8 loopback', 'ldap://127.0.0.1:389 ldap://127.42.0.9:389', undefined],
+    ['IPv6 loopback', 'ldap://[::1]:389', undefined],
+    [
+      'local ldap:// alongside ldaps://',
+      'ldap://localhost:389, ldaps://remote.example.com:636',
+      undefined,
+    ],
+  ])('does not warn for %s', (_label, ldapUrl, startTls) => {
+    if (ldapUrl !== undefined) process.env.LDAP_URL = ldapUrl;
+    if (startTls !== undefined) process.env.LDAP_STARTTLS = startTls;
+
+    checkVariables();
+
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(['JWT_SECRET', 'JWT_REFRESH_SECRET'] as const)(
+    'warns once without throwing, leaking value, or leaking exact length when %s is very short',
+    (setting) => {
+      const shortValue = 'tiny-secret-17chr';
+      process.env[setting] = shortValue;
+
+      expect(() => checkVariables()).not.toThrow();
+
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      const [message] = (logger.warn as jest.Mock).mock.calls[0];
+      expect(message).toContain(setting);
+      expect(message).not.toContain(shortValue);
+      expect(message).not.toContain(String(shortValue.length));
+    },
+  );
+
+  it('does not warn when JWT secrets are missing, blank, or at least 32 characters', () => {
+    delete process.env.JWT_SECRET;
+    process.env.JWT_REFRESH_SECRET = '   ';
+    checkVariables();
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    process.env.JWT_SECRET = 'a'.repeat(32);
+    process.env.JWT_REFRESH_SECRET = 'b'.repeat(32);
+    checkVariables();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

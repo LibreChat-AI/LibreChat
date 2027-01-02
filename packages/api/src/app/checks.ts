@@ -17,6 +17,7 @@ import {
   getCredentialFingerprints,
   getCredentialRuntimeState,
   getLegacyCredentialNames,
+  getShortJwtCredentialNames,
 } from '~/credentials';
 import { checkFilterActions, checkMessageFilterNames } from '~/protection/startup';
 import { checkDocumentService } from '~/files/documents/service';
@@ -26,6 +27,7 @@ import { checkRangeSettings } from '../middleware/range';
 import { lacksVisualsAddress } from '~/exhibit/visuals';
 import { isEnabled, checkEmailConfig } from '~/utils';
 import { configureHashPool } from '~/auth/hashing';
+import { checkLdapTransport } from '~/auth/ldap';
 import { handleRateLimits } from './limits';
 import { isRagEnabled } from '~/files/rag';
 
@@ -136,6 +138,13 @@ export function checkVariables(): void {
     );
   }
 
+  const shortJwtNames = getShortJwtCredentialNames().filter((key) => !legacyNames.includes(key));
+  for (const key of shortJwtNames) {
+    logger.warn(
+      `[credentials] ${key} is shorter than the recommended minimum length. Generate and configure a longer random value (for example, with \`openssl rand -hex 32\`).`,
+    );
+  }
+
   if (legacyNames.length > 0) {
     logger.info(
       'Replace legacy credential defaults before exposing this instance to untrusted users.',
@@ -178,6 +187,7 @@ export function checkVariables(): void {
   });
 
   checkPasswordReset();
+  checkLdapTransport();
 }
 
 /**

@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Response } from 'express';
 import type { TokenIssuance, TokenRetirementSignals } from '../twoFactor';
 import type { SessionOpenIDTokens } from './types';
@@ -11,12 +11,118 @@ export interface OpenIDReuseCredential extends TokenIssuance {
   userId: string;
 }
 
+export type OpenIDReuseMarkerResult =
+  | { status: 'invalid' }
+  | ({ status: 'legacy' } & OpenIDReuseCredential)
+  | ({ status: 'authenticated' } & OpenIDReuseCredential);
+
+export type OpenIDSessionBinding = Pick<
+  SessionOpenIDTokens,
+  | 'refreshToken'
+  | 'browserRefreshToken'
+  | 'appUserId'
+  | 'openidSubject'
+  | 'openidIssuer'
+  | 'tenantId'
+>;
+
+/**
+ * Verifies the signed `openid_user_id` marker against `refreshToken`. Markers issued with a
+ * `refreshTokenHash` claim authenticate only when the hash matches `refreshToken`; markers issued
+ * before hash binding return `'legacy'` so open sessions keep working until expiry.
+ */
+export function verifyOpenIDReuseMarker(
+  token: string | undefined,
+  jwtRefreshSecret: string | undefined,
+  refreshToken: string | undefined,
+): OpenIDReuseMarkerResult {
+  if (!token || !jwtRefreshSecret || !refreshToken) {
+    return { status: 'invalid' };
+  }
+
+  try {
+    const payload = jwt.verify(token, jwtRefreshSecret);
+    if (
+      typeof payload !== 'object' ||
+      payload == null ||
+      typeof payload.id !== 'string' ||
+      !payload.id
+    ) {
+      return { status: 'invalid' };
+    }
+    const credential: OpenIDReuseCredential = {
+      userId: payload.id,
+      issuedAt: typeof payload.iat === 'number' ? payload.iat : undefined,
+      issuedAtMs: typeof payload.issuedAtMs === 'number' ? payload.issuedAtMs : undefined,
+    };
+    if (payload.refreshTokenHash === undefined) {
+      return { status: 'legacy', ...credential };
+    }
+    if (typeof payload.refreshTokenHash !== 'string') {
+      return { status: 'invalid' };
+    }
+    const expected = Buffer.from(createHash('sha256').update(refreshToken).digest('base64url'));
+    const actual = Buffer.from(payload.refreshTokenHash);
+    return actual.length === expected.length && timingSafeEqual(actual, expected)
+      ? { status: 'authenticated', ...credential }
+      : { status: 'invalid' };
+  } catch {
+    return { status: 'invalid' };
+  }
+}
+
+/**
+ * Whether an active Express OpenID session matches the presented refresh token and belongs to
+ * `userId`. Sessions minted before identity stamping carry no identity fields at all and still
+ * match on token equality; partial identity metadata fails closed.
+ */
+export function matchesOpenIDSessionOwner(
+  sessionTokens: OpenIDSessionBinding | undefined,
+  refreshToken: string,
+  userId: string,
+): boolean {
+  if (!sessionTokens) {
+    return false;
+  }
+  const matchesToken =
+    refreshToken === sessionTokens.refreshToken ||
+    (sessionTokens.browserRefreshToken != null &&
+      refreshToken === sessionTokens.browserRefreshToken);
+  if (!matchesToken) {
+    return false;
+  }
+  if (sessionTokens.appUserId != null) {
+    return sessionTokens.appUserId === userId;
+  }
+  return (
+    sessionTokens.openidSubject == null &&
+    sessionTokens.openidIssuer == null &&
+    sessionTokens.tenantId == null
+  );
+}
+
 /** Verify the identity cookie and, when supplied, bind it to the source refresh token. */
 export function getValidOpenIDReuseCredential(
   parsedCookies: { openid_user_id?: string },
   jwtRefreshSecret: string | undefined,
   refreshToken?: string,
 ): OpenIDReuseCredential | null {
+  if (refreshToken != null) {
+    const result = verifyOpenIDReuseMarker(
+      parsedCookies.openid_user_id,
+      jwtRefreshSecret,
+      refreshToken,
+    );
+    if (result.status !== 'authenticated') {
+      return null;
+    }
+    return {
+      userId: result.userId,
+      issuedAt: result.issuedAt,
+      issuedAtMs: result.issuedAtMs,
+    };
+  }
+
   if (!parsedCookies.openid_user_id || !jwtRefreshSecret) {
     return null;
   }
@@ -25,15 +131,6 @@ export function getValidOpenIDReuseCredential(
     const payload = jwt.verify(parsedCookies.openid_user_id, jwtRefreshSecret);
     if (typeof payload === 'string' || typeof payload.id !== 'string') {
       return null;
-    }
-    if (refreshToken != null) {
-      if (typeof payload.refreshTokenHash !== 'string') {
-        return null;
-      }
-      const hash = createHash('sha256').update(refreshToken).digest('base64url');
-      if (payload.refreshTokenHash !== hash) {
-        return null;
-      }
     }
     return {
       userId: payload.id,

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { AppConfig, UserRecord } from '@librechat/data-schemas';
@@ -15,6 +16,72 @@ import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
 import { first, profileEmail, profileText } from './profile';
 import { withBootstrapRole } from './bootstrap';
 import { createUserOnce } from './provision';
+import { isEnabled } from '~/utils';
+
+const LOCAL_LDAP_IPS = new BlockList();
+LOCAL_LDAP_IPS.addSubnet('127.0.0.0', 8);
+LOCAL_LDAP_IPS.addAddress('::1', 'ipv6');
+LOCAL_LDAP_IPS.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
+
+export const LDAP_UNENCRYPTED_URL_WARNING =
+  '[ldap] LDAP_URL configures an unencrypted ldap:// connection to a non-local host without LDAP_STARTTLS=true. Use ldaps:// or enable LDAP_STARTTLS=true to protect directory credentials in transit.';
+
+/** Whether `hostname` names this machine (`localhost`, `127.0.0.0/8`, or `::1`). */
+export function isLocalLdapHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (host === 'localhost' || host === 'localhost.') {
+    return true;
+  }
+  const literal = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const family = isIP(literal);
+  if (family === 4) {
+    return LOCAL_LDAP_IPS.check(literal, 'ipv4');
+  }
+  if (family === 6) {
+    return LOCAL_LDAP_IPS.check(literal, 'ipv6');
+  }
+  return false;
+}
+
+/**
+ * Whether any address in `rawUrl` uses cleartext `ldap://` to a non-local host while StartTLS is
+ * off. Multiple addresses separated by whitespace or commas are each checked individually.
+ */
+export function hasUnencryptedLdapUrl(
+  rawUrl: string | undefined,
+  startTLS?: string | boolean,
+): boolean {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (typeof startTLS === 'boolean' ? startTLS : isEnabled(startTLS)) {
+    return false;
+  }
+  const entries = trimmed.split(/\s*,\s*(?=[a-z][a-z0-9+.-]*:\/\/)|\s+/i);
+  for (const raw of entries) {
+    const entry = raw.replace(/^,+|,+$/g, '');
+    if (!entry) {
+      continue;
+    }
+    try {
+      const parsed = new URL(entry);
+      if (parsed.protocol === 'ldap:' && !isLocalLdapHost(parsed.hostname)) {
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+/** Warns at startup when LDAP is configured with a non-local `ldap://` URL and StartTLS is off. */
+export function checkLdapTransport(env: NodeJS.ProcessEnv = process.env): void {
+  if (hasUnencryptedLdapUrl(env.LDAP_URL, env.LDAP_STARTTLS)) {
+    logger.warn(LDAP_UNENCRYPTED_URL_WARNING);
+  }
+}
 
 /** Verify the directory certificate unless the operator explicitly opts out. */
 export function shouldVerifyLdapCertificate(value?: string): boolean {
@@ -125,7 +192,15 @@ export function createLdapVerify(
     if (!ldapId) {
       return done(null, false, { message: ErrorTypes.AUTH_FAILED });
     }
-    return login(ldapProfile(entry, ldapId, fields), ldapId, done);
+    const profile = ldapProfile(entry, ldapId, fields);
+    if (profile.generated) {
+      const attributes = Object.keys(entry);
+      const emailAttr = fields.email?.trim() || 'not set';
+      logger.warn(
+        `[ldapStrategy] Directory entry has no email attribute (LDAP_EMAIL=${emailAttr}; available attributes: ${attributes.length > 0 ? attributes.join(', ') : 'none'}). Using fallback address.`,
+      );
+    }
+    return login(profile, ldapId, done);
   };
 }
 

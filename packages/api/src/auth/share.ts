@@ -4,7 +4,9 @@ import type { NextFunction, Request, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import type { StoredTwoFactorAccount, TokenIssuance } from './twoFactor';
 import type { CloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
+import type { OpenIDSessionBinding } from './openid/reuseCredential';
 import type { ServerRequest } from '~/types/http';
+import { matchesOpenIDSessionOwner, verifyOpenIDReuseMarker } from './openid/reuseCredential';
 import { isTokenRetired, isTwoFactorEnrollmentRequired } from './twoFactor';
 import { clearEnrollmentViewer, isAnonymousViewer } from './gates';
 import { tenantContextMiddleware } from '~/middleware/tenant';
@@ -29,7 +31,7 @@ type ShareUser = Pick<
 type ShareRequest = Request & {
   user?: ShareUser;
   authStrategy?: string;
-  session?: { openidTokens?: { refreshToken?: string } };
+  session?: { openidTokens?: OpenIDSessionBinding };
 };
 type VerifiedUser = TokenIssuance & { userId: string };
 
@@ -86,21 +88,43 @@ export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {
     return session ? verified : null;
   };
 
-  const getOpenIdUser = (
+  const getOpenIdUser = async (
     parsed: Record<string, string>,
     req: ShareRequest,
-  ): VerifiedUser | null => {
-    if (
-      parsed.token_provider !== 'openid' ||
-      !(deps.enabled ?? isEnabled)(process.env.OPENID_REUSE_TOKENS)
-    ) {
+  ): Promise<VerifiedUser | null> => {
+    const refreshToken = parsed.refreshToken;
+    if (!refreshToken) {
       return null;
     }
-    const sessionRefreshToken = req.session?.openidTokens?.refreshToken;
-    if (!parsed.refreshToken || parsed.refreshToken !== sessionRefreshToken) {
+    const marker = verifyOpenIDReuseMarker(
+      parsed.openid_user_id,
+      process.env.JWT_REFRESH_SECRET,
+      refreshToken,
+    );
+    if (marker.status === 'invalid') {
       return null;
     }
-    return verifySignedUser(parsed.openid_user_id);
+    const credential: VerifiedUser = {
+      userId: marker.userId,
+      issuedAt: marker.issuedAt,
+      issuedAtMs: marker.issuedAtMs,
+    };
+    const sessionTokens = req.session?.openidTokens;
+    if (sessionTokens) {
+      if (!matchesOpenIDSessionOwner(sessionTokens, refreshToken, marker.userId)) {
+        return null;
+      }
+      if (marker.status === 'legacy') {
+        return credential;
+      }
+    } else if (marker.status === 'legacy') {
+      return null;
+    }
+
+    const session = await deps.runAsSystem(() =>
+      deps.findSession({ userId: marker.userId, refreshToken }),
+    );
+    return session ? credential : null;
   };
 
   const clearCookies = (res: Response, user: ShareUser): void => {
@@ -129,9 +153,15 @@ export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {
         return;
       }
       const parsed = deps.parseCookie(cookieHeader);
-      const verified =
-        getOpenIdUser(parsed, req) ||
-        (parsed.refreshToken ? await getRefreshTokenUser(parsed.refreshToken) : null);
+      const isOpenIdReuse =
+        parsed.token_provider === 'openid' &&
+        (deps.enabled ?? isEnabled)(process.env.OPENID_REUSE_TOKENS);
+      let verified: VerifiedUser | null = null;
+      if (isOpenIdReuse) {
+        verified = await getOpenIdUser(parsed, req);
+      } else if (parsed.refreshToken) {
+        verified = await getRefreshTokenUser(parsed.refreshToken);
+      }
       if (!verified) {
         next();
         return;

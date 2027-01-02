@@ -20,9 +20,9 @@ const DEFAULT_REDIS_KEY_PREFIX = 'LibreChatE2E';
 /**
  * Global setup signs in once and every test of the run loads that state, so the refresh token in
  * it has to outlast the whole run, not one test: one pass over the mock suite takes hours on a
- * single worker, and a verify matrix runs several. A `NODE_ENV=CI` server renews the cookie of the
- * browser that asks, never the saved file, so a token that lapses mid-run leaves every later test
- * on the sign-in page.
+ * single worker, and a verify matrix runs several. The E2E launcher injects sessionless refresh
+ * for the test server, renewing the cookie of the browser that asks and never the saved file, so
+ * a token that lapses mid-run leaves every later test on the sign-in page.
  */
 const DEFAULT_REFRESH_TOKEN_EXPIRY = String(48 * 60 * 60 * 1000);
 const PASSTHROUGH_ENV_KEYS = [

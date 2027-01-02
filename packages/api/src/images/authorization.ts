@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import { ResourceType, PrincipalType, PermissionBits } from 'librechat-data-provider';
 import {
@@ -12,7 +11,8 @@ import {
 import type { IAgent, IUser, StoredBlobFile, SystemCapability } from '@librechat/data-schemas';
 import type { IRouter, Request, Response, NextFunction, RequestHandler } from 'express';
 import type { QueryFilter, ProjectionType, Types } from 'mongoose';
-import type { TokenIssuance, TwoFactorAccount, TwoFactorTokenCredential } from '~/auth/twoFactor';
+import type { OpenIDReuseMarkerResult, OpenIDSessionBinding } from '~/auth/openid/reuseCredential';
+import type { TwoFactorAccount, TwoFactorTokenCredential } from '~/auth/twoFactor';
 import type { AzureImage, AzureImageAccess } from '~/cdn/azure-images';
 import type { FileViewer, ReadableFile } from '~/files/access';
 import type { S3Image, S3ImageAccess } from '~/cdn/s3-images';
@@ -21,6 +21,7 @@ import {
   isTwoFactorEnrollmentRequired,
   TOKEN_RETIREMENT_FIELDS,
 } from '~/auth/twoFactor';
+import { matchesOpenIDSessionOwner, verifyOpenIDReuseMarker } from '~/auth/openid/reuseCredential';
 import { AUTH_USER_DELETION_FENCE_FIELD, isAuthUserDeletionFenced } from '~/auth/userDocCache';
 import { getAuthorizingCredential, isAnonymousViewer } from '~/auth/gates';
 
@@ -56,11 +57,6 @@ type ImageAuthResult =
   | { status: 'missing' }
   | { status: 'invalid' }
   | ({ status: 'authenticated' } & TwoFactorTokenCredential);
-
-type OpenIdCookieAuthResult =
-  | { status: 'invalid' }
-  | ({ status: 'legacy'; userId: string } & TokenIssuance)
-  | ({ status: 'authenticated'; userId: string } & TokenIssuance);
 
 export interface ImageAuthorizationDeps {
   isTrashedImagePath?: (
@@ -117,7 +113,7 @@ type ImageRequest = Request & {
   user?: { id?: string; tenantId?: string };
   authStrategy?: string;
   session?: Request['session'] & {
-    openidTokens?: { refreshToken?: string };
+    openidTokens?: OpenIDSessionBinding;
   };
 };
 
@@ -187,37 +183,12 @@ function getSignedCredential(token: string | undefined): TwoFactorTokenCredentia
 function getSignedOpenIdUserId(
   token: string | undefined,
   refreshToken: string,
-): OpenIdCookieAuthResult {
-  const secret = process.env.JWT_REFRESH_SECRET;
-  if (!token || !secret) {
+): OpenIDReuseMarkerResult {
+  const result = verifyOpenIDReuseMarker(token, process.env.JWT_REFRESH_SECRET, refreshToken);
+  if (result.status === 'invalid' || !OBJECT_ID_PATTERN.test(result.userId)) {
     return { status: 'invalid' };
   }
-  try {
-    const payload = jwt.verify(token, secret) as JwtPayload;
-    if (typeof payload.id !== 'string' || !OBJECT_ID_PATTERN.test(payload.id)) {
-      return { status: 'invalid' };
-    }
-    if (typeof payload.refreshTokenHash !== 'string') {
-      return {
-        status: 'legacy',
-        userId: payload.id,
-        issuedAt: payload.iat,
-        issuedAtMs: payload.issuedAtMs,
-      };
-    }
-    const refreshTokenHash = createHash('sha256').update(refreshToken).digest('base64url');
-    return payload.refreshTokenHash === refreshTokenHash
-      ? {
-          status: 'authenticated',
-          userId: payload.id,
-          issuedAt: payload.iat,
-          issuedAtMs: payload.issuedAtMs,
-        }
-      : { status: 'invalid' };
-  } catch (error) {
-    logger.warn('[imageAuthorization] Invalid signed OpenID user token', error);
-    return { status: 'invalid' };
-  }
+  return result;
 }
 
 function getStoredPathCandidates(imagePath: ImagePath): string[] {
@@ -262,7 +233,7 @@ async function authenticateRequest(
       return { status: 'invalid' };
     }
     if (openIdAuth.status === 'legacy') {
-      return refreshToken === req.session?.openidTokens?.refreshToken
+      return matchesOpenIDSessionOwner(req.session?.openidTokens, refreshToken, openIdAuth.userId)
         ? { ...openIdAuth, status: 'authenticated' }
         : { status: 'invalid' };
     }
