@@ -119,7 +119,6 @@ export * from './meter';
 export * from './automations/approval';
 export * from './management';
 export * from './failures';
-export { markChatSentence } from './failures/host';
 export * from './categories';
 export * from './marketplace';
 export * from './reads';

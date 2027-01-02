@@ -132,8 +132,12 @@ function getChatErrorCode(error: Error): string | undefined {
 const MARK = `{"type":"${ErrorTypes.HOST_ERROR}"`;
 
 /** A sentence of LibreChat's own as the text a chat stores, so that no provider is named for it. */
-export function markChatSentence(sentence: string): string {
-  return JSON.stringify({ type: ErrorTypes.HOST_ERROR, message: sentence });
+export function markChatSentence(sentence: string, code?: string): string {
+  return JSON.stringify({
+    type: ErrorTypes.HOST_ERROR,
+    ...(code != null ? { code } : {}),
+    message: sentence,
+  });
 }
 
 /** Some MCP refusals write their servers and agents into the message; a chat shows their code. */

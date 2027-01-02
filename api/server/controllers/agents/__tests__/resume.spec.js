@@ -5895,6 +5895,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         NEXT_ACTION_ID,
         JSON.stringify({
           type: 'host_error',
+          code: 'pause_save_failed',
           message: 'The reply could not be saved while it was waiting for your answer',
         }),
         1000,
@@ -5961,6 +5962,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         NEXT_ACTION_ID,
         JSON.stringify({
           type: 'host_error',
+          code: 'pause_save_failed',
           message: 'The reply could not be saved while it was waiting for your answer',
         }),
         1000,

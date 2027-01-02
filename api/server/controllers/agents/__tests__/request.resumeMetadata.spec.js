@@ -325,8 +325,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
   getUserFacingGenerationError: (...args) =>
     jest.requireActual('@librechat/api').getUserFacingGenerationError(...args),
-  markChatSentence: (...args) => jest.requireActual('@librechat/api').markChatSentence(...args),
-  PAUSE_SAVE_ERROR: jest.requireActual('@librechat/api').PAUSE_SAVE_ERROR,
+  getPauseSaveErrorText: (...args) =>
+    jest.requireActual('@librechat/api').getPauseSaveErrorText(...args),
   stampPreliminaryPrivateTextMessage: (_req, message) => message,
   getSteerRecoveryFailure: jest.requireActual(
     '../../../../../packages/api/src/stream/SteerRecovery',
@@ -4308,6 +4308,7 @@ describe('ResumableAgentController resume metadata', () => {
       'action-paused-save-fails',
       JSON.stringify({
         type: 'host_error',
+        code: 'pause_save_failed',
         message: 'The reply could not be saved while it was waiting for your answer',
       }),
       1000,
@@ -4379,6 +4380,7 @@ describe('ResumableAgentController resume metadata', () => {
       'action-paused-save-raw-error',
       JSON.stringify({
         type: 'host_error',
+        code: 'pause_save_failed',
         message: 'The reply could not be saved while it was waiting for your answer',
       }),
       1000,
@@ -4448,6 +4450,7 @@ describe('ResumableAgentController resume metadata', () => {
       'action-normal-user-falsy',
       JSON.stringify({
         type: 'host_error',
+        code: 'pause_save_failed',
         message: 'The reply could not be saved while it was waiting for your answer',
       }),
       1000,
@@ -4524,6 +4527,7 @@ describe('ResumableAgentController resume metadata', () => {
       'action-base-client-retry-falsy',
       JSON.stringify({
         type: 'host_error',
+        code: 'pause_save_failed',
         message: 'The reply could not be saved while it was waiting for your answer',
       }),
       1000,
@@ -4647,6 +4651,7 @@ describe('ResumableAgentController resume metadata', () => {
       'action-replaced-before-pause-save',
       JSON.stringify({
         type: 'host_error',
+        code: 'pause_save_failed',
         message: 'The reply could not be saved while it was waiting for your answer',
       }),
       1000,

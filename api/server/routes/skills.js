@@ -1,4 +1,3 @@
-const path = require('path');
 const axios = require('axios');
 const multer = require('multer');
 const express = require('express');
@@ -11,8 +10,10 @@ const {
   createSkillStorageResolver,
   generateCheckAccess,
   restoreTenantContextFromReq,
+  skillImportFileFilter,
   skillImportMultipartLimits,
   skillFileMultipartLimits,
+  skillUploadErrorHandler,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const {
@@ -53,8 +54,6 @@ const saveSkillBuffer = createSkillBufferWriter({ getStrategyFunctions });
 // ---------------------------------------------------------------------------
 // Multer: memory storage for skill imports (zip processed in-memory)
 // ---------------------------------------------------------------------------
-const ALLOWED_EXTENSIONS = new Set(['.md', '.zip', '.skill']);
-const SKILL_IMPORT_TYPE_ERROR = 'Only .md, .zip, and .skill files are allowed';
 const MAX_IMPORT_SIZE = 50 * 1024 * 1024; // 50 MB
 
 const memoryStorage = multer.memoryStorage();
@@ -66,20 +65,11 @@ function getSkillImportSizeLimit(req) {
   return fileConfig.skills?.fileSizeLimit ?? MAX_IMPORT_SIZE;
 }
 
-const skillImportFilter = (_req, file, cb) => {
-  const ext = path.extname(file.originalname).toLowerCase();
-  if (ALLOWED_EXTENSIONS.has(ext)) {
-    cb(null, true);
-  } else {
-    cb(new Error(SKILL_IMPORT_TYPE_ERROR), false);
-  }
-};
-
 const skillUpload = (req, res, next) =>
   multer({
     storage: memoryStorage,
     defParamCharset,
-    fileFilter: skillImportFilter,
+    fileFilter: skillImportFileFilter,
     limits: skillImportMultipartLimits(getSkillImportSizeLimit(req)),
   }).single('file')(req, res, next);
 
@@ -286,13 +276,6 @@ router.delete(
   handlers.deleteFile,
 );
 
-// Multer + file-filter error handler — surface as 400, forward everything else
-
-router.use((err, _req, res, next) => {
-  if (err && (err.name === 'MulterError' || err.message === SKILL_IMPORT_TYPE_ERROR)) {
-    return res.status(400).json({ error: err.message });
-  }
-  return next(err);
-});
+router.use(skillUploadErrorHandler);
 
 module.exports = router;

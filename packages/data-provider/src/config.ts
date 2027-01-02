@@ -8879,6 +8879,10 @@ export enum ErrorTypes {
    */
   HOST_ERROR = 'host_error',
   /**
+   * The reply could not be saved while waiting for the user's answer.
+   */
+  PAUSE_SAVE_FAILED = 'pause_save_failed',
+  /**
    * The server that was writing the answer is gone.
    */
   RUN_PROCESS_LOST = 'run_process_lost',

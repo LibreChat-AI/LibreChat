@@ -102,8 +102,7 @@ const {
   inputForStream,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
-  markChatSentence,
-  PAUSE_SAVE_ERROR,
+  getPauseSaveErrorText,
   stampPreliminaryPrivateTextMessage,
   announceReply,
   announceDisconnectSnapshot,
@@ -3121,7 +3120,7 @@ async function continueRequest({
                   (await GenerationJobManager.failPausePersistence(
                     streamId,
                     pauseActionId,
-                    markChatSentence(PAUSE_SAVE_ERROR),
+                    getPauseSaveErrorText(),
                     pauseCreatedAt,
                   )) === true;
               } catch (failError) {

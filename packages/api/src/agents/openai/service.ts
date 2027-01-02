@@ -19,9 +19,9 @@ import { hasNothingToSend, invokesSkill, NOTHING_TO_SEND_MESSAGE } from '../remo
 import { requiresAssistantProtection } from '../../protection/assistant';
 import { describeInvalidCodeDecision } from '~/code/decision';
 import { describeInvalidParameter } from '../remote/ranges';
+import { getSafeErrorText } from '../../utils/errors';
 import { readChatToolHistory } from './toolHistory';
 import { MAX_STORED_CHAT_INPUTS } from './limits';
-import { getSafeErrorText } from '~/utils/errors';
 import { validateChatIncludes } from './results';
 
 /**

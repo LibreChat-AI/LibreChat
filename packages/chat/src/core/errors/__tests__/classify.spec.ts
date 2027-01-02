@@ -173,6 +173,19 @@ describe('classifyErrorText', () => {
     }
   });
 
+  it('reads a coded pause-save host error as its localized copy key', () => {
+    const body = {
+      type: ErrorTypes.HOST_ERROR,
+      code: ErrorTypes.PAUSE_SAVE_FAILED,
+      message: 'The reply could not be saved while it was waiting for your answer',
+    };
+    const failure = classifyErrorText(JSON.stringify(body));
+    expect(failure).toMatchObject({ kind: 'payload', code: ErrorTypes.PAUSE_SAVE_FAILED });
+    expect(failure.kind === 'payload' && errorCopyKey(failure.code ?? '')).toBe(
+      'com_error_pause_save_failed',
+    );
+  });
+
   it('reports a payload with no code at all', () => {
     expect(classifyErrorText('{"message":"no code"}')).toEqual({
       kind: 'payload',

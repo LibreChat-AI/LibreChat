@@ -507,6 +507,15 @@ describe('Skill routes', () => {
   });
 
   describe('POST /api/skills/import', () => {
+    it('rejects unsupported file extensions with 400 and the skill import type error', async () => {
+      const res = await request(app)
+        .post('/api/skills/import')
+        .attach('file', Buffer.from('plain text'), 'notes.txt');
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'Only .md, .zip, and .skill files are allowed' });
+    });
+
     it('rejects text fields on a file-only import', async () => {
       const res = await request(app)
         .post('/api/skills/import')

@@ -11,7 +11,7 @@ import {
 import type { NextFunction, Request as ServerRequest, Response as ServerResponse } from 'express';
 import type { IRole, IUser } from '@librechat/data-schemas';
 import type { RequestUser } from '~/types';
-import { sendSafeError } from '~/utils/http';
+import { sendSafeError } from '../utils/http';
 
 /**
  * The 403 body for a refused resource permission check. A refused agent carries
