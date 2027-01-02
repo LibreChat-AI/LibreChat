@@ -12,9 +12,12 @@ import {
   getPublicTTSSettings,
   getSpeechMessageCacheKey,
   prepareOpenAITTSRequest,
+  prepareLocalAITTSRequest,
   createSpeechChunkProcessor,
   DEFAULT_TTS_MAX_INPUT_CHARS,
   DEFAULT_TTS_PREFETCH_CHUNKS,
+  prepareElevenLabsTTSRequest,
+  prepareAzureOpenAITTSRequest,
 } from './speech';
 import {
   isClientDisconnect,
@@ -962,5 +965,140 @@ describe('prepareOpenAITTSRequest', () => {
         'onyx',
       ),
     ).toThrow('Voice onyx is not available.');
+  });
+});
+
+describe('prepareAzureOpenAITTSRequest, prepareElevenLabsTTSRequest, and prepareLocalAITTSRequest', () => {
+  const corruptedV3 = 'v3:0123456789abcdef0123456789abcdef:deadbeef';
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+  });
+
+  it('builds Azure OpenAI TTS requests and omits api-key for missing, blank, undecryptable, or unset env keys', () => {
+    const envName = 'UNSET_AZURE_TTS_KEY_SPEC';
+    delete process.env[envName];
+    const base = {
+      instanceName: 'my-inst',
+      deploymentName: 'tts-dep',
+      apiVersion: '2024-02-01',
+      model: 'tts-1',
+      voices: ['alloy'],
+    };
+
+    const [url, data, headers] = prepareAzureOpenAITTSRequest(
+      { ...base, apiKey: 'az-key' },
+      'hello',
+      'alloy',
+    );
+    expect(url).toBe(
+      'https://my-inst.openai.azure.com/openai/deployments/tts-dep/audio/speech?api-version=2024-02-01',
+    );
+    expect(data).toEqual({ model: 'tts-1', input: 'hello', voice: 'alloy' });
+    expect(headers).toEqual({ 'Content-Type': 'application/json', 'api-key': 'az-key' });
+
+    for (const apiKey of [undefined, '', '   ', corruptedV3, `\${${envName}}`]) {
+      const [, , keylessHeaders] = prepareAzureOpenAITTSRequest(
+        { ...base, ...(apiKey !== undefined && { apiKey }) },
+        'hello',
+        'alloy',
+      );
+      expect(keylessHeaders).toEqual({ 'Content-Type': 'application/json' });
+    }
+
+    expect(() =>
+      prepareAzureOpenAITTSRequest({ ...base, apiKey: 'az-key' }, 'hello', 'onyx'),
+    ).toThrow('Voice onyx is not available.');
+  });
+
+  it('builds ElevenLabs TTS requests and omits xi-api-key for missing, blank, undecryptable, or unset env keys', () => {
+    const envName = 'UNSET_ELEVENLABS_TTS_KEY_SPEC';
+    delete process.env[envName];
+    const base = {
+      model: 'eleven_monolingual_v1',
+      voices: ['Rachel'],
+      voice_settings: { stability: 0.5 },
+    };
+
+    const [url, data, headers] = prepareElevenLabsTTSRequest(
+      { ...base, apiKey: 'el-key' },
+      'hello',
+      'Rachel',
+      true,
+    );
+    expect(url).toBe('https://api.elevenlabs.io/v1/text-to-speech/Rachel/stream');
+    expect(data).toEqual({
+      model_id: 'eleven_monolingual_v1',
+      text: 'hello',
+      voice_settings: {
+        similarity_boost: undefined,
+        stability: 0.5,
+        style: undefined,
+        use_speaker_boost: undefined,
+      },
+      pronunciation_dictionary_locators: undefined,
+    });
+    expect(headers).toEqual({
+      'Content-Type': 'application/json',
+      'xi-api-key': 'el-key',
+      Accept: 'audio/mpeg',
+    });
+
+    for (const apiKey of [undefined, '', '   ', corruptedV3, `\${${envName}}`]) {
+      const [, , keylessHeaders] = prepareElevenLabsTTSRequest(
+        { ...base, ...(apiKey !== undefined && { apiKey }) },
+        'hello',
+        'Rachel',
+        false,
+      );
+      expect(keylessHeaders).toEqual({
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+      });
+    }
+
+    expect(() =>
+      prepareElevenLabsTTSRequest({ ...base, apiKey: 'el-key' }, 'hello', 'Other', false),
+    ).toThrow('Voice Other is not available.');
+  });
+
+  it('builds LocalAI TTS requests and omits Authorization for missing, blank, undecryptable, or unset env keys', () => {
+    const envName = 'UNSET_LOCALAI_TTS_KEY_SPEC';
+    delete process.env[envName];
+    const base = {
+      url: 'http://localhost:8080/tts',
+      voices: ['en'],
+      backend: 'piper',
+    };
+
+    const [url, data, headers] = prepareLocalAITTSRequest(
+      { ...base, apiKey: 'local-key' },
+      'hello',
+      'en',
+    );
+    expect(url).toBe('http://localhost:8080/tts');
+    expect(data).toEqual({ input: 'hello', model: 'en', backend: 'piper' });
+    expect(headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer local-key',
+    });
+
+    for (const apiKey of [undefined, '', '   ', corruptedV3, `\${${envName}}`]) {
+      const [, , keylessHeaders] = prepareLocalAITTSRequest(
+        { ...base, ...(apiKey !== undefined && { apiKey }) },
+        'hello',
+        'en',
+      );
+      expect(keylessHeaders).toEqual({ 'Content-Type': 'application/json' });
+    }
+
+    expect(() => prepareLocalAITTSRequest(base, 'hello', 'fr')).toThrow(
+      'Voice fr is not available.',
+    );
   });
 });

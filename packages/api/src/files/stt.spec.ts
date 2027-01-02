@@ -2,11 +2,13 @@ import { Readable } from 'node:stream';
 import { logger } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import {
+  STTRefusalError,
   resolveSTTLanguage,
   handleSTTServiceError,
   sanitizeSTTExtraParams,
   prepareOpenAISTTRequest,
   getValidatedLanguageCode,
+  prepareAzureOpenAISTTRequest,
 } from './stt';
 import { EmptyExtractedTextError } from './upload/errors';
 
@@ -439,5 +441,54 @@ describe('handleSTTServiceError', () => {
       expect(logger.error).toHaveBeenCalledWith(entry.expectedMessage, entry.expectedLog);
       expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(secret);
     }
+  });
+});
+
+describe('prepareAzureOpenAISTTRequest', () => {
+  const baseSchema = {
+    instanceName: 'my-inst',
+    deploymentName: 'whisper-dep',
+    apiVersion: '2024-02-01',
+  };
+  const audioFile = { originalname: 'clip.wav', mimetype: 'audio/wav', size: 5 };
+
+  it('builds the Azure STT URL, FormData, and api-key header, omitting api-key when missing, blank, or unset', () => {
+    const envName = 'UNSET_AZURE_STT_KEY_SPEC';
+    delete process.env[envName];
+
+    const [url, formData, headers] = prepareAzureOpenAISTTRequest(
+      { ...baseSchema, apiKey: 'az-stt-key' },
+      Buffer.from('audio'),
+      audioFile,
+      'en-US',
+    );
+    expect(url).toBe(
+      'https://my-inst.openai.azure.com/openai/deployments/whisper-dep/audio/transcriptions?api-version=2024-02-01',
+    );
+    expect(formData.getHeaders()['content-type']).toMatch(/^multipart\/form-data;/);
+    expect(headers['api-key']).toBe('az-stt-key');
+    expect(headers['content-type']).toMatch(/^multipart\/form-data;/);
+
+    for (const apiKey of [undefined, '', '   ', `\${${envName}}`]) {
+      const [, , keylessHeaders] = prepareAzureOpenAISTTRequest(
+        { ...baseSchema, ...(apiKey !== undefined && { apiKey }) },
+        Buffer.from('audio'),
+        audioFile,
+      );
+      expect(keylessHeaders['api-key']).toBeUndefined();
+      expect(keylessHeaders['content-type']).toMatch(/^multipart\/form-data;/);
+    }
+  });
+
+  it('throws STTRefusalError 413 for oversize audio and 415 for unsupported MIME types', () => {
+    expect(() =>
+      prepareAzureOpenAISTTRequest(baseSchema, Buffer.alloc(25 * 1024 * 1024 + 1), audioFile),
+    ).toThrow(STTRefusalError);
+    expect(() =>
+      prepareAzureOpenAISTTRequest(baseSchema, Buffer.from('audio'), {
+        originalname: 'clip.aac',
+        mimetype: 'audio/aac',
+      }),
+    ).toThrow(STTRefusalError);
   });
 });

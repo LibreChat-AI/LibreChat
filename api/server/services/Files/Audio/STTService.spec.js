@@ -35,10 +35,12 @@ jest.mock('@librechat/api', () => ({
   })),
   getSpeechTransport: jest.fn(),
   resolveConfigSecret: jest.fn((value) => value),
-  normalizeSpeechApiKey: jest.requireActual('@librechat/api').normalizeSpeechApiKey,
-  /* Real OpenAI STT request preparation and language validation logic. */
+  /* Real STT request preparation, MIME helpers, and language validation logic. */
+  MIME_TO_EXTENSION_MAP: jest.requireActual('@librechat/api').MIME_TO_EXTENSION_MAP,
+  getFileExtensionFromMime: jest.requireActual('@librechat/api').getFileExtensionFromMime,
   getValidatedLanguageCode: jest.requireActual('@librechat/api').getValidatedLanguageCode,
   prepareOpenAISTTRequest: jest.requireActual('@librechat/api').prepareOpenAISTTRequest,
+  prepareAzureOpenAISTTRequest: jest.requireActual('@librechat/api').prepareAzureOpenAISTTRequest,
   applySpeechTransport: jest.fn(),
   contentFilterBlockResponse: jest.fn((finding) => ({
     error: 'content_filter_block',

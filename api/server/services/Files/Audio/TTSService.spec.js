@@ -10,9 +10,11 @@ jest.mock('@librechat/api', () => ({
   getSpeechTransport: jest.fn(),
   applySpeechTransport: jest.fn(),
   resolveConfigSecret: jest.fn(),
-  normalizeSpeechApiKey: jest.requireActual('@librechat/api').normalizeSpeechApiKey,
   selectTTSVoice: jest.requireActual('@librechat/api').selectTTSVoice,
   prepareOpenAITTSRequest: jest.requireActual('@librechat/api').prepareOpenAITTSRequest,
+  prepareAzureOpenAITTSRequest: jest.requireActual('@librechat/api').prepareAzureOpenAITTSRequest,
+  prepareElevenLabsTTSRequest: jest.requireActual('@librechat/api').prepareElevenLabsTTSRequest,
+  prepareLocalAITTSRequest: jest.requireActual('@librechat/api').prepareLocalAITTSRequest,
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
   streamSpeech: jest.fn(async ({ synthesize }) => {
     await synthesize('streamed sentence');
@@ -113,9 +115,8 @@ describe('TTSService provider header construction with an undecryptable apiKey',
   });
 
   it('omits the xi-api-key header for elevenLabsProvider instead of sending "undefined"', () => {
-    resolveConfigSecret.mockReturnValue(undefined);
     const [, , headers] = service.elevenLabsProvider(
-      { apiKey: 'v3:corrupted', voices: ['ALL'] },
+      { apiKey: 'v3:0123456789abcdef0123456789abcdef:deadbeef', voices: ['ALL'] },
       'hi',
       'voice1',
       false,
@@ -123,25 +124,13 @@ describe('TTSService provider header construction with an undecryptable apiKey',
     expect(headers).not.toHaveProperty('xi-api-key');
   });
 
-  it('omits the Authorization header for localAIProvider when the key is missing, undecryptable, or an unset env variable', () => {
-    resolveConfigSecret.mockReturnValue(undefined);
-    const [, , corruptedHeaders] = service.localAIProvider(
-      { apiKey: 'v3:corrupted', voices: [] },
+  it('omits the Authorization header for localAIProvider instead of sending "Bearer undefined"', () => {
+    const [, , headers] = service.localAIProvider(
+      { apiKey: 'v3:0123456789abcdef0123456789abcdef:deadbeef', voices: [] },
       'hi',
       'voice1',
     );
-    expect(corruptedHeaders).not.toHaveProperty('Authorization');
-
-    const [, , omittedHeaders] = service.localAIProvider({ voices: [] }, 'hi', 'voice1');
-    expect(omittedHeaders).not.toHaveProperty('Authorization');
-
-    resolveConfigSecret.mockReturnValue('${UNSET_LOCALAI_KEY}');
-    const [, , unsetHeaders] = service.localAIProvider(
-      { apiKey: '${UNSET_LOCALAI_KEY}', voices: [] },
-      'hi',
-      'voice1',
-    );
-    expect(unsetHeaders).not.toHaveProperty('Authorization');
+    expect(headers).not.toHaveProperty('Authorization');
   });
 });
 

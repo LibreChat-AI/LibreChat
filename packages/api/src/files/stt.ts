@@ -1,3 +1,4 @@
+import FormData from 'form-data';
 import { Readable } from 'node:stream';
 import { logger } from '@librechat/data-schemas';
 import {
@@ -17,9 +18,81 @@ import { EmptyExtractedTextError } from './upload/errors';
 import { getOutboundTimeout } from '~/utils/timeouts';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { hasUsableExtractedText } from './extract';
+import { genAzureEndpoint } from '~/utils/azure';
 import { normalizeSpeechApiKey } from './speech';
 
 const DEFAULT_OPENAI_STT_URL = 'https://api.openai.com/v1/audio/transcriptions';
+const AZURE_STT_MAX_BYTES = 25 * 1024 * 1024;
+const AZURE_STT_ACCEPTED_FORMATS = [
+  'flac',
+  'mp3',
+  'mp4',
+  'mpeg',
+  'mpga',
+  'm4a',
+  'ogg',
+  'wav',
+  'webm',
+];
+
+/** Maps audio MIME types to their corresponding file extensions. */
+export const MIME_TO_EXTENSION_MAP: Record<string, string> = {
+  // MP4 container formats
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  // Ogg formats
+  'audio/ogg': 'ogg',
+  'audio/vorbis': 'ogg',
+  'application/ogg': 'ogg',
+  // Wave formats
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
+  // MP3 formats
+  'audio/mp3': 'mp3',
+  'audio/mpeg': 'mp3',
+  'audio/mpeg3': 'mp3',
+  // WebM formats
+  'audio/webm': 'webm',
+  // Additional formats
+  'audio/flac': 'flac',
+  'audio/x-flac': 'flac',
+};
+
+/** Gets the file extension for an audio MIME type, defaulting to `webm`. */
+export function getFileExtensionFromMime(mimeType?: string | null): string {
+  if (!mimeType) {
+    return 'webm';
+  }
+
+  const extension = MIME_TO_EXTENSION_MAP[mimeType];
+  if (extension) {
+    return extension;
+  }
+
+  const subtype = mimeType.split('/')[1]?.toLowerCase();
+  if (subtype && ['mp3', 'mp4', 'ogg', 'wav', 'webm', 'm4a', 'flac'].includes(subtype)) {
+    return subtype === 'mp4' ? 'm4a' : subtype;
+  }
+
+  if (subtype?.includes('mp4') || subtype?.includes('m4a')) {
+    return 'm4a';
+  }
+  if (subtype?.includes('ogg')) {
+    return 'ogg';
+  }
+  if (subtype?.includes('wav')) {
+    return 'wav';
+  }
+  if (subtype?.includes('mp3') || subtype?.includes('mpeg')) {
+    return 'mp3';
+  }
+  if (subtype?.includes('webm')) {
+    return 'webm';
+  }
+
+  return 'webm';
+}
 
 export type STTExtraParamValue = string | number | boolean;
 
@@ -167,6 +240,70 @@ export function prepareOpenAISTTRequest(
   const headers = addConfiguredHeaders(baseHeaders, schema?.headers, user) as OpenAISTTHeaders;
 
   return [url, data, headers];
+}
+
+export interface AzureOpenAISTTSchema {
+  instanceName?: string;
+  deploymentName?: string;
+  apiVersion?: string;
+  apiKey?: string;
+}
+
+export interface STTAudioFile {
+  originalname?: string;
+  mimetype?: string;
+  size?: number;
+}
+
+/**
+ * Prepares the URL, multipart FormData payload, and headers for an Azure OpenAI STT request.
+ */
+export function prepareAzureOpenAISTTRequest(
+  schema: AzureOpenAISTTSchema | undefined,
+  audioBuffer: Buffer,
+  audioFile: STTAudioFile,
+  language?: unknown,
+): [string, FormData, Record<string, string>] {
+  const url = `${genAzureEndpoint({
+    azureOpenAIApiInstanceName: extractEnvVariable(schema?.instanceName || ''),
+    azureOpenAIApiDeploymentName: extractEnvVariable(schema?.deploymentName || ''),
+  })}/audio/transcriptions?api-version=${extractEnvVariable(schema?.apiVersion || '')}`;
+
+  const apiKey = normalizeSpeechApiKey(resolveConfigSecret(schema?.apiKey));
+
+  if (audioBuffer.byteLength > AZURE_STT_MAX_BYTES) {
+    throw new STTRefusalError(413, 'The audio file size exceeds the limit of 25MB');
+  }
+
+  const mimetype = audioFile.mimetype ?? '';
+  const [mimePrefix, rawFormat = ''] = mimetype.split('/');
+  const isAudioMime = mimePrefix === 'audio' || mimePrefix === 'video';
+  const isKnownMime = mimetype in MIME_TO_EXTENSION_MAP;
+  const normalizedFormat = isKnownMime ? MIME_TO_EXTENSION_MAP[mimetype] : null;
+  if (
+    (normalizedFormat == null || !AZURE_STT_ACCEPTED_FORMATS.includes(normalizedFormat)) &&
+    !(isAudioMime && AZURE_STT_ACCEPTED_FORMATS.includes(rawFormat))
+  ) {
+    throw new STTRefusalError(415, `The audio file format ${rawFormat} is not accepted`);
+  }
+
+  const formData = new FormData();
+  formData.append('file', audioBuffer, {
+    filename: audioFile.originalname,
+    contentType: audioFile.mimetype,
+  });
+
+  const validLanguage = getValidatedLanguageCode(language);
+  if (validLanguage) {
+    formData.append('language', validLanguage);
+  }
+
+  const headers: Record<string, string> = {
+    ...(apiKey && { 'api-key': apiKey }),
+    ...formData.getHeaders(),
+  };
+
+  return [url, formData, headers];
 }
 
 /**
