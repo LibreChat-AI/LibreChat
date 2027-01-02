@@ -11,6 +11,7 @@ import {
 import type { NextFunction, Request as ServerRequest, Response as ServerResponse } from 'express';
 import type { IRole, IUser } from '@librechat/data-schemas';
 import type { RequestUser } from '~/types';
+import { sendSafeError } from '~/utils/http';
 
 /**
  * The 403 body for a refused resource permission check. A refused agent carries
@@ -292,10 +293,7 @@ export const generateCheckAccess = ({
       );
       return res.status(403).json({ message: 'Forbidden: Insufficient permissions' });
     } catch (error) {
-      logger.error(error);
-      return res.status(500).json({
-        message: `Server error: ${error instanceof Error ? error.message : 'Unknown error'}`,
-      });
+      return sendSafeError(res, error, 'Server error', { log: '[generateCheckAccess]' });
     }
   };
 };

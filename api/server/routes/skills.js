@@ -54,6 +54,7 @@ const saveSkillBuffer = createSkillBufferWriter({ getStrategyFunctions });
 // Multer: memory storage for skill imports (zip processed in-memory)
 // ---------------------------------------------------------------------------
 const ALLOWED_EXTENSIONS = new Set(['.md', '.zip', '.skill']);
+const SKILL_IMPORT_TYPE_ERROR = 'Only .md, .zip, and .skill files are allowed';
 const MAX_IMPORT_SIZE = 50 * 1024 * 1024; // 50 MB
 
 const memoryStorage = multer.memoryStorage();
@@ -70,8 +71,7 @@ const skillImportFilter = (_req, file, cb) => {
   if (ALLOWED_EXTENSIONS.has(ext)) {
     cb(null, true);
   } else {
-    // N.B. The error handler at the bottom of this file matches this "Only " prefix.
-    cb(new Error('Only .md, .zip, and .skill files are allowed'), false);
+    cb(new Error(SKILL_IMPORT_TYPE_ERROR), false);
   }
 };
 
@@ -289,7 +289,7 @@ router.delete(
 // Multer + file-filter error handler — surface as 400, forward everything else
 
 router.use((err, _req, res, next) => {
-  if (err && (err.name === 'MulterError' || err.message?.startsWith('Only '))) {
+  if (err && (err.name === 'MulterError' || err.message === SKILL_IMPORT_TYPE_ERROR)) {
     return res.status(400).json({ error: err.message });
   }
   return next(err);

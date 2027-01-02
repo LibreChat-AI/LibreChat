@@ -186,7 +186,7 @@ describe('PluginController', () => {
       await getAvailableTools(mockReq, mockRes);
 
       expect(mockRes.status).toHaveBeenCalledWith(500);
-      expect(mockRes.json).toHaveBeenCalledWith({ message: 'Cache error' });
+      expect(mockRes.json).toHaveBeenCalledWith({ message: 'Failed to retrieve available tools' });
     });
   });
 

@@ -3,6 +3,7 @@ const mockDeleteTokens = jest.fn();
 
 jest.mock('@librechat/api', () => ({
   getInvite: (...args) => mockGetInvite(...args),
+  sendSafeError: jest.requireActual('@librechat/api').sendSafeError,
 }));
 
 jest.mock('~/models', () => ({

@@ -309,7 +309,7 @@ describe('Access Middleware', () => {
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({
-        message: expect.stringContaining('Server error:'),
+        message: 'Server error',
       });
     });
 

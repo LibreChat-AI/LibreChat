@@ -71,6 +71,14 @@ export function getAuditActor(
  * mutation stands. With `failClosed`, the write error propagates so the
  * handler's catch turns it into a 5xx.
  */
+/** Thrown when a fail-closed audit write cannot be recorded. Its message is fixed for callers. */
+export class AuditEntryError extends Error {
+  constructor() {
+    super('Failed to record audit entry');
+    this.name = 'AuditEntryError';
+  }
+}
+
 export function createAdminAuditEmitter(options: {
   recordAuditEntry?: RecordAuditEntry;
   failClosed?: boolean;
@@ -105,7 +113,7 @@ export function createAdminAuditEmitter(options: {
         getSafeErrorMetadata(err),
       );
       if (required) {
-        throw new Error('Failed to record audit entry');
+        throw new AuditEntryError();
       }
     }
   };

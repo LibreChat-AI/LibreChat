@@ -102,6 +102,7 @@ const {
   inputForStream,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
+  markChatSentence,
   stampPreliminaryPrivateTextMessage,
   announceReply,
   announceDisconnectSnapshot,
@@ -3119,7 +3120,7 @@ async function continueRequest({
                   (await GenerationJobManager.failPausePersistence(
                     streamId,
                     pauseActionId,
-                    pausePersistenceError?.message ?? 'Pause persistence failed',
+                    markChatSentence('Pause persistence failed'),
                     pauseCreatedAt,
                   )) === true;
               } catch (failError) {

@@ -5893,7 +5893,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockGenerationJobManager.failPausePersistence).toHaveBeenCalledWith(
         CONVO_ID,
         NEXT_ACTION_ID,
-        're-pause save failed',
+        JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
         1000,
       );
       expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();
@@ -5956,7 +5956,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockGenerationJobManager.failPausePersistence).toHaveBeenCalledWith(
         CONVO_ID,
         NEXT_ACTION_ID,
-        'Re-pause response progress could not be persisted',
+        JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
         1000,
       );
       expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();

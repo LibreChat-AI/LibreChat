@@ -14,6 +14,7 @@ const {
   persistAgentAction,
   blockFilteredActionProjection,
   decryptActionMetadata,
+  sendSafeError,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -63,7 +64,10 @@ router.get('/', async (req, res) => {
 
     res.json(actions);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendSafeError(res, error, 'Failed to retrieve actions', {
+      field: 'error',
+      log: '[/agents/actions] Error retrieving actions',
+    });
   }
 });
 

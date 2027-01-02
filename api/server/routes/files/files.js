@@ -41,6 +41,7 @@ const {
   pipeDownload,
   pipeToResponse,
   getClientFileConfig,
+  sendSafeError,
 } = require('@librechat/api');
 const {
   isUUID,
@@ -167,8 +168,10 @@ router.get('/config', async (req, res) => {
     const appConfig = req.config;
     res.status(200).json(getClientFileConfig(appConfig.fileConfig));
   } catch (error) {
-    logger.error('[/files] Error getting fileConfig', error);
-    res.status(400).json({ message: 'Error in request', error: error.message });
+    sendSafeError(res, error, 'Error in request', {
+      status: 400,
+      log: '[/files] Error getting fileConfig',
+    });
   }
 });
 
@@ -332,8 +335,10 @@ router.delete('/', async (req, res) => {
     );
     sendDeleteResult(result, 'Files deleted successfully');
   } catch (error) {
-    logger.error('[/files] Error deleting files:', error);
-    res.status(400).json({ message: 'Error in request', error: error.message });
+    sendSafeError(res, error, 'Error in request', {
+      status: 400,
+      log: '[/files] Error deleting files',
+    });
   }
 });
 

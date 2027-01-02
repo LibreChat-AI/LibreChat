@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
@@ -20,6 +21,7 @@ import { describeInvalidCodeDecision } from '~/code/decision';
 import { describeInvalidParameter } from '../remote/ranges';
 import { readChatToolHistory } from './toolHistory';
 import { MAX_STORED_CHAT_INPUTS } from './limits';
+import { getSafeErrorText } from '~/utils/errors';
 import { validateChatIncludes } from './results';
 
 /**
@@ -457,7 +459,7 @@ export async function listAgentModels(
       data: models,
     });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Failed to list models';
-    sendErrorResponse(res, 500, errorMessage, 'server_error');
+    logger.error(`[listAgentModels]: ${getSafeErrorText(error)}`);
+    sendErrorResponse(res, 500, 'Failed to list models', 'server_error');
   }
 }
