@@ -336,7 +336,7 @@ describe('tool access sent with a decision', () => {
         { name: 'create_schedule', arguments: '{}', tool_call_id: 'a' },
       ]),
     };
-    const answer = (access: 'none' | 'keep', triggered = false) =>
+    const answer = (access: 'none' | 'keep' | { keep: string }, triggered = false) =>
       resolveResumeValue(
         { payload: schedule },
         { decisions: [{ tool_call_id: 'a', decision: 'approve', access }] },
@@ -344,7 +344,15 @@ describe('tool access sent with a decision', () => {
       );
     expect(answer('none')).toHaveProperty('resumeValue');
     expect(answer('keep')).toMatchObject({ status: 400 });
+    expect(answer({ keep: 'rev-1' })).toMatchObject({ status: 400 });
     expect(answer('none', true)).toMatchObject({ status: 403 });
+    expect(
+      resolveResumeValue(
+        { payload },
+        { decisions: [{ tool_call_id: 'a', decision: 'approve', access: { keep: 'rev-1' } }] },
+        sent(false),
+      ),
+    ).toHaveProperty('resumeValue');
   });
 
   it('leaves a decision without it to whoever may answer', () => {

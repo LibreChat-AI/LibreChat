@@ -1,8 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { readScheduleEnd } from '@librechat/chat';
-import { chosenItems } from 'librechat-data-provider';
 import { Button, ErrorCard, Spinner } from '@librechat/client';
+import { chosenItems, grantChoice, isKeepAccess, keepRevision } from 'librechat-data-provider';
 import type { FollowChoiceProps } from '@librechat/chat/react';
 import type { FollowAccess } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -110,6 +110,7 @@ export default function FollowChoice({
   allowed,
   disabled,
   onDecide,
+  onReady,
 }: FollowChoiceProps) {
   const localize = useLocalize();
   const words = WORDS[schedule ? 'schedule' : 'follow'];
@@ -124,7 +125,13 @@ export default function FollowChoice({
   const failure = useQueryFailure(query, `${agentId}:${subscription}`);
   const followed = useFollowedItems(subscription, !isNew);
   /** A choice is checked against the offer it was made from, so an older one is not shown. */
-  const data = schedule && query.isFetching ? undefined : query.data;
+  const isReading = query.isFetching === true;
+  const data = failure == null && !isReading ? query.data : undefined;
+  const isRead = data != null;
+  useEffect(() => {
+    onReady?.(isRead);
+    return () => onReady?.(false);
+  }, [isRead, onReady]);
   const state = useGrantChoice(data, true, true);
   const [isPicking, setIsPicking] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -140,15 +147,38 @@ export default function FollowChoice({
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     return scheduleHours(readScheduleEnd(schedule, zone)?.toISOString());
   }, [schedule, days]);
-  const { held, missing, absent } = readAsked(data, needs?.tools);
+  const { held, allowed: keptTools, missing, absent } = readAsked(data, needs?.tools);
   const wanted = [...held, ...missing];
   const isYes = active === 'approve';
-  const granted = isYes && typeof access === 'object' ? chosenItems(access) : null;
+  const chosenAccess = isYes ? grantChoice(access) : undefined;
+  const granted = chosenAccess ? chosenItems(chosenAccess) : null;
   const isAsked = granted != null && missing.length > 0 && isSame(granted, wanted);
   /** Ticked one by one, also before the card was closed and opened again. */
   const chosen = granted != null && !isAsked ? granted : null;
   const showsPicker = data?.offer != null && (isPicking || chosen != null);
-  const keeps = isYes && access === 'keep';
+  const keeps = isYes && isKeepAccess(access);
+  const keptRev = keepRevision(access);
+  const isStale =
+    isYes &&
+    ((keeps &&
+      data != null &&
+      (data.state !== 'active' || keptRev == null || data.revision !== keptRev)) ||
+      (chosenAccess != null &&
+        data != null &&
+        (data.offer?.digest !== chosenAccess.offerDigest ||
+          (chosenAccess.workspaceDigest ?? '') !== (data.offer.workspaceDigest ?? '') ||
+          chosenAccess.expectedRevision !== data.revision)) ||
+      (failure != null && access != null && access !== 'none'));
+  useEffect(() => {
+    if (isStale && !disabled) onDecide(null);
+  }, [isStale, disabled, onDecide]);
+  const wasDisabled = useRef(disabled);
+  const { refetch } = query;
+  useEffect(() => {
+    const isBack = wasDisabled.current && !disabled;
+    wasDisabled.current = disabled;
+    if (isBack) void refetch?.();
+  }, [disabled, refetch]);
   /** The list opens with what the chosen answer allows, and without one with what there is. */
   const answered = keeps ? held : granted;
   const ticked = picks ?? answered ?? (isYes && access === 'none' ? [] : state.other);
@@ -172,7 +202,7 @@ export default function FollowChoice({
     (watch) => watch.tools !== false && watch.label !== item && watch.url !== item,
   );
   /** What is said of the end is said of the new access, unless nothing would be added. */
-  const isKept = held.length > 0 && missing.length === 0 && !showsPicker;
+  const isKept = keptTools.length > 0 && missing.length === 0 && !showsPicker;
 
   return (
     <div className="flex flex-col gap-1.5" data-testid="follow-choice">
@@ -197,9 +227,12 @@ export default function FollowChoice({
       )}
       {data != null && missing.length > 0 && (
         <Answer
-          title={localize(held.length > 0 ? 'com_ui_follow_add' : counted(missing, words.with), {
-            count: missing.length,
-          })}
+          title={localize(
+            keptTools.length > 0 ? 'com_ui_follow_add' : counted(missing, words.with),
+            {
+              count: missing.length,
+            },
+          )}
           isChosen={isAsked}
           disabled={disabled}
           onChoose={() => choose(accessRequest(data, wanted, hours))}
@@ -208,18 +241,18 @@ export default function FollowChoice({
           <ToolNames items={missing} tools={data.tools} whole={isAsked} />
         </Answer>
       )}
-      {data != null && held.length > 0 && (
+      {data != null && keptTools.length > 0 && data.revision != null && (
         <Answer
           title={
             missing.length > 0
               ? localize('com_ui_follow_keep')
-              : localize('com_ui_follow_has', { count: held.length })
+              : localize('com_ui_follow_has', { count: keptTools.length })
           }
           isChosen={keeps}
           disabled={disabled}
-          onChoose={() => choose('keep')}
+          onChoose={() => choose({ keep: data.revision! })}
         >
-          <ToolNames items={held} tools={data.tools} whole={keeps} />
+          <ToolNames items={keptTools} tools={data.tools} whole={keeps} />
         </Answer>
       )}
       {chosen != null && (
@@ -308,7 +341,7 @@ export default function FollowChoice({
           {localize('com_ui_access_absent', { tools: absent.join(', ') })}
         </p>
       )}
-      {data != null && (wanted.length > 0 || showsPicker) && (
+      {data != null && (keptTools.length > 0 || missing.length > 0 || showsPicker) && (
         <div className="text-text-secondary flex flex-col gap-1 text-xs">
           {isKept ? (
             <>

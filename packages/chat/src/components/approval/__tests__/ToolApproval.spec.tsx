@@ -819,14 +819,20 @@ describe('the yes to follow something', () => {
     bots: false,
     agentId: 'agent_1',
   });
-  const renderFollowChoice = ({ subscribe, agent, onDecide }: FollowChoiceProps) => (
-    <div>
-      <p>{`${agent} asks for ${subscribe?.needs?.tools.join()}`}</p>
-      <button onClick={() => onDecide('approve')}>Only yes</button>
-      <button onClick={() => onDecide('approve', 'none')}>Without tools</button>
-      <button onClick={() => onDecide('reject')}>No</button>
-    </div>
-  );
+  function FollowStub({ subscribe, agent, onDecide, onReady }: FollowChoiceProps) {
+    React.useEffect(() => {
+      onReady?.(true);
+    }, [onReady]);
+    return (
+      <div>
+        <p>{`${agent} asks for ${subscribe?.needs?.tools.join()}`}</p>
+        <button onClick={() => onDecide('approve')}>Only yes</button>
+        <button onClick={() => onDecide('approve', 'none')}>Without tools</button>
+        <button onClick={() => onDecide('reject')}>No</button>
+      </div>
+    );
+  }
+  const renderFollowChoice = (props: FollowChoiceProps) => <FollowStub {...props} />;
   const show = (name: string, allowAlways = false) =>
     renderCards(
       <MessagePartsHostProvider host={createMessagePartsHost({ renderFollowChoice })}>

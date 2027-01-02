@@ -2,7 +2,10 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import {
   SUBSCRIBE,
+  grantChoice,
   UNSUBSCRIBE,
+  isKeepAccess,
+  keepRevision,
   PermissionTypes,
   FIND_SUBSCRIPTIONS,
   refusedPlaceholders,
@@ -357,6 +360,21 @@ async function storeAccess(
   return false;
 }
 
+/** Whether the trigger still holds the exact active grant revision the card showed. */
+async function keepAccess(
+  grants: ReturnType<SubscribeToolDeps['grants']>,
+  identity: SubscriptionIdentity,
+  revision: string,
+): Promise<boolean> {
+  try {
+    const { state, revision: current } = await grants.view(identity);
+    return state === 'active' && current === revision;
+  } catch (error) {
+    if (!(error instanceof RunGrantError)) throw error;
+    return false;
+  }
+}
+
 const sameItem = (watch: Watch, reference: string): boolean =>
   watch.label.toLowerCase() === reference.toLowerCase();
 
@@ -486,7 +504,9 @@ async function subscribe(
     const current = await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser);
     if (current !== 'limit' && key(current) !== args.approvalKey) return changed();
   }
-  const choice = typeof approval?.access === 'object' ? approval.access : undefined;
+  const choice = grantChoice(approval?.access);
+  const isKeep = isKeepAccess(approval?.access);
+  const kept = keepRevision(approval?.access);
   const identity = (id: string): SubscriptionIdentity => ({
     subscriptionId: id,
     ownerId: userId,
@@ -514,7 +534,7 @@ async function subscribe(
     return ACCESS_CHANGED;
   }
   const subscription =
-    run.preview || !found
+    run.preview || !found || isKeep
       ? await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)
       : await deps.subscriptions.adopt(userId, draft, setup.maxPerUser, grant);
   if (subscription === 'limit') {
@@ -522,6 +542,9 @@ async function subscribe(
       'person_limit_reached',
       `The person has as many event triggers as they may. They can remove one: ${linkTo(deps, '')}`,
     );
+  }
+  if (!run.preview && found && isKeep && (kept == null || subscription == null)) {
+    return ACCESS_CHANGED;
   }
   if (args.approvalKey && key(subscription) !== args.approvalKey) return changed();
   if (subscription != null && (!subscription.enabled || !subscription.watch)) {
@@ -554,6 +577,12 @@ async function subscribe(
   ) {
     return ACCESS_CHANGED;
   }
+  if (
+    isKeep &&
+    (kept == null || !(await keepAccess(deps.grants(), identity(subscription.id), kept)))
+  ) {
+    return ACCESS_CHANGED;
+  }
   const needs = openNeeds(args.needs, approval?.access);
   const link = subscriptionLink(deps, subscription.id);
   const added = await deps.watches.add(
@@ -577,9 +606,10 @@ async function subscribe(
     {
       max: allowed.maxPerChat,
       ttlMs: days * DAY_MS,
+      ...(kept != null && { grantRevision: kept }),
     },
   );
-  if (!added.ok) return LIMIT;
+  if (!added.ok) return added.error.code === 'access_changed' ? ACCESS_CHANGED : LIMIT;
   // The webhook that covers the item may have been made for a trigger that needs fewer events.
   if (connection.kind === 'github_token') await deps.changed(connection.id);
   const missing = undelivered(subscription, subscription.bots || added.value.bots === true);

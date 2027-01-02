@@ -321,7 +321,7 @@ it('adds to what is there already, and leaves it alone when kept', async () => {
   await run({}, 'call_1');
   const { revision, expiresAtMs } = await service.view(identity);
   expect(expiresAtMs).toBeLessThanOrEqual(Date.now() + 48 * HOUR);
-  decide('call_2', 'keep');
+  decide('call_2', { keep: revision! });
   await run({ item: 'acme/widget#43' }, 'call_2');
   expect((await service.view(identity)).revision).toBe(revision);
   decide('call_3', await choose(['web_search', 'execute_code']));

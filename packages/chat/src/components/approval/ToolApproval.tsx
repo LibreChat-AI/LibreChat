@@ -1,4 +1,4 @@
-import { useId, useContext, useEffect, useMemo } from 'react';
+import { useId, useState, useContext, useEffect, useMemo, useCallback } from 'react';
 import { useAtom } from 'jotai';
 import { cn, Button, useLocalize, TextareaAutosize } from '@librechat/client';
 import {
@@ -137,6 +137,13 @@ export default function ToolApproval({
   const deferToComposer = surface === 'thread' && composerPresents;
   const isFollow = renderFollowChoice != null && asksForTools({ subscribe, schedule });
   const canAllowAlways = approval.allow_always === true && allowedDecisions.includes('approve');
+  const [readyFor, setReadyFor] = useState<string | null>(null);
+  const readyKey = `${actionId}:${toolCallId}`;
+  const accessReady = !isFollow || readyFor === readyKey;
+  const onAccessReady = useCallback(
+    (ready: boolean) => setReadyFor(ready ? readyKey : null),
+    [readyKey],
+  );
   const {
     registerToolCall,
     unregisterToolCall,
@@ -226,6 +233,10 @@ export default function ToolApproval({
       setDecision(actionId, toolCallId, null);
       return;
     }
+    if (active === 'approve' && allowAlways && !accessReady) {
+      setDecision(actionId, toolCallId, null);
+      return;
+    }
     /** "Always allow" answers for later calls too, so it changes no tool access. */
     const choice = isFollow && !allowAlways ? { access } : undefined;
     if (active === 'approve' && choice != null && access == null) {
@@ -279,6 +290,7 @@ export default function ToolApproval({
     access,
     isFollow,
     allowAlways,
+    accessReady,
     editText,
     responseText,
     reason,
@@ -453,6 +465,7 @@ export default function ToolApproval({
             active: allowAlways ? null : active,
             onDecide: (decision, access) =>
               updateDecisionDraft({ active: decision, access, allowAlways: false }),
+            onReady: onAccessReady,
           })}
         <div className="flex flex-wrap gap-1.5 empty:hidden">
           {(isFollow ? [] : allowedDecisions).map((decision) => {
@@ -479,7 +492,7 @@ export default function ToolApproval({
             <Button
               size="compact"
               variant={toggle}
-              disabled={locked}
+              disabled={locked || !accessReady}
               aria-pressed={allowAlways}
               aria-describedby={allowAlwaysHintId}
               onClick={() =>

@@ -1,12 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
-  createModels,
-  createWatches,
-  createConnections,
-  createSubscriptions,
-} from '@librechat/data-schemas';
-import {
   SUBSCRIBE,
   UNSUBSCRIBE,
   Permissions,
@@ -14,9 +8,18 @@ import {
   AgentCapabilities,
   FIND_SUBSCRIPTIONS,
 } from 'librechat-data-provider';
+import {
+  createModels,
+  createWatches,
+  createConnections,
+  createSubscriptions,
+  createSubscriptionGrantStorage,
+} from '@librechat/data-schemas';
 import type {
   Watch,
   Connection,
+  FollowAccess,
+  SubscriptionIdentity,
   TAutomationLimits,
   TSubscribeToolsConfig,
 } from 'librechat-data-provider';
@@ -38,6 +41,7 @@ import {
 import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
 import { createAutomationReview } from '~/agents/automations/approval';
+import { createRunGrantService } from '~/agents/authority/service';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { withRunTicket } from '~/agents/host/context';
 import { asTurn } from '~/agents/chat/turn.helper';
@@ -990,5 +994,133 @@ describe('who gets the tools', () => {
     expect((await open(unattended)).toolNames).toEqual([FIND_SUBSCRIPTIONS, UNSUBSCRIBE]);
     const allowed = { ...unattended, toolApproval: { allow: [SUBSCRIBE] } };
     expect((await open(allowed)).toolNames).toEqual(ALL);
+  });
+
+  describe('keeping stored tool access', () => {
+    const PULL_43 = 'https://github.com/acme/widget/pull/43';
+
+    async function withGrant() {
+      const userId = newUser();
+      await connect();
+      let nowMs = Date.now();
+      const now = () => nowMs;
+      const service = createRunGrantService<SubscriptionIdentity>({
+        storage: createSubscriptionGrantStorage(mongoose, { now }),
+        now,
+        listed: true,
+        getLimits: async () => ({ enabled: true, maxLifetimeHours: 168, requireAfterMs: 0 }),
+        canUse: async () => true,
+        resolveEnrollment: async () => [],
+        resolveTools: async () => [{ agentId: AGENT, tools: ['execute_code', 'web_search'] }],
+      });
+      let currentAccess: FollowAccess | undefined;
+      const jobs = {
+        getJobStore: () => ({
+          getJob: async () =>
+            currentAccess == null
+              ? null
+              : ({
+                  userId,
+                  resolvedToolApprovals: [
+                    {
+                      toolCallId: 'call-keep',
+                      access: currentAccess,
+                      approval: { actionId: 'a', allowed_decisions: [], decision: 'approve' },
+                    },
+                  ],
+                } as never),
+        }),
+      };
+      const run = await open({ userId, deps: { grants: () => service, jobs } });
+      const callKeep = async (item: string, access: unknown) => {
+        currentAccess = access as FollowAccess;
+        const tool = await run.resolve(SUBSCRIBE)?.();
+        const res = await tool!.invoke(
+          { id: 'call-keep', name: SUBSCRIBE, args: { item }, type: 'tool_call' },
+          { configurable: { requestBody: { messageId: 'm1', conversationId: CHAT } } },
+        );
+        return JSON.parse(String(res.content ?? res)) as Outcome;
+      };
+      const idOf = (subscriptionId: string): SubscriptionIdentity => ({
+        subscriptionId,
+        ownerId: userId,
+        tenantId: null,
+        agentId: AGENT,
+        invocationMode: 'delegated',
+      });
+      const draft = await service.draft(idOf('draft'));
+      await callKeep(PULL, {
+        offerDigest: draft.offer!.digest,
+        expectedRevision: null,
+        lifetimeHours: 48,
+        allow: {},
+        tools: ['web_search'],
+      });
+      const [sub] = await run.made();
+      const identity = idOf(sub.id);
+      const grant = async (tools: string[], lifetimeHours = 48) => {
+        const shown = await service.view(identity);
+        return (
+          await service.confirm(identity, {
+            offerDigest: shown.offer!.digest,
+            expectedRevision: shown.revision,
+            lifetimeHours,
+            allow: {},
+            tools,
+          })
+        ).revision!;
+      };
+      return {
+        run,
+        sub,
+        identity,
+        service,
+        callKeep,
+        grant,
+        advance: (ms: number) => (nowMs += ms),
+      };
+    }
+
+    it('creates nothing when the kept revision changed, was revoked, ended, or omitted revision', async () => {
+      const { run, sub, identity, service, callKeep, grant, advance } = await withGrant();
+      const rev1 = (await service.view(identity)).revision!;
+      const rev2 = await grant(['execute_code', 'web_search']);
+      expect(await callKeep(PULL_43, { keep: rev1 })).toMatchObject({
+        error: { code: 'access_changed' },
+      });
+      await service.revoke(identity, rev2);
+      expect(await callKeep(PULL_43, { keep: rev2 })).toMatchObject({
+        error: { code: 'access_changed' },
+      });
+      const rev3 = await grant(['web_search'], 1);
+      advance(2 * 60 * 60 * 1000);
+      expect(await callKeep(PULL_43, { keep: rev3 })).toMatchObject({
+        error: { code: 'access_changed' },
+      });
+      const rev4 = await grant(['web_search'], 24);
+      expect(await callKeep(PULL_43, 'keep')).toMatchObject({ error: { code: 'access_changed' } });
+      expect(await run.held()).toHaveLength(1);
+      await run.subscriptions.remove(sub.id, run.userId);
+      expect(await callKeep(PULL_43, { keep: rev4 })).toMatchObject({
+        error: { code: 'access_changed' },
+      });
+      expect(await run.made()).toEqual([]);
+      expect(await run.held()).toEqual([]);
+    });
+
+    it('keeps exactly the shown grant when its revision still stands', async () => {
+      const { run, identity, service, callKeep } = await withGrant();
+      const before = await service.view(identity);
+      expect((await callKeep(PULL_43, { keep: before.revision! })).subscribed).toBeDefined();
+      const watches = await run.held();
+      expect(watches).toHaveLength(2);
+      expect(watches[1].tools).toBeUndefined();
+      const after = await service.view(identity);
+      expect(after).toMatchObject({
+        revision: before.revision,
+        expiresAtMs: before.expiresAtMs,
+        tools: expect.objectContaining({ allowed: ['web_search'] }),
+      });
+    });
   });
 });
