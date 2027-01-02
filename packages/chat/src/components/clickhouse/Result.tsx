@@ -1,5 +1,5 @@
 import { useLocalize } from '@librechat/client';
-import { Container, Panel, Separator, Text } from '@clickhouse/click-ui';
+import { Container, Panel, Text } from '@clickhouse/click-ui';
 import type { ReactElement, ReactNode } from 'react';
 import type { ParsedOutput, Row } from './types';
 import { formatValue, isFilled } from './format';
@@ -87,24 +87,21 @@ function KeyValues({ values }: { values: Row }): ReactElement {
   const entries = Object.entries(values).filter(([, value]) => isFilled(value));
   return (
     <Box padding="sm">
-      <dl className="m-0 max-h-[400px] w-full overflow-auto">
-        {entries.map(([name, value], i) => (
-          <div key={name} className="w-full">
-            <div className="flex gap-3 py-1.5">
-              <Text
-                component="dt"
-                size="xs"
-                color="muted"
-                weight="medium"
-                className="w-36 shrink-0 break-words sm:w-40"
-              >
-                {name}
-              </Text>
-              <Text component="dd" size="xs" className="m-0 min-w-0 flex-1 break-words">
-                {formatValue(value, labels)}
-              </Text>
-            </div>
-            {i < entries.length - 1 && <Separator size="xs" />}
+      <dl className="ch-kv m-0 max-h-[400px] w-full overflow-auto">
+        {entries.map(([name, value]) => (
+          <div key={name} className="flex w-full gap-3 py-1.5">
+            <Text
+              component="dt"
+              size="xs"
+              color="muted"
+              weight="medium"
+              className="w-36 shrink-0 break-words sm:w-40"
+            >
+              {name}
+            </Text>
+            <Text component="dd" size="xs" className="m-0 min-w-0 flex-1 break-words">
+              {formatValue(value, labels)}
+            </Text>
           </div>
         ))}
       </dl>

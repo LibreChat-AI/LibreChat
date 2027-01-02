@@ -94,12 +94,23 @@ export function Table({ rows }: { rows: Row[] }): ReactElement {
     (row: number, column: number) => setFocus(clamp(row, column)),
     [clamp],
   );
-  const handlePageChange = useCallback((next: number) => {
-    setPage(next);
-    setFocus({ row: (next - 1) * PAGE_SIZE + 1, column: 0 });
-  }, []);
-
   const root = useRef<HTMLDivElement>(null);
+  const resetScroll = useCallback(() => {
+    const outer = root.current?.querySelector<HTMLElement>(SCROLLING_PART);
+    if (outer) {
+      outer.scrollTop = 0;
+      outer.scrollLeft = 0;
+    }
+  }, []);
+  const handlePageChange = useCallback(
+    (next: number) => {
+      resetScroll();
+      setPage(next);
+      setFocus({ row: (next - 1) * PAGE_SIZE + 1, column: 0 });
+    },
+    [resetScroll],
+  );
+
   /* The grid moves the focus from its scrolling part to itself at every key. With both as stops for
      Tab, Tab would go from one to the other without end. Also compensate for a classic horizontal
      scrollbar when wide tables would otherwise cover the bottom of a short page. */
@@ -116,9 +127,14 @@ export function Table({ rows }: { rows: Row[] }): ReactElement {
     setScrollbar((prev) => (prev === bar ? prev : bar));
   }, []);
 
+  const prevPage = useRef(current);
   useEffect(() => {
+    if (prevPage.current !== current) {
+      prevPage.current = current;
+      resetScroll();
+    }
     syncGrid();
-  }, [current, columns.length, syncGrid]);
+  }, [current, columns.length, resetScroll, syncGrid]);
 
   const gridHeight = Math.min(
     visible.length * ROW_HEIGHT + HEADER_HEIGHT + scrollbar,
@@ -183,7 +199,6 @@ export function Table({ rows }: { rows: Row[] }): ReactElement {
       >
         <div className="w-full" style={{ height: `${gridHeight}px` }}>
           <Grid
-            key={current}
             cell={Cell}
             rowStart={rowStart}
             rowCount={visible.length}

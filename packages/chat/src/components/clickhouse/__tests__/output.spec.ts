@@ -94,40 +94,71 @@ describe('parseOutput', () => {
     expect(result.error).toBe(false);
   });
 
-  it('recognizes object, list, empty-object and empty-message errors without flagging query columns', () => {
-    expect(parseOutput('{"error":{"code":60,"message":"Table missing"}}')).toMatchObject({
-      error: true,
-      errorMessage: '60: Table missing',
-    });
-    expect(parseOutput('{"result":{"error":{"code":60,"message":"Table missing"}}}')).toMatchObject(
-      { error: true, errorMessage: '60: Table missing' },
-    );
-    expect(parseOutput('{"error":["bad column","bad type"]}')).toMatchObject({
-      error: true,
-      errorMessage: 'bad column\nbad type',
-    });
-    expect(parseOutput('{"error":{}}')).toMatchObject({ error: true, errorMessage: undefined });
-    expect(parseOutput('{"status":"error","message":""}')).toMatchObject({
-      error: true,
-      errorMessage: undefined,
-    });
-    for (const ok of [
-      '{"error":null,"data":[{"id":1}]}',
-      '{"error":[],"data":[{"id":1}]}',
-      '[{"error":"timeout","status":"error","message":"retrying"}]',
+  it.each([
+    ['{"error":"boom","query":"SELECT 1"}', undefined, { error: true, errorMessage: 'boom' }],
+    ['{"error":"boom","query_id":"q"}', undefined, { error: true, errorMessage: 'boom' }],
+    ['{"error":"boom","data":[]}', undefined, { error: true, errorMessage: 'boom' }],
+    ['{"error":"boom","rows":0}', undefined, { error: true, errorMessage: 'boom' }],
+    [
+      '{"result":{"status":"error","message":"x","query_id":"q"}}',
+      undefined,
+      { error: true, errorMessage: 'x' },
+    ],
+    ['{"status":"error","message":"x","query":"q"}', undefined, { error: true, errorMessage: 'x' }],
+    ['{"data":[{"id":1}],"error":"partial"}', undefined, { error: true, errorMessage: 'partial' }],
+    ['{"error":"x","status":"ok"}', undefined, { error: true, errorMessage: 'x' }],
+    [
       '{"id":1,"error":"timeout","status":"error","message":"retrying"}',
-      '{"status":"ok","error":"none","message":"done"}',
-    ]) {
-      expect(parseOutput(ok).error).toBe(false);
-    }
-    expect(parseOutput('{"code":497,"detail":"Denied"}', { failed: true })).toMatchObject({
-      error: true,
-      errorMessage: '497: Denied',
-    });
-    expect(parseOutput('Connection refused', { failed: true })).toMatchObject({
-      error: true,
-      errorMessage: 'Connection refused',
-    });
+      undefined,
+      { error: true, errorMessage: 'timeout' },
+    ],
+    [
+      '{"error":{"code":60,"message":"Table missing"}}',
+      undefined,
+      { error: true, errorMessage: '60: Table missing' },
+    ],
+    [
+      '{"result":{"error":{"code":60,"message":"Table missing"}}}',
+      undefined,
+      { error: true, errorMessage: '60: Table missing' },
+    ],
+    [
+      '{"error":["bad column","bad type"]}',
+      undefined,
+      { error: true, errorMessage: 'bad column\nbad type' },
+    ],
+    ['{"error":{}}', undefined, { error: true, errorMessage: undefined }],
+    ['{"status":"error","message":""}', undefined, { error: true, errorMessage: undefined }],
+    ['{"error":null,"data":[{"id":1}]}', undefined, { error: false }],
+    ['{"error":[],"data":[{"id":1}]}', undefined, { error: false }],
+    ['[{"error":"timeout","status":"error","message":"retrying"}]', undefined, { error: false }],
+    ['{"error":5}', undefined, { error: false, rows: [{ error: 5 }] }],
+    ['{"result":{"error":5}}', undefined, { error: false, rows: [{ error: 5 }] }],
+    ['{"id":1,"error":{"code":1,"message":"x"}}', undefined, { error: false }],
+    [
+      '[{"name":"a","n":1},{"name":"b","n":2}]',
+      { failed: true },
+      { error: true, errorMessage: undefined },
+    ],
+    [
+      '{"result":{"id":"s1","name":"prod","state":"running"}}',
+      { failed: true },
+      { error: true, errorMessage: undefined },
+    ],
+    [
+      '{"name":"prod","title":"Main","type":"service"}',
+      { failed: true },
+      { error: true, errorMessage: undefined },
+    ],
+    [
+      '{"code":497,"detail":"Denied"}',
+      { failed: true },
+      { error: true, errorMessage: '497: Denied' },
+    ],
+    ['{"error":5}', { failed: true }, { error: true, errorMessage: '5' }],
+    ['Connection refused', { failed: true }, { error: true, errorMessage: 'Connection refused' }],
+  ])('classifies error shapes and failed outputs: %s', (input, options, expected) => {
+    expect(parseOutput(input, options)).toMatchObject(expected);
   });
 
   it('keeps 64-bit integer digits and avoids zero-column rows for empty objects', () => {

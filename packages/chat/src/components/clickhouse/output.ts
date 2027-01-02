@@ -10,8 +10,9 @@ const toNumber = (value: unknown): number | undefined =>
 
 const MAX_ERROR_DEPTH = 6;
 const MCP_RESULT_KEYS = new Set(['content', 'isError', 'structuredContent', '_meta']);
+const ERROR_FIELDS = ['message', 'error', 'Error', 'detail', 'details'] as const;
 const ERROR_ENVELOPE_KEYS = new Set(
-  'error Error status statusCode status_code code errorCode error_code message detail details type name reason title hint stack trace exception cause requestId request_id ok success'.split(
+  'error Error status statusCode status_code code errorCode error_code message detail details type reason hint stack trace exception cause requestId request_id queryId query_id ok success'.split(
     ' ',
   ),
 );
@@ -31,37 +32,30 @@ export function extractMetrics(result: Row): QueryMetrics | undefined {
   };
 }
 
-function asText(value: unknown): string | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(value);
-  }
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
 function codeOf(record: Row): string | undefined {
-  const direct = asText(
-    record.code ?? record.errorCode ?? record.error_code ?? record.statusCode ?? record.status_code,
-  );
-  if (direct) {
-    return direct;
+  const raw =
+    record.code ?? record.errorCode ?? record.error_code ?? record.statusCode ?? record.status_code;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return String(raw);
   }
-  const { status } = record;
-  if (typeof status === 'number' && Number.isFinite(status)) {
-    return String(status);
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.trim();
   }
+  const status = typeof record.status === 'number' ? String(record.status) : record.status;
   return typeof status === 'string' && /^\d+$/.test(status.trim()) ? status.trim() : undefined;
 }
 
-function prefixCode(code: string | undefined, message: string): string {
-  if (!code || message.startsWith(`${code}:`) || message.startsWith(`${code} `)) {
-    return message;
-  }
-  return `${code}: ${message}`;
-}
+const prefixCode = (code: string | undefined, message: string): string =>
+  !code || message.startsWith(`${code}:`) || message.startsWith(`${code} `)
+    ? message
+    : `${code}: ${message}`;
 
-/** Whether a plain object is an error envelope rather than a query row with an `error` or `status` column. */
+const withCode = (record: Row, message?: string, fallbackCode?: string): string | undefined =>
+  message ? prefixCode(codeOf(record) ?? fallbackCode, message) : undefined;
+
+/** Whether a plain object looks like an error envelope rather than a query row or data record. */
 function isErrorEnvelope(record: Row): boolean {
-  if (record.jsonrpc === '2.0' && hasErrorValue(record.error)) {
+  if (record.jsonrpc === '2.0' && record.error != null && record.error !== false) {
     return true;
   }
   const { status } = record;
@@ -84,32 +78,19 @@ function isErrorEnvelope(record: Row): boolean {
   );
 }
 
-function hasErrorValue(value: unknown): boolean {
-  if (value == null || value === false) {
-    return false;
-  }
-  if (typeof value === 'string') {
-    return value.trim().length > 0;
-  }
-  if (typeof value === 'number') {
-    return value !== 0;
-  }
-  return !Array.isArray(value) || value.length > 0;
-}
-
-function parseWrappedError(message: string, depth: number): string {
+function parseWrapped(message: string, depth: number): string {
   const json = depth < MAX_ERROR_DEPTH ? message.match(/\{[\s\S]*\}/) : null;
   if (!json) {
     return message;
   }
   try {
     const inner: unknown = parseJson(json[0]);
-    if (!isPlainObject(inner)) {
-      return message;
-    }
-    const extracted = extractErrorText(inner, depth + 1);
+    const extracted = isPlainObject(inner) ? extractErrorText(inner, depth + 1) : undefined;
     if (extracted) {
-      const http = codeOf(inner) === undefined ? message.match(/HTTP (\d+)/)?.[1] : undefined;
+      const http =
+        isPlainObject(inner) && codeOf(inner) === undefined
+          ? message.match(/HTTP (\d+)/)?.[1]
+          : undefined;
       return prefixCode(http, extracted);
     }
   } catch {
@@ -118,26 +99,16 @@ function parseWrappedError(message: string, depth: number): string {
   return message;
 }
 
-function firstErrorText(values: unknown[], depth = 0): string | undefined {
-  for (const field of values) {
-    const text = extractErrorText(field, depth);
-    if (text) {
-      return text;
-    }
-  }
-  return undefined;
-}
-
-/** Readable text from an error string, structured error object, or list of errors. */
+/** Readable text from an error string, structured error object, or error list. */
 function extractErrorText(value: unknown, depth = 0): string | undefined {
   if (depth >= MAX_ERROR_DEPTH || value == null || typeof value === 'boolean') {
     return undefined;
   }
   if (typeof value === 'string') {
-    return parseWrappedError(value, depth).trim() || undefined;
+    return parseWrapped(value, depth).trim() || undefined;
   }
   if (typeof value === 'number') {
-    return String(value);
+    return Number.isFinite(value) && value !== 0 ? String(value) : undefined;
   }
   if (Array.isArray(value)) {
     const parts = value
@@ -148,49 +119,86 @@ function extractErrorText(value: unknown, depth = 0): string | undefined {
   if (!isPlainObject(value)) {
     return undefined;
   }
-  const code = codeOf(value);
-  const text =
-    firstErrorText(
-      [
-        value.message,
-        value.error,
-        value.Error,
-        value.detail,
-        value.details,
-        value.reason,
-        value.title,
-      ],
-      depth + 1,
-    ) ?? asText(value.type ?? value.name);
-  return text ? prefixCode(code, text) : undefined;
+  for (const field of [
+    value.message,
+    value.error,
+    value.Error,
+    value.detail,
+    value.details,
+    value.reason,
+  ]) {
+    const text = extractErrorText(field, depth + 1);
+    if (text) {
+      return withCode(value, text);
+    }
+  }
+  return undefined;
 }
 
-function readEnvelopeError(record: Row): { error: true; errorMessage?: string } | null {
-  if (!isErrorEnvelope(record)) {
+/** Newly supported error shapes (object, list, true, empty object, or code+message) on envelopes. */
+function readStructuredError(
+  record: Row,
+  allowString = false,
+): { error: true; errorMessage?: string } | null {
+  const value = record.error ?? record.Error;
+  if (value == null || value === false || !isErrorEnvelope(record)) {
     return null;
   }
-  const value = record.error ?? record.Error;
-  if (hasErrorValue(value)) {
-    const extracted =
-      typeof value === 'boolean'
-        ? extractErrorText({ ...record, error: undefined, Error: undefined })
-        : extractErrorText(value);
-    const text = extracted ?? firstErrorText([record.message, record.detail, record.details]);
-    return { error: true, errorMessage: text ? prefixCode(codeOf(record), text) : undefined };
+  const companion = extractErrorText({ ...record, error: undefined, Error: undefined });
+  if (typeof value === 'string') {
+    return allowString && value.trim()
+      ? { error: true, errorMessage: withCode(record, parseErrorMessage(value.trim())) }
+      : null;
   }
-  if (record.status === 'error') {
-    return {
-      error: true,
-      errorMessage: firstErrorText([record.message, record.detail, record.details]),
-    };
+  if (typeof value === 'number') {
+    return value !== 0 && companion
+      ? { error: true, errorMessage: withCode(record, companion, String(value)) }
+      : null;
+  }
+  if (value === true || isPlainObject(value) || (Array.isArray(value) && value.length > 0)) {
+    return { error: true, errorMessage: withCode(record, extractErrorText(value) ?? companion) };
   }
   return null;
 }
 
-/** The message inside an error that wraps a JSON body, such as `HTTP 400: {"error": ...}`. */
-export function parseErrorMessage(message: string): string {
-  return parseWrappedError(message, 0);
+function readError(
+  parsed: Row,
+  result: unknown,
+  failed: boolean,
+): { error: true; errorMessage?: string } | null {
+  if (isPlainObject(parsed)) {
+    const topError = parsed.error ?? parsed.Error;
+    if (typeof topError === 'string' && topError.trim()) {
+      return { error: true, errorMessage: parseErrorMessage(topError.trim()) };
+    }
+    const structured = readStructuredError(parsed);
+    if (structured) {
+      return structured;
+    }
+  }
+  if (isPlainObject(result)) {
+    if (result.status === 'error') {
+      return { error: true, errorMessage: extractErrorText(result) };
+    }
+    if (result !== parsed) {
+      const structured = readStructuredError(result, true);
+      if (structured) {
+        return structured;
+      }
+    }
+  }
+  if (!failed) {
+    return null;
+  }
+  const fromObject = (obj: unknown) =>
+    isPlainObject(obj) && (isErrorEnvelope(obj) || ERROR_FIELDS.some((key) => obj[key] != null))
+      ? extractErrorText(obj)
+      : undefined;
+  return { error: true, errorMessage: fromObject(result) ?? fromObject(parsed) };
 }
+
+/** The message inside an error that wraps a JSON body, such as `HTTP 400: {"error": ...}`. */
+export const parseErrorMessage = (message: string): string => parseWrapped(message, 0);
 
 /** The list a result is about: its `data`, or its only list when little else is beside it. */
 export function unwrapData(result: Row): unknown {
@@ -274,9 +282,11 @@ function extractTextError(message: string): string | undefined {
   if (trimmed.startsWith('{')) {
     try {
       const inner: unknown = parseJson(trimmed);
-      const envelope = isPlainObject(inner) ? readEnvelopeError(inner) : null;
-      if (envelope) {
-        return envelope.errorMessage;
+      if (isPlainObject(inner)) {
+        const hit = readError(inner, inner.result ?? inner, false);
+        if (hit) {
+          return extractErrorText(inner) ?? hit.errorMessage;
+        }
       }
     } catch {
       /* Not JSON. */
@@ -373,21 +383,10 @@ export function parseOutput(text: string, options?: { failed?: boolean }): Parse
           }
         : { error: false, raw };
     }
-    const topError = isPlainObject(parsed) ? readEnvelopeError(parsed) : null;
-    if (topError) {
-      return { ...topError, raw };
-    }
     const result = parsed.result ?? parsed;
-    const resultError = isPlainObject(result) ? readEnvelopeError(result) : null;
-    if (resultError) {
-      return { ...resultError, raw };
-    }
-    if (failed) {
-      return {
-        error: true,
-        errorMessage: extractErrorText(result) ?? extractErrorText(parsed),
-        raw,
-      };
+    const failure = readError(parsed, result, failed);
+    if (failure) {
+      return { ...failure, raw };
     }
     return isRecord(result) ? { error: false, ...parseResult(result), raw } : { error: false, raw };
   } catch {
