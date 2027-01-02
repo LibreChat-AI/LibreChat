@@ -1,7 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Chip } from '@librechat/client';
 import { CircleX, Unplug } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
+import { dataService } from 'librechat-data-provider';
 import { announceOAuthSettled } from '~/data-provider';
 import { oauthErrorKey } from './reason';
 import { useLocalize } from '~/hooks';
@@ -16,12 +17,28 @@ export default function OAuthError() {
 
   // A bound integration callback names its flow. MCP refusals have no flow id.
   const cancelled = error === 'access_denied' && !!flowId && !serverName;
+  const mismatch = error === 'account_mismatch' && !!flowId && !serverName;
+  /** `undefined` while asking the server, `null` when unavailable or unverified. */
+  const [expected, setExpected] = useState<string | null | undefined>(mismatch ? undefined : null);
 
   useEffect(() => {
     /** Ends the watch on this sign-in in the window that started it, which no longer polls. */
     announceOAuthSettled({ outcome: 'failed', flowId, error });
     if (cancelled) window.close();
   }, [flowId, error, cancelled]);
+
+  useEffect(() => {
+    if (!mismatch || !flowId) return setExpected(null);
+    let stopped = false;
+    setExpected(undefined);
+    dataService
+      .getIntegrationMismatch(flowId)
+      .then((res) => !stopped && setExpected(res?.expected?.trim() || null))
+      .catch(() => !stopped && setExpected(null));
+    return () => {
+      stopped = true;
+    };
+  }, [mismatch, flowId]);
 
   if (cancelled) {
     return (
@@ -40,7 +57,13 @@ export default function OAuthError() {
           <span className="text-text-primary">{serverName}</span>
         </Chip>
       )}
-      <p className="text-text-secondary text-sm">{localize(oauthErrorKey(error))}</p>
+      {expected !== undefined && (
+        <p className="text-text-secondary text-sm">
+          {mismatch && expected
+            ? localize('com_ui_oauth_error_account_mismatch_named', { 0: expected })
+            : localize(oauthErrorKey(error))}
+        </p>
+      )}
     </Shell>
   );
 }

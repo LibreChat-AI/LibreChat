@@ -391,6 +391,7 @@ export enum MutationKeys {
   connectIntegration = 'connectIntegration',
   setIntegrationDefault = 'setIntegrationDefault',
   disconnectIntegration = 'disconnectIntegration',
+  clearIntegrationNotice = 'clearIntegrationNotice',
   connectPullRequestAccount = 'connectPullRequestAccount',
   disconnectPullRequestAccount = 'disconnectPullRequestAccount',
 }

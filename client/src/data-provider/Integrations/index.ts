@@ -108,6 +108,44 @@ export function useDefaultIntegrationMutation() {
   );
 }
 
+export function useClearIntegrationNoticeMutation() {
+  const queryClient = useQueryClient();
+  return useMutation<
+    { cleanupFailed?: boolean; cleanupNotice?: string } | void,
+    unknown,
+    string | undefined,
+    number
+  >({
+    mutationKey: [MutationKeys.clearIntegrationNotice],
+    mutationFn: (id) => dataService.clearIntegrationNotice(id),
+    onMutate: async () => {
+      const session = pullRequestSignInSession();
+      await queryClient.cancelQueries([QueryKeys.integrations], { exact: true });
+      return session;
+    },
+    onSuccess: (result, id, session) => {
+      if (session !== pullRequestSignInSession()) return;
+      queryClient.setQueryData<TIntegrationList>([QueryKeys.integrations], (current) => {
+        if (!current) return current;
+        if (result?.cleanupFailed && result.cleanupNotice) {
+          return { ...current, cleanupFailed: true, cleanupNotice: result.cleanupNotice };
+        }
+        if (!current.cleanupFailed || (id && current.cleanupNotice && current.cleanupNotice !== id))
+          return current;
+        const { cleanupFailed: _cleared, cleanupNotice: _notice, ...rest } = current;
+        return rest;
+      });
+    },
+    onError: () => {
+      /* Keep the warning visible when dismissal fails; the caller notifies the user. */
+    },
+    onSettled: (_data, _error, _vars, session) => {
+      if (session !== pullRequestSignInSession()) return;
+      void queryClient.invalidateQueries([QueryKeys.integrations]);
+    },
+  });
+}
+
 // A sign-in can publish its account before its event connection has been created.
 const setups = atom<string[]>([]);
 export function usePendingSetup(flow?: string) {

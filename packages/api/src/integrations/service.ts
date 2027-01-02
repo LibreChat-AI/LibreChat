@@ -38,6 +38,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** An access token this close to expiring is refreshed first. */
 const REFRESH_SKEW_MS = 60_000;
 
+/** Reconnecting an account finished under a different GitHub identity. */
+export class AccountMismatchError extends Error {
+  readonly code = 'account_mismatch';
+  readonly accountId: string;
+  constructor(accountId: string) {
+    super('Signed in to a different GitHub account');
+    this.name = 'AccountMismatchError';
+    this.accountId = accountId;
+  }
+}
+
 export type IntegrationFailureCode = 'not_connected' | 'expired' | 'reconnect' | 'pending';
 export type IntegrationTokenResult =
   | { ok: true; account: IntegrationAccount; token: string }
@@ -491,6 +502,17 @@ export function createIntegrationService({
     hasNotice(user: string): Promise<boolean> {
       return accounts.hasNotice(user);
     },
+    noticeId(user: string): Promise<string | null> {
+      return accounts.noticeId(user);
+    },
+    clearNotice(user: string, id?: string): Promise<string | null> {
+      return accounts.clearNotice(user, id);
+    },
+    async expectedAccount(userId: string, accountId: string): Promise<string | null> {
+      const account = await accounts.get(userId, accountId);
+      if (account == null || account.disconnecting) return null;
+      return account.account.login ?? account.account.name ?? null;
+    },
     async authorizationUrl(
       user: { id: string; tenantId?: string },
       gh: GitHubIntegration,
@@ -582,8 +604,9 @@ export function createIntegrationService({
     ): Promise<IntegrationAccount> {
       const { userId } = state;
       if (!(await store.isAgentTriggerPrincipalActive(userId))) throw new Error('Inactive user');
+      let target: IntegrationAccount | null = null;
       if (state.accountId) {
-        const target = await accounts.get(userId, state.accountId);
+        target = await accounts.get(userId, state.accountId);
         if (!target || target.disconnecting) throw new Error('The account is no longer connected');
       }
       const issued = await requestGitHubGrant(
@@ -615,6 +638,12 @@ export function createIntegrationService({
             getSafeErrorMetadata(error),
           ),
         );
+        if (target != null && profile.account.id !== target.account.id) {
+          const current = await accounts.get(userId, target.id);
+          if (current != null && !current.disconnecting) {
+            throw new AccountMismatchError(current.id);
+          }
+        }
         throw new Error('The account to re-consent is no longer connected');
       }
       const prior = existing ? await accounts.credential(userId, existing.id) : null;

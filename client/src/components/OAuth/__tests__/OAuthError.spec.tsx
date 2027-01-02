@@ -4,6 +4,15 @@ import { render, screen } from '@testing-library/react';
 import OAuthError from '../OAuthError';
 
 const mockAnnounce = jest.fn();
+const mockMismatch = jest.fn();
+
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getIntegrationMismatch: (...args: unknown[]) => mockMismatch(...args),
+  },
+}));
 
 jest.mock('~/data-provider', () => ({
   announceOAuthSettled: (settlement: unknown) => mockAnnounce(settlement),
@@ -11,7 +20,8 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, vars?: Record<string, string>) =>
+    vars ? `${key}:${Object.values(vars).join(',')}` : key,
 }));
 
 const renderAt = (path: string) =>
@@ -22,7 +32,27 @@ const renderAt = (path: string) =>
   );
 
 describe('OAuthError', () => {
-  beforeEach(() => mockAnnounce.mockReset());
+  beforeEach(() => {
+    mockAnnounce.mockReset();
+    mockMismatch.mockReset();
+  });
+
+  it('names an account mismatch without closing, and falls back when unverified', async () => {
+    const close = jest.spyOn(window, 'close').mockImplementation(() => {});
+    try {
+      mockMismatch.mockResolvedValueOnce({ expected: 'octo-dev' }).mockResolvedValueOnce({});
+      const first = renderAt('/oauth/error?error=account_mismatch&flow=flow-a');
+      expect(
+        await screen.findByText('com_ui_oauth_error_account_mismatch_named:octo-dev'),
+      ).toBeVisible();
+      expect(close).not.toHaveBeenCalled();
+      first.unmount();
+      renderAt('/oauth/error?error=account_mismatch&flow=flow-a');
+      expect(await screen.findByText('com_ui_oauth_error_account_mismatch')).toBeVisible();
+    } finally {
+      close.mockRestore();
+    }
+  });
 
   it('closes a cancelled connection without an opener and leaves instructions if closing fails', () => {
     const close = jest.spyOn(window, 'close').mockImplementation(() => {});

@@ -24,6 +24,7 @@ jest.mock('librechat-data-provider', () => ({
     startAgentEventInstall: jest.fn(),
     getIntegrations: jest.fn(),
     connectIntegration: jest.fn(),
+    clearIntegrationNotice: jest.fn(),
     createAgentEventTokenConnection: jest.fn(),
     getPullRequestConnection: jest.fn(),
     connectPullRequestAccount: jest.fn(),
@@ -693,5 +694,50 @@ describe('Detail', () => {
     } finally {
       open.mockRestore();
     }
+  });
+
+  it('names the expected account on a mismatch and dismisses the cleanup warning only on success', async () => {
+    const popup = offerSignIn();
+    jest.mocked(dataService.getIntegrations).mockResolvedValue({
+      ...offered,
+      accounts: [{ ...mine({ pulls: true }), status: 'expired' }],
+      cleanupFailed: true,
+      cleanupNotice: 'notice-1',
+    } as unknown as TIntegrationList);
+    jest.mocked(dataService.clearIntegrationNotice).mockRejectedValueOnce(new Error('down'));
+    const onOpenChange = jest.fn();
+    show({ onOpenChange });
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_integrations_account_reconnect' }),
+    );
+    await waitFor(() => expect(popup.location.href).toContain('authorize'));
+    fireEvent(
+      window,
+      new StorageEvent('storage', {
+        key: OAUTH_SETTLED_CHANNEL,
+        newValue: JSON.stringify({
+          outcome: 'failed',
+          flowId: started.flowId,
+          error: 'account_mismatch',
+        }),
+      }),
+    );
+    expect(
+      await screen.findByText('com_ui_oauth_error_account_mismatch_named:octocat'),
+    ).toBeVisible();
+    const dismiss = screen.getByRole('button', { name: 'Dismiss' });
+    await userEvent.click(dismiss);
+    expect(dataService.clearIntegrationNotice).toHaveBeenCalledWith('notice-1');
+    expect(screen.getByText('com_ui_integrations_cleanup_failed')).toBeVisible();
+    jest.mocked(dataService.clearIntegrationNotice).mockResolvedValueOnce(undefined);
+    jest.mocked(dataService.getIntegrations).mockResolvedValue({
+      ...offered,
+      accounts: [{ ...mine({ pulls: true }), status: 'expired' }],
+    } as unknown as TIntegrationList);
+    await userEvent.click(dismiss);
+    await waitFor(() =>
+      expect(screen.queryByText('com_ui_integrations_cleanup_failed')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('heading', { name: 'com_ui_pr_provider_github' })).toHaveFocus();
   });
 });

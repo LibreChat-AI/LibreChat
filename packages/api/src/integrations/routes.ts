@@ -1,4 +1,5 @@
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import { logger, getTenantId, tenantStorage } from '@librechat/data-schemas';
 import { EModelEndpoint, integrationFeatures } from 'librechat-data-provider';
 import type {
@@ -11,9 +12,9 @@ import type {
 import type { IntegrationAccounts, AppConfig } from '@librechat/data-schemas';
 import type { Request, Response, Router, RequestHandler } from 'express';
 import type { AppConfigUserLike, GetAppConfigOptions } from '~/app/service';
+import type { IntegrationService, IntegrationState } from './service';
 import type { PullRequestOAuthStore } from '~/pulls/oauth';
 import type { PullRequestFetch } from '~/pulls/shared';
-import type { IntegrationService } from './service';
 import type { GitHubIntegration } from './settings';
 import type { ServerRequest } from '~/types';
 import {
@@ -21,8 +22,16 @@ import {
   validateOAuthCsrf,
   setOAuthCsrfCookie,
   validateOAuthSession,
+  OAUTH_MISMATCH_COOKIE,
+  OAUTH_MISMATCH_MAX_AGE,
+  setOAuthMismatchCookie,
+  clearOAuthMismatchCookie,
 } from '~/oauth/csrf';
-import { INTEGRATION_OAUTH_CALLBACK_PATH, createIntegrationService } from './service';
+import {
+  AccountMismatchError,
+  createIntegrationService,
+  INTEGRATION_OAUTH_CALLBACK_PATH,
+} from './service';
 import { supportsIntegrationPulls, resolvePullRequestHost } from '~/pulls/settings';
 import { normalizeOAuthErrorCode } from '~/mcp/oauth/errors';
 import { createTermsRouteGate } from '~/middleware/terms';
@@ -31,6 +40,10 @@ import { resolveGitHubIntegration } from './settings';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { getSafeErrorMetadata } from '~/utils';
 import { getBasePath } from '~/utils/path';
+import { isRecord } from '~/pulls/shared';
+
+const MISMATCH_AUDIENCE = 'librechat:integration-mismatch';
+const MAX_MISMATCH_ENTRIES = 4;
 
 type Env = Readonly<Record<string, string | undefined>>;
 const pick = ({ host, client }: GitHubIntegration) => ({ host, client });
@@ -81,7 +94,58 @@ export function createIntegrationHandlers(deps: {
   const unauthorized = (res: Response) =>
     res.status(401).json({ error: 'Unauthorized', code: 'UNAUTHORIZED' });
 
+  type MismatchEntry = [string, string, number];
+
+  const readMismatch = (req: Request) => {
+    const raw = (req.cookies as Record<string, unknown> | undefined)?.[OAUTH_MISMATCH_COOKIE];
+    if (typeof raw !== 'string' || !raw || !deps.env.JWT_SECRET) return null;
+    try {
+      const claims: unknown = jwt.verify(raw, deps.env.JWT_SECRET, { audience: MISMATCH_AUDIENCE });
+      if (!isRecord(claims) || typeof claims.sub !== 'string' || !Array.isArray(claims.entries)) {
+        return null;
+      }
+      if (claims.t !== undefined && typeof claims.t !== 'string') return null;
+      const now = Date.now();
+      const entries = claims.entries.filter(
+        (e): e is MismatchEntry =>
+          Array.isArray(e) &&
+          typeof e[0] === 'string' &&
+          typeof e[1] === 'string' &&
+          typeof e[2] === 'number' &&
+          e[2] > now,
+      );
+      return { userId: claims.sub, tenantId: claims.t, entries };
+    } catch {
+      return null;
+    }
+  };
+
+  const recordMismatch = (
+    req: Request,
+    res: Response,
+    claims: IntegrationState,
+    account: string,
+  ) => {
+    if (!deps.env.JWT_SECRET) return;
+    const prior = readMismatch(req);
+    const same =
+      prior?.userId === claims.userId && (prior.tenantId ?? null) === (claims.tenantId ?? null);
+    const entries = [
+      ...(same ? prior.entries.filter(([f]) => f !== claims.flowId) : []),
+      [claims.flowId, account, Date.now() + OAUTH_MISMATCH_MAX_AGE] as MismatchEntry,
+    ].slice(-MAX_MISMATCH_ENTRIES);
+    setOAuthMismatchCookie(
+      res,
+      jwt.sign(
+        { sub: claims.userId, ...(claims.tenantId ? { t: claims.tenantId } : {}), entries },
+        deps.env.JWT_SECRET,
+        { audience: MISMATCH_AUDIENCE, expiresIn: Math.ceil(OAUTH_MISMATCH_MAX_AGE / 1000) },
+      ),
+    );
+  };
+
   async function finish(
+    req: Request,
     res: Response,
     claims: NonNullable<ReturnType<IntegrationService['verifyState']>>,
     code: string,
@@ -106,6 +170,11 @@ export function createIntegrationHandlers(deps: {
       await deps.service.complete(claims, code, gh);
       redirect(res, `/oauth/success?serverName=GitHub${flowParam(claims.flowId)}`);
     } catch (caught) {
+      if (caught instanceof AccountMismatchError) {
+        recordMismatch(req, res, claims, caught.accountId);
+        fail(res, caught.code, claims.flowId);
+        return;
+      }
       logger.warn('[Integrations] Connection callback failed', getSafeErrorMetadata(caught));
       fail(res, 'callback_failed', claims.flowId);
     }
@@ -119,14 +188,14 @@ export function createIntegrationHandlers(deps: {
         const gh = await configFor(req.user);
         const features = integrationFeatures.filter((f) => gh?.features[f]);
         const providers = gh ? [{ provider: 'github' as const, ...pick(gh), features }] : [];
-        const [accounts, failed] = await Promise.all([
+        const [accounts, notice] = await Promise.all([
           deps.service.list(userId, gh),
-          deps.service.hasNotice(userId),
+          deps.service.noticeId(userId),
         ]);
         const body: TIntegrationList = {
           providers,
           accounts,
-          ...(failed && { cleanupFailed: true }),
+          ...(notice && { cleanupFailed: true, cleanupNotice: notice }),
         };
         res.status(200).json(body);
       } catch (error) {
@@ -196,10 +265,60 @@ export function createIntegrationHandlers(deps: {
         return fail(res, 'invalid_state', claims.flowId);
       }
       if (claims.tenantId && current == null) {
-        await tenantStorage.run({ tenantId: claims.tenantId }, () => finish(res, claims, code));
+        await tenantStorage.run({ tenantId: claims.tenantId }, () =>
+          finish(req, res, claims, code),
+        );
         return;
       }
-      await finish(res, claims, code);
+      await finish(req, res, claims, code);
+    },
+
+    /** Returns the expected GitHub account name for a recent mismatch, only to its owner. */
+    async mismatch(req: Request, res: Response): Promise<void> {
+      res.setHeader('Cache-Control', 'no-store');
+      const flow = typeof req.query.flow === 'string' ? req.query.flow : '';
+      const stored = flow ? readMismatch(req) : null;
+      const entry = stored?.entries.find(([f]) => f === flow);
+      if (stored == null || entry == null) return void res.status(204).end();
+      if (!validateOAuthSession(req, stored.userId)) {
+        clearOAuthMismatchCookie(res);
+        return void res.status(204).end();
+      }
+      const current = getTenantId();
+      if (current != null && current !== stored.tenantId) return void res.status(204).end();
+      const read = async () => {
+        const user = await deps.getUser(stored.userId);
+        if (user == null || (user.tenantId ?? null) !== (stored.tenantId ?? null)) return null;
+        return deps.service.expectedAccount(stored.userId, entry[1]);
+      };
+      try {
+        const expected =
+          stored.tenantId && current == null
+            ? await tenantStorage.run({ tenantId: stored.tenantId }, read)
+            : await read();
+        if (!expected) return void res.status(204).end();
+        res.status(200).json({ expected });
+      } catch (error) {
+        logger.warn('[Integrations] Could not read expected account', getSafeErrorMetadata(error));
+        res.status(204).end();
+      }
+    },
+
+    async clearNotice(req: ServerRequest, res: Response): Promise<void> {
+      const userId = req.user?.id;
+      if (!userId) return void unauthorized(res);
+      const id = typeof req.query.id === 'string' && req.query.id ? req.query.id : undefined;
+      try {
+        const remaining = await deps.service.clearNotice(userId, id);
+        if (remaining) {
+          res.status(200).json({ cleanupFailed: true, cleanupNotice: remaining });
+          return;
+        }
+        res.status(204).end();
+      } catch (error) {
+        logger.error('[Integrations] Could not clear notice', getSafeErrorMetadata(error));
+        res.status(500).json({ error: 'Failed to clear notice', code: 'CLEAR_NOTICE_FAILED' });
+      }
     },
 
     async setDefault(req: ServerRequest, res: Response): Promise<void> {
@@ -311,7 +430,9 @@ export function createIntegrationRouter(deps: {
     handler as unknown as RequestHandler;
   const termsGate = createTermsRouteGate({ getAppConfig: deps.getAppConfig });
   router.get('/oauth/callback', deps.markNavigation, deps.callbackLimiter, handlers.callback);
+  router.get('/oauth/mismatch', deps.callbackLimiter, handlers.mismatch);
   router.get('/', deps.requireJwtAuth, authed(handlers.list));
+  router.delete('/notice', deps.requireJwtAuth, authed(handlers.clearNotice));
   router.get(
     '/:provider/connect',
     deps.requireJwtAuth,

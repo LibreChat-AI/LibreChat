@@ -106,6 +106,8 @@ export interface IntegrationAccounts {
   linked(user: string, lineage: string): Promise<boolean>;
   notice(user: string, expiresAt: Date): Promise<void>;
   hasNotice(user: string): Promise<boolean>;
+  noticeId(user: string): Promise<string | null>;
+  clearNotice(user: string, id?: string): Promise<string | null>;
   upsert(
     d: IntegrationAccountDraft,
     o?: { limit?: number; prior?: IntegrationAccountWithCredential | null },
@@ -393,16 +395,31 @@ export function createIntegrationAccounts(
     // GitHub grants span tenants. Expose only whether revoking a grant could affect a peer.
     async shared(account, departing) {
       return runAsSystem(async () => {
-        if (
-          await Model.exists({
-            id: { $ne: account.id },
-            provider: account.provider,
-            host: account.host,
-            'account.id': account.account.id,
-            $or: [{ clientId: account.clientId }, { clientId: null }],
-          }).read('primary')
-        )
-          return true;
+        const now = new Date();
+        const peer = await Model.aggregate([
+          {
+            $match: {
+              id: { $ne: account.id },
+              provider: account.provider,
+              host: account.host,
+              'account.id': account.account.id,
+              status: { $ne: 'expired' },
+              $or: [{ clientId: account.clientId }, { clientId: null }],
+            },
+          },
+          {
+            $lookup: {
+              from: 'tokens',
+              localField: 'credential.scope',
+              foreignField: 'scope',
+              as: 'token',
+            },
+          },
+          { $match: { 'token.expiresAt': { $gt: now } } },
+          { $limit: 1 },
+          { $project: { _id: 1 } },
+        ]).read('primary');
+        if (peer.length > 0) return true;
         // A sign-in reuses the scope, even when the GitHub identity changes. Only
         // a link to the current generation identifies it without opening a peer's grant.
         const legacy = await TokenModel.aggregate([
@@ -410,7 +427,7 @@ export function createIntegrationAccounts(
             $match: {
               type: 'pr_oauth',
               identifier: `${account.provider}:${account.host}`,
-              expiresAt: { $gt: new Date() },
+              expiresAt: { $gt: now },
             },
           },
           {
@@ -461,18 +478,40 @@ export function createIntegrationAccounts(
     async notice(user, expiresAt) {
       await Notice.updateOne(
         { user: requireUser(user), ...mine() },
-        { $set: { expiresAt } },
+        { $set: { expiresAt, id: randomUUID() } },
         { upsert: true },
       );
     },
+    async noticeId(user) {
+      const row = await Notice.findOne(
+        { user: requireUser(user), ...mine(), expiresAt: { $gt: new Date() } },
+        { id: 1 },
+      )
+        .read('primary')
+        .lean<{ _id: unknown; id?: string }>();
+      if (row == null) return null;
+      return row.id ?? String(row._id);
+    },
     async hasNotice(user) {
-      return (
-        (await Notice.exists({
-          user: requireUser(user),
-          ...mine(),
-          expiresAt: { $gt: new Date() },
-        })) != null
-      );
+      return (await accounts.noticeId(user)) != null;
+    },
+    async clearNotice(user, id) {
+      assertMutable('Clearing an integration notice');
+      const base = { user: requireUser(user), ...mine() };
+      const filter = id
+        ? {
+            ...base,
+            $or: [
+              { id },
+              ...(mongoose.Types.ObjectId.isValid(id)
+                ? [{ id: { $exists: false }, _id: new mongoose.Types.ObjectId(id) }]
+                : []),
+            ],
+          }
+        : base;
+      const removed = await Notice.deleteOne(filter);
+      if ((removed.deletedCount ?? 0) > 0 || !id) return null;
+      return accounts.noticeId(user);
     },
     async consent(draft, prior, { token, expiresInSeconds, limit }) {
       assertMutable('Storing an integration grant');
