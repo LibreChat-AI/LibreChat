@@ -111,7 +111,7 @@ async function fenceCommittedMCPMutation({ userId, serverName }) {
  * use; this snapshot keeps every replica authoritative in the meantime.
  */
 async function restoreRetainedServerCatalog({ userId, serverName, serverConfig, serverTools }) {
-  if (serverTools == null) {
+  if (serverTools == null || !serverConfig) {
     return;
   }
   try {
@@ -465,13 +465,8 @@ const updateMCPServerController = async (req, res) => {
      * to point OBO-minted tokens at an attacker-controlled endpoint. Adds,
      * modifies, and removes are all caught.
      */
-    const existingConfig = await getMCPServersRegistry().getServerConfig(
-      serverName,
-      userId,
-      undefined,
-      undefined,
-      { includeHidden: true },
-    );
+    const registry = getMCPServersRegistry();
+    const existingConfig = await registry.getStoredServerConfig(serverName, userId, req.user?.role);
     if (configHasObo(existingConfig) && !(await callerCanConfigureObo(req))) {
       if (violatesOboLockdown(existingConfig, validation.data)) {
         logger.warn(
@@ -492,14 +487,15 @@ const updateMCPServerController = async (req, res) => {
         .json({ message: 'Forbidden: Insufficient permissions to configure OBO' });
     }
 
-    const registry = getMCPServersRegistry();
     const parsedConfig = await registry.inspectServerUpdate(
       serverName,
       validation.data,
       'DB',
       userId,
     );
-    const retainedTools = await getMCPServerTools(userId, serverName, existingConfig);
+    const retainedTools = existingConfig
+      ? await getMCPServerTools(userId, serverName, existingConfig)
+      : null;
     await invalidateCachedTools({ userId, serverName });
     let settled;
     try {
@@ -556,15 +552,7 @@ const deleteMCPServerController = async (req, res, uninstallOAuthMCP) => {
     const userId = req.user?.id;
     const { serverName } = req.params;
     const registry = getMCPServersRegistry();
-    const existingConfig = await registry.getServerConfig(
-      serverName,
-      userId,
-      undefined,
-      undefined,
-      {
-        includeHidden: true,
-      },
-    );
+    const existingConfig = await registry.getStoredServerConfig(serverName, userId, req.user?.role);
     const tokenIdentifier = `mcp:${serverName}`;
     const getTokenUserIds = () =>
       mongoose.models.Token
@@ -588,7 +576,9 @@ const deleteMCPServerController = async (req, res, uninstallOAuthMCP) => {
         getAclEntries,
         getViewerUserIds: db.findMCPServerViewerUserIds,
       }),
-      getMCPServerTools(userId, serverName, existingConfig),
+      existingConfig
+        ? getMCPServerTools(userId, serverName, existingConfig)
+        : Promise.resolve(null),
     ]);
     await invalidateCachedTools({ userId, serverName });
     let settled;

@@ -23,6 +23,7 @@ function generateTestCsrfToken(flowId) {
 
 const mockRegistryInstance = {
   getServerConfig: jest.fn(),
+  getStoredServerConfig: jest.fn(),
   markStoredProxy: jest.fn((_serverName, config) => config),
   getOAuthServers: jest.fn(),
   getAllServerConfigs: jest.fn(),
@@ -401,10 +402,11 @@ describe('MCP Routes', () => {
     /**
      * Reset registry method implementations every test. `clearAllMocks` resets
      * call records but NOT implementations, so a `.mockRejectedValue(...)` set
-     * by an earlier test leaks into later ones — including the new
-     * `getServerConfig` lookup in updateMCPServerController.
+     * by an earlier test leaks into later ones, including the stored server
+     * lookup in updateMCPServerController.
      */
     mockRegistryInstance.getServerConfig.mockReset().mockResolvedValue(undefined);
+    mockRegistryInstance.getStoredServerConfig.mockReset().mockResolvedValue(undefined);
     mockRegistryInstance.addServer.mockReset();
     mockRegistryInstance.inspectServerUpdate.mockReset();
     mockRegistryInstance.commitDBServerUpdate.mockReset();
@@ -5201,7 +5203,7 @@ describe('MCP Routes', () => {
             },
           },
         });
-        mockRegistryInstance.getServerConfig.mockResolvedValue({
+        mockRegistryInstance.getStoredServerConfig.mockResolvedValue({
           ...oboConfig,
           obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
         });
@@ -5251,7 +5253,7 @@ describe('MCP Routes', () => {
             },
           },
         });
-        mockRegistryInstance.getServerConfig.mockResolvedValue({
+        mockRegistryInstance.getStoredServerConfig.mockResolvedValue({
           ...oboConfig,
           obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
         });
@@ -5289,7 +5291,7 @@ describe('MCP Routes', () => {
             },
           },
         });
-        mockRegistryInstance.getServerConfig.mockResolvedValue({
+        mockRegistryInstance.getStoredServerConfig.mockResolvedValue({
           ...oboConfig,
           obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
         });
@@ -5461,7 +5463,7 @@ describe('MCP Routes', () => {
         url: 'https://new.example.com/sse',
         headers: { Authorization: 'Bearer new-secret' },
       };
-      mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
+      mockRegistryInstance.getStoredServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...updated, source: 'user' });
       mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
         previous: existing,
@@ -5490,12 +5492,12 @@ describe('MCP Routes', () => {
       recordAuditEntry.mockClear();
       const existing = { type: 'sse', url: 'https://old.example.com/sse', title: 'Same Title' };
       const submitted = { ...existing, url: 'https://new.example.com/sse' };
-      mockRegistryInstance.getServerConfig.mockResolvedValue({
+      mockRegistryInstance.getStoredServerConfig.mockResolvedValue({
         ...existing,
         url: 'https://other-writer.example.com/sse',
         title: 'Other Writer',
       });
-      mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
+      mockRegistryInstance.getStoredServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...submitted, source: 'user' });
       mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
         previous: { ...existing, title: 'Intervening Title' },
@@ -5521,7 +5523,7 @@ describe('MCP Routes', () => {
       recordAuditEntry.mockClear();
       const existing = { type: 'sse', url: 'https://old.example.com/sse', title: 'Same Title' };
       const submitted = { ...existing, url: 'https://new.example.com/sse' };
-      mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
+      mockRegistryInstance.getStoredServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...submitted, source: 'user' });
       mockRegistryInstance.commitDBServerUpdate.mockRejectedValueOnce(
         new MCPCommittedWriteError(

@@ -8,7 +8,6 @@ import type {
 } from './erasure';
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
 import type { FinalizedDeletion } from '../files/finalize';
-import type { MCPServerLookupOptions } from '~/mcp/types';
 import type { AgentPictures } from '~/storage/replaced';
 import { getAvatarFileStrategy } from '~/storage/avatar';
 import { deleteStoredAvatar } from '~/storage/replaced';
@@ -31,12 +30,10 @@ export interface ErasureResolverDeps {
   /** Shared-server OAuth cleanup is wired only when the host has an MCP OAuth runtime. */
   mcpOAuth?: {
     getRegistry: () => {
-      getServerConfig: (
+      getStoredServerConfig: (
         serverName: string,
-        userId: string,
-        configServers: undefined,
-        role: undefined,
-        options: MCPServerLookupOptions,
+        userId?: string,
+        role?: string,
       ) => ReturnType<NonNullable<MCPOAuthErasureHooks['getServerConfig']>>;
       resolveAllowlists: (options: {
         userId: string;
@@ -186,9 +183,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
         mcpOAuth: oauth && {
           getServerConfig: (serverName) =>
             inTargetTenant(async () =>
-              oauth
-                .getRegistry()
-                .getServerConfig(serverName, id, undefined, undefined, { includeHidden: true }),
+              oauth.getRegistry().getStoredServerConfig(serverName, id, role),
             ),
           getUserPrincipals: (candidateId) =>
             inTargetTenant(async () => oauth.getUserPrincipals({ userId: candidateId })),

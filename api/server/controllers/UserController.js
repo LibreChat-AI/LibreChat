@@ -156,9 +156,7 @@ const createMCPServerCleanup = (userId) => ({
   findMCPServerViewerUserIds: db.findMCPServerViewerUserIds,
   mcpOAuth: {
     getServerConfig: (serverName) =>
-      getMCPServersRegistry().getServerConfig(serverName, userId, undefined, undefined, {
-        includeHidden: true,
-      }),
+      getMCPServersRegistry().getStoredServerConfig(serverName, userId),
     getUserPrincipals: (candidateId) => db.getUserPrincipals({ userId: candidateId }),
     resolveAllowlists: (candidateId) =>
       getMCPServersRegistry().resolveAllowlists({ userId: candidateId }),

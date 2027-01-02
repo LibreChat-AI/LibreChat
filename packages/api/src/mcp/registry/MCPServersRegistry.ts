@@ -721,6 +721,18 @@ export class MCPServersRegistry {
     return base ? this.overlayCandidate(serverName, base, candidate) : candidate;
   }
 
+  /**
+   * Reads the database-stored server config for this name with the caller's access,
+   * without consulting configuration-file, config-override, or plugin entries.
+   */
+  public async getStoredServerConfig(
+    serverName: string,
+    userId?: string,
+    role?: string,
+  ): Promise<t.ParsedServerConfig | undefined> {
+    return this.dbConfigsRepo.get(serverName, userId, role);
+  }
+
   /** Whether this process can use what the leader stored for librechat.yaml's servers. */
   public async isReadable(): Promise<boolean> {
     return (await this.cacheConfigsRepo.isReadable?.()) ?? true;
