@@ -1,6 +1,7 @@
 import net from 'node:net';
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createIndexGate, createOptionalIndexGate, createStartupIndexGate } from '~/utils/gate';
 import { eraseChannelPersistenceForUser, resolveChannelErasureConfig } from './channelErasure';
@@ -1160,5 +1161,83 @@ describe('index build wait', () => {
     await expect(
       createAuditLogMethods(mongoose).recordAuditEntry(entry, { failClosed: true }),
     ).rejects.toMatchObject({ code: 11000 });
+  });
+
+  it('retries real mongodb pool-cleared errors and runs deferred runStorage retries sequentially until close', async () => {
+    const { PoolClearedError, PoolClearedOnNetworkError, PoolClosedError } = createRequire(
+      __filename,
+    )('mongodb/lib/cmap/errors') as {
+      PoolClearedError: new (pool: { address: string }) => Error;
+      PoolClearedOnNetworkError: new (pool: { address: string }) => Error;
+      PoolClosedError: new (pool: { address: string }) => Error;
+    };
+    const pool = { address: '127.0.0.1:27017' };
+    const Schedule = mongoose.models.Schedule;
+    const origSchedule = Schedule.createIndexes.bind(Schedule);
+    const errors: Error[] = [new PoolClearedOnNetworkError(pool), new PoolClearedError(pool)];
+    const spy = jest
+      .spyOn(Schedule, 'createIndexes')
+      .mockImplementation(async () =>
+        errors.length > 0 ? Promise.reject(errors.shift()) : origSchedule(),
+      );
+    await createStartupIndexGate(() => Schedule)({ buildWaitMs: 100 });
+    expect((await Schedule.diffIndexes()).toCreate).toEqual([]);
+    spy.mockRestore();
+
+    const closedGate = createStartupIndexGate(() => ({
+      modelName: 'ClosedPool',
+      createIndexes: () => Promise.reject(new PoolClosedError(pool)),
+    }));
+    await expect(closedGate({ buildWaitMs: 100 })).rejects.toThrow(/closed connection pool/i);
+
+    const conflict = new mongoose.mongo.MongoServerError({
+      code: 40333,
+      errmsg: 'index build in progress',
+    });
+    const origLock = mongoose.models.ResourceLock.createIndexes.bind(mongoose.models.ResourceLock);
+    const origAudit = mongoose.models.AuditLog.createIndexes.bind(mongoose.models.AuditLog);
+    let initialPass = true;
+    let active = 0;
+    let maxConcurrent = 0;
+    const wrap = (orig: () => Promise<void>) => async () => {
+      if (initialPass) throw conflict;
+      active += 1;
+      if (active > maxConcurrent) maxConcurrent = active;
+      try {
+        await new Promise((r) => setTimeout(r, 60));
+        await orig();
+      } finally {
+        active -= 1;
+      }
+    };
+    jest.spyOn(mongoose.models.ResourceLock, 'createIndexes').mockImplementation(wrap(origLock));
+    jest.spyOn(mongoose.models.AuditLog, 'createIndexes').mockImplementation(wrap(origAudit));
+    const run = createRunStorageMethods(mongoose);
+    await run.buildRunStorage();
+    initialPass = false;
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && (await run.findMissingRunStorage()).length > 0) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(await run.findMissingRunStorage()).toEqual([]);
+    expect(maxConcurrent).toBe(1);
+
+    const m = new mongoose.Mongoose();
+    await m.connect(mongoServer.getUri('close_stops_loop'), {
+      autoIndex: false,
+      autoCreate: false,
+    });
+    createModels(m);
+    let secondRetried = false;
+    jest.spyOn(m.models.ResourceLock, 'createIndexes').mockRejectedValue(conflict);
+    let auditCalls = 0;
+    jest.spyOn(m.models.AuditLog, 'createIndexes').mockImplementation(async () => {
+      if (++auditCalls > 1) secondRetried = true;
+      throw conflict;
+    });
+    await createRunStorageMethods(m).buildRunStorage();
+    await m.disconnect();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(secondRetried).toBe(false);
   });
 });

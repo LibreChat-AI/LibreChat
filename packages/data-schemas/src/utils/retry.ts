@@ -167,7 +167,10 @@ const TRANSIENT_NETWORK_NAMES = new Set([
   'MongoNetworkError',
   'MongoNetworkTimeoutError',
   'MongoServerSelectionError',
+  'MongoPoolClearedError',
+  'PoolClearedOnNetworkError',
 ]);
+const TRANSIENT_ERROR_LABELS = ['RetryableWriteError', 'ResetPool', 'PoolRequestedRetry'];
 const CLOSED_CLIENT_NAMES = new Set([
   'MongoClientClosedError',
   'MongoNotConnectedError',
@@ -213,11 +216,11 @@ export function isTransientTopologyError(error: unknown): boolean {
   if (typeof err.name === 'string' && TRANSIENT_NETWORK_NAMES.has(err.name)) return true;
   if (typeof err.code === 'number' && TRANSIENT_TOPOLOGY_CODES.has(err.code)) return true;
   if (typeof err.hasErrorLabel === 'function') {
-    return err.hasErrorLabel('RetryableWriteError') || err.hasErrorLabel('ResetPool');
+    return TRANSIENT_ERROR_LABELS.some((label) => err.hasErrorLabel!(label));
   }
   return (
     Array.isArray(err.errorLabels) &&
-    err.errorLabels.some((l) => l === 'RetryableWriteError' || l === 'ResetPool')
+    err.errorLabels.some((label) => TRANSIENT_ERROR_LABELS.includes(label as string))
   );
 }
 

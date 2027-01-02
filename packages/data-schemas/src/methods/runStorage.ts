@@ -137,19 +137,22 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
               conn.once('disconnecting', done);
               conn.once('close', done);
             });
-          void Promise.allSettled(
-            deferred.map(({ index, gate, stalled }) =>
-              waitForIndexGate(gate, () => index.modelName, {
-                alreadyStalled: stalled,
-                shouldStop: () => closed,
-                beforeRetry: waitConnected,
-                unrefTimers: true,
-              }).catch(() => undefined),
-            ),
-          ).finally(() => {
-            conn.off('disconnecting', onClose);
-            conn.off('close', onClose);
-          });
+          void (async () => {
+            try {
+              for (const { index, gate, stalled } of deferred) {
+                if (closed) break;
+                await waitForIndexGate(gate, () => index.modelName, {
+                  alreadyStalled: stalled,
+                  shouldStop: () => closed,
+                  beforeRetry: waitConnected,
+                  unrefTimers: true,
+                }).catch(() => undefined);
+              }
+            } finally {
+              conn.off('disconnecting', onClose);
+              conn.off('close', onClose);
+            }
+          })();
         }
       }),
     findMissingRunStorage: (checkpoints) =>
