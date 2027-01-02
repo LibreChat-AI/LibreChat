@@ -1,9 +1,34 @@
 import mongoose from 'mongoose';
 import type { Binary, Db, WithId } from 'mongodb';
-import type { CheckpointRow, WriteRow } from './mongo';
+import type { CheckpointMemory } from './types';
 import { checkpointOwnerNamespacePrefix } from './identity';
 import { createCheckpointCatalog } from './catalog';
 import { checkpointDatabase } from './database';
+
+export interface CheckpointRow {
+  thread_id: string;
+  checkpoint_ns: string;
+  checkpoint_id: string;
+  parent_checkpoint_id?: string;
+  lc_owner?: string;
+  type: string;
+  checkpoint: Binary;
+  metadata: Binary;
+  metadata_search: Record<string, unknown>;
+  lc_memory?: CheckpointMemory;
+}
+
+export interface WriteRow {
+  thread_id: string;
+  checkpoint_ns: string;
+  checkpoint_id: string;
+  task_id: string;
+  idx: number;
+  channel: string;
+  type: string;
+  value: Binary;
+  lc_owner?: string;
+}
 
 /** Cuts whole lines out of a stored state, which is JSON. The longest goes first: it may begin with another. */
 function cut(type: string, value: Binary, lines: readonly string[]): Buffer {

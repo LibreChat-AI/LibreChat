@@ -1,7 +1,6 @@
 import mongoose from 'mongoose';
-import type { Db, Filter, Binary, WithId, MongoClient } from 'mongodb';
+import type { Db, Filter, WithId, MongoClient } from 'mongodb';
 import type {
-  CheckpointMemory,
   CheckpointRepository,
   CheckpointReadOptions,
   CheckpointIdentity,
@@ -11,6 +10,7 @@ import type {
   SerializedCheckpointWrite,
   CheckpointGeneration,
 } from './types';
+import type { CheckpointRow, WriteRow } from './memory';
 import type { IndexedModel } from '../utils/retry';
 import { checkpointStorageKey, CHECKPOINT_STORAGE_COLLECTION } from './catalog';
 import { createIndexGate, createOptionalIndexGate } from '../utils/gate';
@@ -18,30 +18,6 @@ import { checkpointOwnerNamespacePrefix } from './identity';
 import { isCurrent } from '../methods/memoryErasure';
 import { collectionIndex } from '../utils/retry';
 import { cutCheckpointMemory } from './memory';
-
-export interface CheckpointRow {
-  thread_id: string;
-  checkpoint_ns: string;
-  checkpoint_id: string;
-  parent_checkpoint_id?: string;
-  lc_owner?: string;
-  type: string;
-  checkpoint: Binary;
-  metadata: Binary;
-  metadata_search: Record<string, unknown>;
-  lc_memory?: CheckpointMemory;
-}
-export interface WriteRow {
-  thread_id: string;
-  checkpoint_ns: string;
-  checkpoint_id: string;
-  task_id: string;
-  idx: number;
-  channel: string;
-  type: string;
-  value: Binary;
-  lc_owner?: string;
-}
 
 export interface MongoCheckpointRepositoryOptions {
   client?: Pick<MongoClient, 'db'>;

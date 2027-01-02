@@ -4,8 +4,8 @@ import { RedisEventTransport } from '~/stream/implementations/RedisEventTranspor
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { buildToolApprovalPayload } from '../hitl/__fixtures__/approval';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
+import { createPausedMemoryCleaner, readPausedPin } from './memories';
 import { startRedis } from '~/cache/__tests__/outage.helper';
-import { createPausedMemoryCleaner } from './memories';
 import { buildPendingAction } from '../hitl/policy';
 
 const TEXT = 'lives in Lisbon';
@@ -92,7 +92,7 @@ it('a paused run keeps no memory that is gone', async () => {
 });
 
 it('a pause that is stored after the memory went does not keep it', async () => {
-  manager.setMemories({ getMemorySources: async () => [] });
+  manager.setPinReader((kept) => readPausedPin({ getMemorySources: async () => [] }, kept));
   await pause('chat');
   expect(await dump()).not.toContain(TEXT);
   expect(await manager.getJobStatus('chat')).toBe('requires_action');

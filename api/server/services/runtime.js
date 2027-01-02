@@ -6,6 +6,7 @@ const {
   createSdkModelHost,
   setPluginHookSource,
   GenerationJobManager,
+  readPausedPin,
   registerShutdownTask,
   reportRoleCacheError,
   createEntraGroupFilter,
@@ -65,7 +66,7 @@ const configureGenerationStreams = (appConfig) => {
   );
   GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
   GenerationJobManager.setLostRunHandler(endLostRun);
-  GenerationJobManager.setMemories(agentEventMethods);
+  GenerationJobManager.setPinReader((pin) => readPausedPin(agentEventMethods, pin));
   GenerationJobManager.setGenerationEndHandler(createRunSettlementHandler(appConfig));
   GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.

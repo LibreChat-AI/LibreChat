@@ -27,8 +27,8 @@ import type {
   TMessageTrigger,
   Agents,
 } from 'librechat-data-provider';
-import type { GenerationFenceStorage, MemoryMethods } from '@librechat/data-schemas';
 import type { AgentQueuedTurnEphemeralRun } from '@librechat/data-schemas';
+import type { GenerationFenceStorage } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type {
   FixedResumeOutcome,
@@ -106,7 +106,6 @@ import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './S
 import { endLostProviders, LOST_PROVIDER_SWEEP_MS } from './internal/lostProvider';
 import { getSafeErrorText, getSafeErrorMetadata } from '~/utils/errors';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
-import { readPausedPin } from '~/agents/turnContext/memories';
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
 import { terminalOutcome } from './terminalOutcome';
@@ -1086,6 +1085,9 @@ type ConversationClaims = {
   acquire: ReturnType<typeof createConversationClaims>;
 };
 
+/** What a pause kept, without memories that changed since. */
+type PinReader = (pin: TurnContextPin) => Promise<TurnContextPin | undefined>;
+
 class GenerationJobManagerClass {
   private admissionGuard?: (userId: string) => Promise<boolean>;
 
@@ -1237,7 +1239,7 @@ class GenerationJobManagerClass {
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
   private generationEndHandler?: (streamId: string, createdAt: number, at?: number) => void;
   private lostRunHandler: LostRunHandler | undefined;
-  private memories: Pick<MemoryMethods, 'getMemorySources'> | undefined;
+  private readPin: PinReader | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
   /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
   private lostRunSweep: Promise<void> | null = null;
@@ -1547,15 +1549,15 @@ class GenerationJobManagerClass {
     this.generationEndHandler = handler;
   }
 
-  setMemories(memories?: Pick<MemoryMethods, 'getMemorySources'>): void {
-    this.memories = memories;
+  setPinReader(read?: PinReader): void {
+    this.readPin = read;
   }
 
   /** Takes memories that changed before the pause was stored out of it again. */
   private async recheckPause(id: string, createdAt: number, pin: TurnContextPin): Promise<void> {
-    if (!this.memories) return;
+    if (!this.readPin) return;
     try {
-      const turnContextPin = await readPausedPin(this.memories, pin);
+      const turnContextPin = await this.readPin(pin);
       if (turnContextPin !== pin) {
         await this.jobStore.updateJob(id, { turnContextPin }, createdAt);
       }

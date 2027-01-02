@@ -195,7 +195,7 @@ beforeEach(async () => {
   });
   manager.initialize();
   methods = createMethods(mongoose, { cleanPausedMemory: createPausedMemoryCleaner(manager) });
-  manager.setMemories(methods);
+  manager.setPinReader((pin) => readPausedPin(methods, pin));
   await methods.createMemory({ userId: user, key: 'home', value: OLD });
 });
 afterEach(async () => {
