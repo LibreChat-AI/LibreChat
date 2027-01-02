@@ -645,7 +645,7 @@ jest.mock('~/server/services/MCP', () => ({
 }));
 
 jest.mock('~/config', () => ({
-  getMCPManager: jest.fn().mockReturnValue({}),
+  getMCPManager: jest.fn().mockReturnValue({ getInstructions: async () => ({}) }),
   getFlowStateManager: jest.fn().mockReturnValue({}),
 }));
 
@@ -1021,7 +1021,9 @@ describe('createResponse controller', () => {
         expect.anything(),
       );
       if (continuation)
-        expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'previous');
+        expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'previous', {
+          contextAnchor: true,
+        });
     },
   );
 
@@ -1931,7 +1933,9 @@ describe('createResponse controller', () => {
     await createResponse(req, res);
 
     expect(db.getMessage).toHaveBeenCalledWith({ user: 'user-123', messageId: 'resp_first' });
-    expect(db.getConvo).toHaveBeenCalledWith('user-123', 'thread-conversation');
+    expect(db.getConvo).toHaveBeenCalledWith('user-123', 'thread-conversation', {
+      contextAnchor: true,
+    });
     const [history] = require('@librechat/agents').formatAgentMessages.mock.calls[0];
     expect(history.slice(0, 2).map((message) => message.messageId)).toEqual([
       'first-input',
@@ -3252,7 +3256,7 @@ describe('createResponse controller', () => {
       getAgent.mockRejectedValueOnce(new Error('speculative agent lookup failed'));
 
       await createResponse(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc');
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc', { contextAnchor: true });
       expect(sendResponsesErrorResponse).toHaveBeenCalledWith(
         res,
         404,
@@ -3424,7 +3428,7 @@ describe('createResponse controller', () => {
       getConvo.mockResolvedValueOnce({ conversationId: 'resp_abc', user: 'user-123' });
 
       await createResponse(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc');
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc', { contextAnchor: true });
       expect(sendResponsesErrorResponse).not.toHaveBeenCalledWith(
         res,
         404,
@@ -4643,7 +4647,9 @@ describe('createResponse controller', () => {
       ]);
       await createResponse(req, res);
       expect(api.sendResponsesErrorResponse.mock.calls).toEqual([]);
-      expect(db.getConvo).toHaveBeenCalledWith(req.user.id, priorConversation);
+      expect(db.getConvo).toHaveBeenCalledWith(req.user.id, priorConversation, {
+        contextAnchor: true,
+      });
       expect(
         db.saveMessage.mock.calls.find(([, message]) => message.isCreatedByUser)?.[1],
       ).toMatchObject({ conversationId: priorConversation, parentMessageId: 'resp_prior' });

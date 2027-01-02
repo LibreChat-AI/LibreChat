@@ -151,6 +151,19 @@ describe('previewToolCallArgs', () => {
 });
 
 describe('previewToolCall', () => {
+  it('keeps what an image card reads when the tool was called through call_tool', () => {
+    const args = JSON.stringify({ prompt: 'x'.repeat(9000), size: '1024x1024' });
+    const call = {
+      id: 'c1',
+      type: 'tool_call',
+      name: 'call_tool',
+      args: JSON.stringify({ name: 'image_gen_oai', arguments: args }),
+      output: 'x'.repeat(9000),
+      progress: 1,
+    };
+    expect(previewToolCall(call, { argsChars: 2000, outputChars: 2000 } as never)).toBe(call);
+  });
+
   it('shortens a settled call and records what it shortened', () => {
     const output = longOutput('Error: failed', '\n Please fix your mistakes.');
     const args = JSON.stringify({ command: 'run', content: 'a'.repeat(5_000) });

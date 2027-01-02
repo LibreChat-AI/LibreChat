@@ -1,15 +1,15 @@
 import { MemoryAccess } from 'librechat-data-provider';
 import type { RunContextParams, RunHistoryMessage } from './run';
-import { readChatTurnState } from '../chat/state';
 import { openRunContext } from './run';
 
-const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 const NOW = Date.parse('2026-12-27T10:00:00.000Z');
+const BOTH = 'blue paint\ngreen paint';
 const PIN = { messageId: null, withheld: [] };
 
 function setup({
-  config = ON,
+  config = {},
   allowed = true,
+  memory = 'green paint',
   anchor = null,
   earlier = [],
   sent = [asked],
@@ -17,6 +17,7 @@ function setup({
 }: {
   config?: object;
   allowed?: boolean;
+  memory?: string;
   anchor?: object[] | null;
   earlier?: RunHistoryMessage[];
   sent?: RunHistoryMessage[];
@@ -34,9 +35,7 @@ function setup({
   const memories = {
     rights: jest.fn(async () => ({ allowed, reader: allowed ? 'person' : 'key' }) as const),
     load: jest.fn(async () =>
-      allowed
-        ? { withKeys: '1. paint: green', withoutKeys: 'green paint', totalTokens: 2 }
-        : undefined,
+      allowed ? { withKeys: '1. paint: green', withoutKeys: memory, totalTokens: 2 } : undefined,
     ),
     read: jest.fn(async () => ({ contents: [] })),
   };
@@ -99,13 +98,6 @@ const nothingRead = ({ db, memories }: Pick<ReturnType<typeof setup>, 'db' | 'me
 };
 
 describe('the turn context of a run outside the web chat', () => {
-  it('neither exists nor reads anything while the setting is off', async () => {
-    const run = setup({ config: {}, earlier });
-    await expect(run.open()).resolves.toBeUndefined();
-    nothingRead(run);
-    expect(readChatTurnState(run.req)).toEqual({});
-  });
-
   it('does not start with a run that goes on after a pause without one', async () => {
     const run = setup({ earlier, paused: {} });
     await expect(run.open()).resolves.toBeUndefined();
@@ -126,7 +118,8 @@ describe('the turn context of a run outside the web chat', () => {
   });
 
   it('tells what has changed since the anchor beside the new message', async () => {
-    const run = setup({ earlier, anchor: [{ key: 'memory', value: 'blue paint' }] });
+    const anchor = [{ key: 'memory', value: 'blue paint' }];
+    const run = setup({ earlier, anchor, memory: BOTH });
     const context = await run.open();
     await context?.complete(run.primary);
     context?.finish();
@@ -136,9 +129,21 @@ describe('the turn context of a run outside the web chat', () => {
     expect(run.req.turnContextUpdates).toMatchObject({ messageId: 'asked' });
   });
 
+  it('drops a memory that is no longer there from the prompt', async () => {
+    const run = setup({ earlier, anchor: [{ key: 'memory', value: 'blue paint' }] });
+    const context = await run.open();
+    await context?.complete(run.primary);
+    context?.finish();
+    const told = `${JSON.stringify(run.primary)}${[...(context?.notes?.values() ?? [])]}`;
+    expect(told).toContain('green paint');
+    expect(told).not.toContain('blue paint');
+    await context?.storeAnchor();
+    expect(JSON.stringify(run.db.setMessageContextAnchor.mock.calls)).toContain('green paint');
+  });
+
   it('tells it beside the last message of the person when the turn ends with another', async () => {
     const anchor = [{ key: 'memory', value: 'blue paint' }];
-    const run = setup({ earlier, anchor, sent: [asked, answered] });
+    const run = setup({ earlier, anchor, memory: BOTH, sent: [asked, answered] });
     const context = await run.open();
     expect(context?.notes?.get(2)).toContain('green paint');
     expect(context?.notes?.has(3)).toBe(false);
@@ -147,7 +152,7 @@ describe('the turn context of a run outside the web chat', () => {
 
   it('tells nothing with a turn that has no message of the person', async () => {
     const anchor = [{ key: 'memory', value: 'blue paint' }];
-    const run = setup({ earlier, anchor, sent: [answered] });
+    const run = setup({ earlier, anchor, memory: BOTH, sent: [answered] });
     const context = await run.open();
     await context?.complete(run.primary);
     context?.finish();
@@ -156,19 +161,13 @@ describe('the turn context of a run outside the web chat', () => {
     expect(run.req.turnContextUpdates).toBeUndefined();
   });
 
-  it('holds passages that web chat stored with a message to the rules for files', async () => {
-    const contextUpdates = [{ key: 'rag', value: 'The key is sk-abcdefghijklmnopqrstuvwx' }];
-    const read = (pii?: object) =>
-      setup({
-        earlier: [{ ...earlier[0], contextUpdates }, earlier[1]],
-        anchor: [{ key: 'memory', value: 'green paint' }],
-        config: { ...ON, ...(pii && { filters: { files: { pii } } }) },
-      }).open();
-    const free = await read();
-    expect(free?.notes?.get(0)).toContain('The key is sk-');
-    expect(() => free?.finish()).not.toThrow();
-    const held = await read({ fields: ['content'], starterPatterns: ['sk_prefix'] });
-    expect(() => held?.finish()).toThrow(expect.objectContaining({ name: 'ContentFilterError' }));
+  it('leaves out passages that web chat stored, as it does not look for their files', async () => {
+    const value = JSON.stringify({ owners: ['report'], text: 'The report says so' });
+    const context = await setup({
+      earlier: [{ ...earlier[0], contextUpdates: [{ key: 'rag', value }] }, earlier[1]],
+      anchor: [{ key: 'memory', value: 'green paint' }],
+    }).open();
+    expect(JSON.stringify([...(context?.notes ?? [])])).not.toContain('The report says so');
   });
 
   it('keeps an anchored memory from a caller without the right to it', async () => {

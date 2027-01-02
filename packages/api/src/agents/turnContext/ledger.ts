@@ -3,6 +3,9 @@ import type { RenderedAnchor, TurnContextMessage } from './anchor';
 import type { SummarySegment } from '../contextUpdates';
 import type { LiveToolGroups, ToolPlan } from './tools';
 import {
+  findGone,
+  readOwned,
+  storeOwned,
   SEGMENT_KEY_PREFIX,
   getWithheldKeys,
   findContextSource,
@@ -11,6 +14,7 @@ import {
 } from './registry';
 import { collectAnchoredToolNames, findToolResets, isToolGroupKey, planTools } from './tools';
 import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
+import { applyMemoryDiff, diffMemory, retractsMemory } from './memory';
 import { summarySegmentAt } from '../contextUpdates';
 import { ContextPartKeys } from '../systemParts';
 
@@ -48,7 +52,13 @@ export interface TurnPlan {
   /** Side-effect-free preview of update lines for token-budget estimation before folding. */
   previewLines: (message: TurnContextMessage, i: number) => string[] | undefined;
   /** Context retrieved for the message sent this turn (RAG); set before rendering it. */
-  setRetrievedContext: (rag: string | undefined) => void;
+  setRetrievedContext: (
+    rag: string | undefined,
+    /** Where `rag` was looked for. */
+    files?: readonly string[],
+    /** The files of earlier messages that are still there. */
+    readable?: readonly string[],
+  ) => void;
   /** First message index expected to survive SDK window pruning; updates before it are not assumed known. */
   setRetainedFrom: (index: number) => void;
   /** Entries the message sent this turn announced, once rendered; undefined when none is sent. */
@@ -58,6 +68,8 @@ export interface TurnPlan {
    * deferred tools are reached through the dispatcher, so `tools` stays fixed.
    */
   dispatch: boolean;
+  /** The changes of tool groups and skills that `lines` has rendered. */
+  updates: ContextEntry[];
   /** The tools this turn binds, once the history pass rendered; undefined leaves them as loaded. */
   planTools: () => ToolPlan | undefined;
 }
@@ -152,6 +164,41 @@ function findResets(
   return toolGroups != null ? [...reasons, ...findToolResets(anchor, toolGroups)] : reasons;
 }
 
+/**
+ * Whether the segment tells the model a memory that was deleted or changed since. An update could
+ * only say so next to the old text, so the segment starts over from the live memory.
+ */
+function statesOldMemory(
+  anchor: readonly ContextEntry[],
+  updates: readonly TurnContextMessage[],
+  live: string | undefined,
+): boolean {
+  if (live == null) {
+    return false;
+  }
+  const isMemory = ({ key }: ContextEntry) => key === ContextPartKeys.memory;
+  let known = anchor.find(isMemory)?.value ?? null;
+  for (const { contextUpdates } of updates) {
+    const stored = contextUpdates?.find(isMemory)?.value;
+    if (stored == null) {
+      continue;
+    }
+    if (retractsMemory(stored)) {
+      return true;
+    }
+    known = applyMemoryDiff(known, stored);
+  }
+  return retractsMemory(diffMemory(known, live));
+}
+
+/** What the model is told in a segment: its anchor and the changes stored since. */
+export const readTold = (
+  anchor: readonly ContextEntry[] | null | undefined,
+  messages: readonly TurnContextMessage[],
+  { eventsFrom }: Segment,
+): ContextEntry[] =>
+  [anchor, ...messages.slice(eventsFrom).map((row) => row.contextUpdates)].flatMap(readEntries);
+
 const hasToolGroups = (entries: readonly ContextEntry[] | null | undefined) =>
   entries?.some(({ key }) => isToolGroupKey(key)) === true;
 
@@ -202,10 +249,11 @@ function renderEntry(
     if (value == null) {
       return undefined;
     }
+    const line = source.renderUpdate(key, value, null, fold.snapshot.agent);
     if (key === ContextPartKeys.rag) {
-      fold.ragTexts.push(value);
+      fold.ragTexts.push(line);
     }
-    return source.renderUpdate(key, value, null, fold.snapshot.agent);
+    return line;
   }
   /** Changes stored before the segment's anchor are part of it already. */
   if (!inSegment) {
@@ -267,8 +315,10 @@ function renderEntry(
  * before anchors existed. A sent message whose live state breaks the prefix
  * anyway (another model, agent setup or provider tools, a tool group the
  * dispatcher cannot reach, or a hidden/removed MCP server) re-anchors the
- * segment on itself the same way, and the plan reports why. The anchor renders
- * here; the message updates render in the caller's history pass (`lines`).
+ * segment on itself the same way, and the plan reports why. A deleted or changed
+ * memory does so too; a turn that sends no message then starts over without
+ * storing it, which the next message does. The anchor renders here; the message
+ * updates render in the caller's history pass (`lines`).
  */
 export function planTurnContext({
   messages,
@@ -301,13 +351,28 @@ export function planTurnContext({
     storedAnchor != null && currentIndex != null && !regenerates
       ? findResets(storedAnchor, live, snapshot.toolGroups)
       : [];
-  const currentId = currentIndex != null ? messages[currentIndex]?.messageId : undefined;
-  if (storedAnchor != null && resets.length > 0 && typeof currentId === 'string' && currentId) {
+  const oldMemory =
+    storedAnchor != null &&
+    statesOldMemory(
+      storedAnchor,
+      messages.slice(segment.eventsFrom),
+      live.get(ContextPartKeys.memory),
+    );
+  /** An update could only say so next to the old text, so the segment starts over without it. */
+  const gone = findGone(readTold(storedAnchor, messages, segment), live);
+  if (oldMemory) {
+    gone.add(ContextPartKeys.memory);
+  }
+  const sentId = currentIndex != null && !regenerates && messages[currentIndex]?.messageId;
+  if (storedAnchor != null && (resets.length > 0 || gone.size > 0) && sentId) {
     anchor = reanchor(storedAnchor, live);
-    anchorTarget = { messageId: currentId };
-    reset = resets;
+    anchorTarget = { messageId: sentId };
+    reset = [...new Set([...resets, ...gone])];
     carrier = currentIndex as number;
     segment = { ...segment, carrier, eventsFrom: carrier };
+  } else if (storedAnchor != null && gone.size > 0) {
+    anchor = reanchor(storedAnchor, live);
+    segment = { ...segment, eventsFrom: messages.length };
   } else if (storedAnchor != null) {
     anchor = storedAnchor;
   } else if (carrier < 0) {
@@ -328,7 +393,8 @@ export function planTurnContext({
   }
   const retainedKnown = new Map<string, string>(known);
   let windowStart = Math.max(segment.visibleFrom, retainedFrom ?? segment.visibleFrom);
-  const withheld = getWithheldKeys(live, known.keys());
+  const told = readTold(anchor, messages, segment);
+  const withheld = getWithheldKeys(live, told, snapshot.toolGroups);
   const rendered = renderAnchor(anchor, withheld, snapshot.agent);
   const anchoredToolNames = collectAnchoredToolNames(anchor);
   const anchoredKeys = new Set(anchor.map(({ key }) => key));
@@ -349,12 +415,23 @@ export function planTurnContext({
 
   const unavailable = snapshot.toolGroups?.unavailable ?? new Set<string>();
   const { eventsFrom } = segment;
+  /** The files of earlier messages that are still there. */
+  let readable: ReadonlySet<string> = new Set();
+  /** What a message told, without passages of files that are not there any more. */
+  const readSent = ({ contextUpdates }: TurnContextMessage): ContextEntry[] =>
+    readEntries(contextUpdates)
+      .filter(
+        ({ key, value }) =>
+          key !== ContextPartKeys.rag ||
+          readOwned(value ?? '').owners.every((id) => readable.has(id)),
+      )
+      .sort((a, b) => compareContextKeys(a.key, b.key));
   let cachedToolPlan: { plan: ToolPlan | undefined } | undefined;
 
   const plan: TurnPlan & RenderedAnchor = {
     ...rendered,
     anchor,
-    opened: anchorTarget != null || stored == null,
+    opened: anchor !== storedAnchor,
     anchorTarget,
     reset,
     segment,
@@ -363,6 +440,7 @@ export function planTurnContext({
     ragTexts: fold.ragTexts,
     hasMemoryUpdates: false,
     dispatch: hasToolGroups(anchor),
+    updates: [],
     planTools: () => {
       cachedToolPlan ??= {
         plan:
@@ -377,10 +455,11 @@ export function planTurnContext({
       };
       return cachedToolPlan.plan;
     },
-    setRetrievedContext: (rag) => {
+    setRetrievedContext: (rag, files, earlier) => {
+      readable = new Set(earlier);
       const text = rag?.trim();
       if (text) {
-        live.set(ContextPartKeys.rag, text);
+        live.set(ContextPartKeys.rag, storeOwned(text, files));
       } else {
         live.delete(ContextPartKeys.rag);
       }
@@ -394,10 +473,7 @@ export function planTurnContext({
         const previewKnown = new Map<string, string>(known);
         const previewLastSeen = new Map<string, string>(known);
         for (let idx = eventsFrom; idx < i; idx++) {
-          const prior = readEntries(messages[idx]?.contextUpdates).sort((a, b) =>
-            compareContextKeys(a.key, b.key),
-          );
-          for (const { key, value } of prior) {
+          for (const { key, value } of readSent(messages[idx])) {
             const source = findContextSource(key);
             if (source == null || source.kind !== 'state') {
               continue;
@@ -444,11 +520,8 @@ export function planTurnContext({
         }
         return lines.length > 0 ? lines : undefined;
       }
-      const entries = readEntries(message.contextUpdates).sort((a, b) =>
-        compareContextKeys(a.key, b.key),
-      );
       const lines: string[] = [];
-      for (const { key, value } of entries) {
+      for (const { key, value } of readSent(message)) {
         const source = findContextSource(key);
         if (source == null) {
           continue;
@@ -479,9 +552,7 @@ export function planTurnContext({
         entries = diffLive(retainedKnown, live, withheld, unavailable);
         plan.currentEntries = entries;
       } else {
-        entries = readEntries(message.contextUpdates).sort((a, b) =>
-          compareContextKeys(a.key, b.key),
-        );
+        entries = readSent(message);
       }
       const lines: string[] = [];
       for (const entry of entries) {
@@ -497,6 +568,9 @@ export function planTurnContext({
           lines.push(line);
           if (isToolGroupKey(entry.key)) {
             plan.dispatch = true;
+          }
+          if (isToolGroupKey(entry.key) || entry.key === ContextPartKeys.skills) {
+            plan.updates.push(entry);
           }
         }
       }

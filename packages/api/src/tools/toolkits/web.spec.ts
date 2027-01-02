@@ -28,16 +28,15 @@ describe('web search context', () => {
 });
 
 describe('setWebSearchContext', () => {
-  const config = { endpoints: { agents: { promptCache: { stableContext: true } } } };
   const build = (times: { turnStartedAt: number; conversationCreatedAt?: string }) => {
     const [fixed, dated]: Record<string, string>[] = [{}, {}];
-    setWebSearchContext({ config, body: { timezone: 'UTC' }, ...times }, fixed, dated);
+    setWebSearchContext({ body: { timezone: 'UTC' }, ...times }, fixed, dated);
     return { fixed: fixed.web_search, dated: dated.web_search };
   };
   const morning = Date.parse('2024-01-02T03:04:05.000Z');
   const minutesLater = morning + 5 * 60_000;
 
-  it('dates a conversation by its start with a stable context', () => {
+  it('dates a conversation by its start', () => {
     const { fixed, dated } = build({
       turnStartedAt: minutesLater,
       conversationCreatedAt: new Date(morning).toISOString(),

@@ -8,22 +8,27 @@ import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
 /**
- * With a stable context, a conversation keeps the prompt it began with and tells the model what
+ * A conversation keeps the prompt it began with and tells the model what
  * has changed since. A turn does that the same way whether it comes from the browser or through
  * the Responses API, also when one goes on from the other.
  */
-const harness = setup({ replicated: true, stable: true, timed: true, filtered: true });
+const harness = setup({ replicated: true, timed: true, filtered: true });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
 const timeout = 120_000;
 const guarded = { name: 'guarded_mcp_plain', args: { value: 'one' } };
 const REMEMBERS = { memory_access: 'read', instructions: 'Since {{current_datetime}}.' };
 
+/** Adds to what is known about the person. */
+async function learn(key: string, value: string): Promise<void> {
+  const { token } = harness.owner;
+  await harness.client.expect('/api/memories', { token, body: { key, value } });
+}
+
 /** Sets the one thing that is known about the person. */
 async function know(value: string): Promise<void> {
-  const { token } = harness.owner;
   await harness.store.db.collection('memoryentries').deleteMany({});
-  await harness.client.expect('/api/memories', { token, body: { key: 'paint', value } });
+  await learn('paint', value);
 }
 
 interface Reply {
@@ -100,7 +105,7 @@ async function converse(options: Json, ways: Way[]): Promise<unknown[]> {
   const agent = await begin(options, { text: ['One'] }, { text: ['Two'] }, { text: ['Three'] });
   let last: Reply | undefined;
   for (const [i, way] of ways.entries()) {
-    if (i === 1) await know('They like blue paint');
+    if (i === 1) await learn('sky', 'They like blue paint');
     last = await way(agent, `Question ${i + 1}`, last);
   }
   assert.deepEqual(harness.provider.left(), []);
@@ -128,6 +133,23 @@ test('three turns read the same whichever way they come in', { timeout }, async 
   }
 });
 
+test('what was forgotten or changed is gone from the next prompt on', { timeout }, async () => {
+  for (const way of [browser, api()]) {
+    await know('They like green paint');
+    await learn('sky', 'They like blue paint');
+    const agent = await begin(REMEMBERS, { text: ['One'] }, { text: ['Two'] }, { text: ['Three'] });
+    const first = await way(agent, 'Question 1');
+    await know('They like red paint');
+    const second = await way(agent, 'Question 2', first);
+    await way(agent, 'Question 3', second);
+    const [before, after, later] = prompts().map((prompt) => at(prompt, 'messages') as Json[]);
+    assert.match(JSON.stringify(before), /green paint.*blue paint/);
+    assert.match(JSON.stringify(after[0]), /red paint/);
+    assert.doesNotMatch(JSON.stringify([after, later]), /green|blue/);
+    assert.deepEqual(later.slice(0, after.length), after, 'it starts over once');
+  }
+});
+
 test('what is new is told wherever a turn ends', { timeout }, async () => {
   await know('They like green paint');
   const lookup = { type: 'function', name: 'lookup', parameters: { type: 'object' } };
@@ -147,10 +169,10 @@ test('what is new is told wherever a turn ends', { timeout }, async () => {
   };
   const said = (role: string, content: string) => ({ type: 'message', role, content });
   const first = await send([said('user', 'Question 1')]);
-  await know('They like blue paint');
+  await learn('sky', 'They like blue paint');
   const asked = [said('user', 'Question 2'), said('assistant', 'Let me see')];
   const second = await send(asked, text(first, 'id'));
-  await know('They like red paint');
+  await learn('roses', 'They like red paint');
   const call_id = text(second, 'output', 0, 'call_id');
   const result = { type: 'function_call_output', call_id, output: 'Found' };
   const third = await send([result], text(second, 'id'));
@@ -218,7 +240,7 @@ test('an approval keeps the prompt', { timeout }, async () => {
     { text: ['Three'] },
   );
   const first = await background(agent, 'Question 1');
-  await know('They like blue paint');
+  await learn('sky', 'They like blue paint');
   const second = await background(agent, 'Question 2', first);
   await background(agent, 'Question 3', second);
   const sent = prompts().map((prompt) => at(prompt, 'messages') as Json[]);

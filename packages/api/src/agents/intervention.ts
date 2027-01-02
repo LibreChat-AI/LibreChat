@@ -56,6 +56,7 @@ type Row = {
   content?: unknown;
   metadata?: unknown;
   providerBlock?: string | null;
+  contextAnchor?: unknown;
   summary?: string;
   summaryTokenCount?: number;
 };
@@ -93,6 +94,7 @@ export function blockedSummary<T extends Row>(
       isCreatedByUser: false;
       text: '';
       content?: T['content'];
+      contextAnchor?: T['contextAnchor'];
       summary?: string;
       summaryTokenCount?: number;
     }
@@ -112,6 +114,8 @@ export function blockedSummary<T extends Row>(
     isCreatedByUser: false,
     text: '',
     ...(hasContent && { content }),
+    /** The turn context starts at the summary, so it stays with it. */
+    ...(row.contextAnchor != null && { contextAnchor: row.contextAnchor }),
     ...(hasLegacy && { summary: row.summary, summaryTokenCount: row.summaryTokenCount }),
   };
 }

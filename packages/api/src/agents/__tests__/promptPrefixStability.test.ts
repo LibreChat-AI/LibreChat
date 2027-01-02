@@ -4,8 +4,7 @@
  * Each turn runs through the real `createRun`, the history helpers of `AgentClient.buildMessages`
  * (`planTurnContext`, `createHistoryContextNote`) and the provider clients (OpenAI, a vLLM custom
  * endpoint, Anthropic, OpenRouter, Bedrock, Google); the request is captured before the network.
- * `promptCache.stableContext` is on unless a test says otherwise. Cache markers are stripped
- * before comparing: they move to the newest messages by design.
+ * Cache markers are stripped before comparing: they move to the newest messages by design.
  */
 import { tool } from '@langchain/core/tools';
 import { replaceSpecialVars } from 'librechat-data-provider';
@@ -52,21 +51,19 @@ const lookupTool = tool(async () => 'ok', {
   },
 });
 
-const appConfigFor = (stableContext: boolean, includeTimestamps = false) => ({
-  endpoints: {
-    agents: { promptCache: { stableContext }, promptMessageTimestamps: includeTimestamps },
-  },
+const appConfigFor = (includeTimestamps = false) => ({
+  endpoints: { agents: { promptMessageTimestamps: includeTimestamps } },
 });
 
 /**
- * Plays the turns up to `turn` through the history pass. With `stableContext` the turn context
- * ledger renders with the date notes, storing each turn's entries.
+ * Plays the turns up to `turn` through the history pass. The turn context ledger
+ * renders with the date notes, storing each turn's entries.
  */
 function buildHistory(
   conversation: Conversation,
   turn: number,
   includeTimestamps: boolean,
-  stableContext: boolean,
+  statesTime: boolean,
 ) {
   const rows: Array<Record<string, unknown> & TurnContextMessage> = [];
   let anchor: ContextEntry[] | undefined;
@@ -79,30 +76,26 @@ function buildHistory(
       text: `Question ${i + 1}`,
       createdAt: conversation.turnStarts[i],
     });
-    const plan = stableContext
-      ? planTurnContext({
-          messages: rows,
-          conversationAnchor: anchor,
-          currentIndex: rows.length - 1,
-          snapshot: { agent: {} },
-        })
-      : undefined;
+    const plan = planTurnContext({
+      messages: rows,
+      conversationAnchor: anchor,
+      currentIndex: rows.length - 1,
+      snapshot: { agent: {} },
+    });
     const note = createHistoryContextNote({
       req: {
         conversationCreatedAt: conversation.startedAt,
         turnStartedAt: Date.parse(conversation.turnStarts[i]),
         body: { timezone: TIMEZONE },
-        config: appConfigFor(stableContext, includeTimestamps),
+        config: appConfigFor(includeTimestamps),
       },
       messages: rows,
-      agents: [{ dynamicToolContextMap: { web_search: 'stated' } }],
+      agents: [{ dynamicToolContextMap: { web_search: 'stated' }, statesTime }],
       ledger: plan,
     });
     updates = rows.map((message, index) => note?.(message, index));
-    if (plan != null) {
-      rows[rows.length - 1].contextUpdates = plan.currentEntries;
-      anchor ??= plan.anchor;
-    }
+    rows[rows.length - 1].contextUpdates = plan.currentEntries;
+    anchor ??= plan.anchor;
     if (i < turn - 1) {
       rows.push({
         messageId: `a${i + 1}`,
@@ -171,8 +164,8 @@ interface AgentVariant {
   queuedAtTurn?: number;
   /** Contributes memory and RAG context as per-turn parts, as `AgentClient` does. */
   declareVolatile?: boolean;
-  /** `promptCache.stableContext`; on unless a test says otherwise. */
-  stableContext?: boolean;
+  /** The instructions hold the time of day, not only the date. */
+  statesTime?: boolean;
 }
 
 function isCachePointBlock(value: unknown): boolean {
@@ -208,12 +201,11 @@ async function captureTurn(
   variant: AgentVariant = {},
 ): Promise<Captured> {
   let captured: Captured | undefined;
-  const stableContext = variant.stableContext ?? true;
+  const statesTime = variant.statesTime === true;
   const toolContextMap: Record<string, string> = {};
   const dynamicToolContextMap: Record<string, string> = {};
   setWebSearchContext(
     {
-      config: appConfigFor(stableContext),
       conversationCreatedAt: conversation.startedAt,
       turnStartedAt: Date.parse(conversation.turnStarts[turn - 1]),
       body: { timezone: TIMEZONE },
@@ -221,14 +213,11 @@ async function captureTurn(
     toolContextMap,
     dynamicToolContextMap,
   );
-  // Isolate web search from unrelated moving instructions in the default configuration.
-  if (stableContext) {
-    dynamicToolContextMap[AGENT_TEMPORAL_INSTRUCTIONS_KEY] = replaceSpecialVars({
-      text: 'Today is {{current_date}}.',
-      now: conversation.startedAt,
-      timezone: TIMEZONE,
-    });
-  }
+  dynamicToolContextMap[AGENT_TEMPORAL_INSTRUCTIONS_KEY] = replaceSpecialVars({
+    text: statesTime ? 'It is {{current_datetime}}.' : 'Today is {{current_date}}.',
+    now: conversation.startedAt,
+    timezone: TIMEZONE,
+  });
   const rag = variant.rag ? ragFor(turn) : undefined;
   const memory = variant.memory ? memoryFor(turn) : undefined;
   const volatile = [rag, memory].filter(Boolean).join('\n\n');
@@ -246,7 +235,8 @@ async function captureTurn(
     provider: providerCase.provider,
     endpoint: providerCase.endpoint ?? providerCase.provider,
     instructions: 'You are a careful support assistant.',
-    ...(stableContext && tail),
+    ...tail,
+    statesTime,
     ...(variant.queuedAtTurn ? queuedFileState(variant.queuedAtTurn === turn) : {}),
     toolContextMap,
     dynamicToolContextMap,
@@ -294,10 +284,10 @@ async function captureTurn(
   }
 
   try {
-    const messages = buildHistory(conversation, turn, includeTimestamps, stableContext);
+    const messages = buildHistory(conversation, turn, includeTimestamps, statesTime);
     const runId = `stability-${providerCase.name}-${turn}-${Math.random()}`;
     const run = await createRun({
-      appConfig: appConfigFor(stableContext) as never,
+      appConfig: appConfigFor() as never,
       agents: [agent] as never,
       messages,
       runId,
@@ -594,36 +584,22 @@ describe('per-turn context in additional_instructions', () => {
   );
 });
 
-describe('stableContext off', () => {
-  describe.each(PROVIDERS.map((providerCase) => [providerCase.name, providerCase] as const))(
-    '%s',
-    (_name, providerCase) => {
-      let turns: Captured[];
-
-      beforeAll(async () => {
-        turns = await playConversation(providerCase, { stableContext: false });
-      });
-
-      it('keeps the web search prefix byte-identical across same-day turns', () => {
-        const [first, next] = turns;
-        expect(serialize(first.tools)).toContain('web_search');
-        expect(serialize(next.tools)).toBe(serialize(first.tools));
-        expect(serialize(next.system)).toBe(serialize(first.system));
-        expect(serialize(next.messages.slice(0, first.messages.length))).toBe(
-          serialize(first.messages),
-        );
-        expect(serialize(first.system)).toContain('Current Date: 2026-03-09 (Monday)');
-        for (const turn of turns) {
-          expect(serialize(turn)).not.toContain(RUNTIME_CONTEXT_MARKER);
-          expect(serialize(turn.messages)).not.toContain('Current Date:');
-        }
-      });
-
-      it('updates the web search date at local midnight', () => {
-        const system = serialize(turns[2].system);
-        expect(system).toContain('Current Date: 2026-03-10 (Tuesday)');
-        expect(system).not.toContain('2026-03-09');
-      });
+describe('instructions that hold the time of day', () => {
+  it.each(PROVIDERS.map((providerCase) => [providerCase.name, providerCase] as const))(
+    'keep the time of the start, while each message says when it was sent: %s',
+    async (_name, providerCase) => {
+      const turns = await playConversation(providerCase, { statesTime: true });
+      for (let i = 1; i < turns.length; i++) {
+        const { tools, system, messages } = turns[i - 1];
+        expect(serialize(turns[i].tools)).toBe(serialize(tools));
+        expect(serialize(turns[i].system)).toBe(serialize(system));
+        expect(serialize(turns[i].messages.slice(0, messages.length))).toBe(serialize(messages));
+      }
+      expect(serialize(turns[2].system)).toContain('It is 2026-03-09 23:00:00 +03:00 (Monday).');
+      const newest = turns.map(({ messages }) => JSON.stringify(messages[messages.length - 1]));
+      expect(newest[0]).toContain('Message sent: 2026-03-09 23:00:00 +03:00 (Monday)');
+      expect(newest[1]).toContain('Message sent: 2026-03-09 23:30:00 +03:00 (Monday)');
+      expect(newest[2]).toContain('Message sent: 2026-03-10 00:30:00 +03:00 (Tuesday)');
     },
   );
 });

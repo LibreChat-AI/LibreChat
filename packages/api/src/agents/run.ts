@@ -1,14 +1,13 @@
 import { randomUUID } from 'crypto';
-import { resolveSubagents } from 'librechat-data-provider';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import { ensureHandler } from '@langchain/core/callbacks/manager';
+import { resolveSubagents, resolveDisplayToolCall } from 'librechat-data-provider';
 import {
   Run,
   Providers,
   Constants,
   GraphEvents,
   HookRegistry,
-  getDeferredToolsListing,
   ProviderTextProtectionError,
   ToolResultProtectionError,
 } from '@librechat/agents';
@@ -267,8 +266,10 @@ import {
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
+import { describeDeferredTools, getToolDispatch, listDeferredTools } from './turnContext/tools';
 import { isSessionReadTool, SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
+import { joinBlocks, assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { getProviderConfig, resolveToolNameMaxLength } from '~/endpoints/config/providers';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
@@ -278,7 +279,6 @@ import { ARTIFACT_WRITE_TOOL_NAMES, INSPECT_ARTIFACT } from '~/exhibit/tools/nam
 import { formatRunDateContext, hasConversationDateContext } from './contextUpdates';
 import { createSafeUser, createSafeAgent, toSendableParameters } from '~/utils/env';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { applyReadRulesToCopies, noteAnswerLimits } from '~/agents/hitl/copies';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
@@ -317,9 +317,7 @@ import { buildLangfuseConfig } from '~/langfuse/config';
 import { getMaxQuestionRounds } from '~/mcp/questions';
 import { createRunFileMembers } from './files/members';
 import { getCustomEndpointConfig } from '~/app/config';
-import { isStableContextEnabled } from './promptCache';
 import { applyRulesToCode } from '~/agents/hitl/code';
-import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createToolProfiler } from './hooks/profile';
@@ -497,8 +495,9 @@ export function extractInvokedSkillsFromPayload(
       ) {
         continue;
       }
-      const toolCall = (part as { tool_call?: { id?: string; name?: string; args?: unknown } })
+      const stored = (part as { tool_call?: { id?: string; name?: string; args?: unknown } })
         .tool_call;
+      const toolCall = stored && resolveDisplayToolCall(stored);
       if (toolCall?.name !== Constants.SKILL_TOOL) {
         continue;
       }
@@ -692,6 +691,8 @@ type RunAgent = Omit<Agent, 'tools'> & {
   vision?: boolean;
   toolContextMap?: Record<string, unknown>;
   dynamicToolContextMap?: Record<string, unknown>;
+  /** Its instructions state the time of day at which the conversation started. */
+  statesTime?: boolean;
   /** Text of each contributed system prompt part, by key (see `systemParts`). */
   contextParts?: Readonly<Record<string, string>>;
   /** Set by `applyTurnContext`: the turn context delivers the runtime context. */
@@ -3276,6 +3277,8 @@ interface SubagentBuildState {
   rootAgentIds: string[];
   /** Set for a run that shares files. */
   members?: RunFileMembers;
+  /** The time of the run, for a copy of an agent whose instructions state that of the chat. */
+  getTime?: () => string | undefined;
 }
 
 function countSubagentConfig(state: SubagentBuildState): void {
@@ -3620,14 +3623,7 @@ function finalizeAgentInput(input: AgentInputs, handoffEdges?: readonly unknown[
   if (index < 0) {
     return;
   }
-  let listing: string;
-  try {
-    listing = getDeferredToolsListing(toolRegistry, true);
-  } catch {
-    // The SDK groups by server in a plain object. Names like "constructor" can break listing.
-    logger.warn('[createRun] Could not list deferred tools, keeping the search instructions');
-    return;
-  }
+  const listing = listDeferredTools(toolRegistry);
   if (!listing) {
     return;
   }
@@ -3637,7 +3633,7 @@ function finalizeAgentInput(input: AgentInputs, handoffEdges?: readonly unknown[
   input.toolDefinitions = toolDefinitions.slice();
   input.toolDefinitions[index] = {
     ...search,
-    description: `${search.description ?? ''}\n\nDeferred tools (search to load, … = has parameters):\n${listing}`,
+    description: `${search.description ?? ''}\n\n${describeDeferredTools(listing)}`,
   };
 }
 
@@ -3811,31 +3807,30 @@ function buildSubagentConfigs(
         'instructions' in agent.liveTools ||
         'mcpInstructions' in agent.liveTools);
     const liveSelfInstructions = hasLiveInstructions
-      ? assembleSystemPrompt(
-          {
-            ...agent,
-            toolContextMap:
-              agent.liveTools != null && 'toolContextMap' in agent.liveTools
-                ? agent.liveTools.toolContextMap
-                : agent.toolContextMap,
-            instructions: [
-              agent.liveTools != null && 'instructions' in agent.liveTools
-                ? agent.liveTools.instructions
-                : agent.instructions,
-              agent.liveTools?.mcpInstructions,
-            ]
-              .filter(Boolean)
-              .join('\n\n')
-              .trim(),
-          },
-          { stableContext: false, conversationBlock: false },
-        ).instructions
+      ? assembleSystemPrompt({
+          ...agent,
+          toolContextMap:
+            agent.liveTools != null && 'toolContextMap' in agent.liveTools
+              ? agent.liveTools.toolContextMap
+              : agent.toolContextMap,
+          instructions: [
+            agent.liveTools != null && 'instructions' in agent.liveTools
+              ? agent.liveTools.instructions
+              : agent.instructions,
+            agent.liveTools?.mcpInstructions,
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+            .trim(),
+        }).instructions
       : undefined;
     /**
      * Provided even when nothing needs sanitizing while a cache key is in play.
      */
     const quietInput = withoutVisuals(agentInput);
+    const time = agent.statesTime ? state.getTime?.() : undefined;
     const needsOwnInputs =
+      time != null ||
       quietInput !== agentInput ||
       hasBackground ||
       hasInjectedIntent ||
@@ -3869,6 +3864,12 @@ function buildSubagentConfigs(
             }
           : quietInput,
       );
+      if (time != null) {
+        selfChildInputs.additional_instructions = joinBlocks([
+          selfChildInputs.additional_instructions,
+          time,
+        ]);
+      }
       delete (selfChildInputs as AgentInputs & { graphTools?: unknown }).graphTools;
       if (hasPlannedTools) {
         delete (selfChildInputs as AgentInputs & { toolDispatch?: unknown }).toolDispatch;
@@ -4453,7 +4454,6 @@ export async function createRun({
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities),
   }));
-  const stableContext = isStableContextEnabled(appConfig);
   let runDate: string | undefined;
   const resolvedRunId = runId ?? randomUUID();
   const registration = resolveSdkAgentBinding(
@@ -5022,14 +5022,13 @@ export async function createRun({
     }
 
     /**
-     * With `stableContext` and a provider that caches the conversation block, only the per-turn
-     * parts (memory, RAG, this turn's queued files) stay dynamic; the rest of the conversation's
-     * context is a cached block right after the instructions, followed by a compaction summary.
+     * With a provider that caches the conversation block, only the per-turn parts (memory, RAG,
+     * this turn's queued files) stay dynamic; the rest of the conversation's context is a cached
+     * block right after the instructions, followed by a compaction summary.
      * The block is passed even when empty: the SDK keeps the summary there only when it is set.
      * Subagent runs are isolated and keep the split.
      */
-    const conversationBlock =
-      stableContext && !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
+    const conversationBlock = !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
     /** Azure's wire model can be a deployment alias. Match the configured model there. */
     const cacheModel = agent.endpoint === EModelEndpoint.azureOpenAI ? agent.model : selfModel;
     const staticFirst =
@@ -5037,7 +5036,7 @@ export async function createRun({
       cacheOptions.promptCacheKeyEnabled === true &&
       /^gpt-5\.6(?:-(?:sol|terra|luna|cyber))?(?:-\d{4}-\d{2}-\d{2})?$/.test(cacheModel ?? '');
     delete cacheOptions.promptCacheBreakpoint;
-    if (stableContext && staticFirst && cacheOptions.promptCacheBreakpointAllowed === true) {
+    if (staticFirst && cacheOptions.promptCacheBreakpointAllowed === true) {
       const endpoint = agent.endpoint ?? provider;
       if (endpoint === EModelEndpoint.openAI) {
         cacheOptions.promptCacheBreakpoint = 'openai';
@@ -5049,7 +5048,6 @@ export async function createRun({
       }
     }
     const assembled = assembleSystemPrompt(agent, {
-      stableContext,
       conversationBlock,
       staticFirst,
       markStatic: cacheOptions.promptCacheBreakpoint != null && !grantExecution?.instructions,
@@ -5064,13 +5062,12 @@ export async function createRun({
 
     let additionalInstructions = assembled.additional_instructions;
     /** The turn context carries the dated runtime context in its own block. */
-    if (stableContext && hasConversationDateContext([agent])) {
+    if (hasConversationDateContext([agent])) {
       runDate ??= formatRunDateContext(promptClock) ?? '';
-      if (runDate !== '') {
-        additionalInstructions = additionalInstructions
-          ? `${additionalInstructions}\n\n${runDate}`
-          : runDate;
-      }
+      /** A subagent does not see when the messages of the chat were sent. */
+      const date =
+        isSubagent && agent.statesTime ? formatRunDateContext(promptClock, true) : runDate;
+      additionalInstructions = joinBlocks([additionalInstructions, date]);
     }
     if (isSubagent && agent.alwaysApplySkillPrimes?.length) {
       const skillInstructions = agent.alwaysApplySkillPrimes
@@ -5295,7 +5292,7 @@ export async function createRun({
         }) || undefined,
       /** Signed reasoning is captured only for stored conversations, never for isolated subagents. */
       ...(!isSubagent &&
-        getReasoningReplayTarget(appConfig, agent) != null && {
+        getReasoningReplayTarget(agent) != null && {
           providerReasoningReplay: true,
         }),
       name: agent.name ?? undefined,
@@ -5435,6 +5432,7 @@ export async function createRun({
     configCount: 0,
     rootAgentIds: agents.map((agent) => agent.id),
     members: fileMembers,
+    getTime: () => formatRunDateContext(promptClock, true),
   };
   const prebuiltGraphInputs = new Map<string, AgentInputs>();
   const visitedConfigIds = new Set<string>();

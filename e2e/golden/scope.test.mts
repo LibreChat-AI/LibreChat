@@ -174,7 +174,9 @@ for (const [route, take] of Object.entries(ROUTES)) {
     finished(await take(agent));
 
     const offered = harness.provider.attempts.map(({ tools }) => tools.includes(PLAIN));
-    assert.deepEqual(offered, [false, true, true]);
+    /** A stored chat keeps its list, and the found tool runs without joining it. */
+    const joins = !['web chat', 'background responses'].includes(route);
+    assert.deepEqual(offered, [false, joins, joins]);
     assert.deepEqual(reached(), ['plain echo found']);
     const [, ran, refused, deferred] = told('main');
     assert.match(ran, /plain echo found/);

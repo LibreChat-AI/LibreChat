@@ -2419,7 +2419,9 @@ describe('OpenAIChatCompletionController', () => {
           expect.anything(),
         );
         if (continuation)
-          expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'convo-abc');
+          expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'convo-abc', {
+            contextAnchor: true,
+          });
       },
     );
 
@@ -2494,7 +2496,7 @@ describe('OpenAIChatCompletionController', () => {
       getConvo.mockResolvedValueOnce(null);
       getAgent.mockRejectedValueOnce(new Error('speculative agent lookup failed'));
       await OpenAIChatCompletionController(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-abc');
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-abc', { contextAnchor: true });
       expect(res.status).toHaveBeenCalledWith(404);
     });
     it('starts the agent read while owner-scoped conversation validation is in flight', async () => {
@@ -2636,7 +2638,7 @@ describe('OpenAIChatCompletionController', () => {
       getConvo.mockResolvedValueOnce({ conversationId: 'convo-abc', user: 'user-123' });
 
       await OpenAIChatCompletionController(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-abc');
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-abc', { contextAnchor: true });
       expect(res.status).not.toHaveBeenCalledWith(404);
     });
 

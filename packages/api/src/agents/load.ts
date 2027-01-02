@@ -36,7 +36,7 @@ import { getLookupConcurrency } from '~/utils/concurrency';
 import { takeAuthorizedPrimaryAgent } from './authorized';
 import { getCustomEndpointConfig } from '~/app/config';
 import { mapWithConcurrency } from '~/utils/promise';
-import { orderNames } from '~/agents/promptCache';
+import { sortNames } from '~/agents/promptCache';
 
 const { mcp_all, mcp_delimiter } = Constants;
 type ModelParametersWithInstructions = AgentModelParameters & {
@@ -181,7 +181,7 @@ export async function loadEphemeralAgent(
    *  instruction path reads `req.body.ephemeralAgent.mcp` directly and prefers
    *  it over the agent's tools, so it would otherwise both inject a deselected
    *  or hidden server's `serverInstructions` and omit a spec-pinned server's. */
-  const sortedMcpServers = orderNames(req.config, mcpServers);
+  const sortedMcpServers = sortNames(mcpServers);
   if (requestAgent != null && Array.isArray(requestAgent.mcp)) {
     publishEphemeralMCPServers(requestAgent, sortedMcpServers);
   }
@@ -207,7 +207,7 @@ export async function loadEphemeralAgent(
             ? null
             : await deps.getMCPServerTools(userId, mcpServer, overlayConfig, capabilityProfile);
         return serverTools
-          ? orderNames(req.config, Object.keys(serverTools))
+          ? sortNames(Object.keys(serverTools))
           : [`${mcp_all}${mcp_delimiter}${mcpServer}`];
       },
     );

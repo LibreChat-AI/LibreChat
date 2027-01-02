@@ -315,7 +315,6 @@ export async function loadHistoryRows<T extends StoredRow>({
   parentMessageId,
   request,
   reusedUserMessage,
-  turnContext = false,
 }: {
   getMessages: (
     filter: HistoryFilter,
@@ -327,8 +326,6 @@ export async function loadHistoryRows<T extends StoredRow>({
   parentMessageId?: string | null;
   request?: HistoryRequest | null;
   reusedUserMessage?: ReusedUserMessage;
-  /** Reads the turn context fields too (`promptCache.stableContext`). */
-  turnContext?: boolean;
 }): Promise<T[]> {
   const user = fallback ?? request?.user?.id;
   const branch = request?.historyBranch;
@@ -339,9 +336,7 @@ export async function loadHistoryRows<T extends StoredRow>({
     if (reusedUserMessage != null && user) {
       const rows = await getMessages(
         { conversationId, user, messageId: { $in: [reusedUserMessage.id] } },
-        turnContext
-          ? 'messageId isCreatedByUser createdAt contextUpdates contextAnchor'
-          : 'messageId isCreatedByUser createdAt',
+        'messageId isCreatedByUser createdAt contextUpdates contextAnchor',
       );
       restoreCreatedAt(reusedUserMessage, rows?.[0]);
     }
@@ -349,7 +344,7 @@ export async function loadHistoryRows<T extends StoredRow>({
   }
   const options = requestHistoryOptions(request);
   const filter = { conversationId, user };
-  const select = turnContext ? HISTORY_SELECT + TURN_CONTEXT_SELECT : HISTORY_SELECT;
+  const select = HISTORY_SELECT + TURN_CONTEXT_SELECT;
   const read = async (query: HistoryFilter): Promise<T[]> =>
     (await (options ? getMessages(query, select, options) : getMessages(query, select))) ?? [];
   if (

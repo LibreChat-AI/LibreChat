@@ -1,6 +1,6 @@
 import { encodingForModel } from '@librechat/agents';
 import type { AllMethods } from '@librechat/data-schemas';
-import type { ContextUpdateMessage, HistoryContextInput } from '../contextUpdates';
+import type { ContextUpdateMessage, DatedAgent, HistoryContextInput } from '../contextUpdates';
 import type { TurnContextHolder, TurnContextRequest } from './prepare';
 import type { TurnContextPin, TurnContextRecord } from './pin';
 import type { RunInstructions } from '../instructions/run';
@@ -15,7 +15,6 @@ import { createHistoryContextNote, dateTurnMessages } from '../contextUpdates';
 import { createChatContext, createResumeContext } from '../chat/context';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
-import { isStableContextEnabled } from '../promptCache';
 import { countFormattedMessageTokens } from '../client';
 import { renderHistoryNotes } from '../historyPrompt';
 import { updateChatTurnState } from '../chat/state';
@@ -30,7 +29,7 @@ export interface RunHistoryMessage extends TurnContextMessage {
 }
 
 /** An agent whose instructions can state the date of the conversation. */
-type RunContextAgent = AgentWithTools & { dynamicToolContextMap?: Record<string, unknown> };
+type RunContextAgent = AgentWithTools & DatedAgent;
 
 export type RunContextDb = Pick<
   AllMethods,
@@ -69,21 +68,19 @@ export interface RunTurnContext extends TurnContextRecord {
   complete(agent: AgentWithTools, files?: string): Promise<unknown>;
   /** Call once all agents are complete. */
   finish(): void;
-  /** Why the provider's prompt cache starts over, if it does. */
-  promptCacheReset?: string[];
 }
 
 /**
  * Plans the context of a run with the functions that web chat uses, so that a conversation reads
- * the same whichever way its next turn comes in. Nothing without `promptCache.stableContext`, and
- * for a run that goes on after a pause that kept no context.
+ * the same whichever way its next turn comes in. Nothing for a run
+ * that goes on after a pause that kept no context.
  */
 export async function openRunContext(
   params: RunContextParams,
   { getMCPRegistry, ...db }: RunContextDb & { getMCPRegistry: () => MCPAccessSource },
 ): Promise<RunTurnContext | undefined> {
   const { req, primary, conversationId, paused, memories, mcpManager, configServers } = params;
-  if (paused ? !paused.pin : !isStableContextEnabled(req.config)) return undefined;
+  if (paused && !paused.pin) return undefined;
   const { allowed, reader } = await memories.rights();
   /** Read by all that decides what an agent is told: without it a key would pass for the person. */
   updateChatTurnState(req, { reader });
@@ -174,7 +171,6 @@ export async function openRunContext(
     complete,
     storeAnchor,
     pin: context.pin,
-    promptCacheReset: context.metadata?.promptCacheReset,
     finish() {
       const texts = { memories: new Set<string>(), files: new Set<string>() };
       applyTurnContextToAgents(context, texts);

@@ -32,10 +32,11 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_bound": "<estimate>",
                 "subagent": "<estimate>"
@@ -238,13 +239,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokenCounts": {
                 "subagent": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_bound": "<estimate>",
                 "subagent": "<estimate>"
@@ -413,10 +415,11 @@
                   "messageTokens": 0,
                   "summaryTokens": 0,
                   "systemMessageTokens": 0,
-                  "toolCount": 3,
+                  "toolCount": 4,
                   "toolMessageTokens": 0,
                   "toolSchemaTokens": "<estimate>",
                   "toolTokenCounts": {
+                    "call_tool": "<estimate>",
                     "check_background_task": "<estimate>",
                     "echo_mcp_bound": "<estimate>",
                     "subagent": "<estimate>"
@@ -495,7 +498,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_bound", "subagent"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_bound", "subagent"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -531,7 +534,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_bound", "subagent"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_bound", "subagent"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -591,7 +594,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_bound", "subagent"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_bound", "subagent"],
       "usage": {
         "input": 1103,
         "output": 103
@@ -655,7 +658,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_bound", "subagent"],
+      "tools": ["call_tool", "check_background_task", "echo_mcp_bound", "subagent"],
       "usage": {
         "input": 1104,
         "output": 104
@@ -668,6 +671,24 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:bound",
+            "value": "{\"serverName\":\"bound\",\"tools\":[{\"name\":\"echo_mcp_bound\",\"description\":\"Returns its value (echo).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -716,6 +737,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -746,9 +768,9 @@
         "parentMessageId": "00000000-0000-0000-0000-000000000000",
         "sender": "User",
         "subagentTask": {
-          "attemptKey": "<hash:1>",
+          "attemptKey": "<hash:2>",
           "parentRunId": "<id:3>",
-          "requestFingerprint": "<hash:2>",
+          "requestFingerprint": "<hash:3>",
           "status": "running"
         },
         "text": "Look",
@@ -807,10 +829,11 @@
               "messageTokens": 0,
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_bound": "<estimate>",
                 "subagent": "<estimate>"
@@ -878,9 +901,9 @@
           "version": 2
         },
         "subagentTask": {
-          "attemptKey": "<hash:1>",
+          "attemptKey": "<hash:2>",
           "parentRunId": "<id:3>",
-          "requestFingerprint": "<hash:2>",
+          "requestFingerprint": "<hash:3>",
           "resultClaim": {
             "claimId": "<id:7>",
             "claimedAt": "<time>",
@@ -899,6 +922,7 @@
         "user": "<user>"
       },
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -974,10 +998,11 @@
               "messageTokens": 0,
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "echo_mcp_bound": "<estimate>",
                 "subagent": "<estimate>"

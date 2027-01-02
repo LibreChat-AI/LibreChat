@@ -188,8 +188,6 @@ export interface Setup {
   host?: boolean;
   /** With `host`: the minutes that queued runs wait for that process (`startWithinMinutes`). */
   waits?: number;
-  /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
-  stable?: boolean;
   /** Models may say with a call what it is for (the `tool_intents` capability). */
   labelled?: boolean;
   /** Prompts state when each message of the person was sent (`promptMessageTimestamps`). */

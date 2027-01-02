@@ -86,6 +86,12 @@ function readMemoryDiff(stored: string): MemoryDiff {
   }
 }
 
+/** Whether an update takes back something the model was told: an entry removed or changed. */
+export function retractsMemory(stored: string | null | undefined): boolean {
+  const { changed, removed } = readMemoryDiff(stored ?? '{}');
+  return changed.length + removed.length > 0;
+}
+
 /** The memory after a stored update. */
 export function applyMemoryDiff(previous: string | null, stored: string): string {
   const { added, changed, removed } = readMemoryDiff(stored);
@@ -104,7 +110,10 @@ export function applyMemoryDiff(previous: string | null, stored: string): string
   return list ? `${memoryInstructions}\n\n${MEMORY_HEADING}${list}` : memoryInstructions;
 }
 
-/** The update lines of a memory change; the whole memory when the model knew none. */
+/**
+ * The update lines of a memory change; the whole memory when the model knew none. It only ever
+ * adds: a changed or removed entry starts the prompt over (`retractsMemory`).
+ */
 export function renderMemoryUpdate(
   _key: string,
   value: string | null,
@@ -116,16 +125,5 @@ export function renderMemoryUpdate(
   if (previous == null) {
     return `Memory about the user:\n${applyMemoryDiff(null, value)}`;
   }
-  const { added, changed, removed } = readMemoryDiff(value);
-  const sections: Array<[string, string[]]> = [
-    ['Added', added],
-    ['Changed', changed],
-    ['Removed', removed],
-  ];
-  return [
-    'Memory about the user changed:',
-    ...sections
-      .filter(([, entries]) => entries.length > 0)
-      .map(([title, entries]) => `${title}:\n${entries.join('\n\n')}`),
-  ].join('\n');
+  return `Memory about the user changed:\nAdded:\n${readMemoryDiff(value).added.join('\n\n')}`;
 }

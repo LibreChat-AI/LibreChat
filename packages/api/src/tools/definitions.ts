@@ -19,7 +19,6 @@ import type { LCToolRegistry, JsonSchemaType, LCTool, GenericTool } from '@libre
 import type { AgentToolOptions } from 'librechat-data-provider';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
-import type { PromptCacheConfig } from '~/agents/promptCache';
 import type { MCPToolAlias, ToolDefinition } from './classification';
 import type { MCPUnloaded } from '~/agents/authority/readiness';
 import { resolveJsonSchemaRefs, normalizeJsonSchema, sanitizeGeminiSchema } from '~/mcp/zod';
@@ -29,7 +28,7 @@ import { buildToolClassification } from './classification';
 import { getToolDefinition } from './registry/definitions';
 import { toolkitExpansion, toolkitParent } from './toolkits/mapping';
 import { isMCPAllPlaceholder } from '~/mcp/utils';
-import { orderNames } from '~/agents/promptCache';
+import { sortNames } from '~/agents/promptCache';
 
 export interface MCPServerTool {
   function?: {
@@ -82,8 +81,6 @@ export interface LoadToolDefinitionsParams {
    * unavailable server's names.
    */
   accessibleServerNames?: readonly string[];
-  /** With `promptCache.stableContext` the tools of an `mcp_all` server are ordered by name. */
-  config?: PromptCacheConfig;
   /**
    * Upper bound on MCP server catalog lookups in flight at once: the deployment's
    * `concurrency.mcpCatalogLookups`. A cold lookup can reconnect a server or spawn its process,
@@ -254,7 +251,6 @@ export async function loadToolDefinitions(
     rawServerNames,
     accessibleServerNames,
     mcpCatalogLookups = DEFAULT_LOOKUP_CONCURRENCY.mcpCatalogLookups,
-    config,
   } = params;
   const {
     getOrFetchMCPServerTools,
@@ -487,7 +483,7 @@ export async function loadToolDefinitions(
 
     if (isMCPAllPlaceholder(toolName)) {
       const toolNames = Object.keys(serverTools);
-      for (const actualToolName of orderNames(config, toolNames)) {
+      for (const actualToolName of sortNames(toolNames)) {
         const toolDef = serverTools[actualToolName];
         if (toolDef?.function) {
           mcpToolDefs.push(

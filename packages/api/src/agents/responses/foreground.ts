@@ -51,7 +51,6 @@ import {
 } from './persistence';
 import {
   responseForwards,
-  responseCacheReset,
   responseContextMeta,
   responseSignatures,
   responseUsageRecord,
@@ -291,8 +290,6 @@ export async function loadForegroundResponseHistory(
     userId: string;
     previousResponseId?: string;
     ownBranch?: boolean;
-    /** Also reads what the messages announced to the model (`promptCache.stableContext`). */
-    withContext?: boolean;
     /** Receives the unfiltered branch tip for durable ancestry before stopped turns are omitted. */
     onBranchTip?: (messageId: string) => void;
   },
@@ -310,10 +307,7 @@ export async function loadForegroundResponseHistory(
   try {
     const query = { conversationId: input.conversationId, user: input.userId };
     const branch = selectResponseHistory(
-      (await deps.getMessages(
-        query,
-        '+providerBlock' + (input.withContext ? TURN_CONTEXT_SELECT : ''),
-      )) ?? [],
+      (await deps.getMessages(query, `+providerBlock${TURN_CONTEXT_SELECT}`)) ?? [],
       input.previousResponseId,
       input.ownBranch,
     );
@@ -396,11 +390,9 @@ export async function loadForegroundResponseHistory(
         isCreatedByUser: message.isCreatedByUser === true,
         ...(message.createdAt && { createdAt: message.createdAt }),
         ...(message.isCreatedByUser && !message.isUserSubmitted && readWebExtras(message)),
-        ...(input.withContext && {
-          tokenCount: message.tokenCount,
-          contextUpdates: message.contextUpdates,
-          contextAnchor: message.contextAnchor,
-        }),
+        tokenCount: message.tokenCount,
+        contextUpdates: message.contextUpdates,
+        contextAnchor: message.contextAnchor,
         ...(message.isCreatedByUser &&
           message.pluginContext?.length && { pluginContext: message.pluginContext }),
         ...(message.text !== undefined && { text: message.text }),
@@ -432,7 +424,6 @@ export function projectStoredResponseMessage(
   parentMessageId: string;
   contextMeta?: IAgentEventActorContextMeta;
   metadata: UsageRecord & {
-    promptCacheReset?: string[];
     thoughtSignatures?: GoogleThoughtSignatures;
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       keyId?: string;
@@ -462,7 +453,6 @@ export function projectStoredResponseMessage(
     ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),
     parentMessageId,
     metadata: {
-      ...(response[responseCacheReset] && { promptCacheReset: response[responseCacheReset] }),
       ...(response[responseSignatures] && { thoughtSignatures: response[responseSignatures] }),
       ...response[responseUsageRecord],
       responseReceipt: {
@@ -860,6 +850,7 @@ export function createResponseTerminal<
 
 interface CompletionRequest
   extends Omit<TurnConversationRequest, 'config' | 'resolvedConversation'> {
+  turnStartedAt?: number;
   config?: AppConfig;
   resolvedConversation?:
     | (ReturnType<typeof resolvePersistableCodeEnvironmentDecision> & {

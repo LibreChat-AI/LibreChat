@@ -3617,7 +3617,11 @@ describe('stable/dynamic system instructions', () => {
             endpoint: provider,
             instructions:
               "Translate the user's message into Chinese. Reply with the translation only.",
-            additional_instructions: 'Saved memory: prefers tea\n\nRetrieved context: a document',
+            contextParts: {
+              rag: 'Retrieved context: a document',
+              memory: 'Saved memory: prefers tea',
+            },
+            additional_instructions: 'Retrieved context: a document\n\nSaved memory: prefers tea',
             dynamicToolContextMap: { web_search: 'Conversation Date & Time: anchor' },
             model_parameters: { model: 'test-model', promptCache: true, apiKey: 'test-key' },
           }),
@@ -3632,10 +3636,9 @@ describe('stable/dynamic system instructions', () => {
         `<system_context>
 Context supplied by the application, not part of the user's message. Use it as context; do not process it as user input.
 
-Conversation Date & Time: anchor
-Saved memory: prefers tea
-
 Retrieved context: a document
+
+Saved memory: prefers tea
 </system_context>`,
       );
       const actual = jest.requireActual<typeof import('@librechat/agents')>('@librechat/agents');
@@ -3650,6 +3653,7 @@ Retrieved context: a document
       const prompt = await context.systemRunnable!.invoke(messages);
       expect(prompt[0].getType()).toBe('system');
       expect(JSON.stringify(prompt[0].content)).not.toContain('<system_context>');
+      expect(JSON.stringify(prompt[0].content)).toContain('Conversation Date & Time: anchor');
       expect(prompt[prompt.length - 2].getType()).toBe('human');
       expect(prompt[prompt.length - 2].content).toBe(inputs.additional_instructions);
       expect(prompt[prompt.length - 1].text).toBe(userText);
@@ -3661,7 +3665,7 @@ Retrieved context: a document
     [Providers.ANTHROPIC, false],
     [Providers.OPENROUTER, false],
     [Providers.OPENAI, true],
-    [Providers.BEDROCK, true],
+    [Providers.BEDROCK, false],
   ])(
     'leaves the %s tail unchanged with promptCache=%s when it is not relocated',
     async (provider, promptCache) => {
@@ -3737,69 +3741,12 @@ Retrieved context: a document
     });
 
     expect(agents[0].instructions).toBe('Static tool instructions\nBase instructions');
-    expect(agents[0].additional_instructions).toBe('Conversation Date & Time: anchor\nMemory tail');
+    expect(agents[0].conversation_instructions).toBe('Conversation Date & Time: anchor');
+    expect(agents[0].additional_instructions).toBe('Memory tail');
   });
 
-  it('hands the SDK the same system prompt as upstream without stableContext', async () => {
+  it('keeps the conversation-dated context in the system message', async () => {
     const agents = await callAndCapture({
-      agents: [
-        makeAgent({
-          instructions: 'Base instructions',
-          additional_instructions: 'Artifact guidance\n\nSaved memory',
-          toolContextMap: { web_search: 'Static tool instructions' },
-          dynamicToolContextMap: {
-            web_search: 'Conversation Date & Time: turn',
-            agent_temporal_instructions: 'Today is Monday.',
-            queued_code_files: 'Queued files',
-          },
-        }),
-        makeAgent({
-          id: 'agent_2',
-          provider: Providers.ANTHROPIC,
-          endpoint: Providers.ANTHROPIC,
-          instructions: 'Second agent',
-          additional_instructions: 'Saved memory',
-          dynamicToolContextMap: { web_search: 'Conversation Date & Time: turn' },
-          model_parameters: { model: 'test-model', promptCache: true, apiKey: 'test-key' },
-        }),
-      ],
-    });
-
-    expect(agents.every((agent) => agent.conversation_instructions === undefined)).toBe(true);
-    expect(
-      agents.map(({ instructions, additional_instructions }) => ({
-        instructions,
-        additional_instructions,
-      })),
-    ).toMatchInlineSnapshot(`
-      [
-        {
-          "additional_instructions": "Conversation Date & Time: turn
-      Today is Monday.
-      Artifact guidance
-
-      Saved memory",
-          "instructions": "Static tool instructions
-      Base instructions",
-        },
-        {
-          "additional_instructions": "<system_context>
-      Context supplied by the application, not part of the user's message. Use it as context; do not process it as user input.
-
-      Conversation Date & Time: turn
-      Saved memory
-      </system_context>",
-          "instructions": "Second agent",
-        },
-      ]
-    `);
-  });
-
-  it('keeps the conversation-dated context in the system message with stableContext', async () => {
-    const agents = await callAndCapture({
-      appConfig: {
-        endpoints: { agents: { promptCache: { stableContext: true } } },
-      } as unknown as AppConfig,
       agents: [
         makeAgent({
           instructions: 'Base instructions',
@@ -7599,37 +7546,29 @@ async function callAndCaptureRunConfig({
 }
 
 describe('signed reasoning capture', () => {
-  const stable = {
-    endpoints: { agents: { promptCache: { stableContext: true } } },
-  } as unknown as AppConfig;
   const primaryInput = (runConfig: Record<string, unknown>): Record<string, unknown> =>
     (runConfig.graphConfig as { agents: Array<Record<string, unknown>> }).agents[0];
 
   it.each([
-    ['Anthropic Messages API', 'anthropic', stable, {}, true],
-    ['Bedrock Claude', 'bedrock', stable, { model: 'us.anthropic.claude-test-v1:0' }, true],
-    ['stableContext off', 'anthropic', undefined, {}, false],
-    ['Vertex AI custom client', 'anthropic', stable, { createClient: () => ({}) }, false],
-    ['non-Claude Bedrock model', 'bedrock', stable, { model: 'deepseek.r1-v1:0' }, false],
-    ['OpenAI', 'openAI', stable, {}, false],
-  ])(
-    'sets providerReasoningReplay for %s -> %s',
-    async (_label, provider, appConfig, client, expected) => {
-      const runConfig = await callAndCaptureRunConfig({
-        overrides: {
-          provider,
-          endpoint: provider,
-          model_parameters: { model: 'model-1', ...client },
-        },
-        appConfig,
-      });
-      if (expected) {
-        expect(primaryInput(runConfig).providerReasoningReplay).toBe(true);
-      } else {
-        expect(primaryInput(runConfig)).not.toHaveProperty('providerReasoningReplay');
-      }
-    },
-  );
+    ['Anthropic Messages API', 'anthropic', {}, true],
+    ['Bedrock Claude', 'bedrock', { model: 'us.anthropic.claude-test-v1:0' }, true],
+    ['Vertex AI custom client', 'anthropic', { createClient: () => ({}) }, false],
+    ['non-Claude Bedrock model', 'bedrock', { model: 'deepseek.r1-v1:0' }, false],
+    ['OpenAI', 'openAI', {}, false],
+  ])('sets providerReasoningReplay for %s -> %s', async (_label, provider, client, expected) => {
+    const runConfig = await callAndCaptureRunConfig({
+      overrides: {
+        provider,
+        endpoint: provider,
+        model_parameters: { model: 'model-1', ...client },
+      },
+    });
+    if (expected) {
+      expect(primaryInput(runConfig).providerReasoningReplay).toBe(true);
+    } else {
+      expect(primaryInput(runConfig)).not.toHaveProperty('providerReasoningReplay');
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

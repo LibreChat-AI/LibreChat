@@ -27,7 +27,6 @@ import type { TurnScope } from '~/agents/scope';
 import { scheduleExecution } from '~/schedules/authorization/subject';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
 import { createWorkspaceAttachmentPrimer } from '~/code/attachments';
-import { isStableContextEnabled } from '~/agents/promptCache';
 import { getMCPRequestContext } from '~/mcp/request';
 import { createBatchLoader } from '~/agents/batch';
 import { readEventBinding } from './origin';
@@ -356,7 +355,6 @@ export function createChatTools<TToolContext extends ChatToolContext>(
       codeApiMaxRetryWaitMs: appConfig?.endpoints?.agents?.codeApiMaxRetryWaitMs,
       timeoutMs: appConfig?.endpoints?.agents?.workspaceAttachments?.timeoutMs,
       concurrency: appConfig?.endpoints?.agents?.workspaceAttachments?.concurrency,
-      uploadOrder: isStableContextEnabled(appConfig),
     },
   });
 

@@ -32,10 +32,11 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
+              "toolCount": 3,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_bound": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
               }
@@ -257,13 +258,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
+              "toolCount": 3,
               "toolMessageTokenCounts": {
                 "guarded_mcp_plain": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_bound": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
               }
@@ -464,7 +466,7 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
+              "toolCount": 3,
               "toolMessageTokenCounts": {
                 "echo_mcp_bound": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
@@ -472,6 +474,7 @@
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_bound": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
               }
@@ -674,7 +677,7 @@
                   "messageTokens": "<estimate>",
                   "summaryTokens": 0,
                   "systemMessageTokens": 0,
-                  "toolCount": 2,
+                  "toolCount": 3,
                   "toolMessageTokenCounts": {
                     "echo_mcp_bound": "<estimate>",
                     "guarded_mcp_plain": "<estimate>"
@@ -682,6 +685,7 @@
                   "toolMessageTokens": "<estimate>",
                   "toolSchemaTokens": "<estimate>",
                   "toolTokenCounts": {
+                    "call_tool": "<estimate>",
                     "echo_mcp_bound": "<estimate>",
                     "guarded_mcp_plain": "<estimate>"
                   }
@@ -788,7 +792,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_bound", "guarded_mcp_plain"],
+      "tools": ["call_tool", "echo_mcp_bound", "guarded_mcp_plain"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -824,7 +828,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_bound", "guarded_mcp_plain"],
+      "tools": ["call_tool", "echo_mcp_bound", "guarded_mcp_plain"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -880,7 +884,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_bound", "guarded_mcp_plain"],
+      "tools": ["call_tool", "echo_mcp_bound", "guarded_mcp_plain"],
       "usage": {
         "input": 1103,
         "output": 103
@@ -893,6 +897,28 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:bound",
+            "value": "{\"serverName\":\"bound\",\"tools\":[{\"name\":\"echo_mcp_bound\",\"description\":\"Returns its value (echo).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "tool:mcp:plain",
+            "value": "{\"serverName\":\"plain\",\"tools\":[{\"name\":\"guarded_mcp_plain\",\"description\":\"Returns its value (guarded).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -916,6 +942,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -1025,7 +1052,7 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 2,
+              "toolCount": 3,
               "toolMessageTokenCounts": {
                 "echo_mcp_bound": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
@@ -1033,6 +1060,7 @@
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_bound": "<estimate>",
                 "guarded_mcp_plain": "<estimate>"
               }

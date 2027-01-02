@@ -115,9 +115,6 @@ export interface WorkspaceAttachmentDeps {
   timeoutMs?: number;
   /** Workspace requests in flight for the turn; defaults to three. */
   concurrency?: number;
-  /** Lists the attachments in upload order (`promptCache.stableContext`), not in the order
-   *  priming returned them, which follows each file's last use. */
-  uploadOrder?: boolean;
 }
 
 export interface WorkspaceAttachmentCandidate {
@@ -1067,10 +1064,11 @@ async function primeAgentAttachments({
     await provisionQueued({ agent, toolContext, provisionFiles, turnSignal, deadline });
   }
   const routeKey = getCodeExecutionRouteKey(context);
-  const candidates = [...primed, ...queued.map((item) => withProvisionedSource(item, routeKey))];
-  if (deps.uploadOrder) {
-    candidates.sort(compareCandidates);
-  }
+  /** Priming follows each file's last use; the upload order stays the same from turn to turn. */
+  const candidates = [
+    ...primed,
+    ...queued.map((item) => withProvisionedSource(item, routeKey)),
+  ].sort(compareCandidates);
   const outcomes = new Map<string, WorkspaceAttachmentOutcome>();
   const importable: WorkspaceAttachmentCandidate[] = [];
   const tooLargeIds = new Set(

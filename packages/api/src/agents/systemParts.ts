@@ -42,7 +42,7 @@ export const ContextPartKeys = {
   agent: 'agent',
   project: 'project',
   memoryGuard: 'memory_guard',
-  /** The agent's instructions when they hold temporal variables and `stableContext` is off. */
+  /** The agent's instructions when they hold temporal variables and no conversation dates them. */
   temporal: 'temporal',
   artifacts: 'artifacts',
   visuals: 'visuals',
@@ -146,7 +146,8 @@ export function listContextParts(agent: ContextAgent): ContextPart[] {
     .sort((a, b) => a.order - b.order);
 }
 
-const joinBlocks = (texts: string[]) => texts.filter(Boolean).join('\n\n');
+export const joinBlocks = (texts: (string | undefined)[]): string =>
+  texts.filter(Boolean).join('\n\n');
 
 /** An agent without contributions has only its own `additional_instructions`. */
 function tailParts(agent: ContextAgent): Readonly<Record<string, string>> {
@@ -258,24 +259,19 @@ function currentTail(agent: ContextAgent): string {
 /**
  * The system prompt strings handed to the SDK.
  *
- * - Without `stableContext` the prompt is built as before: tool runtime context
- *   ahead of the tail, everything in `additional_instructions`.
- * - With it, the runtime context dated by the conversation start is `conversation_instructions`,
- *   the tail comes first and the rest of the runtime context last. With `conversationBlock`
- *   every part but the per-turn ones goes to `conversation_instructions`, which the SDK keeps
- *   right after `instructions` with its own cache breakpoint and never moves; the per-turn parts
- *   stay in `additional_instructions`, which it relocates next to the newest user message for
- *   some providers.
+ * The runtime context dated by the conversation start is `conversation_instructions`, the tail
+ * comes first and the rest of the runtime context last. With `conversationBlock` every part but
+ * the per-turn ones goes to `conversation_instructions`, which the SDK keeps right after
+ * `instructions` with its own cache breakpoint and never moves; the per-turn parts stay in
+ * `additional_instructions`, which it relocates next to the newest user message for some providers.
  */
 export function assembleSystemPrompt(
   agent: ContextAgent,
   {
-    stableContext = false,
     conversationBlock = false,
     staticFirst = false,
     markStatic = false,
   }: {
-    stableContext?: boolean;
     conversationBlock?: boolean;
     staticFirst?: boolean;
     markStatic?: boolean;
@@ -285,10 +281,11 @@ export function assembleSystemPrompt(
   conversation_instructions: string;
   additional_instructions: string;
 } {
-  const { conversation, dynamic } = splitConversationContext(
-    agent.dynamicToolContextMap,
-    stableContext && !conversationBlock && agent.runtimeInLedger !== true,
-  );
+  const map = agent.dynamicToolContextMap;
+  const { conversation, dynamic } =
+    conversationBlock || agent.runtimeInLedger === true
+      ? { conversation: '', dynamic: map }
+      : splitConversationContext(map);
   const parts = listContextParts({ ...agent, dynamicToolContextMap: dynamic }).filter(
     ({ text }) => text !== '',
   );
@@ -306,7 +303,7 @@ export function assembleSystemPrompt(
    * static parts ahead of the first date or retrieval without introducing a conversation
    * block where there was none (its presence changes where the SDK places summaries).
    */
-  if (stableContext && staticFirst && !agent.runtimeInLedger && agent.contextParts != null) {
+  if (staticFirst && !agent.runtimeInLedger && agent.contextParts != null) {
     const fixed =
       assembleAdditionalInstructions(agent, (part) => part.kind === 'static')?.trim() ?? '';
     const rest = assembleAdditionalInstructions(agent, (part) => part.kind !== 'static') ?? '';
@@ -322,13 +319,6 @@ export function assembleSystemPrompt(
     };
   }
   const tail = currentTail(agent);
-  if (!stableContext) {
-    return {
-      instructions,
-      conversation_instructions: '',
-      additional_instructions: [mapText(ContextPartKeys.runtimePrefix), tail].join('\n').trim(),
-    };
-  }
   const additional = [tail, mapText(ContextPartKeys.runtimePrefix)].join('\n').trim();
   if (!conversationBlock || additional === '') {
     return {

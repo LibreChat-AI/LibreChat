@@ -287,7 +287,10 @@ describe('sharing', () => {
     await addMessage('m-3', 'm-2', {
       content: [
         { type: 'tool_call', tool_call: { name: 'file_search', args: '{}', output: 'secret' } },
-        { type: 'tool_call', tool_call: { name: 'file_search', args: '{}' } },
+        {
+          type: 'tool_call',
+          tool_call: { name: 'call_tool', args: '{}', dispatched: { name: 'file_search' } },
+        },
       ] as IMessage['content'],
     });
     expect(await methods.getProjectChatStatus(author, conversationId)).toEqual({

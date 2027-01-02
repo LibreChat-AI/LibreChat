@@ -60,6 +60,12 @@ describe('the files of a run that waits', () => {
     { type: ContentTypes.STEER, steer: 'Use this one', files: [{ file_id: 'steered' }] },
   ];
 
+  it('leave out one of the message itself too', () => {
+    const excludedFiles = ['sent', 'named'];
+    const run = { options: { ...options, excludedFiles }, contentParts };
+    expect(listRunFiles({ ...run, checkpointFileIds: ['named'] })).toEqual(['steered']);
+  });
+
   it('are those it found, each once, without what the conversation leaves out', () => {
     const found = ['earlier', 'excluded', 'sent'].map((id): [string, object] => [id, {}]);
     const authorizedHistoricalFiles = new Map(found);

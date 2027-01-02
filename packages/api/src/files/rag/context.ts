@@ -53,6 +53,8 @@ export function createRagContextHandlers({
   | {
       processFile: (file: ContextFile) => Promise<void>;
       createContext: () => Promise<string>;
+      /** All files given to `processFile`, also where there was nothing to look for. */
+      fileIds: readonly string[];
     }
   | undefined {
   if (!ragApiUrl) {
@@ -62,6 +64,7 @@ export function createRagContextHandlers({
   const queryPromises: Array<Promise<ContextResponse>> = [];
   const processedFiles: ContextFile[] = [];
   const processedIds = new Set<string>();
+  const fileIds: string[] = [];
   const useFullContext = isEnabled(fullContextSetting);
   const canSemanticSearch =
     typeof userMessageContent === 'string' && userMessageContent.trim().length > 0;
@@ -132,6 +135,7 @@ export function createRagContextHandlers({
   };
 
   const processFile = async (file: ContextFile): Promise<void> => {
+    fileIds.push(file.file_id);
     if (!useFullContext && !canSemanticSearch) {
       return;
     }
@@ -242,5 +246,5 @@ export function createRagContextHandlers({
     }
   };
 
-  return { processFile, createContext };
+  return { processFile, createContext, fileIds };
 }

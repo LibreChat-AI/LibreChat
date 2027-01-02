@@ -176,7 +176,6 @@ import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, getTemporalAgentInstructions } from '.
 import { registerMemoryTools, memoryToolUsageGuard, agentHasInlineMemoryTools } from './memory';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
-import { getPromptTime, isDatedByConversation, isStableContextEnabled } from './promptCache';
 import { getGoogleInputTokenLimit, getGoogleOutputReserve } from '~/endpoints/google/llm';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
@@ -188,6 +187,7 @@ import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { workspaceLifecycleDefinitions } from '~/code/worktree-tools';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
+import { getPromptTime, isDatedByConversation } from './promptCache';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
 import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
@@ -288,6 +288,8 @@ function sumUniqueBytes(files: Array<{ file_id?: string; bytes?: number }>): num
 }
 
 const temporalSpecialVarRegex = /{{\s*(current_date|current_datetime|iso_datetime)\s*}}/i;
+/** Those of them that state the time of day. */
+const timeSpecialVarRegex = /{{\s*(current_datetime|iso_datetime)\s*}}/i;
 const geminiModelVersionRegex = /^gemini-(\d+)(?:\.(\d+))?(?:-|$)/;
 const googleToolCombinationTextModels = [
   'gemini-helium',
@@ -765,6 +767,8 @@ export type InitializedAgent = Agent & {
   fileConsumers?: TurnFileConsumers;
   toolContextMap: Record<string, unknown>;
   dynamicToolContextMap?: Record<string, unknown>;
+  /** Its instructions state the time of day at which the conversation started. */
+  statesTime?: boolean;
   maxContextTokens: number;
   /** Input budget after output reservation and input limits, before any headroom. */
   baseContextTokens?: number;
@@ -1051,6 +1055,8 @@ export interface InitializeAgentParams {
   isInitialAgent?: boolean;
   /** Enables authoritative ChatProject guidance/resources for conversation graph agents. */
   useChatProjectContext?: boolean;
+  /** For an agent that does not see when the messages were sent: its prompt states the time of the turn. */
+  datedByTurn?: boolean;
   /** `false` when the first agent of the run does not use a project's instructions, which then
    *  reach none of the others. The project's files stay available. */
   useProjectInstructions?: boolean;
@@ -1283,6 +1289,7 @@ export async function initializeAgent(
     allowedProviders,
     isInitialAgent = false,
     useChatProjectContext,
+    datedByTurn = false,
   } = params;
   const runtime =
     params.runtime ?? (params.req ? createRequestAgentExecutionContext(params.req) : null);
@@ -3063,17 +3070,27 @@ export async function initializeAgent(
     }
   }
 
-  let temporalInstructions: string | undefined =
-    !instructionsPromptLink && isStableContextEnabled(appConfig)
-      ? getTemporalAgentInstructions(
-          (agent as { dynamicToolContextMap?: Record<string, unknown> }).dynamicToolContextMap,
-        )
-      : undefined;
+  /** Without a conversation to date from, the turn dates the prompt. */
+  const clock: Pick<AgentExecutionContext, 'turnStartedAt' | 'conversationCreatedAt'> = datedByTurn
+    ? { turnStartedAt: runtime.turnStartedAt }
+    : runtime;
+  const earlier = agent as Pick<
+    InitializedAgent,
+    'dynamicToolContextMap' | 'statesTime' | 'source'
+  >;
+  let { statesTime } = earlier;
+  let temporalInstructions: string | undefined = !instructionsPromptLink
+    ? getTemporalAgentInstructions(earlier.dynamicToolContextMap)
+    : undefined;
+  if (datedByTurn && temporalInstructions && earlier.source) {
+    temporalInstructions = undefined;
+    agent.instructions = earlier.source.instructions;
+  }
   if (agent.instructions && agent.instructions !== '') {
     const resolvedInstructions = replaceSpecialVars({
       text: agent.instructions,
       user: user ? (user as unknown as TUser) : null,
-      now: getPromptTime(runtime.appConfig, runtime),
+      now: getPromptTime(clock),
       timezone: runtime.requestBody.timezone,
     });
     if (hasTemporalSpecialVars(agent.instructions)) {
@@ -3087,9 +3104,10 @@ export async function initializeAgent(
         now: new Date(0),
         timezone: 'UTC',
       });
+      statesTime = timeSpecialVarRegex.test(agent.instructions);
       agent.instructions = undefined;
       recordConfiguredInstructions(agent, instructionTemplate);
-      if (isDatedByConversation(appConfig, runtime)) {
+      if (isDatedByConversation(clock)) {
         if (
           hasActivePiiFields(appConfig?.filters?.agentInstructions?.pii, [
             'additional_instructions',
@@ -3558,6 +3576,7 @@ export async function initializeAgent(
     agentContextAttachments,
     fileConsumers,
     toolContextMap: toolContextMap ?? {},
+    statesTime: temporalInstructions != null && statesTime === true,
     dynamicToolContextMap: temporalInstructions
       ? { ...dynamicToolContextMap, [AGENT_TEMPORAL_INSTRUCTIONS_KEY]: temporalInstructions }
       : (dynamicToolContextMap ?? {}),

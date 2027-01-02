@@ -3193,9 +3193,6 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),
-      /** `stableContext` keeps the prompt prefix stable across turns for provider prompt caching:
-       * prompt time is anchored to the conversation start, a later date is announced in history. */
-      promptCache: z.object({ stableContext: z.boolean().optional().default(false) }).optional(),
       /** Pictures an agent opened with `read_file` during an answer. */
       viewedPictures: z
         .object({
