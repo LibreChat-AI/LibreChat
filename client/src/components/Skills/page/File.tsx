@@ -97,7 +97,7 @@ export default function File({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-1">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
       {/* On a phone the name keeps its room beside the buttons and the view goes below. */}
       <div className="flex min-h-9 items-center justify-between gap-3 max-md:flex-wrap max-md:gap-1">
         <div className="flex min-w-0 items-center gap-1 max-md:grow max-md:basis-32">
@@ -170,7 +170,7 @@ export default function File({
       </div>
       <div
         className={cn(
-          'flex min-h-40 flex-1 flex-col overflow-y-auto',
+          'flex min-h-40 min-w-0 flex-1 flex-col overflow-y-auto',
           editing == null && 'border-border-control rounded-lg border px-3 py-2',
         )}
       >
@@ -228,7 +228,7 @@ export default function File({
               />
             )}
             {isText && (!isMarkdown || view === 'source') && (
-              <pre className="text-text-primary font-mono text-sm leading-relaxed whitespace-pre-wrap">
+              <pre className="text-text-primary font-mono text-sm leading-relaxed break-words whitespace-pre-wrap">
                 {data.content}
               </pre>
             )}

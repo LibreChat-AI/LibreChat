@@ -37,7 +37,7 @@ export default function Body({
   );
   const error = errors.body?.message;
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-1">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
       <div className="flex min-h-9 items-center justify-between gap-3">
         <Label htmlFor="skill-body" className="w-auto shrink-0 text-sm font-medium">
           {localize('com_ui_skill_instructions')}
@@ -98,7 +98,7 @@ export default function Body({
               aria-label={localize('com_ui_preview')}
               tabIndex={0}
               className={cn(
-                'border-border-control focus-visible:ring-focus-control min-h-40 flex-1 overflow-y-auto rounded-lg border px-3 py-2 focus-visible:ring-2 focus-visible:outline-hidden',
+                'border-border-control focus-visible:ring-focus-control min-h-40 min-w-0 flex-1 overflow-y-auto rounded-lg border px-3 py-2 focus-visible:ring-2 focus-visible:outline-hidden',
                 minRows != null && 'min-h-56',
               )}
             >
