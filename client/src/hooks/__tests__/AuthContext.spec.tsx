@@ -715,6 +715,24 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
+  it('sends a signed-in browser from the manual login entry on to chat', () => {
+    jest.useFakeTimers();
+    try {
+      window.history.replaceState({}, '', '/login?redirect=false');
+      renderProviderLive();
+      const [, refresh] = mockRefreshMutate.mock.calls[0];
+      act(() => {
+        refresh.onSuccess({ user: { id: '1', role: 'USER' }, token: 'new-token' });
+      });
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('navigates to stored sessionStorage redirect after successful token refresh', () => {
     jest.useFakeTimers();
     sessionStorage.setItem(SESSION_KEY, '/c/new?endpoint=bedrock&model=claude-sonnet-4-6');

@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { Button, Spinner } from '@librechat/client';
 import { Check, Clock, Mail, MailX } from 'lucide-react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
@@ -39,22 +39,35 @@ function VerifyEmail() {
   const userId = useMemo(() => params.get('userId') || '', [params]);
   const isEmailChange = useMemo(() => params.get('type') === 'email-change', [params]);
 
-  const countdownRedirect = useCallback(
-    (target = '/c/new') => {
-      setCountdown(3);
-      const timer = setInterval(() => {
-        setCountdown((prevCountdown) => {
-          if (prevCountdown <= 1) {
-            clearInterval(timer);
-            navigate(target, { replace: true });
-            return 0;
-          }
-          return prevCountdown - 1;
-        });
-      }, 1000);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        clearInterval(timerRef.current);
+      }
     },
-    [navigate],
+    [],
   );
+
+  const countdownRedirect = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+    }
+    let remaining = 3;
+    setCountdown(remaining);
+    timerRef.current = setInterval(() => {
+      remaining -= 1;
+      setCountdown(remaining);
+      if (remaining <= 0) {
+        if (timerRef.current !== null) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        navigate(manualLoginPath(), { replace: true });
+      }
+    }, 1000);
+  }, [navigate]);
 
   const verifyEmailMutation = useVerifyEmailMutation({
     onSuccess: () => {
@@ -108,7 +121,7 @@ function VerifyEmail() {
   const resendEmailMutation = useResendVerificationEmail({
     onSuccess: () => {
       setOutcome({ icon: Mail, title: 'com_auth_email_resent_success' });
-      countdownRedirect(manualLoginPath());
+      countdownRedirect();
     },
     onError: () => {
       setOutcome({ icon: MailX, title: 'com_auth_email_resent_failed' });
