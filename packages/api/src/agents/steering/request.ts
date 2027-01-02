@@ -42,6 +42,13 @@ export const STEER_MAX_FILES = 10;
  */
 const STEER_DISARM_ACK_TIMEOUT_MS = 1000;
 
+/**
+ * Internal crash-recovery lease for claiming a queued turn into `POST /steer`.
+ * Not exposed as a config lever: Phase 1 already adds `submissionPlugins.limitMs`,
+ * a slow check that outlasts it is refused by `confirmLease` before enqueue so the
+ * row stays queued and retryable, and a healthy request renews the lease right
+ * before the single Redis enqueue and Mongo cancel.
+ */
 const STEER_CLAIM_LEASE_MS = 15_000;
 
 /** Character cap for a single steer message (env-overridable). */
@@ -560,6 +567,7 @@ async function handleQueuedSteerRequest(
   const claimId = clientSteerId ?? randomUUID();
   const finish = async (res: SteerRequestResult): Promise<SteerRequestResult> => {
     if (res.status !== 202) return res;
+    // Retry once on transient throw while claimId is in scope; client DELETE is fenced out during the lease.
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const outcome = readOutcome(
