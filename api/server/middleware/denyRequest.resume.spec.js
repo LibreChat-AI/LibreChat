@@ -9,6 +9,7 @@ const mockResolveDeniedChatConversation = jest.fn();
 
 jest.mock('@librechat/api', () => ({
   denyEvent: jest.requireActual('@librechat/api').denyEvent,
+  denyResume: jest.requireActual('@librechat/api').denyResume,
   sendEvent: (...args) => mockSendEvent(...args),
   rejectUnprotectedDeniedMessage: (...args) => mockRejectUnprotectedDeniedMessage(...args),
   stampPrivateTextMessage: (...args) => mockStampPrivateTextMessage(...args),

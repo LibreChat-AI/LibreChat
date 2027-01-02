@@ -18,3 +18,4 @@ export * from './suspension';
 export * from './engine';
 export * from './text';
 export * from './turn';
+export * from './resume';
