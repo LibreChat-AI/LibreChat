@@ -9,7 +9,7 @@ export type SignResult =
   | { ok: true; image: Buffer; stamp?: boolean }
   | { ok: false; code: UnsignedCode };
 
-export type SignRequest = Omit<SignJob, 'id' | 'remainingMs' | keyof SigningIdentity>;
+export type SignRequest = Omit<SignJob, 'id' | 'deadline' | keyof SigningIdentity>;
 
 export interface ImageSigner {
   /**
@@ -24,9 +24,11 @@ export interface ImageSigner {
 interface Task {
   id: number;
   request: SignRequest;
+  bytes: number;
   deadline: number;
   worker?: Worker;
-  retried: boolean;
+  /** Set after a shared worker crashes; runs alone and is not retried again after a crash. */
+  isolated: boolean;
   settle: (result: SignResult) => void;
 }
 
@@ -34,17 +36,38 @@ interface Task {
 const MAX_WAITING = 32;
 /** Images that may overlap in the worker while waiting on a time stamp server. */
 const MAX_CONCURRENT = 16;
-/** With less time than this left, starting would only cost the next image its worker. */
+/**
+ * Total image, original and parent bytes allowed to overlap in the worker at once. Keeps peak
+ * worker memory near single-image signing for large files while still overlapping up to 16 typical
+ * generated images; a single larger image always runs alone.
+ */
+const MAX_CONCURRENT_BYTES = 96 * 1024 * 1024;
+/** With less time than this left on a warm worker, starting would only cost the next image its worker. */
 const MIN_RUN_MS = 250;
+/** With less time than this left before a worker has finished starting, boot alone would expire it for siblings. */
+const MIN_COLD_RUN_MS = 750;
+
+const NS_PER_MS = BigInt(1_000_000);
+const now = (): number => Number(process.hrtime.bigint() / NS_PER_MS);
+
+function requestBytes(request: SignRequest): number {
+  return (
+    request.image.byteLength +
+    (request.original?.byteLength ?? 0) +
+    (request.parent?.data?.byteLength ?? 0)
+  );
+}
 
 /**
  * Signs images on a single worker thread. The worker starts with the first image and holds the
  * process open only while it works. Images that ask a time stamp server overlap up to
- * `MAX_CONCURRENT` on that worker so network waits do not block each other; images without a time
- * stamp run one at a time. An image that runs past its deadline takes the worker down with it,
- * because the C2PA module cannot be interrupted; any sibling that still has time is tried once on
- * the replacement worker. An image whose deadline passes while it waits leaves the queue and
- * disturbs nobody.
+ * `MAX_CONCURRENT` and `MAX_CONCURRENT_BYTES` on that worker so network waits do not block each
+ * other; images without a time stamp and single images larger than `MAX_CONCURRENT_BYTES` run one
+ * at a time. An image that runs past its deadline takes the worker down with it, because the C2PA
+ * module cannot be interrupted; siblings that still have enough time for a new worker are tried on
+ * the replacement. When a shared worker crashes, its images are retried once each, one at a time,
+ * so one bad image does not take the group down again. An image whose deadline passes while it
+ * waits leaves the queue and disturbs nobody.
  */
 export function createImageSigner(
   workerPath: string,
@@ -54,13 +77,17 @@ export function createImageSigner(
   const running = new Map<number, Task>();
   const stopping = new Set<Promise<number>>();
   let active: Worker | undefined;
+  let warm = false;
   let nextId = 0;
   let closed = false;
   let closing: Promise<void> | undefined;
 
+  const minRunMs = (): number => (warm ? MIN_RUN_MS : MIN_COLD_RUN_MS);
+
   const stop = async (): Promise<void> => {
     const worker = active;
     active = undefined;
+    warm = false;
     if (!worker) {
       return;
     }
@@ -103,12 +130,27 @@ export function createImageSigner(
         return;
       }
       active = undefined;
+      warm = false;
       const affected = [...running.values()].filter((task) => task.worker === worker);
       for (const task of affected) {
         running.delete(task.id);
         task.worker = undefined;
       }
-      for (const task of affected) {
+      const dropped: Task[] = [];
+      if (affected.length > 1) {
+        for (let i = affected.length - 1; i >= 0; i--) {
+          const task = affected[i];
+          if (!task.isolated && !closed && task.deadline - now() >= MIN_COLD_RUN_MS) {
+            task.isolated = true;
+            waiting.unshift(task);
+          } else {
+            dropped.push(task);
+          }
+        }
+      } else {
+        dropped.push(...affected);
+      }
+      for (const task of dropped) {
         task.settle({ ok: false, code: 'worker_stopped' });
       }
       pump();
@@ -117,6 +159,7 @@ export function createImageSigner(
       if (active !== worker) {
         return;
       }
+      warm = true;
       const task = running.get(reply.id);
       if (!task || task.worker !== worker) {
         return;
@@ -143,9 +186,8 @@ export function createImageSigner(
       finish(task, { ok: false, code: 'no_identity' });
       return;
     }
-    const remainingMs = task.deadline - performance.now();
-    if (remainingMs <= 0) {
-      finish(task, { ok: false, code: 'timeout' });
+    if (task.deadline - now() < minRunMs()) {
+      finish(task, { ok: false, code: 'queue_timeout' });
       return;
     }
     const { alg, key, chain } = identity;
@@ -158,7 +200,7 @@ export function createImageSigner(
       alg,
       key,
       chain,
-      remainingMs,
+      deadline: task.deadline,
     } satisfies SignJob);
   };
 
@@ -166,15 +208,17 @@ export function createImageSigner(
     if (running.size === 0) {
       return true;
     }
-    if (!next.request.timestampUrl || running.size >= MAX_CONCURRENT) {
+    if (next.isolated || !next.request.timestampUrl || running.size >= MAX_CONCURRENT) {
       return false;
     }
+    let used = 0;
     for (const task of running.values()) {
-      if (!task.request.timestampUrl) {
+      if (task.isolated || !task.request.timestampUrl) {
         return false;
       }
+      used += task.bytes;
     }
-    return true;
+    return used + next.bytes <= MAX_CONCURRENT_BYTES;
   };
 
   function pump(): void {
@@ -184,7 +228,7 @@ export function createImageSigner(
         return;
       }
       waiting.shift();
-      if (next.deadline - performance.now() < MIN_RUN_MS) {
+      if (next.deadline - now() < minRunMs()) {
         next.settle({ ok: false, code: 'queue_timeout' });
         continue;
       }
@@ -198,7 +242,6 @@ export function createImageSigner(
       const worker = task.worker;
       running.delete(task.id);
       task.worker = undefined;
-      const dropped: Task[] = [];
       if (worker && active === worker) {
         const siblings = [...running.values()].filter((other) => other.worker === worker);
         void stop();
@@ -206,20 +249,12 @@ export function createImageSigner(
           const sibling = siblings[i];
           running.delete(sibling.id);
           sibling.worker = undefined;
-          if (!sibling.retried && !closed && sibling.deadline - performance.now() >= MIN_RUN_MS) {
-            sibling.retried = true;
-            waiting.unshift(sibling);
-          } else {
-            dropped.push(sibling);
-          }
+          waiting.unshift(sibling);
         }
       } else {
         syncRef();
       }
       task.settle({ ok: false, code: 'timeout' });
-      for (const sibling of dropped) {
-        sibling.settle({ ok: false, code: 'worker_stopped' });
-      }
       pump();
       return;
     }
@@ -244,8 +279,9 @@ export function createImageSigner(
         const task: Task = {
           id: nextId++,
           request,
-          deadline: performance.now() + timeoutMs,
-          retried: false,
+          bytes: requestBytes(request),
+          deadline: now() + timeoutMs,
+          isolated: false,
           settle: (result) => {
             clearTimeout(timer);
             resolve(result);
