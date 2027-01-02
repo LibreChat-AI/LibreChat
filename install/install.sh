@@ -86,7 +86,7 @@ WITHOUT_SAFETY=0
 YES=0
 JOURNAL_LIVE=0        # 1 while this command carries out the recorded work
 COMMAND="" ARGS=()    # what the user called
-TOUCHED=0             # 1 after this command started a container or replaced data
+TOUCHED=0             # 1 after this command started a container, 2 when it replaces data
 BYE="" PATH_LINE=""   # last lines after an install
 CANCELLED=0           # 1 when the user said no, which is no failure
 WHY=""                # log of a LibreChat that did not start, for the choice at the end
@@ -96,33 +96,32 @@ WHY=""                # log of a LibreChat that did not start, for the choice at
 # Everything that knows about the screen is in this block, and nothing here decides what happens. The rest of the
 # script says what happened, with the same calls in every mode:
 #
-#   log_info, log_err        always shown
-#   detail TEXT              one part of the work. The new look keeps it in the log file only
-#   brief LONG SHORT...      shown, in the new look as the short lines
-#   caution LONG [SHORT]     the same for a warning
-#   cause TEXT               why something failed that the caller is about to report
-#   step, step_ok, step_bad  one line for each step. Plain mode prints nothing for these,
-#   title, address, hint     and nothing for these
-#   offer LABEL INTRO LINE   the next command: text, or in the new look a choice at the end
+#   log_info, log_err       always shown
+#   brief, caution          the long text in plain mode, the short one in the new look
+#   detail, cause           a part of the work, and why something failed. The new look has these in the log file
+#   step*, title, hint      only in the new look
+#   offer                   the next command: text, or in the new look a choice at the end
 #
-# Plain mode is for everything that is no terminal, for CI, NO_COLOR and TERM=dumb, and for every command that
-# does not call ui_start. In the new look stream 4 is the screen and 3 the keys. 1 and 2 go to a private file that
-# has no name any more, so no other program can write into the drawing and a kill leaves nothing. 6 and 7 read it.
+# Plain mode is for everything that is no terminal, for CI, NO_COLOR and TERM=dumb, for a window without room for a
+# menu, and for every command that does not call ui_start. In the new look stream 4 is the screen and 3 the keys. 1 and
+# 2 go to a private file that has no name any more, so no other program can write into the drawing and a kill leaves
+# nothing. Only ui_save reads it, from 6, and only what clean() leaves of it goes to the log file and the screen.
 
 UI=plain              # or "rich"
 VERBOSE=0
 UI_KEYS=0             # 1 when somebody can answer
 UI_TTY=""             # the settings of the terminal from before
-UI_STEP="" UI_COUNT=0 # the open step, and whether Docker reports numbers for it
-UI_HELPER=""          # process that draws the moving sign, or with --verbose the details
+UI_STEP=""            # the open step
+UI_HELPER=""          # process that draws the moving sign
+UI_GUARD=""           # process that gives the terminal back after a kill -9
 UI_SAID=0 UI_SHOWN="" # 1 after an error was shown, and all text that was shown
 UI_CAUSE=""
-UI_WAIT=0 UI_LATER="" # 1 while warnings wait for the title
-UI_LOG="" UI_HELD="" UI_SECRETS="" UI_ENV="" UI_OUTPUT=""
-UI_THEN="Unpacking"   # shown when everything is here and Docker is not finished yet
-UI_COLS=80 UI_ROWS=24 UI_CHANGED=0 UI_GUARD=""
-MENU=() NOTE=() CHOICE=0 REPLY=""
-UI_MARK=$'\035'       # begins a line of the private file that is on the screen already
+UI_LOG="" UI_HELD="" UI_OUTPUT=""
+UI_SECRETS=""         # secret values of every .env that was in use
+UI_COLS=80 UI_ROWS=24 UI_CHANGED=0
+MENU=() NOTE=() CHOICE=0 REPLY="" SAFE=""
+UI_MARK=$'\035'       # begins a line of the private file that is our own
+LOG_HEAD="Details of the librechat commands. Secrets are removed as far as they are known, so check before sharing."
 LEAVE="Leave it"
 OFFERS=0 OFFER_LABEL=() OFFER_INTRO=() OFFER_LINE=()
 C_BOLD="" C_DIM="" C_GOOD="" C_WARN="" C_LINE="" C_END=""
@@ -131,12 +130,18 @@ S_OK="" S_WARN="" S_HERE="" S_TO="" S_FULL="" S_REST="" S_HINT="" S_DOT="" S_RIN
 # A subshell can be there only to catch the text, so it always gets the plain one.
 is_plain() { [ "$UI" = plain ] || [ "$BASH_SUBSHELL" -gt 0 ]; }
 
-log_info() { if is_plain; then printf '%s\n' "$*"; else ui_later; ui_show "" "" "$*"; fi; }
-detail() { if is_plain; then printf '%s\n' "$*"; else ui_note "$*"; fi; }
+# safe TEXT: sets SAFE to one of our own sentences without the codes that a name from outside can bring into it.
+safe() {
+  SAFE="$1"
+  case "$1" in *[![:print:]]*) SAFE="$(printf '%s\n' "$1" | clean codes)" || SAFE="${1//[[:cntrl:]]/ }" ;; esac
+}
+say_plain() { safe "$1"; printf '%s\n' "$SAFE"; }
+
+log_info() { if is_plain; then say_plain "$*"; else ui_show "" "" "$*"; fi; }
+detail() { if is_plain; then say_plain "$*"; else ui_note "$*"; fi; }
 log_err() {
-  if is_plain; then printf 'Error: %s\n' "$*" >&2; return; fi
+  if is_plain; then say_plain "Error: $*" >&2; return; fi
   UI_STEP="" UI_SAID=1
-  ui_later
   ui_show "$S_WARN" "" "$*"
   ui_cause
 }
@@ -146,25 +151,15 @@ explained() { UI_SAID=1; }
 
 brief() {
   local line
-  if is_plain; then printf '%s\n' "$1"; return; fi
+  if is_plain; then say_plain "$1"; return; fi
   ui_note "$1"
   shift
-  ui_later
   for line in "$@"; do ui_show "" "" "$line"; done
 }
 caution() {
-  if is_plain; then printf '%s\n' "$1"; return; fi
+  if is_plain; then say_plain "$1"; return; fi
   ui_note "$1"
-  if [ "$UI_WAIT" -eq 1 ]; then UI_LATER="$UI_LATER${2:-${1#Warning: }}$NL"; else ui_show "$S_WARN" "" "${2:-${1#Warning: }}"; fi
-}
-# Warnings that come before the title wait for it, but never longer than for the next line with a result.
-ui_later() {
-  local line
-  UI_WAIT=0
-  while [ -n "$UI_LATER" ]; do
-    line="${UI_LATER%%"$NL"*}" UI_LATER="${UI_LATER#*"$NL"}"
-    ui_show "$S_WARN" "" "$line"
-  done
+  ui_show "$S_WARN" "" "${2:-${1#Warning: }}"
 }
 # cause TEXT [output]: with "output" also the last line that the failed program printed.
 cause() {
@@ -180,74 +175,68 @@ ui_cause() {
   UI_CAUSE=""
 }
 
-# step TEXT [count]
 step() {
   if is_plain; then return 0; fi
   ui_pause
-  UI_STEP="$1" UI_COUNT=0
-  [ "${2:-}" != count ] || UI_COUNT=1
+  UI_STEP="$1"
   ui_note "== $1"
   ui_go
 }
 step_ok() {
   if is_plain; then return 0; fi
   UI_STEP="" UI_CAUSE=""
-  ui_later
-  ui_show "$S_OK" "" "$1" "${2:-}"
   ui_save
+  ui_show "$S_OK" "" "$1" "${2:-}"
 }
 step_bad() {
   if is_plain; then return 0; fi
   UI_STEP="" UI_SAID=1
+  ui_save
   ui_show "$S_WARN" "" "$1"
   ui_cause
-  ui_save
 }
-# part NAME PROBLEMS: one area of a check. A single short problem stands on the same line.
+# part NAME [NEXT]: one area of the doctor is done, with the problems in "found", and NEXT begins. A single short problem
+# stands on the same line.
 part() {
-  local line
+  local line="${found%"$NL"}"
   if is_plain; then return 0; fi
-  if [ -z "$2" ]; then step_ok "$1"; return; fi
   ui_size
-  line="${2%"$NL"}"
-  if [[ "$line" != *"$NL"* ]] && [ $((${#1} + ${#line} + 5)) -le "$UI_COLS" ]; then
+  if [ -z "$line" ]; then step_ok "$1"
+  elif [[ "$line" != *"$NL"* ]] && [ $((${#1} + ${#line} + 5)) -le "$UI_COLS" ]; then
     UI_STEP="" UI_SAID=1
     ui_show "$S_WARN" "" "$1" "$line"
-    return
+  else
+    step_bad "$1"
+    while IFS= read -r line; do [ -z "$line" ] || ui_show "  " "$C_DIM" "$line"; done <<<"$found"
   fi
-  step_bad "$1"
-  while IFS= read -r line; do [ -z "$line" ] || ui_show "  " "$C_DIM" "$line"; done <<<"$2"
+  found=""
+  [ -z "${2:-}" ] || step "$2"
 }
-step_end() { if is_plain; then return 0; fi; ui_pause; UI_STEP=""; ui_go; }
-# The look before the title: nothing is known yet.
-step_first() { if is_plain; then return 0; fi; UI_WAIT=1; step "$1"; }
+step_end() { if is_plain; then return 0; fi; ui_pause; UI_STEP=""; }
 
 # title VERSION [OLD_VERSION]
 title() {
   if is_plain; then return 0; fi
-  ui_pause
-  UI_STEP=""
+  step_end
   ui_note "LibreChat ${2:+$2 to }$1"
-  ui_raw ""
-  ui_raw "${C_BOLD}LibreChat$C_END $C_DIM${2:+${2#v} $S_TO$C_END }${1#v}$C_END${3:-}"
-  ui_raw ""
-  ui_later
+  safe "${2:+${2#v} $S_TO }${1#v}"
+  ui_size
+  ui_cut "$SAFE" $((UI_COLS - 11))
+  ui_raw "$NL${C_BOLD}LibreChat$C_END $C_DIM$CUT$C_END$NL"
 }
 # home_title VERSION on|off|odd STATE [ADDRESS]
 home_title() {
   local sign="$C_WARN$S_DOT"
   case "$2" in on) sign="$C_GOOD$S_DOT" ;; off) sign="$C_DIM$S_RING" ;; esac
-  ui_pause
-  UI_STEP=""
-  ui_raw ""
-  ui_raw "${C_BOLD}LibreChat$C_END $C_DIM${1#v}$C_END${1:+  } $sign$C_END $3"
-  [ -z "${4:-}" ] || ui_raw "$C_LINE$4$C_END"
-  ui_raw ""
-  ui_later
+  step_end
+  safe "${1#v}${1:+  } "
+  ui_size
+  ui_cut "$3" $((UI_COLS - 13 - ${#SAFE}))
+  ui_raw "$NL${C_BOLD}LibreChat$C_END $C_DIM$SAFE$C_END$sign$C_END $CUT${4:+$NL$C_LINE$4$C_END}$NL"
 }
-address() { if is_plain; then return 0; fi; ui_raw ""; ui_raw "$C_LINE$1$C_END"; }
+address() { if is_plain; then return 0; fi; ui_raw "$NL$C_LINE$1$C_END"; }
 hint() { if is_plain; then return 0; fi; ui_show "" "$C_DIM" "$1"; }
-blank() { if is_plain; then return 0; fi; ui_raw ""; }
+blank() { hint ""; }
 
 # offer LABEL INTRO LINE: in plain mode LINE is on a line of its own, or behind an INTRO that ends with a space.
 offer() {
@@ -276,6 +265,8 @@ ui_start() {
   local file where=""
   { [ -t 1 ] && [ -t 2 ] && [ -z "${CI:-}${NO_COLOR:-}" ]; } || return 0
   case "${TERM:-dumb}" in dumb) return 0 ;; esac
+  ui_size 4>&1
+  if [ "$UI_COLS" -lt 24 ] || [ "$UI_ROWS" -lt 6 ]; then return 0; fi
   if { : < /dev/tty; } 2>/dev/null && command -v stty >/dev/null 2>&1; then
     # A command in the background must not draw over the work of its user.
     where="$(ps -o stat= -p "$$" 2>/dev/null)" || where=""
@@ -288,7 +279,7 @@ ui_start() {
     [ -z "$UI_TTY" ] || UI_KEYS=1
   fi
   # Nothing may wait for an answer to a question that nobody sees, so stdin is empty.
-  exec 4>&1 6<"$file" 7<"$file" >>"$file" 2>&1 </dev/null
+  exec 4>&1 6<"$file" >>"$file" 2>&1 </dev/null
   rm -f "$file"
   UI=rich
   C_BOLD=$'\033[1m' C_DIM=$'\033[2m' C_GOOD=$'\033[32m' C_WARN=$'\033[33m' C_LINE=$'\033[4m' C_END=$'\033[0m'
@@ -306,7 +297,6 @@ ui_start() {
   fi
   ui_tty work
   ui_note "---- $(date -u '+%Y-%m-%d %H:%M:%S') UTC, $1"
-  ui_go
 }
 
 # The terminal: "work" without echo, "keys" key by key, "before" as it was.
@@ -327,12 +317,15 @@ ui_tty() {
 # Gives the terminal back. Can be called at any time and more than once.
 ui_reset() {
   [ "$UI" = rich ] || return 0
-  ui_pause
-  UI_STEP=""
-  ui_later
+  step_end
   if [ -n "$UI_GUARD" ]; then { kill -9 "$UI_GUARD" && wait "$UI_GUARD"; } 2>/dev/null || true; UI_GUARD=""; fi
   ui_tty before
-  printf '\033[0m\033[?25h' >&4 2>/dev/null || true
+  printf '\033[0m\033[?2004l\033[?25h' >&4 2>/dev/null || true
+}
+# The command is gone without a word, so a helper gives the terminal back.
+ui_gone() {
+  printf '\r\033[K\033[?2004l\033[?25h' >&4
+  [ -z "$UI_TTY" ] || stty "$UI_TTY" <&3
 }
 
 ui_size() {
@@ -340,17 +333,40 @@ ui_size() {
   size="$(stty size <&4 2>/dev/null)" || size=""
   UI_ROWS="${size%% *}" UI_COLS="${size##* }"
   case "$size" in [1-9]*' '[1-9]*) ;; *) UI_ROWS=24 UI_COLS=80 ;; esac
-  [ "$UI_COLS" -ge 10 ] || UI_COLS=10
+  [ "$UI_COLS" -ge 5 ] || UI_COLS=5
+}
+
+# ui_cut TEXT WIDTH: sets CUT. Only a narrow window loses text. In others a long path or command stays whole, so that
+# it can be copied, and the terminal breaks it.
+ui_cut() {
+  CUT="$1"
+  if [ "${#1}" -gt "$2" ] && [ "$UI_COLS" -lt 40 ]; then
+    CUT=""
+    [ "$2" -lt 1 ] || CUT="${1:0:$(($2 - 1))}$S_CUT"
+  fi
 }
 
 # A full disk must not end the work, so a failed write is ignored here.
 ui_raw() { ui_pause; printf '%s\n' "$1" >&4 2>/dev/null || true; ui_go; }
-ui_note() { printf '%s%s\n' "$UI_MARK" "$1" 2>/dev/null || true; [ "$VERBOSE" -eq 0 ] || ui_raw "$C_DIM$1$C_END"; }
+ui_note() {
+  printf '%s%s\n' "$UI_MARK" "$1" 2>/dev/null || true
+  if [ "$VERBOSE" -eq 1 ]; then safe "$1"; ui_lines <<<"$SAFE"; fi
+}
+# Details on the screen, as they are.
+ui_lines() {
+  local line
+  ui_pause
+  ui_size
+  while IFS= read -r line; do ui_cut "$line" $((UI_COLS - 1)); printf '%s\n' "$C_DIM$CUT$C_END"; done >&4 2>/dev/null || true
+  ui_go
+}
 
 # ui_show SIGN STYLE TEXT [NOTE]: breaks the line between words. A command line (it begins with two spaces) stays whole.
 ui_show() {
-  local sign="$1" style="$2" text="$3" note="${4:-}" line="" word width
-  printf '%s%s\n' "$UI_MARK" "$text${note:+ ($note)}" 2>/dev/null || true
+  local sign="$1" style="$2" text note="${4:-}" line="" word width
+  printf '%s%s\n' "$UI_MARK" "$3${note:+ ($note)}" 2>/dev/null || true
+  safe "$3"
+  text="$SAFE"
   # The install folder as people write it. Behind a quote, and in a command line, a path stays as it is.
   case "$text" in '  '*) ;; *) if [ -n "$INSTALL_DIR" ]; then
     word="$(short_path "$INSTALL_DIR")"
@@ -362,188 +378,94 @@ ui_show() {
   ui_size
   width=$((UI_COLS - 1))
   [ -z "$sign" ] || width=$((width - 2))
-  if [ "${#text}" -gt "$width" ]; then
-    case "$text" in
-      *'  '*) ;;
-      *)
-        set -f
-        for word in $text; do
-          if [ -z "$line" ]; then line="$word"
-          elif [ $((${#line} + 1 + ${#word})) -le "$width" ]; then line="$line $word"
-          else
-            printf '%s\n' "$sign$style$line$C_END" >&4 2>/dev/null || true
-            [ -z "$sign" ] || sign="  "
-            line="$word"
-          fi
-        done
-        set +f
-        text="$line"
-        ;;
-    esac
-  fi
-  [ -z "$note" ] || note="  $C_DIM$note"
-  printf '%s\n' "$sign$style$text$note$C_END" >&4 2>/dev/null || true
+  case "$text" in
+    *'  '*) ;;
+    *) if [ "${#text}" -gt "$width" ]; then
+      set -f
+      for word in $text; do
+        if [ -n "$line" ] && [ $((${#line} + 1 + ${#word})) -gt "$width" ]; then
+          ui_cut "$line" "$width"
+          printf '%s\n' "$sign$style$CUT$C_END" >&4 2>/dev/null || true
+          [ -z "$sign" ] || sign="  "
+          line="$word"
+        else line="$line${line:+ }$word"; fi
+      done
+      set +f
+      text="$line"
+    fi ;;
+  esac
+  if [ -n "$note" ] && [ $((${#text} + 2 + ${#note})) -le "$width" ]; then text="$text$C_END  $C_DIM$note" note=""; else ui_cut "$text" "$width"; text="$CUT"; fi
+  printf '%s\n' "$sign$style$text$C_END" >&4 2>/dev/null || true
+  [ -z "$note" ] || ui_show "  " "$C_DIM" "$note"
   ui_go
 }
 
 # The helper process must have ended before anything else is written.
 ui_pause() {
   [ -n "$UI_HELPER" ] || return 0
-  if [ "$VERBOSE" -eq 1 ]; then
-    # It prints what is left first, and ends at this line.
-    printf '%s\n' "$UI_MARK$UI_MARK" 2>/dev/null || kill -9 "$UI_HELPER" 2>/dev/null || true
-    wait "$UI_HELPER" 2>/dev/null || true
-  else
-    { kill -9 "$UI_HELPER" && wait "$UI_HELPER"; } 2>/dev/null || true
-    printf '\r\033[K\033[?25h' >&4 2>/dev/null || true
-  fi
+  { kill -9 "$UI_HELPER" && wait "$UI_HELPER"; } 2>/dev/null || true
+  printf '\r\033[K\033[?25h' >&4 2>/dev/null || true
   UI_HELPER=""
 }
 ui_go() {
-  [ -z "$UI_HELPER" ] || return 0
-  if [ "$VERBOSE" -eq 1 ]; then ui_follow &
-  elif [ -n "$UI_STEP" ]; then ui_move &
-  else return 0; fi
+  if [ -n "$UI_HELPER" ] || [ -z "$UI_STEP" ]; then return 0; fi
+  ui_move &
   UI_HELPER=$!
 }
 
-# The command is gone without a word, so a helper gives the terminal back.
-ui_gone() {
-  printf '\r\033[K\033[?25h' >&4
-  [ -z "$UI_TTY" ] || stty "$UI_TTY" <&3
-}
-
-ui_follow() {
-  local line part=""
-  set +e
-  trap - EXIT INT TERM HUP
-  while :; do
-    while IFS= read -r line <&7; do
-      line="$part$line" part=""
-      case "$line" in "$UI_MARK$UI_MARK") exit 0 ;; "$UI_MARK"*) ;; *) printf '%s\n' "$C_DIM$line$C_END" >&4 ;; esac
-    done
-    part="$part$line"
-    kill -0 "$$" || exit 0
-    sleep 0.1 || exit 0
-  done 2>/dev/null
-}
-
 ui_move() {
-  local n=0 part="" text width bar pad label i N_IMAGES N_PERCENT N_PARTS N_ODD N_SUM N_STATE N_NOW N_SIZE
+  local n=0 i text width bar pad label="" new show full rest
   set +e
   trap - EXIT INT TERM HUP
   trap ui_size WINCH
-  N_IMAGES="$NL" N_PERCENT=-1 N_PARTS=0 N_ODD=0 N_SUM=0 N_STATE=() N_NOW=() N_SIZE=()
   ui_size
   while kill -0 "$$"; do
-    text="$UI_STEP" label=""
-    [ "$UI_COUNT" -eq 0 ] || ui_numbers
-    width=$((UI_COLS - 3)) bar=""
-    text="${text:0:$width}" pad=" "
-    if [ -n "$label" ]; then
-      [ "$UI_COLS" -lt 62 ] || printf -v pad '%*s' $((30 - ${#text})) ''
-      i=$((width - ${#text} - ${#pad} - 5))
-      [ "$i" -le 22 ] || i=22
-      if [ "$N_PERCENT" -ge 0 ] && [ "$i" -ge 4 ]; then ui_bar "$N_PERCENT" "$i"; fi
-      if [ $((${#text} + ${#pad} + ${#label})) -gt "$width" ]; then pad="" label=""; fi
-    fi
-    printf '\r\033[?25l%s' "$C_DIM${S_MOVE[n % ${#S_MOVE[@]}]}$C_END $text$pad$bar$C_DIM$label$C_END"$'\033[K' >&4
+    text="$UI_STEP" new="" bar="" show=""
+    # pull_numbers writes here how much is downloaded.
+    [ ! -f "$SPOOL/numbers" ] || IFS= read -r new < "$SPOOL/numbers"
+    label="${new:-$label}" width=$((UI_COLS - 3))
+    case "$label" in
+      '') ;;
+      [0-9]*)
+        pad=" "
+        [ "$UI_COLS" -lt 62 ] || printf -v pad '%*s' $((30 - ${#text})) ''
+        i=$((width - ${#text} - ${#pad} - 5))
+        [ "$i" -le 22 ] || i=22
+        case "$label" in *%) if [ "$i" -ge 4 ]; then
+          printf -v full '%*s' $((${label%\%} * i / 100)) ''
+          printf -v rest '%*s' $((i - ${#full})) ''
+          bar="${full// /$S_FULL}$C_DIM${rest// /$S_REST}$C_END "
+        fi ;; esac
+        [ $((${#text} + ${#pad} + ${#label})) -gt "$width" ] || show="$pad$bar$C_DIM$label$C_END"
+        ;;
+      *) text="$label" ;;
+    esac
+    printf '\r\033[?25l%s' "$C_DIM${S_MOVE[n % ${#S_MOVE[@]}]}$C_END ${text:0:$width}$show"$'\033[K' >&4
     n=$((n + 1))
     sleep 0.1 || exit 0
   done 2>/dev/null
   ui_gone 2>/dev/null
 }
 
-# ui_bar PERCENT WIDTH
-ui_bar() {
-  local i full=$(($1 * $2 / 100))
-  for ((i = 0; i < $2; i++)); do
-    [ "$i" -ne "$full" ] || bar="$bar$C_DIM"
-    if [ "$i" -lt "$full" ]; then bar="$bar$S_FULL"; else bar="$bar$S_REST"; fi
-  done
-  bar="$bar$C_END "
-}
-
-# Reads what "docker compose --progress json pull" wrote since the last time. A percentage exists only while Docker
-# has named the size of every part that is not finished. Before that the amount that is here already is shown. Both
-# never go back. Anything that is not understood leaves only the moving sign.
-ui_numbers() {
-  local line id parent state now size key sum=0 all=0 open=0 busy=0 re_id='^[{]"id":"([^"]*)"' re_hex='^[0-9a-f]{12}$'
-  local re_parent='"parent_id":"([^"]*)"' re_text='"text":"([^"]*)"' re_now='"current":([0-9]+)' re_size='"total":([0-9]+)'
-  while IFS= read -r line <&7; do
-    line="$part$line" part=""
-    [[ "$line" =~ $re_id ]] || continue
-    id="${BASH_REMATCH[1]}" parent="" state="" now=0 size=0
-    if [[ "$line" =~ $re_text ]]; then state="${BASH_REMATCH[1]}"; fi
-    if [[ "$line" =~ $re_parent ]]; then parent="${BASH_REMATCH[1]}"; fi
-    if [ -z "$parent" ]; then
-      # An image. Until it names its parts, nothing is known about its size.
-      N_IMAGES="${N_IMAGES//"$NL$id$NL"/$NL}"
-      [ "$state" != Pulling ] || N_IMAGES="$N_IMAGES$id$NL"
-      continue
-    fi
-    N_IMAGES="${N_IMAGES//"$NL$parent$NL"/$NL}"
-    if ! [[ "$id" =~ $re_hex ]]; then N_ODD=1; continue; fi
-    key=$((16#$id))
-    if [[ "$line" =~ $re_now ]]; then now="${BASH_REMATCH[1]}"; fi
-    if [[ "$line" =~ $re_size ]]; then size="${BASH_REMATCH[1]}"; fi
-    # N_STATE: 1 waits, 2 is coming, 3 is here. Two images can share a part.
-    case "$state" in
-      Downloading)
-        [ "${N_STATE[key]:-0}" -ne 3 ] || continue
-        if [ "$size" -gt 0 ]; then N_STATE[key]=2 N_NOW[key]="$now" N_SIZE[key]="$size"; else N_STATE[key]=1; fi
-        ;;
-      'Verifying Checksum'|'Download complete'|'Already exists'|'Pull complete'|Extracting)
-        N_STATE[key]=3 N_NOW[key]="${N_SIZE[key]:-0}"
-        ;;
-      *) [ "${N_STATE[key]:-0}" -ne 0 ] || N_STATE[key]=1 ;;
-    esac
-    N_PARTS=1
-  done
-  part="$part$line"
-  if [ "$N_PARTS" -eq 0 ] || [ "$N_ODD" -eq 1 ]; then return 0; fi
-  for key in "${!N_STATE[@]}"; do
-    sum=$((sum + ${N_NOW[key]:-0})) all=$((all + ${N_SIZE[key]:-0}))
-    case "${N_STATE[key]}" in 1) open=1 ;; 2) busy=1 ;; esac
-  done
-  [ "$sum" -gt "$N_SUM" ] || sum="$N_SUM"
-  N_SUM="$sum"
-  [ "$N_IMAGES" = "$NL" ] || open=1
-  if [ "$open" -eq 0 ] && [ "$busy" -eq 0 ]; then text="$UI_THEN"; return 0; fi
-  if [ "$open" -eq 0 ] && [ "$all" -gt 0 ]; then
-    size=$((sum * 100 / all))
-    [ "$size" -le 99 ] || size=99
-    [ "$size" -le "$N_PERCENT" ] || N_PERCENT="$size"
-  fi
-  if [ "$N_PERCENT" -ge 0 ]; then label="$N_PERCENT%"
-  elif [ "$sum" -ge 1000000000 ]; then label="$((sum / 1000000000)).$((sum / 100000000 % 10)) GB"
-  elif [ "$sum" -ge 1000000 ]; then label="$((sum / 1000000)) MB"; fi
-}
-
-# Puts the private text into the log file, without numbers for the bar and without secrets. Keeps the last lines
-# of other programs in UI_OUTPUT.
+# Puts the private text into the log file, and with --verbose on the screen. Keeps the last lines of other programs in
+# UI_OUTPUT.
 ui_save() {
-  local text env
-  text="$(cat <&6 | awk -v end="$UI_MARK$UI_MARK" '$0 == end { next } /^[{]"error":true,"message":"/ { sub(/^[^:]*:[^:]*:"/, ""); sub(/"[}]$/, ""); sub(/\\n.*/, "") } !/^[{]"/' | tr -d '\000-\010\013-\034\036\037')" || true
+  local text other
+  text="$(LC_ALL=C tr -d '\000' <&6)" || true
   [ -n "$text" ] || return 0
-  # .env can be replaced while a command runs, so the old values stay known. The longest one is taken out first.
-  # Reading them takes a second, so that is done only for a new content.
-  env="$(cksum < "$INSTALL_DIR/.env" 2>/dev/null)" || env=""
-  if [ "$env" != "$UI_ENV" ]; then
-    UI_SECRETS="$({ printf '%s\n' "$UI_SECRETS"; [ -z "$env" ] || secret_values; } | awk 'NF && !seen[$0]++ { print length($0), $0 }' | sort -rn | cut -d' ' -f2-)" || true
-    UI_ENV="$env"
-  fi
-  text="$(printf '%s\n' "$text" | scrub_secrets known)" || text="(left out, because it could not be searched for secrets)"
-  UI_OUTPUT="$(printf '%s\n' "$text" | awk -v mark="$UI_MARK" 'NF && index($0, mark) != 1' | tail -n 20)" || true
-  UI_HELD="$UI_HELD$(printf '%s' "$text" | tr -d "$UI_MARK")$NL"
+  # .env can be replaced while a command runs, so the values from before stay known.
+  if ! { UI_SECRETS="$(secret_values)" && text="$(printf '%s\n' "$text" | clean)"; }; then text="(left out, because it could not be searched for secrets)"; fi
+  other="$(printf '%s\n' "$text" | awk -v mark="$UI_MARK" 'NF && index($0, mark) != 1')" || true
+  if [ "$VERBOSE" -eq 1 ] && [ -n "$other" ]; then ui_lines <<<"$other"; fi
+  UI_OUTPUT="$(tail -n 20 <<<"$other")"
+  UI_HELD="$UI_HELD$(printf '%s' "$text" | LC_ALL=C tr -d "$UI_MARK")$NL"
   ui_write
 }
 
 # The file is replaced as a whole. It keeps the newest part, at most 1 MB.
 ui_write() {
-  local size=1000000
   if [ -z "$UI_LOG" ] || [ -z "$UI_HELD" ]; then return 0; fi
-  if { { [ ! -f "$UI_LOG" ] || cat "$UI_LOG"; printf '%s' "$UI_HELD"; } | tail -c "$size" > "$SPOOL/log.new" \
+  if { { printf '%s\n' "$LOG_HEAD"; { [ ! -f "$UI_LOG" ] || tail -n +2 "$UI_LOG"; printf '%s' "$UI_HELD"; } | tail -c 999000; } > "$SPOOL/log.new" \
     && chmod 600 "$SPOOL/log.new" && mv -f "$SPOOL/log.new" "$UI_LOG"; } 2>/dev/null; then UI_HELD=""; else UI_LOG=""; fi
 }
 
@@ -554,51 +476,71 @@ open_log() {
   if [ -L "$UI_LOG" ] || { [ -e "$UI_LOG" ] && { [ ! -f "$UI_LOG" ] || [ ! -O "$UI_LOG" ]; }; }; then UI_LOG=""; fi
 }
 
+# What was typed before a question was there is no answer to it. For the terminal on stdin, after the question is shown.
+forget_keys() {
+  local was
+  was="$(stty -g 2>/dev/null)" || return 0
+  stty -icanon -echo min 0 time 0 2>/dev/null || true
+  while [ -n "$(dd bs=1024 count=1 2>/dev/null | LC_ALL=C tr '\n' .)" ]; do :; done
+  stty "$was" 2>/dev/null || true
+}
+
 # ui_menu [FIRST] [TICK]: asks for one line of MENU, with the small text of NOTE behind it. Sets CHOICE. False for q,
 # and when nobody can answer. The function TICK runs while nothing is pressed; when it is true the menu is drawn again.
 ui_menu() {
-  local at="${1:-0}" tick="${2:-}" top=0 shown=0 first=1 state="" byte last="$SECONDS" quick=0 rc=0
+  local at="${1:-0}" tick="${2:-}" top=0 shown=0 first=1 chunk typed="" move pasted="" last="$SECONDS" quick=0 rc=0
+  local key=$'^\033[[O][0-9;]*([A-Za-z~])(.*)$' part=$'^\033([[O][0-9;]*)?$'
   [ "$UI_KEYS" -eq 1 ] || return 1
   ui_pause
-  ui_tty keys
-  # What was typed during the work is not an answer.
-  stty time 0 <&3 2>/dev/null || true
-  dd bs=1024 count=1 <&3 >/dev/null 2>&1 || true
-  stty time 5 <&3 2>/dev/null || true
-  UI_CHANGED=1
+  # A terminal that knows this mode puts a mark before and after pasted text.
+  printf '\033[?2004h' >&4 || true
   trap 'UI_CHANGED=1' WINCH
+  ui_menu_draw
+  forget_keys <&3
+  ui_tty keys
   while :; do
-    if [ "$UI_CHANGED" -eq 1 ]; then ui_menu_draw; fi
-    # One byte, or nothing after half a second. The byte behind it is only there to keep a line end.
-    byte="$(dd bs=1 count=1 <&3 2>/dev/null; printf .)"
-    byte="${byte%.}"
-    if [ -z "$byte" ]; then
+    [ "$UI_CHANGED" -eq 0 ] || ui_menu_draw
+    # Everything that is there, or nothing after half a second. The point behind it is only there to keep a line end.
+    chunk="$(dd bs=1024 count=1 <&3 2>/dev/null; printf .)"
+    chunk="${chunk%.}"
+    if [ -z "$chunk" ]; then
       # A terminal that is gone answers at once, again and again.
       if [ "$SECONDS" = "$last" ]; then quick=$((quick + 1)); else quick=0 last="$SECONDS"; fi
       if [ "$quick" -gt 20 ]; then rc=1; break; fi
+      if [ "$pasted" = 1 ]; then pasted="" typed=""; fi
       if [ -n "$tick" ] && "$tick"; then UI_CHANGED=1; fi
       continue
     fi
+    # Only one key that comes alone counts. More at once is pasted text: it is ignored until the terminal is quiet, or
+    # until its mark.
+    typed="$typed$chunk" move=0
+    case "$typed" in *$'\033[200~'*) pasted=marked ;; esac
+    case "$typed" in *$'\033[201~'*) pasted=1 ;; esac
+    if [ -n "$pasted" ]; then
+      # The end can be the first half of a mark.
+      [ "${#typed}" -le 5 ] || typed="${typed:$((${#typed} - 5))}"
+      continue
+    fi
+    case "$typed" in $'\033'[![O]*) typed="${typed#?}" ;; esac
+    while [[ "$typed" =~ $key ]]; do
+      typed="${BASH_REMATCH[2]}"
+      case "${BASH_REMATCH[1]}" in A) move=$((move - 1)) ;; B) move=$((move + 1)) ;; esac
+    done
     # The bytes of an arrow key can come one by one, so there is no time limit between them.
-    case "$state$byte" in
-      *$'\033') state=esc; continue ;;
-      esc\[|escO) state=arrow; continue ;;
-      arrow[0-9\;]) continue ;;
-      arrowA) byte=k ;;
-      arrowB) byte=j ;;
-      arrow?) state=""; continue ;;
-    esac
-    state=""
-    case "$byte" in
-      k) at=$(((at + ${#MENU[@]} - 1) % ${#MENU[@]})) UI_CHANGED=1 ;;
-      j) at=$(((at + 1) % ${#MENU[@]})) UI_CHANGED=1 ;;
-      $'\n'|$'\r') break ;;
-      q|Q|$'\004') rc=1; break ;;
-    esac
+    if ! [[ "$typed" =~ $part ]]; then
+      case "$typed" in
+        '') ;;
+        $'\n'|$'\r') break ;;
+        q|Q|$'\004') rc=1; break ;;
+        ?) ;;
+        *) pasted=1 ;;
+      esac
+      typed=""
+    fi
+    if [ "$move" -ne 0 ]; then at=$((((at + move) % ${#MENU[@]} + ${#MENU[@]}) % ${#MENU[@]})) UI_CHANGED=1; fi
   done
   trap - WINCH
-  [ "$first" -eq 1 ] || printf '\r\033[%dA\033[J' "$((shown + 1))" >&4 || true
-  printf '\033[?25h' >&4 || true
+  printf '\r\033[%dA\033[J\033[?2004l\033[?25h' "$((shown + 1))" >&4 || true
   ui_tty work
   # shellcheck disable=SC2034
   CHOICE="$at"
@@ -607,8 +549,8 @@ ui_menu() {
 
 ui_menu_draw() {
   local i width out="" line note pad room column=22 was="$shown"
-  ui_size
   UI_CHANGED=0
+  ui_size
   width=$((UI_COLS - 3)) shown=$((UI_ROWS - 3))
   [ "$shown" -ge 1 ] || shown=1
   [ "$shown" -le "${#MENU[@]}" ] || shown="${#MENU[@]}"
@@ -621,15 +563,17 @@ ui_menu_draw() {
     for line in "${MENU[@]}"; do [ "${#line}" -le "$column" ] || column="${#line}"; done
   fi
   for ((i = top; i < top + shown; i++)); do
-    line="${MENU[i]}" note="${NOTE[i]:-}"
-    line="${line:0:$width}" pad=""
+    safe "${MENU[i]}"
+    line="${SAFE:0:$width}" pad=""
+    safe "${NOTE[i]:-}"
+    note="$SAFE"
     if [ -n "$note" ]; then
       [ "${#line}" -ge "$column" ] || printf -v pad '%*s' $((column - ${#line})) ''
       room=$((width - ${#line} - ${#pad} - 2))
       if [ "$room" -lt 4 ]; then note=""; elif [ "${#note}" -gt "$room" ]; then note="${note:0:$((room - 1))}$S_CUT"; fi
     fi
     if [ "$i" -eq "$at" ]; then line="$C_BOLD$S_HERE $line$C_END"; else line="  $line"; fi
-    out="$out$line$pad  $C_DIM$note$C_END"$'\033[K\n'
+    out="$out$line${note:+$pad  $C_DIM$note$C_END}"$'\033[K\n'
   done
   line="$S_HINT"
   out="$out"$'\033[K\n'"$C_DIM${line:0:$((UI_COLS - 1))}$C_END"$'\033[J'
@@ -653,12 +597,14 @@ ask_line() {
   REPLY=""
   if is_plain; then
     printf '%s' "$1"
+    forget_keys
     IFS= read -r REPLY || true
     return
   fi
-  ui_pause
+  ui_show "" "" "$1"
+  printf '> ' >&4
+  forget_keys <&3
   ui_tty before
-  printf '%s' "$1" >&4
   IFS= read -r REPLY <&3 || true
   ui_tty work
 }
@@ -666,20 +612,17 @@ ask_line() {
 # relay TEXT: the messages of a check that ran in a subshell.
 relay() {
   local line
-  if is_plain; then printf '%s\n' "$1" >&2; return; fi
+  if is_plain; then say_plain "$1" >&2; return; fi
   while IFS= read -r line; do
     case "$line" in 'Error: '*) log_err "${line#Error: }" ;; *) log_info "$line" ;; esac
   done <<<"$1"
 }
 
-# Whether the open step can show how much is here. With --verbose Docker writes its own text instead.
-wants_numbers() { if is_plain; then return 1; fi; [ "$UI_COUNT" -eq 1 ] && [ "$VERBOSE" -eq 0 ]; }
-
 # ui_run COMMAND...: a command with the whole terminal for itself.
 ui_run() {
   local rc=0
   ui_reset
-  "$@" <&3 >&4 2>&4 3<&- 4>&- 6<&- 7<&- || rc=$?
+  "$@" <&3 >&4 2>&4 3<&- 4>&- 6<&- || rc=$?
   [ "$UI" = plain ] || ui_tty work
   return "$rc"
 }
@@ -1208,7 +1151,7 @@ stop_services() {
 
 start_services() {
   local svc id ids="" missing=""
-  TOUCHED=1
+  [ "$TOUCHED" -ne 0 ] || TOUCHED=1
   for svc in "$@"; do
     id="$(container_ids -a "$svc")" || return 1
     # After a move a container still names folders in the old place. Compose makes it again.
@@ -1354,7 +1297,7 @@ start_and_check() {
     cause "pin.env does not belong to the version that must be started here."
     return 1
   fi
-  TOUCHED=1
+  [ "$TOUCHED" -ne 0 ] || TOUCHED=1
   # shellcheck disable=SC2046
   compose up -d $([ -z "$OLD_DIRS" ] || printf '%s' --force-recreate) || { cause "docker compose up failed." output; return 1; }
   images_match && wait_for_ready
@@ -1362,14 +1305,14 @@ start_and_check() {
 
 show_failure_hint() {
   if ! is_plain; then
-    WHY="$(compose logs --no-color --tail 40 api 2>&1 | scrub_secrets | tr -d '\000-\010\013-\037')" || true
+    WHY="$(compose logs --no-color --tail 40 api 2>&1 | clean)" || true
     detail "Recent LibreChat API logs:"
     printf '%s\n' "$WHY" 2>/dev/null || true
     return 0
   fi
   log_info ""
-  log_info "Recent LibreChat API logs (known secrets removed, check before sharing):"
-  compose logs --no-color --tail 40 api 2>&1 | scrub_secrets || true
+  log_info "Recent LibreChat API logs (common secrets removed, check before sharing):"
+  compose logs --no-color --tail 40 api 2>&1 | clean || true
   log_info ""
 }
 
@@ -1483,101 +1426,86 @@ any_case() {
     print out }'
 }
 
-# The one rule for a secret, the same as in install.ps1: the name of the setting ends in one of these words. A number,
-# or a word that says which copy it is, can follow. Passwords in addresses count too, whatever the name is.
-SECRET_NAME='(KEY|SECRET|TOKEN|PASS|PASSWORD|PASSWD|PASSPHRASE|_PWD|CREDS|CREDS_IV|CREDENTIAL|AUTH|AUTHORIZATION|AUTH_HEADER|HEADERS|PRIVATE|JWK|ACCESS_KEY_ID|_STRING)S?(_?[0-9]+|_(PREVIOUS|OLD|NEW|BASE64|JSON|DEV|TEST|PROD))?$'
-
-# secret_values FILE...: every secret value of these .env files, the longest first. A value over several lines also
-# gives one for each line. From 8 characters on, or from 4 when the name says that it is a secret.
+# Every secret value of the .env files that this command has seen, the longest first. A value over several lines
+# gives one for each line. From 4 characters on when the name says what it is. An address counts only when it carries
+# a user or password.
 secret_values() {
+  local -x LC_ALL=C
   local file
-  for file in "$@"; do
-    if [ -f "$file" ]; then plain_text < "$file" || return 1; printf '\n'; fi
-  done | LC_ALL=C awk -v secret="$SECRET_NAME" '
-    # BSD sed takes only short lines, so a long value is cut. All parts stay long: none can be a word of its own.
-    function cut(text, least,   size) {
-      gsub(/^[ \t]+|[ \t]+$/, "", text)
-      if (length(text) < least || text ~ /^-----[A-Z0-9 ]+-----$/) return
-      for (; length(text) > 100; text = substr(text, size + 1)) {
-        size = length(text) < 200 ? int(length(text) / 2) : 100
-        print substr(text, 1, size)
-      }
-      print text
-    }
-    function show(text, least,   part, count, n) {
-      if (text !~ /\n/) cut(text, least)
-      count = split(text, part, /\\n|\n/)
-      if (count > 1) for (n = 1; n <= count; n++) cut(part[n], least)
-    }
-    function unescape(text,   out, at, c) {
-      while ((at = index(text, "\\")) > 0) {
-        c = substr(text, at + 1, 1)
-        out = out substr(text, 1, at - 1) (c ~ /[nr]/ ? "\n" : c)
-        text = substr(text, at + 2)
-      }
-      return out text
-    }
-    function decode(text,   out, at, c) {
-      while ((at = match(text, /%[0-9A-Fa-f][0-9A-Fa-f]/)) > 0) {
-        c = substr(text, at, 3)
-        out = out substr(text, 1, at - 1) (tolower(c) in byte ? byte[tolower(c)] : c)
-        text = substr(text, at + 3)
-      }
-      return out text
-    }
-    # take LINE: one setting. Only double quotes know a backslash as an escape.
-    function take(text,   name, quote, least, part, count, n) {
-      if (!match(text, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=[ \t]*/)) return
-      name = toupper(substr(text, 1, RLENGTH)); text = substr(text, RLENGTH + 1)
-      sub(/[ \t]*=[ \t]*$/, "", name)
-      quote = substr(text, 1, 1)
-      if (!(quote in closed)) sub(/(^|[ \t]+)#.*/, "", text)
-      else if (match(text, closed[quote])) text = substr(text, 2, RLENGTH - 2)
-      else { text = substr(text, 2); sub(quote "[^" quote "]*$", "", text); quote = "" }
-      if (tolower(text) ~ /^[ \t]*(true|false|null|none|user_provided)?[ \t]*$/) return
-      least = name ~ secret && name !~ /MAX_TOKENS$/ ? 4 : 8
-      if (least == 8 && text !~ /:\/\/.*@/) return
-      show(text, least)
-      if (quote == "\"" && text ~ /\\/) { text = unescape(text); show(text, least) }
-      count = split(text, part, "://")
-      for (n = 2; n <= count; n++) if (match(part[n], /^[^:\/]*:[^\/]*@/)) {
-        text = substr(part[n], 1, RLENGTH - 1); sub(/^[^:]*:/, "", text)
-        show(text, 8); show(decode(text), 8)
-      }
-    }
-    BEGIN {
-      closed["\""] = "^\"(\\\\.|[^\"\\\\])*\""; closed["\047"] = "^\047[^\047]*\047"; closed["`"] = "^`[^`]*`"
-      for (n = 32; n < 256; n++) byte["%" sprintf("%02x", n)] = sprintf("%c", n)
-    }
-    # Every line counts for itself. A value in quotes that is still open at the end of its line goes on to the closing one.
-    {
-      take($0)
-      if (mark != "") all = all "\n" $0
-      else if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=[ \t]*["\047`]/)) { head = RLENGTH; mark = substr($0, head, 1); all = $0 }
-      if (mark != "" && match(substr(all, head), closed[mark])) { if (all ~ /\n/) take(all); mark = "" }
-    }' | LC_ALL=C awk 'length($0) > 3 && !seen[$0]++ { print length($0), $0 }' | LC_ALL=C sort -rn | cut -d' ' -f2-
+  {
+    printf '%s\n' "$UI_SECRETS"
+    for file in "$INSTALL_DIR/.env" "$STAGE/env"; do
+      [ ! -f "$file" ] || awk '
+        function take(text,   key, named, count, part, n) {
+          key = text
+          if (!sub(/^[^=]*=[ \t]*/, "", text) || key ~ /^[ \t]*#/) return
+          sub(/[ \t]*=.*/, "", key); key = toupper(key)
+          if (match(text, /^("(\\.|[^"\\])*"|\047(\\.|[^\047\\])*\047|`[^`]*`)/)) { text = substr(text, 2, RLENGTH - 2); gsub(/\\"/, "\"", text) }
+          else { sub(/^["\047`]/, "", text); sub(/[ \t]#.*/, "", text); sub(/[ \t]+$/, "", text) }
+          named = key ~ /KEY|SECRET|TOKEN|PASS|CREDS|CREDENTIAL|AUTH|PRIVATE/
+          if (!named && key !~ /_STRING$/ && (key !~ /_UR[IL]$/ || text !~ /@/) || text ~ /:\/\// && text !~ /@/) return
+          if (tolower(text) ~ /^(true|false|null|none|user_provided)$/) return
+          count = split(text, part, /\\n|\n/)
+          for (n = 1; n <= count; n++) if (length(part[n]) >= (named ? 4 : 8) && part[n] !~ /^-----/) {
+            # BSD sed takes only short lines.
+            for (; length(part[n]) > 100; part[n] = substr(part[n], 101)) print substr(part[n], 1, 100)
+            print part[n]
+          }
+        }
+        BEGIN { ends["\""] = "^(\\\\.|[^\"\\\\])*\""; ends["\047"] = "^(\\\\.|[^\047\\\\])*\047"; ends["`"] = "`" }
+        # A value in quotes can have several lines. When its end is missing every line counts for itself.
+        { sub(/\r$/, ""); rest = $0; all = mark == "" ? $0 : all "\n" $0 }
+        mark == "" && sub(/^[ \t]*[A-Za-z_][A-Za-z0-9_. \t]*=[ \t]*/, "", rest) && substr(rest, 1, 1) in ends {
+          mark = substr(rest, 1, 1); rest = substr(rest, 2)
+        }
+        mark == "" || rest ~ ends[mark] { take(all); mark = "" }
+        END { if (mark != "") { total = split(all, line, "\n"); for (i = 1; i <= total; i++) take(line[i]) } }
+        ' "$file" || return 1
+    done
+  } | awk 'length($0) > 3 && !seen[$0]++ { print length($0), $0 }' | sort -rn | cut -d' ' -f2-
 }
 
-# scrub_secrets [known]: "known" when UI_SECRETS has the values of the present .env.
-scrub_secrets() {
-  local values="$UI_SECRETS" line val words quote='["'\'']'
-  { [ "${1:-}" = known ] || [ ! -f "$INSTALL_DIR/.env" ]; } || values="$values$NL$(secret_values)"
+# secret_rules: values on stdin, a sed command for each on stdout, so that no value is an argument of a program. It
+# finds the value also in an address (%40) and behind a backslash. A short one counts only as a whole word.
+secret_rules() {
+  awk '
+    function hex(n) { return n < 10 ? n : "[" substr("AaBbCcDdEeFf", n * 2 - 19, 2) "]" }
+    BEGIN { for (i = 32; i < 256; i++) code[sprintf("%c", i)] = i; end = sprintf("%c", 1) }
+    {
+      out = ""; groups = 2
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        if (c ~ /[A-Za-z0-9_-]/ || !(c in code)) { out = out c; continue }
+        groups++
+        out = out "(" (c == " " ? "[ +]" : "\\\\?" (index("][\\.^$*+?(){}|", c) ? "\\" : "") c) "|%" hex(int(code[c] / 16)) hex(code[c] % 16) ")"
+      }
+      if (length($0) >= 8) { print "s" end out end "[REDACTED]" end "g"; next }
+      out = "s" end "(^|[^A-Za-z0-9_])" out "($|[^A-Za-z0-9_])" end "\\1[REDACTED]\\" groups end "g"
+      # Twice, because two words can share the character between them.
+      print out; print out
+    }'
+}
+
+# clean [codes]: the one way for text of other programs to the screen and into the log file. Takes out everything that
+# a terminal takes as a command, and every secret that is known. Only the first with "codes". The line ends, tabs and
+# UI_MARK stay. When the secrets cannot be read there is no text at all.
+clean() {
+  local -x LC_ALL=C
+  local words values quote='["'\'']' codes
+  codes=(-e $'s;\033\\[[0-?]*[ -/]*[@-~];;g' -e $'s;\033[]P^_X][^\007\033]*(\007|\033\\\\)?;;g'
+    -e $'s;\302[\200-\237];;g' -e $'s;(^|[^\200-\377])[\200-\237]+;\\1;g' -e $'s;[^\011\035\040-\176\200-\377];;g')
+  if [ "${1:-}" = codes ]; then sed -E "${codes[@]}"; return; fi
+  values="$(secret_values)" || return 1
   words="$(any_case '(api[_-]?key|access[_-]?key|master[_-]?key|private[_-]?key|creds[_-]?(key|iv)|secret([_-]?key)?|token|password|passwd|passphrase|credentials?)')"
-  # One script in the order of its lines: the sed of busybox runs every "-e" before a "-f".
-  LC_ALL=C sed -E -f <(
-    printf '%s\n' "${CODES[@]}"
-    printf '%s' "${values:+$values$NL}" | secret_rules
-    printf '%s\n' \
-      "s#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]/\"'<>]*@#\\1[REDACTED]@#g" \
-      "s/($(any_case authorization)\\\\?${quote}?[[:space:]]*[:=][[:space:]]*\\\\?${quote}?)([A-Za-z]+[[:space:]]+)?[^[:space:]\"',;\\\\]+/\\1[REDACTED]/g" \
-      "s/(($(any_case '(bearer|basic)'))[[:space:]]+)[A-Za-z0-9._~+\\/-]{8,}=*/\\1[REDACTED]/g" \
-      "s/([A-Za-z0-9_-]*${words}\\\\?${quote}?[[:space:]]*[:=][[:space:]]*)(\\\\?\"[^\"]*\"|'[^']*'|[^[:space:]\"',;\\&}]+)/\\1[REDACTED]/g" \
-      's/(sk|pk|rk|gsk|xai|ghp|gho|ghs|github_pat|xox[abprs]|glpat|hf|r8)[_-][A-Za-z0-9_-]{12,}/[REDACTED]/g' \
-      's/AIza[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
-      's/(AKIA|ASIA)[A-Z0-9]{16}/[REDACTED]/g' \
-      's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/[REDACTED]/g' \
-      's/(\[REDACTED\]){2,}/[REDACTED]/g'
-  )
+  sed -E "${codes[@]}" -f <([ -z "$values" ] || printf '%s\n' "$values" | secret_rules) \
+    -e "s#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]/\"'<>]*@#\\1[REDACTED]@#g" \
+    -e "s/($(any_case authorization)\\\\?${quote}?[[:space:]]*[:=][[:space:]]*\\\\?${quote}?)([A-Za-z]+[[:space:]]+)?[^[:space:]\"',;\\\\]+/\\1[REDACTED]/g" \
+    -e "s/(($(any_case '(bearer|basic)'))[[:space:]]+)[A-Za-z0-9._~+\\/-]{8,}=*/\\1[REDACTED]/g" \
+    -e "s/([A-Za-z0-9_-]*${words}\\\\?${quote}?[[:space:]]*[:=][[:space:]]*)(\\\\?\"[^\"]*\"|'[^']*'|[^[:space:]\"',;\\&}]+)/\\1[REDACTED]/g" \
+    -e 's/(sk|pk|rk|gsk|xai|ghp|gho|ghs|github_pat|xox[abprs]|glpat|hf|r8)[_-][A-Za-z0-9_-]{12,}/[REDACTED]/g' \
+    -e 's/AIza[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
+    -e 's/(AKIA|ASIA)[A-Z0-9]{16}/[REDACTED]/g' \
+    -e 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/[REDACTED]/g'
 }
 
 # ---------------------------------------------------------------- journal
@@ -1790,6 +1718,7 @@ go_back() {
 }
 
 SIGNUP_OLD="" SIGNUP_ID="" # the old .env while the new one is not confirmed, and the container from before
+
 
 # The sign-up setting did not work, or the command ends before that is known: the old bytes go back, and LibreChat
 # starts again unless it is still the container from before. Says which state is in force.
@@ -2439,7 +2368,7 @@ check_savable() {
 
 # Names running services from the user's own override. They are never stopped here.
 confirm_extra() {
-  local line count
+  local line
   refuse_foreign_runs
   query_running
   [ -n "$EXTRA" ] || return 0
@@ -2449,11 +2378,10 @@ confirm_extra() {
   [ "$YES" != "1" ] || return 0
   can_ask || die "Stop these services first, or add --yes to go on. Nothing was changed."
   if ! is_plain; then
-    line="$UI_STEP" count="$UI_COUNT"
+    line="$UI_STEP"
     step_end
-    ui_later
     if ui_ask "Go on?" "Go on" "Cancel"; then YES=1; else CANCELLED=1; die "Cancelled. Nothing was changed."; fi
-    step "$line" "$([ "$count" -eq 0 ] || printf count)"
+    step "$line"
     return 0
   fi
   ask_line 'Go on? [y/N] '
@@ -3064,7 +2992,7 @@ cmd_start() {
     esac
   done
   ui_start start
-  step_first "Checking"
+  step "Checking"
   open_install
   resume start
   title "$(read_env_value "$INSTALL_DIR/pin.env" RELEASE_VERSION)"
@@ -3129,7 +3057,7 @@ cmd_signup() {
   [ "$want" = closed ] || value=true
 
   ui_start signup
-  step_first "Checking sign-up"
+  step "Checking sign-up"
   open_install
   n=0
   journal_read || n=$?
@@ -3214,7 +3142,6 @@ ask_close() {
   [ "$YES" -ne 1 ] || return 0
   if [ "$UI_KEYS" -eq 1 ]; then
     step_end
-    ui_later
     log_info "$1"
     if ui_ask "Close sign-up anyway?" "Close it" "Keep it as it is"; then step "Closing sign-up"; return 0; fi
     LEAVE="Leave it"
@@ -3262,7 +3189,7 @@ cmd_status() {
   log_info "Running:     $running"
   [ -z "$image" ] || [ "$image" = "$(read_env_value "$INSTALL_DIR/pin.env" IMAGE_API)" ] \
     || log_info "Warning:     the running LibreChat image is not the installed one: $image"
-  project_ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' | plain_text || die "Could not ask Docker for the containers."
+  project_ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' | clean codes || die "Could not ask Docker for the containers."
   show_journal
 }
 
@@ -3280,7 +3207,7 @@ cmd_logs() {
   require_install_dir
   check_docker_ready
   # shellcheck disable=SC2086
-  compose logs --no-color --tail "$tail_n" $follow $service 2>&1 | scrub_secrets
+  compose logs --no-color --tail "$tail_n" $follow $service 2>&1 | clean
 }
 
 cmd_version() {
@@ -3323,10 +3250,8 @@ cmd_doctor() {
     # The second line is the next step.
     found="${out#Error: }"
   fi
-  part "Docker" "$found"
+  part "Docker" "Files and permissions"
 
-  found=""
-  step "Files and permissions"
   if [ -d "$INSTALL_DIR" ]; then
     mode="$(file_mode "$INSTALL_DIR")"
     if [ ! -O "$INSTALL_DIR" ]; then fail "the install folder belongs to another user (id $(file_owner "$INSTALL_DIR"))"
@@ -3364,16 +3289,12 @@ cmd_doctor() {
   if [ -f "$INSTALL_DIR/.env" ]; then
     mode="$(file_mode "$INSTALL_DIR/.env")"
     if [ "$mode" = "600" ]; then ok ".env has mode 600"; else warn ".env has mode $mode. Run: chmod 600 $(sh_quote "$INSTALL_DIR/.env")"; fi
-    part "Files and permissions" "$found"
-    found=""
-    step "Keys and secrets"
+    part "Files and permissions" "Keys and secrets"
     for key in CREDS_KEY CREDS_IV JWT_SECRET JWT_REFRESH_SECRET MEILI_MASTER_KEY ADMIN_PANEL_SESSION_SECRET; do
       val="$(read_env_value "$INSTALL_DIR/.env" "$key")"
       if [ "${#val}" -ge 32 ]; then ok "$key is set"; else fail "$key is missing or too short"; fi
     done
-    part "Keys and secrets" "$found"
-    found=""
-    step "LibreChat answers"
+    part "Keys and secrets" "LibreChat answers"
     if port="$(get_port)"; then
       if is_ready; then ok "LibreChat answers on port $port"
       else
@@ -3385,9 +3306,9 @@ cmd_doctor() {
     fi
     if [ -z "$found" ]; then step_ok "LibreChat answers"
     elif [ -n "$port" ]; then step_bad "LibreChat does not answer"
-    else part "LibreChat does not answer" "$found"; fi
+    else part "LibreChat does not answer"; fi
   else
-    part "Files and permissions" "$found"
+    part "Files and permissions"
   fi
   detail "[info] free disk space: $(free_disk_mb "$INSTALL_DIR") MB"
   if ! is_plain; then
@@ -3396,7 +3317,8 @@ cmd_doctor() {
     free="$(free_disk_mb "$INSTALL_DIR")" need="$(backup_mb)"
     [ "$need" -ge "${LIBRECHAT_BACKUP_MIN_FREE_MB:-512}" ] || need="${LIBRECHAT_BACKUP_MIN_FREE_MB:-512}"
     if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
-      part "Disk almost full" "$free MB free, $need MB needed for a backup"
+      found="$free MB free, $need MB needed for a backup"
+      part "Disk almost full"
       for val in "$INSTALL_DIR"/backups/*.tar.gz; do
         if [ -f "$val" ]; then offer "Show old backups" "" "@show_backups"; break; fi
       done
@@ -3423,7 +3345,7 @@ show_backups() {
   local f
   log_info "Backups in $(short_path "$INSTALL_DIR/backups"), oldest first:"
   for f in "$INSTALL_DIR"/backups/*.tar.gz; do printf '%s %s\n' "$(file_mtime "$f")" "$f"; done | sort -n | cut -d' ' -f2- \
-    | while IFS= read -r f; do printf '  %s  %s MB\n' "${f##*/}" "$(dir_size_mb "$f")"; done >&4
+    | while IFS= read -r f; do printf '  %s  %s MB\n' "${f##*/}" "$(dir_size_mb "$f")"; done | clean codes | ui_lines
   hint "Nothing was deleted. A backup that you delete is gone for good."
 }
 
@@ -3490,7 +3412,7 @@ cmd_home() {
   home_look
   while :; do
     step "Looking"
-    OFFERS=0 MENU=() NOTE=() ACTION=() HOME_ROW=0 UI_WAIT=1
+    OFFERS=0 MENU=() NOTE=() ACTION=() HOME_ROW=0
     version=""
     ! version_is_certain || version="$(read_env_value "$INSTALL_DIR/pin.env" RELEASE_VERSION)"
     port="$(get_port)" || port=""
@@ -3537,7 +3459,6 @@ cmd_home() {
     home_item "Check for problems" "" doctor
     [ -z "$id" ] || home_item "Stop" "" stop
     step_end
-    UI_WAIT=0
     # The same line stays marked.
     at=0
     for ((i = ${#MENU[@]} - 1; i >= 0; i--)); do if [ "${ACTION[i]%% *}" = "$mark" ]; then at="$i"; fi; done
@@ -3618,7 +3539,7 @@ cmd_backup() {
     esac
   done
   ui_start backup
-  step_first "Checking"
+  step "Checking"
   open_install
   resume backup
   check_savable
@@ -3643,7 +3564,8 @@ cmd_backup() {
   elif images_match && wait_for_ready; then step_ok "Running again"
   else
     step_end
-    caution "Warning: LibreChat was started again but does not answer yet. Check: $(cmd_line status)"
+    caution "Warning: LibreChat was started again but does not answer yet. Check: $(cmd_line status)" "LibreChat was started again but does not answer yet."
+    if ! is_plain; then ui_cause; log_info "To check, run:"; log_info "  $(cmd_line status)"; fi
   fi
   blank
   brief "The archive holds your keys and all chats. Keep it private. The search index is not in it and is built again." \
@@ -3668,7 +3590,7 @@ cmd_restore() {
   [ -n "$archive" ] || die "Usage: $(prog_name) restore <backup.tar.gz> [--yes] [--allow-version-change] [--use-backup-override]. $BACKUP_WARNING"
   archive="$(abs_file "$archive")"
   ui_start restore
-  step_first "Checking the backup"
+  step "Checking the backup"
   open_install
   resume restore "$archive"
   live="$JOURNAL_LIVE"
@@ -3843,7 +3765,7 @@ cmd_update() {
   fi
 
   ui_start update
-  step_first "Looking for an update"
+  step "Looking for an update"
   open_install
   resume update
   check_savable
@@ -3864,7 +3786,7 @@ cmd_update() {
     exit 1
   fi
   title "$RELEASE_VERSION" "$CUR_VERSION"
-  step "Downloading" count
+  step "Downloading"
   check_docker_ready "$MIN_COMPOSE_VERSION"
   # Room for this backup and for a safety copy if the new version has to be taken back.
   space_for "$INSTALL_DIR/backups" "$(($(backup_mb) * 2))"
@@ -3921,11 +3843,59 @@ cmd_update() {
 pull_images() {
   set -- "$INSTALL_DIR/.env" "$1" "$2" ""
   # Compose before 2.29 cannot report numbers. Only a command that reads the files says so.
-  if wants_numbers && compose_with "$@" --progress json config -q >/dev/null 2>&1; then set -- "$@" --progress json; fi
-  compose_with "$@" pull && return 0
+  if ! is_plain && compose_with "$@" --progress json config -q >/dev/null 2>&1; then set -- "$@" --progress json; fi
+  pull_once "$@" && return 0
   detail "The download failed. Trying once more..."
   sleep "${LIBRECHAT_POLL_INTERVAL:-2}"
-  compose_with "$@" pull
+  pull_once "$@"
+}
+pull_once() {
+  local rc=0
+  if is_plain; then compose_with "$@" pull; return; fi
+  # The moving sign has to know the folder of the numbers.
+  step "$UI_STEP"
+  compose_with "$@" pull 2>&1 | pull_numbers || rc=$?
+  rm -f "$SPOOL/numbers"
+  return "$rc"
+}
+
+# Reads what "docker compose --progress json pull" writes, and keeps for the moving sign how much is here. A percentage
+# exists only while Docker has named the size of every part that is not finished. Before that it is the amount. Both never
+# go back. Every other line goes on, and from an error only its first line.
+pull_numbers() {
+  LC_ALL=C awk -v file="$SPOOL/numbers" '
+    function field(name, value) {
+      if (!match($0, "\"" name "\":(\"[^\"]*\"|[0-9]+)")) return ""
+      value = substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 3)
+      gsub(/"/, "", value)
+      return value
+    }
+    BEGIN { percent = -1 }
+    /^[{]"error":true,"message":"/ { sub(/^[^:]*:[^:]*:"/, ""); sub(/"[}]$/, ""); sub(/\\n.*/, "") }
+    !/^[{]"/ { print; next }
+    {
+      id = field("id"); parent = field("parent_id"); text = field("text"); size = field("total") + 0
+      # 1 waits, 2 is coming, 3 is here. An image waits until it names its parts. Two images can share a part.
+      if (parent == "") { if (text == "Pulling") state[id] = 1; else delete state[id] }
+      else {
+        delete state[parent]
+        known = 1
+        if (state[id] == 3) ;
+        else if (text == "Downloading" && size > 0) { state[id] = 2; here[id] = field("current") + 0; whole[id] = size }
+        else if (text ~ /^(Verifying Checksum|Download complete|Already exists|Pull complete|Extracting)$/) { state[id] = 3; here[id] = whole[id] }
+        else if (text == "Downloading" || !state[id]) state[id] = 1
+      }
+      sum = all = open = busy = 0
+      for (id in state) { sum += here[id]; all += whole[id]; open += state[id] == 1; busy += state[id] == 2 }
+      if (!known) next
+      if (sum > most) most = sum
+      if (!open && all > 0) { now = int(most * 100 / all); if (now > 99) now = 99; if (now > percent) percent = now }
+      if (!open && !busy) show = "Unpacking"
+      else if (percent >= 0) show = percent "%"
+      else if (most >= 1000000000) show = sprintf("%.1f GB", int(most / 100000000) / 10)
+      else show = most >= 1000000 ? int(most / 1000000) " MB" : ""
+      if (show != was) { print show > file; close(file); was = show }
+    }'
 }
 
 # ---------------------------------------------------------------- installer
@@ -4127,7 +4097,7 @@ cmd_install() {
     LIBRECHAT_BACKUP_MIN_FREE_MB="" space_for "$INSTALL_DIR" "${LIBRECHAT_MIN_DISK_MB:-6144}"
     check_port_free "$port" --port
     check_port_free "$admin_port" --admin-port
-    step "Downloading" count
+    step "Downloading"
     detail "Installing LibreChat $RELEASE_VERSION into $INSTALL_DIR..."
     fetch_verified_file docker-compose.yml "$COMPOSE_SHA256" "$TEMP_WORK/docker-compose.yml"
     fetch_verified_file .env.example "$ENV_EXAMPLE_SHA256" "$TEMP_WORK/env.example"
@@ -4251,6 +4221,8 @@ cli_main() {
   case "$cmd" in
     __install) cmd_install "$@" ;;
     '') COMMAND=home; cmd_home || { COMMAND=help; cli_usage; } ;;
+    # Home of another folder. In plain mode there is no home, and this stays an unknown command.
+    --dir) COMMAND=home INSTALL_DIR="${1:-}"; if [ "$#" -ne 1 ] || ! cmd_home; then die "Unknown command: $cmd. Run: $(prog_name) help"; fi ;;
     signup) cmd_signup "$@" ;;
     start) cmd_start "$@" ;;
     stop) cmd_stop "$@" ;;

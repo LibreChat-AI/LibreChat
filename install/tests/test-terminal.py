@@ -92,6 +92,10 @@ class Terminal:
                 return
 
     def press(self, *keys, slow=False):
+        # Nobody answers in the moment in which a question appears, and such a key does not count.
+        end = time.time() + 0.3
+        while time.time() < end:
+            self.read(0.05)
         for key in keys:
             for part in (key if slow else [key]):
                 os.write(self.master, part.encode())
@@ -151,6 +155,7 @@ def case_failed(command):
     text = open(INSTALL + "/librechat-command.log").read()
     check("and the last words" in text, "the log file has no words of LibreChat")
     check("plainlogsecret" not in text + t.raw, "shows a secret")
+    check("as far as they are known" in text.split("\n")[0], "the log file promises too much, or nothing")
 
 
 def case_home(command):
@@ -211,6 +216,71 @@ def case_piped(command):
     t = Terminal(pipe, controlling=False, SSH_CONNECTION="", DISPLAY=":9")
     t.end(0)
     check("✓ Running" in t.text() and "❯" not in t.raw, "asks without a terminal", t)
+
+
+def case_outside(command):
+    """Text of Docker, of labels and of pin.env can neither control the terminal nor show a secret, also with --verbose."""
+    for args, text, code in ((["start", "--no-open", "--verbose"], "docker says", 1), (["backup"], "keep running: bad", 1)):
+        t = Terminal(command + args)
+        t.see(text)
+        t.see("❯")
+        t.press("q")
+        t.end(code)
+        check("\x1b]" not in t.raw and "\x07" not in t.raw and "\x1b[2J" not in t.raw, "%s lets codes through" % args, t)
+        check("plainlogsecret" not in t.raw, "%s shows a secret" % args, t)
+
+
+def case_outside_home(command):
+    t = Terminal(command)
+    t.see("❯")
+    t.press("q")
+    t.end(0)
+    check("\x1b]" not in t.raw and "\x07" not in t.raw, "home lets codes through", t)
+
+
+def case_early(command):
+    """What was typed before the question is there is no answer to it."""
+    for env in ({}, {"NO_COLOR": "1"}):
+        t = Terminal(command, STUB_DURING="*config*", STUB_DURING_RUN="sleep 0.3", **env)
+        t.press("RESTORE\r")
+        t.see('Type "RESTORE"')
+        for _ in range(20):
+            t.read()
+        check(t.code is None, "%s: the restore did not wait for an answer" % env, t)
+        t.press("no\r")
+        t.end(1)
+        check("Nothing was changed." in t.text(), "does not say that it was cancelled", t)
+
+
+def case_apart(command):
+    """What a backup leaves out is said before it starts."""
+    t = Terminal(command)
+    t.end(0)
+    first = next((frame for frame in t.frames if "Backing up" in frame), "")
+    check("Not in the backup: images" in first, "the warning comes after the start of the backup", t)
+
+
+def case_narrow(command):
+    """No line is wider than the window. Without room for a menu there is none. Pasted text is no answer."""
+    t = Terminal(command, cols=30)
+    t.see("❯ Sign-up")
+    t.press(DOWN, "q")
+    t.end(0)
+    check(max(len(line) for frame in t.frames for line in frame.split("\n")) < 30, "a line is wider than the window", t)
+    t = Terminal(command[:1], cols=20)
+    t.end(0)
+    check("Usage: librechat" in t.text() and "\x1b" not in t.raw, "draws in a window without room", t)
+    t = Terminal(command)
+    t.see("❯ Sign-up")
+    t.press("hello\n", "\x1b[200~hel", "lo\n")
+    for _ in range(10):
+        t.read()
+    t.press("\n", "\x1b[201~")
+    for _ in range(10):
+        t.read()
+    check("Checking sign-up" not in t.raw and "❯ Sign-up" in t.text(), "pasted text chose something", t)
+    t.press("q")
+    t.end(0)
 
 
 globals()["case_" + sys.argv[1]](sys.argv[2:])

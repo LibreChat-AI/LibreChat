@@ -337,6 +337,12 @@ Authorization: Basic s9secretABC= authorization: bearer s10secretABCDEF AIzaSyA1
 the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017/LibreChat port=3080' lc logs
   hasnt secret
   has "mongodb://mongodb:27017/LibreChat"; has "port=3080"
+  # Other ways to write a value, and a value that is written in another way.
+  printf '%s\n' 'export EXPORTED_TOKEN=exported1' 'SHORT_PASS=s1x' 'FOUR_PASS = ab12' "MY_API_KEY='p@ss/word 9'" 'ALLOW_PASSWORD_RESET=false' \
+    'SIGN_PRIVATE_KEY="-----BEGIN KEY-----' 'MIIEvQabc' 'Q0==' '-----END KEY-----"' 'ONE_LINE_KEY="first77\nsecond88"' >> "$D/.env"
+  STUB_LOGS=$'a exported1 b\nlogin ab12 ab12, not cab12x\nhttps://h/?q=p%40ss%2fword+9 {"k":"p@ss\\/word 9"}\nMIIEvQabc\nQ0==\nfirst77 second88\nreset false' lc logs
+  hasnt exported1; hasnt " ab12"; has "cab12x"; hasnt "ss%2f"; hasnt 'word 9'; hasnt MIIE; hasnt Q0; hasnt first77; hasnt second88; has "reset false"
+  STUB_LOGS=$'x\e]0;title\ay \e[31mred\e[0m \xc2\x9b2Jz' lc logs; has "xy red 2Jz"
 }
 t_known_secrets() {
   local long ends
@@ -1210,6 +1216,18 @@ t_terminal_failed_update() {
   STUB_LOGS='plainlogsecret and the last words' in_terminal failed "$H/bin/librechat" update --timeout 1
   agrees "$OLD"; expect B
 }
+t_terminal_text_from_outside() {
+  fresh; echo 'MY_TOKEN=plainlogsecret' >> "$D/.env"
+  add_container '{"id": "bad", "service": "bad\u001b]0;label\u0007svc"}'
+  # Home shows the version from the file as it is.
+  sed $'s/^RELEASE_VERSION=.*/&\e]0;pin\a/' "$D/pin.env" > "$ROOT/p"
+  STUB_FAIL='*up -d*' STUB_FAIL_TEXT=$'docker says plainlogsecret \e]0;title\a\e[2J' \
+    in_terminal outside "$H/bin/librechat"
+  cp "$ROOT/p" "$D/pin.env"; in_terminal outside_home "$H/bin/librechat"
+}
+t_terminal_early_keys() { fresh; in_terminal early "$H/bin/librechat" restore "$A"; expect B; }
+t_terminal_apart() { fresh; mkdir -p "$ROOT/disk"; api_settings "    volumes:"$'\n'"      - $ROOT/disk:/app/client/public/images"; in_terminal apart "$H/bin/librechat" backup; }
+t_terminal_narrow() { fresh; in_terminal narrow "$H/bin/librechat" --dir "$D"; }
 t_terminal_home() { fresh; echo 0 > "$S/accounts"; in_terminal home "$H/bin/librechat"; eq "$(signup_in) $(running)" "False $ALL" "only sign-up was changed"; }
 t_terminal_stop_keys() { fresh; in_terminal stop_keys "$H/bin/librechat"; }
 t_terminal_plain() { fresh; in_terminal plain "$H/bin/librechat"; }
