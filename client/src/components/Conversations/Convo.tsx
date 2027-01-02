@@ -497,7 +497,11 @@ function Conversation({
           keyShortcuts={keyShortcuts}
           caption={
             workspace && conversation.channel ? (
-              <SlackMark channel={conversation.channel} labelId={slackLabelId} caption />
+              <SlackMark
+                channel={conversation.channel}
+                labelId={slackLabelId}
+                caption={!isSmallScreen}
+              />
             ) : undefined
           }
           describedBy={

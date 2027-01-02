@@ -2,7 +2,7 @@ import { isSlackPermalink } from 'librechat-data-provider';
 import type { TConversationChannel } from 'librechat-data-provider';
 import type { useLocalize } from '~/hooks';
 
-/** "Slack · #channel" for a channel conversation, "Slack" for a DM or an unread channel. */
+/** "Slack #channel" for a channel conversation, "Slack" for a DM or an unread channel. */
 export function slackOriginLabel(
   localize: ReturnType<typeof useLocalize>,
   channel: TConversationChannel,

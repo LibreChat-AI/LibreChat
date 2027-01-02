@@ -7230,7 +7230,7 @@
   "com_ui_slack_channel_unnamed": "Channel the bot can't read ({{0}})",
   "com_ui_slack_dm_route": "Direct message ({{0}})",
   "com_ui_slack": "Slack",
-  "com_ui_slack_origin_named": "Slack · #{{0}}",
+  "com_ui_slack_origin_named": "Slack #{{0}}",
   "com_ui_open_in_slack": "Open in Slack",
   "com_ui_secrets": "Secrets",
   "com_ui_secrets_info": "This agent can use them without seeing them. Nobody can read a value after it is saved.",
