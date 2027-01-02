@@ -1933,7 +1933,7 @@ function Read-Option {
 function Show-ReadyGuide {
     param([string]$Url)
     $env_ = InFolder '.env'
-    $line = { param($Name) "  $((Format-CliLine $Name).PadRight(24))" }
+    $line = { param($Name) "  $((Format-CliLine $Name).PadRight(22))  " }
     $where = if (Test-PowerShellOnly (Format-CliLine 'stop')) { ' in PowerShell' } else { '' }
     Write-Info @"
 

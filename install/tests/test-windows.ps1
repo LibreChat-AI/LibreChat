@@ -175,7 +175,9 @@ function Invoke-KilledAt {
 function Invoke-Printed {
     $found = [regex]::Matches($T.Out, '(?m)run:\r?\n +(.+?)\r?$')
     if (-not $found.Count) { Write-Bad 'no command was printed'; return }
-    Invoke-Shell @('-Command', "$($found[$found.Count - 1].Groups[1].Value); exit `$LASTEXITCODE")
+    # A new terminal knows the command folder, because the installer adds it to the PATH of the user.
+    $path = $BaseEnv.PATH + [System.IO.Path]::PathSeparator + $Commands
+    Invoke-Shell @('-Command', "`$ErrorActionPreference = 'Stop'; $($found[$found.Count - 1].Groups[1].Value); exit `$LASTEXITCODE") @{ PATH = $path }
 }
 
 function Set-Data { # LETTER: puts this content in every store, as the app would
@@ -340,6 +342,7 @@ $Tests.private_on_windows = {
         @($rules | Where-Object { @($me, 'S-1-5-18', 'S-1-5-32-544') -notcontains $_.IdentityReference.Value } | ForEach-Object { $_.IdentityReference.Value }) -join ' '
     }
     foreach ($path in @($D, "$D\.env", "$D\pin.env", "$D\images", "$D\bin")) { if (Test-Path -LiteralPath $path) { Assert-Equal (& $open $path) '' "who else can open $path" } }
+    Set-Data 'A'
     # A target folder that every user can read: neither the unfinished nor the finished archive may be open.
     $shared = Join-Path $Root 'shared'
     [void][System.IO.Directory]::CreateDirectory($shared)
@@ -1109,7 +1112,11 @@ $Tests.hints = {
     Invoke-Lc 'status' @{ STUB_FAIL = '*table*' }; Assert-Exit 1 'status without a container list'
     # cmd.exe cannot run a line that starts with "&".
     $folder = Join-Path $H 'my bin'
+    # Another program of this name comes first in the PATH, so the full path is needed on Windows too.
+    Write-Text "$Bin/librechat.cmd" "@echo off`r`n"
     Invoke-Shell @('-File', $Script, '-Dir', $D, '-BinDir', $folder, '-NonInteractive')
+    Remove-Any "$Bin/librechat.cmd"
+    Assert-Said '  Show the version and the state'
     Assert-True ($T.Out -match '(?m)then run in PowerShell:\r?\n +& ') 'the guide does not say in PowerShell'
     Invoke-Shell @('-File', (Join-Path $folder 'librechat-command.ps1'), 'restore', $A)
     Assert-True ($T.Out -match 'in PowerShell, run:\r?\n +& ') 'the restore line does not say in PowerShell'
