@@ -184,7 +184,7 @@ describe('the update notice', () => {
   it('goes away when the app loads the model list that made the difference', async () => {
     const { client } = setup();
     const key = [QueryKeys.models, 'openAI'];
-    client.setQueryData(key, { openAI: ['a'] });
+    act(() => void client.setQueryData(key, { openAI: ['a'] }));
     jest
       .spyOn(dataService, 'peekStartupConfig')
       .mockResolvedValue({ data: config, settings: 'two' });

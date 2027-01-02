@@ -165,9 +165,11 @@ describe('useReplyWatcher', () => {
     const { queryClient, cachedConvo, result } = setup({ notifications: true });
     const rows = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(listKey)!;
     const first = rows.pages[0].conversations[0];
-    queryClient.setQueryData(listKey, {
-      ...rows,
-      pages: [{ ...rows.pages[0], conversations: [first, { ...first, conversationId: 'other' }] }],
+    act(() => {
+      queryClient.setQueryData(listKey, {
+        ...rows,
+        pages: [{ ...rows.pages[0], conversations: [first, { ...first, conversationId: 'other' }] }],
+      });
     });
     let finish!: () => void;
     const observer = new QueryObserver(queryClient, {
@@ -197,7 +199,9 @@ describe('useReplyWatcher', () => {
     }));
     mockListConversations.mockResolvedValue({ conversations, nextCursor: null });
     const { queryClient, result } = setup({ badge: true });
-    queryClient.setQueryData([QueryKeys.conversation, 'point-only'], conversations[0]);
+    act(() => {
+      queryClient.setQueryData([QueryKeys.conversation, 'point-only'], conversations[0]);
+    });
     await act(async () => {
       jest.advanceTimersByTime(30_000);
     });
@@ -346,26 +350,28 @@ describe('useReplyWatcher', () => {
     (document.hasFocus as jest.Mock).mockReturnValue(true);
     mockActiveJobIds = [CONVO_ID];
     const { rerender, queryClient, cachedConvo } = setup();
-    updateCachedTimestamps(queryClient);
-    queryClient.setQueryData(
-      listKey,
-      (current: InfiniteData<ConversationCursorData> | undefined) => {
-        if (!current) {
-          return current;
-        }
-        return {
-          ...current,
-          pages: current.pages.map((page) => ({
-            ...page,
-            conversations: page.conversations.map((conversation) => ({
-              ...conversation,
-              lastResponseMessageId: undefined,
-              lastSeenAt: RESPONDED_AT,
+    act(() => {
+      updateCachedTimestamps(queryClient);
+      queryClient.setQueryData(
+        listKey,
+        (current: InfiniteData<ConversationCursorData> | undefined) => {
+          if (!current) {
+            return current;
+          }
+          return {
+            ...current,
+            pages: current.pages.map((page) => ({
+              ...page,
+              conversations: page.conversations.map((conversation) => ({
+                ...conversation,
+                lastResponseMessageId: undefined,
+                lastSeenAt: RESPONDED_AT,
+              })),
             })),
-          })),
-        };
-      },
-    );
+          };
+        },
+      );
+    });
     mockGetConversationById.mockResolvedValue({
       conversationId: CONVO_ID,
       lastResponseAt: RESPONDED_AT,
@@ -467,7 +473,9 @@ describe('useReplyWatcher', () => {
     });
 
     const { queryClient, cachedConvo } = setup({ notifications: true });
-    updateCachedTimestamps(queryClient);
+    act(() => {
+      updateCachedTimestamps(queryClient);
+    });
     const before = queryClient.getQueryState(listKey)?.dataUpdatedAt;
 
     await act(async () => {
@@ -522,7 +530,9 @@ describe('useReplyWatcher', () => {
     'keeps the newest equal-stamp poll read state (seen: %s)',
     async (seen) => {
       const { queryClient, cachedConvo } = setup({ notifications: true });
-      updateCachedTimestamps(queryClient);
+      act(() => {
+        updateCachedTimestamps(queryClient);
+      });
       const older = Promise.withResolvers<{
         conversations: Array<{
           conversationId: string;
@@ -566,7 +576,9 @@ describe('useReplyWatcher', () => {
 
   it('rejects an equal-stamp poll superseded during message invalidation', async () => {
     const { queryClient, cachedConvo } = setup({ notifications: true });
-    updateCachedTimestamps(queryClient);
+    act(() => {
+      updateCachedTimestamps(queryClient);
+    });
     const messages = Promise.withResolvers<void>();
     const invalidate = queryClient.invalidateQueries.bind(queryClient);
     jest
@@ -746,8 +758,11 @@ describe('useReplyWatcher', () => {
     /* Invalidation settles rather than throwing, so the failure has to be read off the query.
        Exposing the stamp would credit a reply the tab never managed to load. */
     const { queryClient, cachedConvo } = setup({ notifications: true });
-    const failed = failMessagesQuery(queryClient, { observed: true });
-    expect(failed).toBeDefined();
+    let failed: ReturnType<typeof failMessagesQuery>;
+    act(() => {
+      failed = failMessagesQuery(queryClient, { observed: true });
+    });
+    expect(failed!).toBeDefined();
 
     mockListConversations.mockResolvedValue({
       conversations: [{ conversationId: CONVO_ID, lastResponseAt: RESPONDED_AT }],
@@ -766,7 +781,9 @@ describe('useReplyWatcher', () => {
        this attempt's and never clears; reading it would mute that conversation for the
        rest of the session. */
     const { queryClient, cachedConvo } = setup({ notifications: true });
-    failMessagesQuery(queryClient, { observed: false });
+    act(() => {
+      failMessagesQuery(queryClient, { observed: false });
+    });
 
     mockListConversations.mockResolvedValue({
       conversations: [{ conversationId: CONVO_ID, lastResponseAt: RESPONDED_AT }],
@@ -802,10 +819,12 @@ describe('useReplyWatcher', () => {
        the badge and the alerts, which read the lists only. */
     mockActiveJobIds = [CONVO_ID];
     const { rerender, queryClient, result } = setup();
-    queryClient.removeQueries(listKey);
-    queryClient.setQueryData([QueryKeys.conversation, CONVO_ID], {
-      conversationId: CONVO_ID,
-      title: 'Opened by URL',
+    act(() => {
+      queryClient.removeQueries(listKey);
+      queryClient.setQueryData([QueryKeys.conversation, CONVO_ID], {
+        conversationId: CONVO_ID,
+        title: 'Opened by URL',
+      });
     });
     mockListConversations.mockResolvedValue({
       conversations: [
@@ -956,16 +975,18 @@ describe('useReplyWatcher', () => {
       title: 'Tail',
       endpoint: EModelEndpoint.openAI,
     };
-    queryClient.setQueryData(listKey, {
-      pages: [
-        {
-          conversations: [older, { conversationId: 'newest', endpoint: EModelEndpoint.openAI }],
-          nextCursor: 'old-1',
-        },
-        { conversations: [promoted, middle], nextCursor: 'old-2' },
-        { conversations: [tail], nextCursor: 'old-3' },
-      ],
-      pageParams: [null, 'old-1', 'old-2'],
+    act(() => {
+      queryClient.setQueryData(listKey, {
+        pages: [
+          {
+            conversations: [older, { conversationId: 'newest', endpoint: EModelEndpoint.openAI }],
+            nextCursor: 'old-1',
+          },
+          { conversations: [promoted, middle], nextCursor: 'old-2' },
+          { conversations: [tail], nextCursor: 'old-3' },
+        ],
+        pageParams: [null, 'old-1', 'old-2'],
+      });
     });
     mockListConversations.mockResolvedValue({
       conversations: [{ ...promoted, lastResponseAt: RESPONDED_AT }, { conversationId: 'newest' }],
@@ -1064,9 +1085,11 @@ describe('useReplyWatcher', () => {
       });
       const { queryClient, result } = setup({ notifications: true });
       if (pointCached) {
-        queryClient.setQueryData([QueryKeys.conversation, 'elsewhere'], {
-          conversationId: 'elsewhere',
-          title: 'Opened by URL',
+        act(() => {
+          queryClient.setQueryData([QueryKeys.conversation, 'elsewhere'], {
+            conversationId: 'elsewhere',
+            title: 'Opened by URL',
+          });
         });
       }
 
@@ -1125,8 +1148,10 @@ describe('useReplyWatcher', () => {
       const { queryClient, result, unmount } = setup({ notifications: !focused });
       const filteredKey = [QueryKeys.allConversations, { isArchived: false, tags: ['work'] }];
       const filteredData = { pages: [{ conversations: [], nextCursor: null }], pageParams: [null] };
-      queryClient.setQueryData(filteredKey, filteredData);
-      queryClient.removeQueries({ queryKey: listKey, exact: true });
+      act(() => {
+        queryClient.setQueryData(filteredKey, filteredData);
+        queryClient.removeQueries({ queryKey: listKey, exact: true });
+      });
       const observer = new InfiniteQueryObserver<ConversationCursorData>(queryClient, {
         queryKey: filteredKey,
         staleTime: Infinity,
@@ -1171,9 +1196,11 @@ describe('useReplyWatcher', () => {
     const { queryClient, result, unmount } = setup();
     const pinnedKey = [QueryKeys.pinnedConversations, {}];
     const pinned = { conversationId: 'old-pin', title: 'Old pin', lastResponseAt: RESPONDED_AT };
-    queryClient.setQueryData(pinnedKey, {
-      conversations: [{ ...pinned, lastSeenAt: RESPONDED_AT }],
-      nextCursor: null,
+    act(() => {
+      queryClient.setQueryData(pinnedKey, {
+        conversations: [{ ...pinned, lastSeenAt: RESPONDED_AT }],
+        nextCursor: null,
+      });
     });
     const observer = new QueryObserver(queryClient, {
       queryKey: pinnedKey,

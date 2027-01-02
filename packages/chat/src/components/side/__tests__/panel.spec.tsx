@@ -755,11 +755,13 @@ describe('SideChatPanel', () => {
       const view = setup({ steers: true });
       const { store } = view;
       await waitFor(() => expect(rows()).toHaveLength(2));
-      store.set(detachedRunByConvoId(conversationId), {
-        userMessageId: 'user-old',
-        generationCreatedAt: 1000,
+      act(() => {
+        store.set(detachedRunByConvoId(conversationId), {
+          userMessageId: 'user-old',
+          generationCreatedAt: 1000,
+        });
+        store.set(stopRequestedByConvoId(conversationId), { generationCreatedAt: 1000 });
       });
-      store.set(stopRequestedByConvoId(conversationId), { generationCreatedAt: 1000 });
 
       await start(view);
 

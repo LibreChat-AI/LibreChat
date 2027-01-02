@@ -706,7 +706,9 @@ describe('EventPanelEditor', () => {
       enabled: false,
       suspended: { reason: 'failures', failures: 3, at: '2026-12-05T12:00:00Z' },
     };
-    await queryClient.invalidateQueries();
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Enabled' })).not.toBeChecked());
     expect(screen.getByText('com_ui_events_suspended_failures')).toBeInTheDocument();
   });

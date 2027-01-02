@@ -426,7 +426,9 @@ describe('Event full-page route', () => {
     const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_schedule_enabled' });
     expect(activeSwitch).toBeEnabled();
 
-    await client.invalidateQueries();
+    await act(async () => {
+      await client.invalidateQueries();
+    });
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'com_ui_automations_event_not_found_description',
@@ -511,7 +513,9 @@ describe('Event full-page route', () => {
     const prompt = await screen.findByDisplayValue('Triage new Linear issues.');
     fireEvent.change(prompt, { target: { value: 'Triage and label new Linear issues.' } });
 
-    await client.invalidateQueries();
+    await act(async () => {
+      await client.invalidateQueries();
+    });
     expect(await screen.findByRole('alert')).toBeInTheDocument();
 
     fireEvent.keyDown(prompt, { key: 's', ctrlKey: true });

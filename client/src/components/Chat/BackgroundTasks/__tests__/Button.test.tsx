@@ -213,7 +213,9 @@ describe('BackgroundTasksButton', () => {
     const user = userEvent.setup();
     await user.click(trigger);
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_background_tasks_incomplete');
-    await queryClient.invalidateQueries([QueryKeys.backgroundTasks, conversationId]);
+    await act(async () => {
+      await queryClient.invalidateQueries([QueryKeys.backgroundTasks, conversationId]);
+    });
     await waitFor(() => expect(screen.queryByTestId('header-background-tasks-button')).toBeNull());
     expect(getTasks).toHaveBeenCalledTimes(2);
   });

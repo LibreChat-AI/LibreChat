@@ -152,22 +152,24 @@ describe('adoptPromotedSteers', () => {
     });
     const queue = store.get(queuedMessagesByConvoId(conversationId));
     const local = queue.find((item) => item.id === queuedBefore.id)!;
-    store.set(
-      queuedMessagesByConvoId(conversationId),
-      queue.filter((item) => item !== local),
-    );
+    act(() => {
+      store.set(
+        queuedMessagesByConvoId(conversationId),
+        queue.filter((item) => item !== local),
+      );
 
-    store.set(queuedMessagesByConvoId(conversationId), (prev) =>
-      insertQueuedOrigin(
-        prev,
-        {
-          item: { ...local, expectedPredecessorCreatedAt: endedEpoch },
-          beforeIds: [],
-          afterIds: [],
-        },
-        winnerEpoch,
-      ),
-    );
+      store.set(queuedMessagesByConvoId(conversationId), (prev) =>
+        insertQueuedOrigin(
+          prev,
+          {
+            item: { ...local, expectedPredecessorCreatedAt: endedEpoch },
+            beforeIds: [],
+            afterIds: [],
+          },
+          winnerEpoch,
+        ),
+      );
+    });
 
     const restored = store.get(queuedMessagesByConvoId(conversationId));
     expect(restored).toHaveLength(2);

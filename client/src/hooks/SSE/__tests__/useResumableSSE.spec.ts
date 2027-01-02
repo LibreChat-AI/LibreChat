@@ -1333,7 +1333,9 @@ describe('useResumableSSE', () => {
 
     it('records no detached run for a run the user stopped before leaving', async () => {
       const { rerender, unmount } = await renderLeavable();
-      getDefaultStore().set(stopRequestedByConvoId(CONV_ID), { generationCreatedAt: 1000 });
+      act(() => {
+        getDefaultStore().set(stopRequestedByConvoId(CONV_ID), { generationCreatedAt: 1000 });
+      });
       rerender({ current: {} as TSubmission });
       expect(detachedRun()).toBeNull();
       unmount();
