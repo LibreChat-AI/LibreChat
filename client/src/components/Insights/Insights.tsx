@@ -5,9 +5,14 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { SystemRoles } from 'librechat-data-provider';
 import { ErrorCard, Skeleton, EmptyState, SectionIcons } from '@librechat/client';
-import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import type { TEndpointsConfig, TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { useInsightsAccessQuery, useInsightsQuery, useGetStartupConfig } from '~/data-provider';
+import {
+  useInsightsAccessQuery,
+  useGetEndpointsQuery,
+  useGetStartupConfig,
+  useInsightsQuery,
+} from '~/data-provider';
 import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
 import useLoadFailure, { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize, usePageTitle } from '~/hooks';
@@ -50,10 +55,19 @@ function Loading({ panel }: { panel: boolean }) {
 
 /** The cards under the timeline, for the scope at hand: one agent needs no agent ranking, and
  *  only the whole deployment has endpoints to compare. */
-function cards(data: TInsightsResponse, params: TInsightsParams, locale: string, narrow: boolean) {
+function cards(
+  data: TInsightsResponse,
+  params: TInsightsParams,
+  locale: string,
+  narrow: boolean,
+  endpointsConfig?: TEndpointsConfig,
+) {
   const single = (params.agentIds?.length ?? 0) === 1;
   return [
-    { id: 'models', node: <Models data={data} locale={locale} /> },
+    {
+      id: 'models',
+      node: <Models data={data} locale={locale} endpointsConfig={endpointsConfig} />,
+    },
     ...(single ? [] : [{ id: 'agents', node: <Agents data={data} locale={locale} /> }]),
     ...(data.scope === 'all'
       ? [{ id: 'endpoints', node: <Endpoints data={data} locale={locale} /> }]
@@ -77,6 +91,7 @@ function Dashboard({
   usage,
   fixes,
   delegated,
+  endpointsConfig,
 }: {
   delegated: boolean;
   usage: ReactNode;
@@ -86,8 +101,9 @@ function Dashboard({
   locale: string;
   narrow: boolean;
   panel: boolean;
+  endpointsConfig?: TEndpointsConfig;
 }) {
-  const list = cards(data, params, locale, narrow).filter(
+  const list = cards(data, params, locale, narrow, endpointsConfig).filter(
     (card) => !delegated || card.id === 'models',
   );
   /** Five cards read as three over two, with the heatmap taking the wider slot; four as a
@@ -114,7 +130,12 @@ function Dashboard({
       {usage}
       {!delegated && <People data={data} locale={locale} dense={panel} />}
       {!delegated && !panel && (
-        <Conversations key={JSON.stringify(params)} params={params} locale={locale} />
+        <Conversations
+          key={JSON.stringify(params)}
+          params={params}
+          locale={locale}
+          endpointsConfig={endpointsConfig}
+        />
       )}
     </div>
   );
@@ -126,10 +147,22 @@ function Dashboard({
  */
 export default function Insights() {
   const startup = useGetStartupConfig();
-  return <InsightsView usageEnabled={startup.data?.interface?.usageStats === true} />;
+  const endpoints = useGetEndpointsQuery();
+  return (
+    <InsightsView
+      usageEnabled={startup.data?.interface?.usageStats === true}
+      endpointsConfig={endpoints.data}
+    />
+  );
 }
 
-export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
+export function InsightsView({
+  usageEnabled,
+  endpointsConfig,
+}: {
+  usageEnabled: boolean;
+  endpointsConfig?: TEndpointsConfig;
+}) {
   const localize = useLocalize();
   const headingId = useId();
   const workspace = useWorkspace();
@@ -322,6 +355,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
           locale={locale}
           narrow={narrow}
           panel={panel}
+          endpointsConfig={endpointsConfig}
         />
       </div>
     );

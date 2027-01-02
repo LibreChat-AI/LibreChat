@@ -1,8 +1,8 @@
 import React from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { render, screen, within } from '@testing-library/react';
-import type { TInsightsModel, TInsightsResponse } from 'librechat-data-provider';
-import { Models } from '../Usage';
+import type { TEndpointsConfig, TInsightsModel, TInsightsResponse } from 'librechat-data-provider';
+import { Agents, Models } from '../Usage';
 import i18n from '~/locales/i18n';
 import Rhythm from '../Rhythm';
 
@@ -142,5 +142,45 @@ describe('Insights cards', () => {
         count: 0,
       }),
     ).toBe('Monday at 9:00 AM: 0 messages');
+  });
+
+  it('shows readable labels for unavailable agents and custom endpoint display names', () => {
+    const endpointsConfig = {
+      Acme: { modelLabels: { 'acme-1': 'Acme Pro' } },
+    } as unknown as TEndpointsConfig;
+    show(
+      <>
+        <Agents
+          locale="en"
+          data={{
+            ...base,
+            topAgents: [
+              { id: 'agent_live', name: 'Support Coach', conversations: 3, users: 2 },
+              { id: 'agent_deleted', name: '', conversations: 1, users: 1 },
+            ],
+          }}
+        />
+        <Models
+          locale="en"
+          endpointsConfig={endpointsConfig}
+          data={{
+            ...base,
+            quality: { ...base.quality, responses: 3 },
+            models: [
+              { model: 'acme-1', endpoint: 'Acme', messages: 2, cost: null },
+              { model: '', unavailableAgent: true, messages: 1, cost: null },
+            ],
+          }}
+        />
+      </>,
+    );
+    const topAgents = screen.getByRole('region', { name: 'Top agents' });
+    expect(within(topAgents).getByText('Support Coach')).toBeInTheDocument();
+    expect(within(topAgents).getByText('Unavailable agent')).toBeInTheDocument();
+    expect(within(topAgents).queryByText('agent_deleted')).not.toBeInTheDocument();
+
+    const byModel = screen.getByRole('region', { name: 'Responses by model' });
+    expect(within(byModel).getByText('Acme Pro')).toBeInTheDocument();
+    expect(within(byModel).getByText('Unavailable agent')).toBeInTheDocument();
   });
 });

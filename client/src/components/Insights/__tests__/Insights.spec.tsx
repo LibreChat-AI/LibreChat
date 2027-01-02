@@ -317,6 +317,60 @@ describe('Latest conversations', () => {
     await userEvent.setup().click(within(alert).getByRole('button', { name: 'com_ui_retry' }));
     expect(refetch).toHaveBeenCalled();
   });
+
+  it('shows custom model display labels and a readable label for unavailable agents', () => {
+    const baseRow = {
+      date: '2026-12-08T09:00:00.000Z',
+      userId: 'u1',
+      name: 'Ada',
+      email: 'ada@example.com',
+      messages: 1,
+      totalTokens: 10,
+    };
+    mockConversations.mockReturnValue({
+      data: {
+        conversations: [
+          {
+            ...baseRow,
+            conversationId: 'c1',
+            title: 'Custom',
+            firstMessage: 'Custom',
+            agentId: '',
+            agentName: '',
+            endpoint: 'Acme',
+            model: 'acme-1',
+          },
+          {
+            ...baseRow,
+            conversationId: 'c2',
+            title: 'Deleted',
+            firstMessage: 'Deleted',
+            agentId: 'agent_deleted',
+            agentName: '',
+            endpoint: 'agents',
+            model: '',
+          },
+        ],
+        page: 1,
+        pageSize: 10,
+        pages: 1,
+        total: 2,
+      },
+      isLoading: false,
+      isFetching: false,
+      isPreviousData: false,
+      isError: false,
+      refetch: jest.fn(),
+    });
+    const endpointsConfig = { Acme: { modelLabels: { 'acme-1': 'Acme Pro' } } } as never;
+    render(
+      <Conversations params={{ range: '7d' }} locale="en" endpointsConfig={endpointsConfig} />,
+    );
+
+    expect(screen.getByText('Acme Pro')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_agent_unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('agent_deleted')).not.toBeInTheDocument();
+  });
 });
 
 it('ends usage at the current instant when a local date ends tomorrow in UTC', () => {

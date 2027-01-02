@@ -9,7 +9,7 @@ import { createUserModel } from '../models/user';
 import { createUsageMethods } from './usage';
 
 let mongoServer: MongoMemoryServer;
-const selectedAgents = [{ id: 'agent-a', name: 'Agent A' }];
+const selectedAgents = [{ id: 'agent_a', name: 'Agent A' }];
 
 /** A saved conversation lists its messages' ids; one without any is left out of Insights. */
 const written = () => ({ messages: [new mongoose.Types.ObjectId()] });
@@ -18,25 +18,25 @@ const fixtures = {
   conversations: {
     insertOne: (document: Record<string, unknown>) =>
       mongoose.models.Conversation.collection.insertOne({
-        agent_id: 'agent-a',
+        agent_id: 'agent_a',
         ...written(),
         ...document,
       }),
     insertMany: (documents: Array<Record<string, unknown>>) =>
       mongoose.models.Conversation.collection.insertMany(
-        documents.map((document) => ({ agent_id: 'agent-a', ...written(), ...document })),
+        documents.map((document) => ({ agent_id: 'agent_a', ...written(), ...document })),
       ),
   },
   messages: {
     insertOne: (document: Record<string, unknown>) =>
       mongoose.models.Message.collection.insertOne({
-        ...(document.isCreatedByUser === false ? { model: 'agent-a' } : {}),
+        ...(document.isCreatedByUser === false ? { model: 'agent_a' } : {}),
         ...document,
       }),
     insertMany: (documents: Array<Record<string, unknown>>) =>
       mongoose.models.Message.collection.insertMany(
         documents.map((document) => ({
-          ...(document.isCreatedByUser === false ? { model: 'agent-a' } : {}),
+          ...(document.isCreatedByUser === false ? { model: 'agent_a' } : {}),
           ...document,
         })),
       ),
@@ -47,12 +47,12 @@ function createScopedInsightsMethods() {
   const methods = createInsightsMethods(mongoose);
   return {
     getInsights: (options: Parameters<typeof methods.getInsights>[0]) =>
-      methods.getInsights({ ...options, agents: selectedAgents, agentIds: ['agent-a'] }),
+      methods.getInsights({ ...options, agents: selectedAgents, agentIds: ['agent_a'] }),
     getInsightsConversations: (options: Parameters<typeof methods.getInsightsConversations>[0]) =>
       methods.getInsightsConversations({
         ...options,
         agents: selectedAgents,
-        agentIds: ['agent-a'],
+        agentIds: ['agent_a'],
       }),
   };
 }
@@ -530,8 +530,8 @@ describe('Insights methods', () => {
         conversationId: 'primary-agent-a',
         tenantId: 'tenant-a',
         user: userId.toString(),
-        initial_agent_id: 'agent-a',
-        agent_id: 'agent-b',
+        initial_agent_id: 'agent_a',
+        agent_id: 'agent_b',
         createdAt: now,
         updatedAt: now,
         isTemporary: false,
@@ -541,7 +541,7 @@ describe('Insights methods', () => {
         tenantId: 'tenant-a',
         user: userId.toString(),
         initial_agent_id: null,
-        agent_id: 'agent-a',
+        agent_id: 'agent_a',
         createdAt: now,
         updatedAt: now,
         isTemporary: false,
@@ -550,7 +550,7 @@ describe('Insights methods', () => {
         conversationId: 'subagent-thread',
         tenantId: 'tenant-a',
         user: userId.toString(),
-        initial_agent_id: 'agent-a',
+        initial_agent_id: 'agent_a',
         subagentThread: { parentConversationId: 'primary-agent-a' },
         createdAt: now,
         updatedAt: now,
@@ -579,7 +579,7 @@ describe('Insights methods', () => {
         updatedAt: now,
         isCreatedByUser: false,
         isTemporary: false,
-        model: 'agent-b',
+        model: 'agent_b',
         text: 'Answered by a secondary agent',
         tokenCount: 7,
       },
@@ -592,7 +592,7 @@ describe('Insights methods', () => {
         updatedAt: now,
         isCreatedByUser: false,
         isTemporary: false,
-        model: 'agent-a',
+        model: 'agent_a',
         text: 'Must remain unattributed',
         tokenCount: 13,
       },
@@ -605,7 +605,7 @@ describe('Insights methods', () => {
         updatedAt: now,
         isCreatedByUser: false,
         isTemporary: false,
-        model: 'agent-a',
+        model: 'agent_a',
         text: 'Nested work',
         tokenCount: 11,
       },
@@ -616,13 +616,13 @@ describe('Insights methods', () => {
       tenantId: 'tenant-a',
       range: '7d',
       agents: selectedAgents,
-      agentIds: ['agent-a'],
+      agentIds: ['agent_a'],
     });
     const agentBInsights = await methods.getInsights({
       tenantId: 'tenant-a',
       range: '7d',
-      agents: [{ id: 'agent-b', name: 'Agent B' }],
-      agentIds: ['agent-b'],
+      agents: [{ id: 'agent_b', name: 'Agent B' }],
+      agentIds: ['agent_b'],
     });
 
     expect(agentAInsights.summary).toEqual(
@@ -733,7 +733,7 @@ describe('Insights methods', () => {
         conversationId: 'shared',
         tenantId: 'tenant-a',
         user: user.toString(),
-        agent_id: 'agent-x',
+        agent_id: 'agent_x',
         createdAt: at,
         ...written(),
       },
@@ -741,7 +741,7 @@ describe('Insights methods', () => {
         conversationId: 'shared',
         tenantId: 'tenant-b',
         user: user.toString(),
-        agent_id: 'agent-a',
+        agent_id: 'agent_a',
         createdAt: at,
         ...written(),
       },
@@ -1151,7 +1151,7 @@ describe('Insights methods', () => {
           conversationId: 'agent',
           user: earlier.toString(),
           endpoint: 'agents',
-          agent_id: 'agent-a',
+          agent_id: 'agent_a',
           createdAt: at('2026-02-10T09:30:00Z'),
         },
         {
@@ -1228,7 +1228,7 @@ describe('Insights methods', () => {
       }),
       message('a2', 'agent', earlier, '2026-02-10T09:41:00Z', {
         isCreatedByUser: false,
-        model: 'agent-a',
+        model: 'agent_a',
         tokenCount: 50,
         error: true,
         feedback: { rating: 'thumbsDown' },
@@ -1330,7 +1330,7 @@ describe('Insights methods', () => {
       },
     ]);
     expect(result.topAgents).toEqual([
-      { id: 'agent-a', name: 'Agent A', conversations: 1, users: 1 },
+      { id: 'agent_a', name: 'Agent A', conversations: 1, users: 1 },
     ]);
     /** 2026-02-10 was a Tuesday: row 2 counting from Sunday. */
     expect(result.heatmap[2][9]).toBe(2);
@@ -1465,9 +1465,9 @@ it('includes a child charge once without sharing its parent conversation or reas
     tokenValue: -30,
   };
   await mongoose.models.Transaction.collection.insertMany([
-    { ...charge, agentId: 'agent-b', model: 'child' },
+    { ...charge, agentId: 'agent_b', model: 'child' },
     { ...charge, model: 'legacy' },
-    { ...charge, agentId: 'agent-a', model: 'parent' },
+    { ...charge, agentId: 'agent_a', model: 'parent' },
   ]);
   const read = (...agentIds: string[]) =>
     getInsights({
@@ -1475,32 +1475,32 @@ it('includes a child charge once without sharing its parent conversation or reas
       agentIds,
       agents: agentIds.map((id) => ({ id, name: id })),
     });
-  const child = await read('agent-b');
+  const child = await read('agent_b');
   expect(child.models).toMatchObject([{ model: 'child', promptTokens: 20 }]);
   expect(child.summary).toMatchObject({ totalConversations: 0, totalUsers: 0, totalTokens: 20 });
   expect(JSON.stringify(child)).not.toContain(conversationId);
   const all = await read();
   expect(all.summary.totalCost).toBeGreaterThan(0);
-  expect((await read('agent-a')).summary.totalCost).toBe(all.summary.totalCost);
-  expect((await read('agent-a', 'agent-b')).summary.totalCost).toBe(all.summary.totalCost);
+  expect((await read('agent_a')).summary.totalCost).toBe(all.summary.totalCost);
+  expect((await read('agent_a', 'agent_b')).summary.totalCost).toBe(all.summary.totalCost);
 
   await fixtures.conversations.insertOne({
     conversationId: 'direct',
-    agent_id: 'agent-b',
+    agent_id: 'agent_b',
     createdAt,
     user: String(user),
   });
   await mongoose.models.Transaction.collection.insertOne({
     ...charge,
-    agentId: 'agent-b',
+    agentId: 'agent_b',
     conversationId: 'direct',
     model: 'child',
   });
-  const mixed = await read('agent-b');
+  const mixed = await read('agent_b');
   expect(mixed.models).toMatchObject([{ model: 'child', promptTokens: 40 }]);
   expect(mixed.timeline.reduce((sum, point) => sum + point.totalTokens, 0)).toBe(20);
   expect(mixed.summary.totalCost).toBe(2 * child.summary.totalCost!);
-  expect((await read('agent-a', 'agent-b')).summary.totalCost).toBe(
+  expect((await read('agent_a', 'agent_b')).summary.totalCost).toBe(
     (await read()).summary.totalCost,
   );
 });
@@ -1509,7 +1509,7 @@ it('counts visible answers once alongside hidden calls and uncharged messages in
   const { getInsights } = createInsightsMethods(mongoose);
   const user = new mongoose.Types.ObjectId();
   const conversationId = 'handoff';
-  const agentId = 'agent-b';
+  const agentId = 'agent_b';
   const createdAt = new Date('2026-01-03T12:00Z');
   const previous = new Date('2026-01-02T12:00Z');
   await fixtures.conversations.insertOne({
@@ -1606,7 +1606,7 @@ it('counts visible answers once alongside hidden calls and uncharged messages in
 
 it.each([
   { name: 'legacy', chat: {}, listed: true, messages: 1, tokens: 7 },
-  { name: 'set', chat: { initial_agent_id: 'agent-a' }, listed: true, messages: 1, tokens: 7 },
+  { name: 'set', chat: { initial_agent_id: 'agent_a' }, listed: true, messages: 1, tokens: 7 },
   { name: 'null', chat: { initial_agent_id: null }, listed: false, messages: 0, tokens: 27 },
   {
     name: 'imported',
@@ -1617,7 +1617,7 @@ it.each([
   },
   {
     name: 'switched',
-    chat: { initial_agent_id: 'agent-b' },
+    chat: { initial_agent_id: 'agent_b' },
     listed: false,
     messages: 1,
     tokens: 27,
@@ -1633,7 +1633,7 @@ it.each([
 ])(
   'reconciles $name chat activity with the selected agent lists',
   async ({ name, chat, listed, messages, tokens }) => {
-    const agentId = 'agent-a';
+    const agentId = 'agent_a';
     const user = new mongoose.Types.ObjectId();
     const createdAt = new Date(Date.now() - 1000);
     const base = { tenantId: name, createdAt, conversationId: name };
@@ -1694,7 +1694,7 @@ it.each([
       listed ? [{ agentId, messages, totalTokens: tokens }] : [],
     );
     const owner = listed ? agentId : '';
-    const root = name === 'switched' ? 'agent-b' : owner;
+    const root = name === 'switched' ? 'agent_b' : owner;
     expect(all.conversations.map((row) => row.agentId)).toEqual(
       name === 'child' || name === 'temporary' ? [] : [root],
     );
@@ -1702,3 +1702,91 @@ it.each([
     expect(comparison.items).toMatchObject([{ itemId: agentId, uses: 1 }]);
   },
 );
+
+it('excludes ephemeral ids from agents, decodes legacy rows, and omits raw ids for unavailable agents', async () => {
+  const user = String(new mongoose.Types.ObjectId());
+  const at = (offset: number) => new Date(Date.now() - 60_000 + offset);
+  const tenantId = 'ephemeral-insights';
+  const agents = [{ id: 'agent_live', name: 'Support Coach' }];
+  const chat = (conversationId: string, extra: Record<string, unknown>, offset = 0) => ({
+    conversationId,
+    tenantId,
+    user,
+    createdAt: at(offset),
+    ...written(),
+    ...extra,
+  });
+  const reply = (
+    id: string,
+    convo: string,
+    endpoint: string,
+    model: string,
+    tokenCount: number,
+  ) => ({
+    messageId: id,
+    conversationId: convo,
+    tenantId,
+    user,
+    endpoint,
+    model,
+    isCreatedByUser: false,
+    tokenCount,
+    createdAt: at(0),
+  });
+  await mongoose.models.Conversation.collection.insertMany([
+    chat('plain-legacy', { endpoint: 'openAI', model: 'gpt-4o', agent_id: 'openAI__gpt-4o' }),
+    chat('plain-v2', { endpoint: 'agents', agent_id: '__v2__Acme%5FCo__acme%3A1___L____1' }, 1000),
+    chat(
+      'saved-live',
+      { endpoint: 'agents', agent_id: 'agent_live', initial_agent_id: 'agent_live' },
+      2000,
+    ),
+    chat(
+      'saved-deleted',
+      { endpoint: 'agents', agent_id: 'agent_deleted', initial_agent_id: 'agent_deleted' },
+      3000,
+    ),
+  ]);
+  await mongoose.models.Message.collection.insertMany([
+    reply('m-plain', 'plain-legacy', 'openAI', 'gpt-4o', 10),
+    reply('m-ephemeral', 'plain-legacy', 'agents', 'openAI__gpt-4o', 15),
+    reply('m-custom', 'plain-v2', 'Acme', 'acme__v1', 12),
+    reply('m-live', 'saved-live', 'agents', 'agent_live', 20),
+    reply('m-deleted', 'saved-deleted', 'agents', 'agent_deleted', 8),
+  ]);
+
+  const methods = createInsightsMethods(mongoose);
+  const [overview, list] = await Promise.all([
+    methods.getInsights({ scope: 'all', tenantId, agents, range: '7d' }),
+    methods.getInsightsConversations({ scope: 'all', tenantId, agents, range: '7d' }),
+  ]);
+
+  expect(overview.topAgents).toEqual([
+    { id: 'agent_deleted', name: '', conversations: 1, users: 1 },
+    { id: 'agent_live', name: 'Support Coach', conversations: 1, users: 1 },
+  ]);
+  expect(overview.models).toEqual([
+    expect.objectContaining({ model: 'gpt-4o', endpoint: 'openAI', messages: 2, totalTokens: 25 }),
+    expect.objectContaining({ model: '', unavailableAgent: true, messages: 1, totalTokens: 8 }),
+    expect.objectContaining({ model: 'acme__v1', endpoint: 'Acme', messages: 1, totalTokens: 12 }),
+    expect.objectContaining({ model: 'Support Coach', messages: 1, totalTokens: 20 }),
+  ]);
+  const byId = new Map(list.conversations.map((row) => [row.conversationId, row]));
+  expect(byId.get('plain-legacy')).toMatchObject({
+    agentId: '',
+    agentName: '',
+    endpoint: 'openAI',
+    model: 'gpt-4o',
+  });
+  expect(byId.get('plain-v2')).toMatchObject({
+    agentId: '',
+    agentName: '',
+    endpoint: 'Acme_Co',
+    model: 'acme:1',
+  });
+  expect(byId.get('saved-live')).toMatchObject({
+    agentId: 'agent_live',
+    agentName: 'Support Coach',
+  });
+  expect(byId.get('saved-deleted')).toMatchObject({ agentId: 'agent_deleted', agentName: '' });
+});

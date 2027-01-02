@@ -1,4 +1,9 @@
 import {
+  Constants,
+  isAgentsEndpoint,
+  isEphemeralAgentId,
+  stripAgentIdSuffix,
+  parseEphemeralAgentId,
   INSIGHTS_MAX_RANGE_DAYS,
   INSIGHTS_SEARCH_MAX_LENGTH,
   INSIGHTS_SEARCH_MIN_LENGTH,
@@ -55,7 +60,7 @@ type PersonRow = {
 /** Weekday (1 is Sunday) and hour, as `$dateToString` writes `%w-%H`. */
 type HeatmapCell = { _id: string; messages: number };
 type ResponseModel = {
-  _id: string | null;
+  _id: { model: string | null; endpoint: string | null };
   messages: number;
   totalTokens: number;
   errors: number;
@@ -120,6 +125,82 @@ const defaultLimit = 8;
 /** How many conversations without message ids one message query checks at a time. */
 const recoveryBatch = 1000;
 const maxLimit = 50;
+/** Real saved agent ids always share the `agent_` prefix; filtering in Mongo avoids ephemeral
+ *  rows consuming `topAgents` slots before `$limit` while remaining DocumentDB-safe. */
+const SAVED_AGENT_ID_PATTERN = /^agent_/;
+
+/** Resolves response-message rows into named models or saved agents, merging decoded legacy
+ *  ephemeral agent ids with plain model rows from the same endpoint and model. */
+function resolveResponseModels(
+  rows: ResponseModel[],
+  agentNames: Map<string, string>,
+  limit: number,
+): TInsightsModel[] {
+  const merged = new Map<string, TInsightsModel>();
+  for (const row of rows) {
+    const raw = row._id.model ?? '';
+    const rawEndpoint = row._id.endpoint ?? '';
+    const plainEndpoint = rawEndpoint && !isAgentsEndpoint(rawEndpoint) ? rawEndpoint : undefined;
+    let model = '';
+    let endpoint = plainEndpoint;
+    let unavailableAgent = false;
+    if (!raw || raw === Constants.EPHEMERAL_AGENT_ID) {
+      model = '';
+    } else if (!isEphemeralAgentId(raw)) {
+      endpoint = undefined;
+      const name = agentNames.get(stripAgentIdSuffix(raw));
+      if (name) {
+        model = name;
+      } else {
+        unavailableAgent = true;
+      }
+    } else if (!rawEndpoint || isAgentsEndpoint(rawEndpoint)) {
+      const parsed = parseEphemeralAgentId(raw);
+      if (parsed) {
+        model = parsed.model;
+        endpoint =
+          parsed.endpoint && !isAgentsEndpoint(parsed.endpoint) ? parsed.endpoint : undefined;
+      } else {
+        model = raw;
+      }
+    } else {
+      model = raw;
+    }
+
+    let key = '\0unknown';
+    if (unavailableAgent) {
+      key = '\0unavailable';
+    } else if (model) {
+      key = `${endpoint ?? ''}\0${model}`;
+    }
+    const existing = merged.get(key);
+    if (existing) {
+      existing.messages += row.messages;
+      existing.completionTokens = (existing.completionTokens ?? 0) + row.totalTokens;
+      existing.totalTokens = (existing.totalTokens ?? 0) + row.totalTokens;
+    } else {
+      merged.set(key, {
+        model,
+        ...(endpoint ? { endpoint } : {}),
+        ...(unavailableAgent ? { unavailableAgent: true } : {}),
+        messages: row.messages,
+        promptTokens: 0,
+        completionTokens: row.totalTokens,
+        totalTokens: row.totalTokens,
+        cost: null,
+      });
+    }
+  }
+  return [...merged.values()]
+    .sort(
+      (a, b) =>
+        b.messages - a.messages ||
+        a.model.localeCompare(b.model) ||
+        (a.endpoint ?? '').localeCompare(b.endpoint ?? '') ||
+        Number(Boolean(a.unavailableAgent)) - Number(Boolean(b.unavailableAgent)),
+    )
+    .slice(0, limit);
+}
 
 function tenantMatch(tenantId?: string) {
   return tenantId ? { tenantId } : { tenantId: { $exists: false } };
@@ -768,7 +849,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         : Promise.resolve([] as EndpointCount[]),
       Conversation.aggregate<AgentCount>([
         ...conversations(current),
-        { $match: { insightsAgentId: { $nin: [null, ''] } } },
+        { $match: { insightsAgentId: SAVED_AGENT_ID_PATTERN } },
         {
           $group: {
             _id: '$insightsAgentId',
@@ -811,7 +892,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         ...messages({ createdAt: current, isCreatedByUser: { $ne: true } }),
         {
           $group: {
-            _id: '$model',
+            _id: { model: '$model', endpoint: '$endpoint' },
             messages: { $sum: 1 },
             totalTokens: { $sum: tokenCount },
             errors: sumWhen({ $eq: ['$error', true] }),
@@ -819,7 +900,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
             negative: sumWhen({ $eq: ['$feedback.rating', 'thumbsDown'] }),
           },
         },
-        { $sort: { messages: -1, _id: 1 } },
+        { $sort: { messages: -1, '_id.model': 1, '_id.endpoint': 1 } },
       ]),
       /** One pass over people answers both who was active in each window and who led. */
       Message.aggregate<PersonRow>([
@@ -988,14 +1069,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
             totalTokens: row.promptTokens + row.completionTokens,
             cost: row.cost / creditsPerDollar,
           }))
-        : responseModels.slice(0, limit).map((row) => ({
-            model: agentNames.get(row._id ?? '') ?? row._id ?? '',
-            messages: row.messages,
-            promptTokens: 0,
-            completionTokens: row.totalTokens,
-            totalTokens: row.totalTokens,
-            cost: null,
-          }));
+        : resolveResponseModels(responseModels, agentNames, limit);
 
     const heatmap = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
     for (const cell of heatmapCells) {
@@ -1037,12 +1111,17 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         endpoint: row._id ?? '',
         conversations: row.conversations,
       })),
-      topAgents: agentRows.map((row) => ({
-        id: row._id,
-        name: agentNames.get(row._id) ?? row._id,
-        conversations: row.conversations,
-        users: row.users,
-      })),
+      topAgents: agentRows
+        .filter((row) => !isEphemeralAgentId(row._id))
+        .map((row) => {
+          const id = stripAgentIdSuffix(row._id);
+          return {
+            id,
+            name: agentNames.get(id) ?? '',
+            conversations: row.conversations,
+            users: row.users,
+          };
+        }),
       heatmap,
       quality,
       topUsers: userRows.map(toUser),
@@ -1228,14 +1307,32 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         const user = userId ? users.get(userId) : undefined;
         const ownerKey = conversationOwnerKey({ conversationId: row.conversationId, userId });
         const summary = summaryByOwner.get(ownerKey);
-        const agentId = row.agentId ?? '';
+        const rawAgentId = row.agentId ?? '';
+        let agentId = '';
+        let agentName = '';
+        let endpoint = row.endpoint ?? '';
+        let model = row.model ?? '';
+        if (rawAgentId && isEphemeralAgentId(rawAgentId)) {
+          const parsed = parseEphemeralAgentId(rawAgentId);
+          if (parsed) {
+            if (!endpoint || isAgentsEndpoint(endpoint)) {
+              endpoint = parsed.endpoint;
+            }
+            if (!model) {
+              model = parsed.model;
+            }
+          }
+        } else if (rawAgentId) {
+          agentId = stripAgentIdSuffix(rawAgentId);
+          agentName = agentNames.get(agentId) ?? '';
+        }
         return {
           conversationId: row.conversationId,
           title: row.title ?? '',
           agentId,
-          agentName: agentId ? (agentNames.get(agentId) ?? agentId) : '',
-          endpoint: row.endpoint ?? '',
-          model: row.model ?? '',
+          agentName,
+          endpoint,
+          model,
           userId,
           date: row.date.toISOString(),
           name: userName(user),

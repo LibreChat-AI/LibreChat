@@ -1,3 +1,6 @@
+import { getEndpointField, getModelLabel, isAgentsEndpoint } from 'librechat-data-provider';
+import type { TEndpointsConfig, TInsightsModel } from 'librechat-data-provider';
+
 /** Keep only the last locale and precision for each style, never the formatted values. */
 function formatter(options: Intl.NumberFormatOptions = {}) {
   let last: { locale: string; digits?: number; format: Intl.NumberFormat['format'] } | undefined;
@@ -58,4 +61,48 @@ export function bucketDate(key: string): Date | null {
 export function bucketLabel(key: string, formatter: Intl.DateTimeFormat): string {
   const date = bucketDate(key);
   return date ? formatter.format(date) : key;
+}
+
+/** A model's configured display label when known, or its raw id otherwise. */
+export function modelLabel(
+  model: string,
+  endpoint?: string,
+  endpointsConfig?: TEndpointsConfig,
+  scanEndpoints = false,
+): string {
+  if (!model || !endpointsConfig) {
+    return model;
+  }
+  if (endpoint && !isAgentsEndpoint(endpoint)) {
+    return (
+      getModelLabel(getEndpointField(endpointsConfig, endpoint, 'modelLabels'), model) ?? model
+    );
+  }
+  if (!scanEndpoints) {
+    return model;
+  }
+  let matched: string | undefined;
+  for (const config of Object.values(endpointsConfig)) {
+    const label = getModelLabel(config?.modelLabels, model);
+    if (!label) {
+      continue;
+    }
+    if (matched !== undefined && matched !== label) {
+      return model;
+    }
+    matched = label;
+  }
+  return matched ?? model;
+}
+
+/** Stable chart key for a model row, disambiguating unavailable agents and shared model ids. */
+export function modelKey(
+  row: Pick<TInsightsModel, 'model' | 'endpoint' | 'unavailableAgent'>,
+  fallback: string,
+): string {
+  if (row.unavailableAgent) {
+    return 'unavailable-agent';
+  }
+  const id = row.model || fallback;
+  return row.endpoint ? `${row.endpoint}:${id}` : id;
 }

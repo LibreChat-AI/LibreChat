@@ -175,7 +175,13 @@ export function createInsightsHandler({
         res.json({
           ...data,
           topAgents: [],
-          models: data.models.map(({ model, messages, cost }) => ({ model, messages, cost })),
+          models: data.models.map(({ model, endpoint, unavailableAgent, messages, cost }) => ({
+            model,
+            ...(endpoint ? { endpoint } : {}),
+            ...(unavailableAgent ? { unavailableAgent } : {}),
+            messages,
+            cost,
+          })),
           churnedUsers: data.churnedUsers.map(({ firstSeen: _firstSeen, ...row }) => row),
         });
         return;

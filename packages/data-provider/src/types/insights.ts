@@ -80,6 +80,10 @@ export type TInsightsSummary = {
 
 export type TInsightsModel = {
   model: string;
+  /** Endpoint that ran this model, when recorded on the underlying responses. */
+  endpoint?: string;
+  /** True when the model id belonged to a saved agent the viewer has no name for. */
+  unavailableAgent?: boolean;
   messages: number;
   promptTokens?: number;
   completionTokens?: number;
