@@ -632,6 +632,9 @@ export const StdioOptionsSchema = BaseOptionsSchema.extend({
   /**
    * How to handle stderr of the child process.
    * Accepts: 'pipe' | 'ignore' | 'inherit' | file descriptor number.
+   * With 'pipe', LibreChat drains stderr. On the first write per launch, it logs
+   * the configured server name without the output.
+   * The separate program service accepts only standard descriptors (0, 1, 2).
    * Defaults to "inherit".
    */
   stderr: z
