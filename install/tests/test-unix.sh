@@ -733,6 +733,25 @@ t_started_by_hand() {
     eq "$(ls "$D/backups")" "a.tar.gz" "no archive with mixed data is left"
     eq "$(running)" "${ALL/api/api api}" "LibreChat runs again"
   done
+  # Started right after the stop, before the state of the writers was noted. Then the same with LibreChat stopped before.
+  for cmd in backup update "restore $A --yes"; do
+    fresh
+    # shellcheck disable=SC2086
+    STUB_HAND='docker stop *' lc $cmd; eq "$RC" 1 "started right after the stop: $cmd"; has "started by hand"; hasnt "Archive is complete: "; expect B; no_journal; agrees "$OLD"
+    eq "$(ls "$D/backups")" "a.tar.gz" "no archive with mixed data is left"; eq "$(running)" "$ALL" "everything runs again"
+    lc stop
+    # shellcheck disable=SC2086
+    STUB_HAND='docker ps * -q *service=rag_api' lc $cmd; eq "$RC" 1 "stopped before: $cmd"; has "started by hand"; hasnt "Archive is complete: "; expect B; no_journal
+    eq "$(ls "$D/backups")" "a.tar.gz" "no archive with mixed data is left"; eq "$(running)" "api" "what the user started is left alone"
+    # shellcheck disable=SC2086
+    lc $cmd; eq "$RC" 0 "$cmd again"
+  done
+  fresh
+  echo "$NEW" > "$S/sick"
+  killed '*compose* logs *' before update --timeout 1
+  data C
+  STUB_HAND='docker stop *' lc update --timeout 1; eq "$RC" 1 "started before the copy of a rollback"; has "started by hand"; hasnt "Archive is complete: "; expect C; eq "$(phase)" "update:rollback_save" "still recorded"
+  printed; eq "$RC" 1 "printed command"; expect B; agrees "$OLD"; no_journal
 }
 t_database_does_not_stop() {
   fresh

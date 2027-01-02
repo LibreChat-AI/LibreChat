@@ -273,7 +273,7 @@ def main():
                 print("\n".join(["URI MONGO_URI=" + str(c.get("uri"))] + ["HOST " + h.replace("=", ":", 1) for h in c.get("hosts", [])]))
                 continue
             values = {"{{.Config.Image}}": c["image"], "{{.Image}}": "sha256:local"}
-            print(values.get(args[1]) or "%s %s %s" % (c["id"], c["running"], c.get("started", 0)))
+            print(values.get(args[1]) or "%s %s %s" % (c["id"], str(c["running"]).lower(), c.get("started", 0)))
     elif command == "volume":
         wanted = flag_values(args, "--filter")[0].split("=")[-1].rstrip("_")
         for name in open(path("volumes")).read().split():

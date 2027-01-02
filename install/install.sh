@@ -613,11 +613,15 @@ writer_state() {
   [ -z "$ids" ] || docker inspect --format '{{.Id}} {{.State.Running}} {{.State.StartedAt}}' $ids
 }
 
-# Stops the writers, starts the databases, and remembers the writers for check_paused.
+refuse_started() { die "LibreChat was started by hand while its data was saved. No data was changed. Run the command again."; }
+
+# Stops the writers, starts the databases, and remembers the writers for check_paused. "docker stop" returns
+# when they have ended, and Docker does not start them again by itself. One that runs was started since then.
 pause_writers() {
   # shellcheck disable=SC2086
   stop_services $APP_SERVICES || die "Could not stop LibreChat. No data was changed."
   PAUSED="$(writer_state)" || die "Could not ask Docker about LibreChat. No data was changed."
+  case "$PAUSED" in *" true "*) refuse_started ;; esac
   start_databases
 }
 
@@ -626,7 +630,7 @@ check_paused() {
   local now
   refuse_foreign_runs
   now="$(writer_state)" || die "Could not ask Docker about LibreChat. No data was changed."
-  [ "$now" = "$PAUSED" ] || die "LibreChat was started by hand while its data was saved. No data was changed. Run the command again."
+  [ "$now" = "$PAUSED" ] || refuse_started
 }
 
 # Writers are removed before an import: "restart: always" would start a stopped one after a reboot.
