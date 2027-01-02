@@ -1,11 +1,15 @@
 /**
  * End-to-end admission-to-resume title tests driving real `AgentController` (request.js),
  * real `GenerationJobManager` (InMemoryJobStore + InMemoryEventTransport), real
- * `ResumeAgentController` (resume.js), and real `createTitleTasks` (single-server and
- * two-server KeyvRedis Lua). No hand-constructed job metadata.
+ * `ResumeAgentController` (resume.js), real `createTitleTasks` (single-server and
+ * two-server KeyvRedis Lua), real `generateAgentTitle` / `publishAgentTitle`, and real
+ * `~/models` methods over `mongodb-memory-server`. No hand-constructed job metadata.
  */
+const { randomUUID } = require('node:crypto');
 const express = require('express');
 const request = require('supertest');
+const mongoose = require('mongoose');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 const { Keyv } = require('keyv');
 const KeyvRedis = require('@keyv/redis').default;
 const { Constants, ContentTypes } = require('librechat-data-provider');
@@ -22,19 +26,11 @@ const mockLogger = {
   error: jest.fn(),
 };
 
-const mockSaveMessage = jest.fn();
-const mockSaveConvo = jest.fn();
-const mockGetConvo = jest.fn();
-const mockGetConvoTitleState = jest.fn();
-const mockGetMessages = jest.fn();
 const mockGetFiles = jest.fn();
 const mockGetAgent = jest.fn();
 const mockGetActions = jest.fn();
 const mockGetUserMemories = jest.fn();
 const mockGetRoleByName = jest.fn();
-const mockAppendConvoMessageReference = jest.fn();
-const mockStampConvoLastResponse = jest.fn();
-const mockStampForcedRetention = jest.fn();
 const mockCheckAndIncrementPendingRequest = jest.fn();
 const mockDecrementPendingRequest = jest.fn();
 const mockDeleteAgentCheckpoint = jest.fn();
@@ -72,33 +68,43 @@ jest.mock('@librechat/api', () => ({
   isSteerTerminalContinuationSupported: jest.fn(() => false),
 }));
 
-jest.mock('~/models', () => ({
-  saveMessage: (...args) => mockSaveMessage(...args),
-  saveConvo: (...args) => mockSaveConvo(...args),
-  getConvo: (...args) => mockGetConvo(...args),
-  getConvoTitleState: (...args) => mockGetConvoTitleState(...args),
-  getMessages: (...args) => mockGetMessages(...args),
-  getFiles: (...args) => mockGetFiles(...args),
-  getProjectFiles: jest.fn().mockResolvedValue([]),
-  getChatProjectGrant: jest.fn().mockResolvedValue(null),
-  getAgent: (...args) => mockGetAgent(...args),
-  getActions: (...args) => mockGetActions(...args),
-  getUserMemories: (...args) => mockGetUserMemories(...args),
-  getRoleByName: (...args) => mockGetRoleByName(...args),
-  getPersistedPrivateTextId: jest.fn().mockResolvedValue(null),
-  appendConvoMessageReference: (...args) => mockAppendConvoMessageReference(...args),
-  stampConvoLastResponse: (...args) => mockStampConvoLastResponse(...args),
-  stampForcedRetention: (...args) => mockStampForcedRetention(...args),
-  addConvoToolApprovalAllows: jest.fn().mockResolvedValue(true),
-  setConvoCodeApprovalMode: jest.fn().mockResolvedValue(undefined),
-  isAgentTriggerPrincipalActive: jest.fn().mockResolvedValue(true),
-  isSubagentOwnerAdmissible: jest.fn().mockResolvedValue(true),
-  getAgentTriggerDelivery: jest.fn().mockResolvedValue(undefined),
-}));
+jest.mock('~/cache/getLogStores', () => {
+  const stores = new Map();
+  return (key) => {
+    if (!stores.has(key)) {
+      const entries = new Map();
+      stores.set(key, {
+        get: async (k) => entries.get(k),
+        set: async (k, v) => entries.set(k, v),
+        delete: async (k) => entries.delete(k),
+        clear: async () => entries.clear(),
+      });
+    }
+    return stores.get(key);
+  };
+});
 
 jest.mock('~/cache', () => ({
   logViolation: jest.fn(),
 }));
+
+jest.mock('~/models', () => {
+  const actual = jest.requireActual('~/models');
+  return {
+    ...actual,
+    getFiles: (...args) => mockGetFiles(...args),
+    getProjectFiles: jest.fn().mockResolvedValue([]),
+    getChatProjectGrant: jest.fn().mockResolvedValue(null),
+    getAgent: (...args) => mockGetAgent(...args),
+    getActions: (...args) => mockGetActions(...args),
+    getUserMemories: (...args) => mockGetUserMemories(...args),
+    getRoleByName: (...args) => mockGetRoleByName(...args),
+    getPersistedPrivateTextId: jest.fn().mockResolvedValue(null),
+    isAgentTriggerPrincipalActive: jest.fn().mockResolvedValue(true),
+    isSubagentOwnerAdmissible: jest.fn().mockResolvedValue(true),
+    getAgentTriggerDelivery: jest.fn().mockResolvedValue(undefined),
+  };
+});
 
 jest.mock('~/server/cleanup', () => ({
   disposeClient: (...args) => mockDisposeClient(...args),
@@ -164,17 +170,22 @@ jest.mock('~/server/services/ChannelAuthority', () => {
   throw new Error('Ordinary chat must not import channel Responses authority');
 });
 
+const { createModels } = require('@librechat/data-schemas');
 const {
   GenerationJobManager,
   createStreamServices,
   createTitleTasks,
   createKeyvTitleMarkers,
+  generateAgentTitle,
+  publishAgentTitle,
+  getConversationWriteContext,
   TitleStream,
   InMemoryEventTransport,
   buildPendingAction,
   CLAIM_TITLE_MARKER_LUA,
   RedisJobStore,
 } = require('@librechat/api');
+const db = require('~/models');
 const AgentController = require('../request');
 const ResumeAgentController = require('../resume');
 
@@ -277,7 +288,7 @@ function createFakeRedisStore() {
   };
 }
 
-function makeTitleTasks({ markers, convoStore } = {}) {
+function makeTitleTasks({ markers } = {}) {
   const transport = new InMemoryEventTransport();
   const stream = new TitleStream(transport);
   const cache = new Map();
@@ -285,20 +296,8 @@ function makeTitleTasks({ markers, convoStore } = {}) {
   return {
     markers: keyv,
     tasks: createTitleTasks({
-      saveConvo: async (_ctx, fields, meta) => {
-        const row = convoStore.get(fields.conversationId);
-        if (!row) return null;
-        if (meta?.titleSource === 'generated') {
-          if (row.titleSetByUser || (row.title && row.title !== 'New Chat')) return null;
-          row.title = fields.title;
-          delete row.titleDue;
-        }
-        return { ...row };
-      },
-      getConvoTitleState: async (_u, id) => {
-        const row = convoStore.get(id);
-        return row ? { title: row.title, titleSetByUser: row.titleSetByUser } : null;
-      },
+      saveConvo: db.saveConvo,
+      getConvoTitleState: db.getConvoTitleState,
       markers: keyv,
       cache: { set: async (k, v) => cache.set(k, v) },
       stream,
@@ -307,15 +306,66 @@ function makeTitleTasks({ markers, convoStore } = {}) {
   };
 }
 
+function createRealAddTitle() {
+  const titleCache = new Map();
+  const deps = {
+    saveConvo: db.saveConvo,
+    getConvo: db.getConvo,
+    titleCache: {
+      get: async (k) => titleCache.get(k),
+      set: async (k, v) => titleCache.set(k, v),
+      delete: async (k) => titleCache.delete(k),
+    },
+    logger: mockLogger,
+    env: {},
+  };
+  const addTitle = (req, params) => publishAgentTitle(deps, req, params);
+  addTitle.generateTitle = (req, params) => generateAgentTitle(deps, req, params);
+  return addTitle;
+}
+
 describe('resumed approval turns and title fencing / original turn metadata', () => {
-  let convoStore;
+  let mongo;
   let endpointAgent;
 
-  beforeEach(() => {
+  async function seedDueConversation(conversationId, fields = {}) {
+    await db.saveConvo(
+      { userId: USER_ID, titleDue: true },
+      { conversationId, endpoint: 'agents', model: endpointAgent.model, ...fields },
+      { context: 'resumeTitle.spec.js - seed due conversation' },
+    );
+  }
+
+  async function readStoredState(conversationId) {
+    const [rawConvo, publicConvo, messages] = await Promise.all([
+      mongoose.models.Conversation.findOne({ user: USER_ID, conversationId })
+        .select('+titleDue')
+        .lean(),
+      db.getConvo(USER_ID, conversationId),
+      db.getMessages({ user: USER_ID, conversationId }),
+    ]);
+    return { rawConvo, publicConvo, messages };
+  }
+
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+    createModels(mongoose);
+    await mongoose.connect(mongo.getUri());
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo?.stop();
+  });
+
+  beforeEach(async () => {
     jest.clearAllMocks();
+    await Promise.all([
+      mongoose.models.Conversation.deleteMany({}),
+      mongoose.models.Message.deleteMany({}),
+    ]);
     GenerationJobManager.configure(createStreamServices({ useRedis: false }));
     GenerationJobManager.initialize();
-    convoStore = new Map();
     endpointAgent = {
       _id: 'mongo-agent-1',
       id: AGENT_ID,
@@ -338,12 +388,7 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
     mockGetActions.mockResolvedValue([]);
     mockGetUserMemories.mockResolvedValue([]);
     mockGetFiles.mockResolvedValue([]);
-    mockGetMessages.mockResolvedValue([]);
     mockGetRoleByName.mockResolvedValue({ permissions: {} });
-    mockSaveMessage.mockImplementation(async (_ctx, msg) => ({ ...msg }));
-    mockAppendConvoMessageReference.mockResolvedValue(undefined);
-    mockStampConvoLastResponse.mockResolvedValue(undefined);
-    mockStampForcedRetention.mockResolvedValue(undefined);
     mockRecordScheduleOutcome.mockResolvedValue(undefined);
     mockIsScheduleLive.mockResolvedValue(true);
     mockClaimScheduleResume.mockResolvedValue({ claimed: true });
@@ -352,38 +397,6 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
     mockReleaseScheduleResumeFence.mockResolvedValue(undefined);
     mockSettleAgentQueuedTurnExecutionAdmission.mockResolvedValue(undefined);
     mockVerifyAgentQueuedTurnExecutionAdmission.mockResolvedValue(true);
-    mockGetConvo.mockImplementation(async (_u, id, opts) => {
-      const row = convoStore.get(id);
-      if (!row) return null;
-      const copy = { ...row };
-      if (!opts?.titleDue) delete copy.titleDue;
-      return copy;
-    });
-    mockSaveConvo.mockImplementation(async (ctx, fields, meta) => {
-      const existing = convoStore.get(fields.conversationId) ?? {
-        conversationId: fields.conversationId,
-        user: USER_ID,
-        title: 'New Chat',
-        ...(ctx?.titleDue === true && { titleDue: true }),
-      };
-      if (meta?.titleSource === 'generated') {
-        if (existing.titleSetByUser || (existing.title && existing.title !== 'New Chat')) {
-          return null;
-        }
-        existing.title = fields.title;
-        delete existing.titleDue;
-      } else {
-        Object.assign(existing, fields);
-      }
-      convoStore.set(fields.conversationId, existing);
-      const copy = { ...existing };
-      delete copy.titleDue;
-      return copy;
-    });
-    mockGetConvoTitleState.mockImplementation(async (_u, id) => {
-      const row = convoStore.get(id);
-      return row ? { title: row.title, titleSetByUser: row.titleSetByUser } : null;
-    });
   });
 
   afterEach(async () => {
@@ -392,21 +405,18 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
 
   /**
    * Drives REAL `AgentController` admission -> pause -> REAL `ResumeAgentController` approval
-   * over the real `GenerationJobManager` (`InMemoryJobStore`), returning observed calls.
+   * over the real `GenerationJobManager` (`InMemoryJobStore`) and real `~/models` over MongoDB.
    */
   async function admitPauseAndResume({
     conversationId,
     startBody,
     startTurn,
-    convoRow,
     titleTiming = 'final',
+    resumedTitle = 'Resumed Generated Title',
     generateTitle,
-    addTitle,
+    addTitle = createRealAddTitle(),
     onBeforePauseFinish,
   }) {
-    if (convoRow) {
-      convoStore.set(conversationId, { ...convoRow });
-    }
     const pendingAction = buildPendingAction(
       {
         type: 'tool_approval',
@@ -424,6 +434,7 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
     );
 
     let resolvedConvoId = conversationId;
+    let startReq;
     const startClient = {
       options: { agent: endpointAgent, titleConvo: true },
       contentParts: [],
@@ -434,23 +445,37 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
       exposePendingApproval: jest.fn(async () => {
         if (onBeforePauseFinish) await onBeforePauseFinish(resolvedConvoId);
       }),
-      saveMessageToDatabase: jest.fn(async (msg) => {
-        const saved = await mockSaveConvo(
-          { userId: USER_ID, titleDue: !convoRow },
-          { conversationId: resolvedConvoId },
+      saveMessageToDatabase: jest.fn(async (msg, _opts, userId) => {
+        const ctx = getConversationWriteContext(startReq);
+        const savedMessage = await db.saveMessage(
+          ctx,
+          { ...msg, user: userId ?? USER_ID },
+          { context: 'resumeTitle.spec.js - paused user message' },
         );
-        return { message: msg, conversation: saved };
+        const savedConvo = await db.saveConvo(
+          ctx,
+          {
+            conversationId: resolvedConvoId,
+            endpoint: 'agents',
+            model: endpointAgent.model,
+          },
+          {
+            context: 'resumeTitle.spec.js - paused user convo',
+            appendMessageIds: savedMessage?._id ? [savedMessage._id] : [],
+          },
+        );
+        return { message: savedMessage, conversation: savedConvo };
       }),
       sendMessage: jest.fn(async (_text, opts) => {
         resolvedConvoId = opts.conversationId || resolvedConvoId;
         const userMessage = {
-          messageId: startBody.messageId || 'umsg-1',
+          messageId: startBody.messageId || randomUUID(),
           parentMessageId: startBody.parentMessageId ?? Constants.NO_PARENT,
           conversationId: resolvedConvoId,
           text: startBody.text ?? '',
           isCreatedByUser: true,
         };
-        const respId = opts.preallocatedResponseMessageId || 'resp-1';
+        const respId = opts.preallocatedResponseMessageId || randomUUID();
         opts.onStart(userMessage, respId);
         const liveJob = await GenerationJobManager.getJob(resolvedConvoId);
         await GenerationJobManager.approvals.pause(
@@ -474,9 +499,10 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
           text: '',
         };
         await opts.beforeResponsePersistence(response);
+        const currentConvo = await db.getConvo(USER_ID, resolvedConvoId);
         response.databasePromise = Promise.resolve({
           persistenceSkipped: true,
-          conversation: convoStore.get(resolvedConvoId) ?? { conversationId: resolvedConvoId },
+          conversation: currentConvo ?? { conversationId: resolvedConvoId },
         });
         return response;
       }),
@@ -487,7 +513,7 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
       contentParts: [],
       artifactPromises: [],
       pendingApproval: null,
-      titleConvo: jest.fn(async () => 'Resumed Generated Title'),
+      titleConvo: jest.fn(async () => resumedTitle),
       resumeCompletion: jest.fn(async () => {
         resumeClient.contentParts.push({ type: ContentTypes.TEXT, text: 'Approved answer.' });
       }),
@@ -528,11 +554,11 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
         model_parameters: {},
         agent: Promise.resolve(endpointAgent),
       };
-      if (phase === 'start' && startTurn) {
-        Object.assign(req, startTurn);
-      }
-      if (phase === 'start' && convoStore.has(conversationId)) {
-        req.resolvedConversation = { ...convoStore.get(conversationId) };
+      if (phase === 'start') {
+        startReq = req;
+        if (startTurn) {
+          Object.assign(req, startTurn);
+        }
       }
       next();
     });
@@ -542,7 +568,7 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
         res,
         next,
         jest.fn().mockResolvedValue({ client: startClient }),
-        generateTitle,
+        generateTitle ?? addTitle.generateTitle,
       ),
     );
     app.post('/resume', (req, res, next) =>
@@ -566,6 +592,12 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
     expect(startRes.status).toBe(200);
     resolvedConvoId = startRes.body.conversationId || resolvedConvoId;
     await pauseDone;
+    if (mockLogger.error.mock.calls.length > 0) {
+      const formatted = mockLogger.error.mock.calls.map((args) =>
+        args.map((a) => (a instanceof Error ? a.stack || a.message : a)),
+      );
+      throw new Error(`AgentController logged error before pause: ${JSON.stringify(formatted)}`);
+    }
 
     const pausedJob = await waitFor(async () => {
       const j = await GenerationJobManager.getJob(resolvedConvoId);
@@ -604,16 +636,11 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
 
   describe('Point 1: resumed retry respects live title attempt marker (single server and Redis)', () => {
     it('does not call the title model on a resumed retry while Turn 1 title is still running on the same server', async () => {
-      const conversationId = 'convo-p1-single';
-      const { tasks } = makeTitleTasks({ convoStore });
+      const conversationId = randomUUID();
+      const { tasks } = makeTitleTasks();
       titleTasksRef.current = tasks;
 
-      convoStore.set(conversationId, {
-        conversationId,
-        user: USER_ID,
-        title: 'New Chat',
-        titleDue: true,
-      });
+      await seedDueConversation(conversationId);
 
       // Turn 1's title call is still running in-flight on this server.
       let finishTurn1Title;
@@ -630,56 +657,59 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
         generate: async () => turn1TitleGate,
       });
 
-      const resumedGenerate = jest.fn(async () => 'Duplicate Resumed Title');
-      const addTitle = jest.fn(async () => {
-        await resumedGenerate();
-      });
-      addTitle.generateTitle = resumedGenerate;
-
       try {
         const { startRes } = await admitPauseAndResume({
           conversationId,
-          convoRow: convoStore.get(conversationId),
           startBody: {
             text: 'Follow-up that pauses for approval',
             parentMessageId: 'turn1-resp',
           },
-          generateTitle: jest.fn(async () => 'Should Not Run'),
-          addTitle,
+          resumedTitle: 'Duplicate Resumed Title',
         });
 
         expect(startRes.body.titlePending).toBeUndefined();
-        expect(resumedGenerate).not.toHaveBeenCalled();
-        expect(addTitle).not.toHaveBeenCalled();
+        const midRun = await readStoredState(conversationId);
+        expect(midRun.rawConvo.title).toBe('New Chat');
+        expect(midRun.rawConvo.titleDue).toBe(true);
+        expect(midRun.publicConvo).not.toHaveProperty('titleDue');
+        expect(midRun.messages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              isCreatedByUser: true,
+              text: 'Follow-up that pauses for approval',
+            }),
+            expect.objectContaining({
+              isCreatedByUser: false,
+              unfinished: false,
+              content: [{ type: ContentTypes.TEXT, text: 'Approved answer.' }],
+            }),
+          ]),
+        );
       } finally {
         finishTurn1Title('Turn 1 Real Title');
         await turn1Run;
       }
 
-      expect(convoStore.get(conversationId).title).toBe('Turn 1 Real Title');
-      expect(convoStore.get(conversationId).titleDue).toBeUndefined();
+      const settled = await readStoredState(conversationId);
+      expect(settled.rawConvo.title).toBe('Turn 1 Real Title');
+      expect(settled.rawConvo.titleDue).toBeUndefined();
+      expect(settled.publicConvo.title).toBe('Turn 1 Real Title');
+      expect(settled.publicConvo).not.toHaveProperty('titleDue');
     });
 
     it('does not call the title model on Server B while Server A holds a live Redis marker, and retries once expired', async () => {
-      const conversationId = 'convo-p1-redis';
+      const conversationId = randomUUID();
       const redis = createFakeRedisStore();
       const keyvA = redis.makeKeyv();
       const keyvB = redis.makeKeyv();
       const serverA = makeTitleTasks({
         markers: createKeyvTitleMarkers(() => keyvA),
-        convoStore,
       });
       const serverB = makeTitleTasks({
         markers: createKeyvTitleMarkers(() => keyvB),
-        convoStore,
       });
 
-      convoStore.set(conversationId, {
-        conversationId,
-        user: USER_ID,
-        title: 'New Chat',
-        titleDue: true,
-      });
+      await seedDueConversation(conversationId);
 
       // Server A holds a live title attempt in Redis.
       const serverAAttempt = await serverA.tasks.admit({
@@ -690,67 +720,76 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
 
       // Server B handles follow-up -> pause -> resume while Server A's attempt is still alive.
       titleTasksRef.current = serverB.tasks;
-      const resumedGenerate = jest.fn(async () => 'Server B Title');
-      const addTitle = jest.fn(async () => {
-        await resumedGenerate();
-      });
-      addTitle.generateTitle = resumedGenerate;
 
       try {
         await admitPauseAndResume({
           conversationId,
-          convoRow: convoStore.get(conversationId),
           startBody: {
             text: 'Follow-up on Server B while Server A runs title',
             parentMessageId: 'turn1-resp',
           },
-          generateTitle: jest.fn(async () => 'Should Not Run'),
-          addTitle,
+          resumedTitle: 'Server B Title',
         });
 
         expect(redis.client.eval).toHaveBeenCalled();
-        expect(resumedGenerate).not.toHaveBeenCalled();
-        expect(addTitle).not.toHaveBeenCalled();
+        const blocked = await readStoredState(conversationId);
+        expect(blocked.rawConvo.title).toBe('New Chat');
+        expect(blocked.rawConvo.titleDue).toBe(true);
+        expect(blocked.publicConvo).not.toHaveProperty('titleDue');
+        expect(blocked.messages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              isCreatedByUser: true,
+              text: 'Follow-up on Server B while Server A runs title',
+            }),
+            expect.objectContaining({
+              isCreatedByUser: false,
+              unfinished: false,
+              content: [{ type: ContentTypes.TEXT, text: 'Approved answer.' }],
+            }),
+          ]),
+        );
 
         // Server A's marker expires without settling; a later resumed turn on Server B claims and titles once.
         redis.expireAll();
 
         await admitPauseAndResume({
           conversationId,
-          convoRow: convoStore.get(conversationId),
           startBody: {
             text: 'Later follow-up on Server B after Server A marker expired',
             parentMessageId: 'turn2-resp',
           },
-          generateTitle: jest.fn(async () => 'Should Not Run'),
-          addTitle,
+          resumedTitle: 'Server B Title',
         });
       } finally {
         await serverAAttempt.release();
       }
 
-      expect(resumedGenerate).toHaveBeenCalledTimes(1);
-      expect(convoStore.get(conversationId).title).toBe('Server B Title');
+      const retried = await readStoredState(conversationId);
+      expect(retried.rawConvo.title).toBe('Server B Title');
+      expect(retried.rawConvo.titleDue).toBeUndefined();
+      expect(retried.publicConvo.title).toBe('Server B Title');
+      expect(retried.publicConvo).not.toHaveProperty('titleDue');
+      expect(retried.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            isCreatedByUser: true,
+            text: 'Follow-up on Server B while Server A runs title',
+          }),
+          expect.objectContaining({
+            isCreatedByUser: true,
+            text: 'Later follow-up on Server B after Server A marker expired',
+          }),
+        ]),
+      );
     });
 
     it('releases a paused first turn title attempt before exposing approval so resumed first turn succeeds', async () => {
-      const { tasks, markers } = makeTitleTasks({ convoStore });
+      const { tasks, markers } = makeTitleTasks();
       titleTasksRef.current = tasks;
 
       let markerBeforeApprove = 'not-checked';
-      const resumedGenerate = jest.fn(async () => 'First Turn Resumed Title');
-      const addTitle = jest.fn(async (_req, { conversationId: cid, onTitleGenerated }) => {
-        const title = await resumedGenerate();
-        await mockSaveConvo(
-          { userId: USER_ID },
-          { conversationId: cid, title },
-          { titleSource: 'generated' },
-        );
-        await onTitleGenerated?.({ conversationId: cid, title });
-      });
-      addTitle.generateTitle = resumedGenerate;
-
-      const prePauseGenerate = jest.fn(async () => 'Pre-Pause Title');
+      let storedBeforeApprove;
       const { conversationId } = await admitPauseAndResume({
         conversationId: Constants.NEW_CONVO,
         startBody: {
@@ -758,55 +797,84 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
           text: 'First turn that pauses on approval',
           parentMessageId: Constants.NO_PARENT,
         },
-        convoRow: undefined,
         titleTiming: 'final',
-        generateTitle: prePauseGenerate,
-        addTitle,
+        resumedTitle: 'First Turn Resumed Title',
         onBeforePauseFinish: async (cid) => {
           markerBeforeApprove = await markers.get(`${USER_ID}:${cid}`);
+          storedBeforeApprove = await readStoredState(cid);
         },
       });
 
-      expect(prePauseGenerate).not.toHaveBeenCalled();
       expect(markerBeforeApprove).toBeUndefined();
-      expect(resumedGenerate).toHaveBeenCalledTimes(1);
-      expect(convoStore.get(conversationId).title).toBe('First Turn Resumed Title');
+      expect(storedBeforeApprove.rawConvo.title).toBe('New Chat');
+      expect(storedBeforeApprove.rawConvo.titleDue).toBe(true);
+      expect(storedBeforeApprove.publicConvo).not.toHaveProperty('titleDue');
+
+      const settled = await readStoredState(conversationId);
+      expect(settled.rawConvo.title).toBe('First Turn Resumed Title');
+      expect(settled.rawConvo.titleDue).toBeUndefined();
+      expect(settled.publicConvo.title).toBe('First Turn Resumed Title');
+      expect(settled.publicConvo).not.toHaveProperty('titleDue');
+      expect(settled.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            isCreatedByUser: true,
+            text: 'First turn that pauses on approval',
+          }),
+          expect.objectContaining({
+            isCreatedByUser: false,
+            unfinished: false,
+            content: [{ type: ContentTypes.TEXT, text: 'Approved answer.' }],
+          }),
+        ]),
+      );
     });
 
     it('releases a paused admitted retry attempt before exposing approval so its own resume claims and titles once', async () => {
-      const conversationId = 'convo-p1-retry-pause';
-      const { tasks, markers } = makeTitleTasks({ convoStore });
+      const conversationId = randomUUID();
+      const { tasks, markers } = makeTitleTasks();
       titleTasksRef.current = tasks;
 
-      let markerBeforeApprove = 'not-checked';
-      const resumedGenerate = jest.fn(async () => 'Retried After Pause Title');
-      const addTitle = jest.fn();
-      addTitle.generateTitle = resumedGenerate;
+      await seedDueConversation(conversationId);
 
+      let markerBeforeApprove = 'not-checked';
+      let storedBeforeApprove;
       const { startRes } = await admitPauseAndResume({
         conversationId,
-        convoRow: {
-          conversationId,
-          user: USER_ID,
-          title: 'New Chat',
-          titleDue: true,
-        },
         startBody: {
           text: 'Retry turn that pauses for approval',
           parentMessageId: 'turn1-err',
         },
-        generateTitle: jest.fn(async () => 'Pre-Pause Retry Title'),
-        addTitle,
+        resumedTitle: 'Retried After Pause Title',
         onBeforePauseFinish: async (cid) => {
           markerBeforeApprove = await markers.get(`${USER_ID}:${cid}`);
+          storedBeforeApprove = await readStoredState(cid);
         },
       });
 
       expect(startRes.body.titlePending).toBe(true);
       expect(markerBeforeApprove).toBeUndefined();
-      expect(resumedGenerate).toHaveBeenCalledTimes(1);
-      expect(convoStore.get(conversationId).title).toBe('Retried After Pause Title');
-      expect(convoStore.get(conversationId).titleDue).toBeUndefined();
+      expect(storedBeforeApprove.rawConvo.title).toBe('New Chat');
+      expect(storedBeforeApprove.rawConvo.titleDue).toBe(true);
+
+      const settled = await readStoredState(conversationId);
+      expect(settled.rawConvo.title).toBe('Retried After Pause Title');
+      expect(settled.rawConvo.titleDue).toBeUndefined();
+      expect(settled.publicConvo.title).toBe('Retried After Pause Title');
+      expect(settled.publicConvo).not.toHaveProperty('titleDue');
+      expect(settled.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            isCreatedByUser: true,
+            text: 'Retry turn that pauses for approval',
+          }),
+          expect.objectContaining({
+            isCreatedByUser: false,
+            unfinished: false,
+            content: [{ type: ContentTypes.TEXT, text: 'Approved answer.' }],
+          }),
+        ]),
+      );
     });
   });
 
@@ -816,9 +884,9 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
         'Continue (isContinued: true)',
         { isContinued: true, text: 'Continue prompt' },
         undefined,
-        0,
+        false,
       ],
-      ['Compact (compact: true)', { compact: true, text: '' }, undefined, 0],
+      ['Compact (compact: true)', { compact: true, text: '' }, undefined, false],
       [
         'Edited content (editedContent)',
         {
@@ -826,7 +894,7 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
           text: 'Original prompt',
         },
         undefined,
-        0,
+        false,
       ],
       [
         'Triggered turn (subscription)',
@@ -851,7 +919,7 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
             },
           },
         }),
-        0,
+        false,
       ],
       [
         'Own queued turn (agent.queued-turn)',
@@ -872,42 +940,25 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
             agentContinuationAdmission: { source: 'agent-queued-turn', sourceId: 'q-1' },
           },
         }),
-        1,
+        true,
       ],
     ])(
       '%s through real admission and resume',
-      async (_label, bodyExtra, startTurn, expectedTitleCalls) => {
-        const conversationId = `convo-p2-${expectedTitleCalls}-${Math.random().toString(36).slice(2, 8)}`;
-        const { tasks } = makeTitleTasks({ convoStore });
+      async (_label, bodyExtra, startTurn, shouldTitle) => {
+        const conversationId = randomUUID();
+        const { tasks } = makeTitleTasks();
         titleTasksRef.current = tasks;
 
-        const resumedGenerate = jest.fn(async () => 'Retried Title');
-        const addTitle = jest.fn(async (_req, { onTitleGenerated }) => {
-          const title = await resumedGenerate();
-          await mockSaveConvo(
-            { userId: USER_ID },
-            { conversationId, title },
-            { titleSource: 'generated' },
-          );
-          await onTitleGenerated?.({ conversationId, title });
-        });
-        addTitle.generateTitle = resumedGenerate;
+        await seedDueConversation(conversationId);
 
         const { pausedJob } = await admitPauseAndResume({
           conversationId,
-          convoRow: {
-            conversationId,
-            user: USER_ID,
-            title: 'New Chat',
-            titleDue: true,
-          },
           startBody: {
             parentMessageId: 'turn1-resp',
             ...bodyExtra,
           },
           startTurn,
-          generateTitle: jest.fn(async () => 'Live Title'),
-          addTitle,
+          resumedTitle: 'Retried Title',
         });
 
         if (bodyExtra.compact === true) {
@@ -916,7 +967,27 @@ describe('resumed approval turns and title fencing / original turn metadata', ()
         if (bodyExtra.isContinued === true) {
           expect(pausedJob.metadata.isContinued).toBe(true);
         }
-        expect(resumedGenerate).toHaveBeenCalledTimes(expectedTitleCalls);
+
+        const stored = await readStoredState(conversationId);
+        expect(stored.publicConvo).not.toHaveProperty('titleDue');
+        if (shouldTitle) {
+          expect(stored.rawConvo.title).toBe('Retried Title');
+          expect(stored.rawConvo.titleDue).toBeUndefined();
+          expect(stored.publicConvo.title).toBe('Retried Title');
+        } else {
+          expect(stored.rawConvo.title).toBe('New Chat');
+          expect(stored.rawConvo.titleDue).toBe(true);
+          expect(stored.publicConvo.title).toBe('New Chat');
+        }
+        expect(stored.messages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              isCreatedByUser: false,
+              unfinished: false,
+              content: [{ type: ContentTypes.TEXT, text: 'Approved answer.' }],
+            }),
+          ]),
+        );
       },
     );
 
