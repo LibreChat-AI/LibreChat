@@ -125,7 +125,7 @@ UI_MARK=$'\035'       # begins a line of the private file that is on the screen 
 LEAVE="Leave it"
 OFFERS=0 OFFER_LABEL=() OFFER_INTRO=() OFFER_LINE=()
 C_BOLD="" C_DIM="" C_GOOD="" C_WARN="" C_LINE="" C_END=""
-S_OK="" S_WARN="" S_HERE="" S_TO="" S_FULL="" S_REST="" S_HINT="" S_MOVE=()
+S_OK="" S_WARN="" S_HERE="" S_TO="" S_FULL="" S_REST="" S_HINT="" S_DOT="" S_RING="" S_CUT="" S_MOVE=()
 
 # A subshell can be there only to catch the text, so it always gets the plain one.
 is_plain() { [ "$UI" = plain ] || [ "$BASH_SUBSHELL" -gt 0 ]; }
@@ -214,6 +214,18 @@ title() {
   ui_raw ""
   ui_later
 }
+# home_title VERSION on|off|odd STATE [ADDRESS]
+home_title() {
+  local sign="$C_WARN$S_DOT"
+  case "$2" in on) sign="$C_GOOD$S_DOT" ;; off) sign="$C_DIM$S_RING" ;; esac
+  ui_pause
+  UI_STEP=""
+  ui_raw ""
+  ui_raw "${C_BOLD}LibreChat$C_END $C_DIM${1#v}$C_END${1:+  } $sign$C_END $3"
+  [ -z "${4:-}" ] || ui_raw "$C_LINE$4$C_END"
+  ui_raw ""
+  ui_later
+}
 address() { if is_plain; then return 0; fi; ui_raw ""; ui_raw "$C_LINE$1$C_END"; }
 hint() { if is_plain; then return 0; fi; ui_show "" "$C_DIM" "$1"; }
 blank() { if is_plain; then return 0; fi; ui_raw ""; }
@@ -263,11 +275,11 @@ ui_start() {
   C_BOLD=$'\033[1m' C_DIM=$'\033[2m' C_GOOD=$'\033[32m' C_WARN=$'\033[33m' C_LINE=$'\033[4m' C_END=$'\033[0m'
   case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
     *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
-      S_OK="$C_GOOD✓$C_END " S_WARN="$C_WARN!$C_END " S_HERE="❯" S_TO="→" S_FULL="━" S_REST="━"
+      S_OK="$C_GOOD✓$C_END " S_WARN="$C_WARN!$C_END " S_HERE="❯" S_TO="→" S_FULL="━" S_REST="━" S_DOT="●" S_RING="○" S_CUT="…"
       S_HINT="↑↓ move   ↵ select   q quit" S_MOVE=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
       ;;
     *)
-      S_OK="$C_GOOD+$C_END " S_WARN="$C_WARN!$C_END " S_HERE=">" S_TO="->" S_FULL="#" S_REST="-"
+      S_OK="$C_GOOD+$C_END " S_WARN="$C_WARN!$C_END " S_HERE=">" S_TO="->" S_FULL="#" S_REST="-" S_DOT="*" S_RING="o" S_CUT="~"
       S_HINT="up/down move   enter select   q quit" S_MOVE=('|' / - "\\")
       ;;
   esac
@@ -560,7 +572,7 @@ ui_menu() {
 }
 
 ui_menu_draw() {
-  local i width out="" line note pad was="$shown"
+  local i width out="" line note pad room column=22 was="$shown"
   ui_size
   UI_CHANGED=0
   width=$((UI_COLS - 3)) shown=$((UI_ROWS - 3))
@@ -569,12 +581,18 @@ ui_menu_draw() {
   [ "$at" -ge "$top" ] || top="$at"
   [ "$at" -lt $((top + shown)) ] || top=$((at - shown + 1))
   [ $((top + shown)) -le "${#MENU[@]}" ] || top=$((${#MENU[@]} - shown))
+  # The notes stand in one column, as far left as the names allow in a narrow window.
+  if [ "$UI_COLS" -lt 62 ]; then
+    column=1
+    for line in "${MENU[@]}"; do [ "${#line}" -le "$column" ] || column="${#line}"; done
+  fi
   for ((i = top; i < top + shown; i++)); do
     line="${MENU[i]}" note="${NOTE[i]:-}"
     line="${line:0:$width}" pad=""
     if [ -n "$note" ]; then
-      [ "${#line}" -ge 22 ] || printf -v pad '%*s' $((22 - ${#line})) ''
-      note="${note:0:$((width > ${#line} + ${#pad} + 2 ? width - ${#line} - ${#pad} - 2 : 0))}"
+      [ "${#line}" -ge "$column" ] || printf -v pad '%*s' $((column - ${#line})) ''
+      room=$((width - ${#line} - ${#pad} - 2))
+      if [ "$room" -lt 4 ]; then note=""; elif [ "${#note}" -gt "$room" ]; then note="${note:0:$((room - 1))}$S_CUT"; fi
     fi
     if [ "$i" -eq "$at" ]; then line="$C_BOLD$S_HERE $line$C_END"; else line="  $line"; fi
     out="$out$line$pad  $C_DIM$note$C_END"$'\033[K\n'
@@ -1358,6 +1376,69 @@ accounts() {
   case "$count" in 0) printf 0 ;; [1-9]) printf some ;; *) printf '?' ;; esac
 }
 
+# Other ways to get an account than the sign-up form, as LibreChat names them.
+other_signup() {
+  local out="" re
+  re='"ldap":[{]"enabled":true'; ! [[ "$1" =~ $re ]] || out="$out, LDAP"
+  re='"openidLoginEnabled":true'; ! [[ "$1" =~ $re ]] || out="$out, OpenID"
+  re='"samlLoginEnabled":true'; ! [[ "$1" =~ $re ]] || out="$out, SAML"
+  re='"socialLoginEnabled":true'
+  if [[ "$1" =~ $re ]] && [ "$(signup_word "$(read_env_value "$INSTALL_DIR/.env" ALLOW_SOCIAL_REGISTRATION)")" = open ]; then out="$out, social login"; fi
+  printf '%s' "${out#, }"
+}
+
+# LibreChat takes only the word "true", in any case, as yes.
+signup_word() { if [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = true ]; then printf open; else printf closed; fi; }
+
+# signup_fixed ENV_FILE: ALLOW_REGISTRATION as the Compose files set it. It wins over the .env that LibreChat reads.
+signup_fixed() {
+  local base="$INSTALL_DIR/docker-compose.yml" out
+  [ -f "$base" ] || base="$base.next"
+  out="$(compose_with "$1" "$base" "$INSTALL_DIR/docker-compose.pin.yml" "$(override_file)" config 2>/dev/null)" || return 1
+  printf '%s\n' "$out" | awk '
+    /^[^ ]/ { top = $0 }
+    /^  [^ ]/ { service = $0 }
+    /^    [^ -]/ { key = $0; next }
+    top == "services:" && service == "  api:" && key == "    environment:" && sub(/^      ALLOW_REGISTRATION: /, "") {
+      gsub(/^["\047]|["\047]$/, ""); if ($0 != "null") print }'
+}
+
+# What the settings say, for the next start: open or closed.
+signup_next() {
+  local fixed
+  fixed="$(signup_fixed "$INSTALL_DIR/.env")" || fixed=""
+  signup_word "${fixed:-$(read_env_value "$INSTALL_DIR/.env" ALLOW_REGISTRATION)}"
+}
+
+# signup_env VALUE FILE: prints FILE with another ALLOW_REGISTRATION. LibreChat uses the last line with this name, so
+# only that one is changed, and only its value. Every other byte stays.
+signup_env() {
+  local LC_ALL=C n line head rest gap value
+  n="$(awk '/^[ \t]*(export[ \t]+)?ALLOW_REGISTRATION[ \t]*=/ { n = NR } END { print n + 0 }' "$2")" || return 1
+  if [ "$n" -eq 0 ]; then
+    cat "$2" || return 1
+    [ -z "$(tail -c 1 "$2")" ] || printf '\n' || return 1
+    printf 'ALLOW_REGISTRATION=%s\n' "$1"
+    return
+  fi
+  # The point keeps the line end.
+  line="$(tail -n +"$n" "$2" | head -n 1; printf .)"
+  line="${line%.}"
+  head="${line%%=*}=" rest="${line#*=}"
+  gap="${rest%%[!$' \t']*}"
+  head="$head$gap" rest="${rest#"$gap"}"
+  case "$rest" in
+    \"*\"*) head="$head\"" rest="${rest#\"}"; rest="\"${rest#*\"}" ;;
+    \'*\'*) head="$head'" rest="${rest#\'}"; rest="'${rest#*\'}" ;;
+    *)
+      value="${rest%%[#$'\r\n']*}"
+      value="${value%"${value##*[!$' \t']}"}"
+      rest="${rest#"$value"}"
+      ;;
+  esac
+  { [ "$n" -eq 1 ] || head -n $((n - 1)) "$2"; } && printf '%s%s%s' "$head" "$1" "$rest" && tail -n +$((n + 1)) "$2"
+}
+
 # ---------------------------------------------------------------- redaction
 
 # Upper and lower case without the "I" flag, which older macOS sed does not have.
@@ -1696,6 +1777,36 @@ go_back() {
   journal_clear
 }
 
+SIGNUP_OLD="" SIGNUP_ID="" # the old .env while the new one is not confirmed, and the container from before
+
+# The sign-up setting did not work, or the command ends before that is known: the old bytes go back, and LibreChat
+# starts again unless it is still the container from before. Says which state is in force.
+signup_back() {
+  local id="" now saved
+  [ -n "$SIGNUP_OLD" ] || return 0
+  saved="$(trap -p INT TERM HUP)"
+  trap '' INT TERM HUP
+  mv -f "$SIGNUP_OLD" "$INSTALL_DIR/.env" || log_err "The old .env could not be put back. Check ALLOW_REGISTRATION in $INSTALL_DIR/.env."
+  flush_path "$INSTALL_DIR"
+  SIGNUP_OLD=""
+  trap - INT TERM HUP
+  eval "$saved"
+  id="$(container_ids api)" || id=""
+  if [ "$id" != "$SIGNUP_ID" ]; then
+    step "Starting with the setting from before"
+    detail "Starting LibreChat with the setting from before..."
+    { compose up -d --no-deps --force-recreate api && wait_for_ready; } || true
+  fi
+  now="$(signup_state "$(public_config)")"
+  if [ "$now" = '?' ]; then
+    log_err "The old setting is back in .env, but LibreChat does not answer, so it is not known whether sign-up is open."
+    offer "Start LibreChat" "To start it, run:" "$(cmd_line start)"
+  else
+    step_ok "Running"
+    log_info "The old setting is back. Sign-up is $now."
+  fi
+}
+
 on_exit() {
   local rc=$? dir now
   trap - EXIT INT TERM HUP
@@ -1708,6 +1819,7 @@ on_exit() {
     ui_reset
     say_end "$rc"
   fi
+  signup_back
   if [ "$rc" -ne 0 ] && [ "$JOURNAL_LIVE" -eq 1 ]; then
     case "$J_OP:$J_PHASE" in
       backup:dump|restore:save|update:pull|update:backup)
@@ -1745,6 +1857,7 @@ on_exit() {
 
 # The new look: an error that was not shown yet, for example of a program that ended the script.
 say_end() {
+  [ "$COMMAND" != home ] || [ "$1" -lt 128 ] || return 0
   case "$1" in
     0) ;;
     129|130|143) log_info ""; log_info "Stopped." ;;
@@ -2942,6 +3055,133 @@ cmd_stop() {
   esac
 }
 
+# signup [open|closed]: whether the form for new accounts works. LibreChat reads .env only when its container is made,
+# so a running one is made again, without the databases. Only its own answer counts as done.
+cmd_signup() {
+  local want="" value=false file id="" now="?" have fixed others n config=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      open|closed) want="$1"; shift ;;
+      --yes) YES=1; shift ;;
+      --timeout) require_arg "$@"; set_timeout "$2"; shift 2 ;;
+      --dir) require_arg "$@"; INSTALL_DIR="$2"; shift 2 ;;
+      *) die "Unknown option for signup: $1. Use open or closed." ;;
+    esac
+  done
+  if [ -z "$want" ]; then show_signup; return; fi
+  [ "$want" = closed ] || value=true
+
+  ui_start signup
+  step_first "Checking sign-up"
+  open_install
+  n=0
+  journal_read || n=$?
+  case "$n" in
+    0) log_err "Sign-up was not changed, because other work is unfinished."; explain_journal; exit 1 ;;
+    2) unknown_journal; exit 1 ;;
+  esac
+  check_files
+  file="$INSTALL_DIR/.env"
+  { [ ! -L "$file" ] && [ -O "$file" ]; } || die "$file is a link or belongs to another user. Nothing was changed. Set ALLOW_REGISTRATION=$value there yourself."
+  id="$(container_ids api)" || die "Could not ask Docker about the LibreChat container. Nothing was changed."
+  [ -z "$id" ] || now="$(signup_state "$(public_config)")"
+  have="$(signup_word "$(read_env_value "$file" ALLOW_REGISTRATION)")"
+  if [ "$have" = "$want" ] && [ "$now" = "$want" ]; then say_signup "$want"; return 0; fi
+
+  if [ "$want" = closed ] && [ "$now" != closed ]; then
+    case "$(accounts)" in
+      some) ;;
+      0) ask_close "There is no account yet. With sign-up closed, nobody can create the first one." ;;
+      *) ask_close "It is not known whether there is an account. Without one, nobody can sign in when sign-up is closed." ;;
+    esac
+  fi
+
+  # The copies keep mode, owner and group.
+  { cp -p "$file" "$WORK/env.old" && cp -p "$file" "$WORK/env.next" && signup_env "$value" "$file" > "$WORK/env.next" \
+    && [ "$(read_env_value "$WORK/env.next" ALLOW_REGISTRATION)" = "$value" ]; } || die "Could not write the new .env. Nothing was changed."
+  fixed="$(signup_fixed "$WORK/env.next")" || die "Docker Compose cannot read the settings. Nothing was changed."
+  if [ -n "$fixed" ] && [ "$(signup_word "$fixed")" != "$want" ]; then
+    fixed="$(override_file)"
+    die "Your ${fixed##*/} sets ALLOW_REGISTRATION, and that wins over .env. Nothing was changed. $(signup_now "$now") Change it there."
+  fi
+  if [ -n "$id" ] && [ "$now" != "$want" ] && ! (images_match); then
+    die "The running LibreChat is not the installed one, and a new start would change it. Sign-up was not changed."
+  fi
+
+  flush_path "$WORK/env.next"
+  SIGNUP_OLD="$WORK/env.old" SIGNUP_ID="$id"
+  mv -f "$WORK/env.next" "$file"
+  flush_path "$INSTALL_DIR"
+  if [ -z "$id" ]; then
+    SIGNUP_OLD=""
+    detail "LibreChat is not running. Sign-up is $want from the next start."
+    step_ok "Sign-up is $want from the next start"
+    return 0
+  fi
+  if [ "$now" != "$want" ]; then
+    TOUCHED=1
+    if [ "$want" = open ]; then step "Opening sign-up"; else step "Closing sign-up"; fi
+    detail "Starting LibreChat again with the new setting..."
+    compose up -d --no-deps --force-recreate api || { cause "docker compose up failed." output; signup_failed; }
+    wait_for_ready || signup_failed
+    config="$(public_config)" || config=""
+    now="$(signup_state "$config")"
+    if [ "$now" = '?' ]; then cause "LibreChat did not say whether sign-up is $want."; signup_failed; fi
+    if [ "$now" != "$want" ]; then
+      # LibreChat itself is fine, so it is not started once more.
+      SIGNUP_ID="$(container_ids api)" || SIGNUP_ID=""
+      log_err "Sign-up is still $now. Another setting decides this, not ALLOW_REGISTRATION in .env. That can be LDAP, for example."
+      signup_back
+      exit 1
+    fi
+  fi
+  SIGNUP_OLD=""
+  say_signup "$want"
+  [ "$want" = closed ] || return 0
+  others="$(other_signup "$config")"
+  [ -z "$others" ] || caution "New people can still get an account through: $others."
+}
+
+signup_failed() {
+  step_bad "LibreChat did not start with the new setting"
+  show_failure_hint
+  signup_back
+  exit 1
+}
+
+say_signup() { detail "Sign-up is $1. LibreChat confirms it."; step_ok "Sign-up is $1"; }
+signup_now() { case "$1" in '?') printf 'It is not known whether sign-up is open now.' ;; *) printf 'Sign-up is %s.' "$1" ;; esac; }
+
+# Nobody may be locked out by accident.
+ask_close() {
+  [ "$YES" -ne 1 ] || return 0
+  if [ "$UI_KEYS" -eq 1 ]; then
+    step_end
+    ui_later
+    log_info "$1"
+    if ui_ask "Close sign-up anyway?" "Close it" "Keep it as it is"; then step "Closing sign-up"; return 0; fi
+    LEAVE="Leave it"
+    log_info "Nothing was changed."
+    exit 0
+  fi
+  log_err "$1 Nothing was changed."
+  log_info "To close it anyway, run:"
+  log_info "  $(cmd_line signup closed --yes)"
+  exit 1
+}
+
+show_signup() {
+  local now next
+  require_install_dir
+  check_docker_ready
+  next="$(signup_next)"
+  if [ -z "$(container_ids api)" ]; then log_info "LibreChat is not running. Sign-up is $next from the next start."; return 0; fi
+  now="$(signup_state "$(public_config)")"
+  [ "$now" != '?' ] || die "LibreChat does not answer, so it is not known whether sign-up is open."
+  log_info "Sign-up is $now."
+  [ "$now" = "$next" ] || log_info "The settings say $next. LibreChat reads them when it starts."
+}
+
 cmd_status() {
   local version commit port id image="" running="nothing, LibreChat is stopped"
   only_dir_option status "$@"
@@ -3077,6 +3317,154 @@ cmd_doctor() {
   fi
   log_info "Doctor found no problems."
 }
+
+# ---------------------------------------------------------------- home
+#
+# Home only reads. Everything it offers is a command of its own, with its own lock and its own questions.
+
+HOME_JOB="" HOME_ROW=0
+
+# Looks for a newer release in the background. The answer comes as a small text behind "Update".
+home_look() {
+  rm -f "$SPOOL/news"
+  (
+    rc=0 text=""
+    fetch_pin "" "$SPOOL/news.pin"
+    compare_pins "$SPOOL/news.pin" || rc=$?
+    case "$rc" in 0) text="up to date" ;; 1) text="${RELEASE_VERSION#v} is ready" ;; 3) text="new files are ready" ;; esac
+    printf '%s\n' "$text" > "$SPOOL/news.new"
+    mv -f "$SPOOL/news.new" "$SPOOL/news"
+  ) >/dev/null 2>&1 3<&- 4>&- 6<&- 7<&- &
+  HOME_JOB=$!
+}
+home_news() {
+  local text=""
+  if [ -f "$SPOOL/news" ]; then text="$(cat "$SPOOL/news")"; HOME_JOB=""
+  elif [ -n "$HOME_JOB" ] && kill -0 "$HOME_JOB" 2>/dev/null; then text="looking"
+  else HOME_JOB=""; fi
+  NOTE[HOME_ROW]="$text"
+}
+home_tick() { [ -n "$HOME_JOB" ] || return 1; home_news; [ -z "$HOME_JOB" ]; }
+
+# When the newest archive in the backup folder was made. A copy of a version that did not start is no backup.
+last_backup() {
+  local f time new=0 age
+  for f in "$INSTALL_DIR"/backups/*.tar.gz; do
+    case "$f" in */failed-update-*) continue ;; esac
+    [ -f "$f" ] || continue
+    time="$(file_mtime "$f")"
+    [ "$time" -le "$new" ] || new="$time"
+  done
+  [ "$new" -gt 0 ] || { printf 'none yet'; return; }
+  age=$((($(date +%s) - new) / 60))
+  if [ "$age" -lt 2 ]; then printf 'just now'
+  elif [ "$age" -lt 120 ]; then printf '%s minutes ago' "$age"
+  elif [ "$age" -lt 2880 ]; then printf '%s hours ago' $((age / 60))
+  else printf '%s days ago' $((age / 1440)); fi
+}
+
+home_item() { MENU[${#MENU[@]}]="$1" NOTE[${#NOTE[@]}]="$2" ACTION[${#ACTION[@]}]="$3"; }
+
+# Returns 1 when this is no terminal with somebody in front of it, or nothing is installed here.
+cmd_home() {
+  local version port out id now next mark="" at=0 i rc ACTION
+  INSTALL_DIR="$(abs_dir "$INSTALL_DIR")"
+  { [ -f "$INSTALL_DIR/.librechat-managed" ] && (load_project) 2>/dev/null; } || return 1
+  ui_start home
+  if [ "$UI" = rich ] && [ "$UI_KEYS" -eq 0 ]; then
+    UI=plain
+    exec >&4 2>&4
+  fi
+  [ "$UI" = rich ] || return 1
+  load_project
+  new_temp
+  home_look
+  while :; do
+    step "Looking"
+    OFFERS=0 MENU=() NOTE=() ACTION=() HOME_ROW=0 UI_WAIT=1
+    version=""
+    ! version_is_certain || version="$(read_env_value "$INSTALL_DIR/pin.env" RELEASE_VERSION)"
+    port="$(get_port)" || port=""
+    now="" next=""
+    if ! out="$(check_docker_ready 2>&1)"; then
+      home_title "$version" odd "not known"
+      log_info "${out#Error: }"
+      home_item "Look again" "" again
+    elif ! out="$(find_origin 2>&1)" || { find_origin; [ -n "$COPY_OF" ]; }; then
+      home_title "$version" odd "not known"
+      log_info "${out:-This folder is a copy of $(short_path "$COPY_OF"). Use the original.}"
+    else
+      id="$(container_ids api)" || id=""
+      next="$(signup_next)"
+      if [ -z "$id" ]; then
+        home_title "$version" off "stopped"
+      elif [ -z "$port" ] || ! is_ready; then
+        home_title "$version" odd "does not answer"
+      else
+        home_title "$version" on "running" "http://localhost:$port"
+        now="$(signup_state "$(public_config)")"
+      fi
+      show_journal
+      for ((i = 0; i < OFFERS; i++)); do home_item "${OFFER_LABEL[i]}" "" "!${OFFER_LINE[i]}"; done
+      if [ -n "$now" ]; then
+        is_headless || home_item "Open in browser" "" open
+      elif [ "$OFFERS" -eq 0 ]; then home_item "Start" "" start; fi
+      case "$now" in
+        '') home_item "Sign-up" "$next from the next start" "signup $(other_word "$next")" ;;
+        '?') home_item "Sign-up" "not known" "signup $(other_word "$next")" ;;
+        *)
+          [ "$now" = "$next" ] && out="a change restarts LibreChat" || out="the settings say $next"
+          home_item "Sign-up" "$now ($out)" "signup $(other_word "$now")"
+          ;;
+      esac
+      home_item "Back up" "$(last_backup)" backup
+      HOME_ROW="${#MENU[@]}"
+      home_item "Update" "" update
+      home_news
+      home_item "Logs" "" logs
+    fi
+    home_item "Check for problems" "" doctor
+    [ -z "$id" ] || home_item "Stop" "" stop
+    step_end
+    UI_WAIT=0
+    # The same line stays marked.
+    for ((i = ${#MENU[@]} - 1; i >= 0; i--)); do if [ "${ACTION[i]%% *}" = "$mark" ]; then at="$i"; fi; done
+    [ "$at" -lt "${#MENU[@]}" ] || at=0
+    out=""
+    [ "$HOME_ROW" -eq 0 ] || out=home_tick
+    if ! ui_menu "$at" "$out"; then break; fi
+    at="$CHOICE" mark="${ACTION[CHOICE]%% *}" rc=0
+    case "${ACTION[CHOICE]}" in
+      again) ;;
+      open) open_url "http://localhost:$port" ;;
+      '!'*) ui_run "$BASH" -c "${ACTION[CHOICE]#!}" || rc=$? ;;
+      logs)
+        hint "Live log. Ctrl+C ends it."
+        # Ctrl+C goes to both, and only the log has to end.
+        trap ':' INT
+        home_run logs --follow || rc=$?
+        trap 'exit 130' INT
+        rc=0
+        ;;
+      stop) ! ui_ask "Stop LibreChat? All data is kept." "Stop" "Keep it running" || home_run stop || rc=$? ;;
+      *)
+        # shellcheck disable=SC2086
+        home_run ${ACTION[CHOICE]} || rc=$?
+        [ "$mark" != update ] || home_look
+        ;;
+    esac
+    [ "$rc" -lt 128 ] || exit "$rc"
+    id=""
+  done
+  [ -z "$HOME_JOB" ] || kill "$HOME_JOB" 2>/dev/null || true
+}
+
+home_run() {
+  set -- "$@" --dir "$INSTALL_DIR"
+  [ "$VERBOSE" -eq 0 ] || set -- "$@" --verbose
+  ui_run "$BASH" "$(self_path)" "$@"
+}
+other_word() { if [ "$1" = open ]; then printf closed; else printf open; fi; }
 
 cmd_repair() {
   local from="" rc=0
@@ -3682,6 +4070,8 @@ Commands:
   stop       Stop LibreChat and the services of your override file (all data is kept)
   update     Back up, update to the newest reviewed release, go back if it does not start
              --check only looks, --yes, --allow-downgrade, --pin-file <file>
+  signup     Show whether new people can create an account: signup [open|closed]
+             --yes closes it also while there is no account
   status     Show the version, the address and the services
   logs       Show recent logs (known secrets removed, check before sharing)
              --tail <lines>, --follow, or the name of a service
@@ -3708,7 +4098,7 @@ cli_main() {
     shift
     if [ "$arg" = --verbose ]; then VERBOSE=1; else set -- "$@" "$arg"; fi
   done
-  cmd="${1:-help}"
+  cmd="${1:-}"
   for arg in "$@" "${LIBRECHAT_DIR:-}" "${LIBRECHAT_BIN_DIR:-}" "${HOME:-}" "$PWD"; do refuse_line_break "$arg"; done
   [ "$#" -eq 0 ] || shift
   COMMAND="$cmd" ARGS=("$cmd" "$@")
@@ -3719,6 +4109,8 @@ cli_main() {
   trap 'exit 143' TERM
   case "$cmd" in
     __install) cmd_install "$@" ;;
+    '') COMMAND=home; cmd_home || { COMMAND=help; cli_usage; } ;;
+    signup) cmd_signup "$@" ;;
     start) cmd_start "$@" ;;
     stop) cmd_stop "$@" ;;
     update) cmd_update "$@" ;;

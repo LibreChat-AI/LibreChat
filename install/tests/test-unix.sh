@@ -1147,6 +1147,54 @@ t_search_index_is_built_again() {
   lc update --timeout 1; eq "$(cat "$S/live-marks")" "build again" "marks after a rollback"
 }
 
+# ---------------------------------------------------------------- tests: sign-up switch
+
+signup_in() { python3 -c 'import json,sys; print(" ".join(str(c["signup"]) for c in json.load(open(sys.argv[1])) if c["service"]=="api"))' "$S/containers.json"; }
+t_signup() {
+  local line want
+  while IFS='|' read -r line want; do
+    fresh; echo 2 > "$S/accounts"
+    { grep -v ALLOW_REGISTRATION "$D/.env"; printf 'ALLOW_REGISTRATION=no\n# caf\351 \\ $x\n'; } > "$ROOT/e"
+    { cat "$ROOT/e"; printf '%b' "$line"; } > "$D/.env"; { cat "$ROOT/e"; printf '%b' "$want"; } > "$ROOT/want"
+    chmod 640 "$D/.env"; : > "$S/docker.log"
+    lc start --no-open; eq "$(signup_in)" True "open at first: $line"; : > "$S/docker.log"
+    lc signup closed; eq "$RC" 0 "close: $line"; has "Sign-up is closed"
+    yes "only the value changed: $line" cmp "$D/.env" "$ROOT/want"; eq "$(mode "$D/.env")" 640 "mode"
+    eq "$(signup_in)" False "the running LibreChat"; eq "$(grep -cE 'docker (stop|rm|start)|compose.* up ' "$S/docker.log")" 1 "only one container is made again"
+    yes "not the databases" grep -q 'up -d --no-deps --force-recreate api$' "$S/docker.log"
+  done <<'EOF'
+ALLOW_REGISTRATION=true\nLAST=1|ALLOW_REGISTRATION=false\nLAST=1
+export ALLOW_REGISTRATION = "true" # mine\r\n|export ALLOW_REGISTRATION = "false" # mine\r\n
+ALLOW_REGISTRATION=True  #x|ALLOW_REGISTRATION=false  #x
+EOF
+}
+t_signup_refusals() {
+  local before
+  fresh; before="$(sha "$D/.env")"
+  refused() { eq "$RC" 1 "$1"; eq "$(sha "$D/.env") $(signup_in)" "$before True" "$1: unchanged"; }
+  echo 0 > "$S/accounts"; lc signup closed; refused "no account"; has "no account yet"; printed; eq "$RC $(signup_in)" "0 False" "printed command"
+  lc signup open; eq "$RC $(signup_in)" "0 True" "open again"
+  echo broken > "$S/accounts"; lc signup closed; refused "not known"; has "not known whether there is an account"
+  echo 1 > "$S/accounts"
+  printf 'services:\n  api:\n    environment:\n      ALLOW_REGISTRATION: "true"\n' > "$D/docker-compose.override.yml"
+  lc signup closed; refused "override"; has "docker-compose.override.yml sets ALLOW_REGISTRATION"; has "Sign-up is open."
+  fresh; killed '*mongodump*' before backup; echo 1 > "$S/accounts"; lc signup closed; refused "unfinished work"; has "unfinished"
+  fresh; lc stop; lc signup closed; refused "stopped, accounts not known"
+  lc signup closed --yes; eq "$RC" 0 "stopped"; has "from the next start"; eq "$(running)" "" "nothing was started"
+  lc start; eq "$(signup_in)" False "after the start"
+}
+t_signup_goes_back() {
+  local before once="[ -e '$S/once' ] && : > '$S/sick' || { touch '$S/once';"
+  ready() { fresh; echo 1 > "$S/accounts"; before="$(sha "$D/.env")"; }
+  back() { eq "$(sha "$D/.env") $(signup_in)" "$before True" "$1: the old setting is in force"; has "Sign-up is open."; yes "$1: no work folder stays" test -z "$(find "$D" -maxdepth 1 -name '.librechat-work.*')"; }
+  ready; STUB_DURING='*--force-recreate api' STUB_DURING_RUN="$once echo $OLD > '$S/sick'; }" lc signup closed --timeout 1
+  eq "$RC" 1 "LibreChat does not start"; back "start fails"
+  ready; STUB_DURING='*--force-recreate api' STUB_DURING_RUN="$once kill -TERM \$(sed -n 's/^PID=//p' '$D/.librechat.lock'); }" lc signup closed
+  eq "$RC" 143 "TERM in the middle"; back "TERM"
+  ready; echo '{"registrationEnabled":true}' > "$S/config"; lc signup closed
+  eq "$RC" 1 "another setting wins"; has "Sign-up is still open"; eq "$(sha "$D/.env")" "$before" "the old .env"
+}
+
 # ---------------------------------------------------------------- run
 
 reset_state
