@@ -36,8 +36,6 @@ const BUILD_INDEXES_COMMAND = 'npm run migrate:indexes';
 
 /** Longer than another server needs for the empty collections of a new installation. */
 const RECHECK_MS = 60_000;
-/** Ceiling on peer-build polling during non-blocking startup preparation of empty collections. */
-const PREPARE_PEER_DEADLINE_MS = 60_000;
 
 const DUPLICATE_KEY = 11000;
 /** `IndexOptionsConflict` and `IndexKeySpecsConflict`. */
@@ -108,10 +106,7 @@ function explain([keys]: DeclaredIndex, collectionName: string, error: unknown):
 }
 
 /** Builds one index after the other and goes on after one that cannot be built. */
-async function build(
-  { owner, indexes }: MissingIndexes,
-  peerBuildDeadlineMs?: number,
-): Promise<IndexBuildResult> {
+async function build({ owner, indexes }: MissingIndexes): Promise<IndexBuildResult> {
   const { collection } = owner;
   const { collectionName } = collection;
   const result = { built: 0, failed: 0 };
@@ -128,10 +123,7 @@ async function build(
             background: true,
           }),
         `createIndex(${collectionName}.${name})`,
-        {
-          logPermanentFailure: false,
-          ...(peerBuildDeadlineMs != null ? { peerBuildDeadlineMs } : {}),
-        },
+        { logPermanentFailure: false },
       );
       result.built++;
     } catch (error) {
@@ -212,10 +204,7 @@ export async function prepareIndexes(
   const builds = managed
     .filter((_, i) => empty[i])
     .map((owner) => {
-      const done = build({ owner, indexes: owner.schema.indexes() }, PREPARE_PEER_DEADLINE_MS).then(
-        () => undefined,
-        failed,
-      );
+      const done = build({ owner, indexes: owner.schema.indexes() }).then(() => undefined, failed);
       owner.$init = done;
       return done;
     });

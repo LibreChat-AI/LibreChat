@@ -1,12 +1,13 @@
 import type { MongoCheckpointRepositoryOptions } from '~/checkpoints/mongo';
 import type { IndexedModel } from '~/utils/retry';
+import type { IndexWait } from '~/utils/gate';
 import { buildUserView, findUserViewGap, useUserView, USER_VIEW } from '~/models/userView';
+import { createIndexGate, isRetryableIndexFailure, waitForIndexGate } from '~/utils/gate';
 import { listCheckpointIndexes } from '~/checkpoints/mongo';
 import { publicationRepairIndex } from './chatPublication';
 import { createResourceLockMethods } from './resourceLock';
 import { generationFenceIndex } from './generationFence';
 import { deletionJournalIndex } from './deletionJournal';
-import { createStartupIndexGate } from '~/utils/gate';
 import { runAsSystem } from '~/config/tenantContext';
 import { findMissingIndexes } from '~/utils/retry';
 import { createEventStopModel } from './eventStop';
@@ -79,19 +80,44 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
         await buildUserView(mongoose, lockView).catch((error: Error) => {
           logger.error(`[agent host] The view ${USER_VIEW} was not created or updated`, error);
         });
+        const deferred: Array<{ index: IndexedModel; gate: (wait?: IndexWait) => Promise<void> }> =
+          [];
         for (const index of list(checkpoints)) {
-          await createStartupIndexGate(() => index)({
-            startupWaitMs: 20_000,
-            buildWaitMs: 10_000,
-          }).catch((error: Error) => {
-            logger.error(`[agent host] An index of ${index.modelName} was not built`, error);
-          });
+          const gate = createIndexGate(() => index, { peerBuildDeadlineMs: 0 });
+          try {
+            await gate();
+          } catch (error) {
+            if (isRetryableIndexFailure(error)) {
+              logger.warn(
+                `[agent host] Deferring index build for ${index.modelName}; retrying in background`,
+                error,
+              );
+              deferred.push({ index, gate });
+            } else {
+              logger.error(`[agent host] An index of ${index.modelName} was not built`, error);
+            }
+          }
         }
         await createTriggerRuns(mongoose)
           .prepare()
           .catch((error: Error) => {
             logger.error('[agent host] Event subscription runs cannot be recorded yet', error);
           });
+        if (deferred.length > 0) {
+          const closed = () => mongoose.connection.readyState !== 1;
+          void Promise.allSettled(
+            deferred.map(({ index, gate }) =>
+              waitForIndexGate(gate, () => index.modelName, {
+                shouldStop: closed,
+                unrefTimers: true,
+              }).catch((error: Error) => {
+                if (!closed()) {
+                  logger.error(`[agent host] An index of ${index.modelName} was not built`, error);
+                }
+              }),
+            ),
+          );
+        }
       }),
     findMissingRunStorage: (checkpoints) =>
       runAsSystem(async () => {

@@ -1,10 +1,7 @@
 import type { IndexBuildOptions, IndexedModel } from './retry';
-import { createIndexesWithRetry, isIndexBuildOvertaken, isManagedIndexBuild } from './retry';
 import { getTenantIndexMigrationHint } from '~/migrations/tenantIndexes';
+import { createIndexesWithRetry, isIndexBuildOvertaken } from './retry';
 import logger from '~/config/winston';
-
-/** Ceiling on background peer-build polling when an automatic index build is overtaken. */
-const WATCH_BUILD_DEADLINE_MS = 60_000;
 
 interface WatchedModel extends IndexedModel {
   collection: { collectionName: string } & NonNullable<IndexedModel['collection']>;
@@ -25,9 +22,9 @@ export function watchIndexBuilds(model: WatchedModel, options?: IndexBuildOption
   model.on('index', (error) => {
     if (!error) return;
     if (isIndexBuildOvertaken(error)) {
-      if (rebuilding || isManagedIndexBuild(model)) return;
+      if (rebuilding) return;
       rebuilding = true;
-      createIndexesWithRetry(model, { peerBuildDeadlineMs: WATCH_BUILD_DEADLINE_MS, ...options })
+      createIndexesWithRetry(model, options)
         .catch(() => logger.debug(`Indexes for "${model.modelName}" were not rebuilt`))
         .finally(() => {
           rebuilding = false;

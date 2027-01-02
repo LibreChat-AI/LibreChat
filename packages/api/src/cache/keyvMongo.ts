@@ -26,8 +26,9 @@ type Client = GridFSClient | CollectionClient;
 
 const storeMap = new Map<string, Client>();
 const KEYV_INDEX_PEER_DEADLINE_MS = 60_000;
+const KEYV_INDEX_RETRY_COOLDOWN_MS = 60_000;
 const indexingStores = new WeakMap<Collection, Promise<void>>();
-const settledStores = new WeakSet<Collection>();
+const retryAfter = new WeakMap<Collection, number>();
 
 /** Whether every lookup by `key` can use this index. */
 const servesKey = ({
@@ -303,34 +304,38 @@ class KeyvMongoCustom extends EventEmitter {
   }
 
   private ensureStoreIndexes(store: Collection, collection: string): void {
-    if (settledStores.has(store) || indexingStores.has(store)) return;
+    if (indexingStores.has(store) || (retryAfter.get(store) ?? 0) > Date.now()) {
+      return;
+    }
     const options = { peerBuildDeadlineMs: KEYV_INDEX_PEER_DEADLINE_MS };
     /** Build sequentially so single-index-build engines (DocumentDB) never reject the second. */
     const task = (async () => {
       let retryLater = false;
-      try {
-        await buildIndexWithRetry(
+      const run = async (work: Promise<unknown>, msg: string) => {
+        try {
+          await work;
+        } catch (error: unknown) {
+          if (!isPermanentIndexError(error)) retryLater = true;
+          logger.warn(msg, error);
+        }
+      };
+      await run(
+        buildIndexWithRetry(
           () => store.createIndex({ key: 1 }).catch((error) => acceptExisting(store, error)),
           `KeyvMongo "${collection}" key index`,
           options,
-        );
-      } catch (error: unknown) {
-        if (!isPermanentIndexError(error)) retryLater = true;
-        logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
-      }
-      /** `set` stamps `expiresAt` from the ttl (null when there is none, which a TTL index
-       *  ignores), so entries Keyv already treats as expired are also removed from disk. */
-      try {
-        await buildIndexWithRetry(
+        ),
+        `[KeyvMongo] Could not index "${collection}" by key`,
+      );
+      await run(
+        buildIndexWithRetry(
           () => store.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
           `KeyvMongo "${collection}" expiry index`,
           options,
-        );
-      } catch (error: unknown) {
-        if (!isPermanentIndexError(error)) retryLater = true;
-        logger.warn(`[KeyvMongo] Could not add expiry index to "${collection}"`, error);
-      }
-      if (!retryLater) settledStores.add(store);
+        ),
+        `[KeyvMongo] Could not add expiry index to "${collection}"`,
+      );
+      retryAfter.set(store, retryLater ? Date.now() + KEYV_INDEX_RETRY_COOLDOWN_MS : Infinity);
     })().finally(() => {
       if (indexingStores.get(store) === task) indexingStores.delete(store);
     });

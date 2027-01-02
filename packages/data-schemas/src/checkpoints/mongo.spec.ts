@@ -289,11 +289,13 @@ test('retries checkpoint index conflicts through the batch deadline and creates 
     await setupCheckpointIndexes(repository, { peerBuildPollMs: 1, peerBuildDeadlineMs: 200 }),
   ).toEqual([]);
   expect([...builds]).toEqual([
-    ['cp', 4],
-    ['writes', 4],
+    ['cp', 3],
+    ['writes', 3],
   ]);
   for (const name of ['cp', 'writes']) {
-    expect(await mongoose.connection.db!.collection(name).indexes()).toEqual(
+    const indexes = await mongoose.connection.db!.collection(name).indexes();
+    expect(indexes).toHaveLength(3);
+    expect(indexes).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ key: { upserted_at: 1 }, expireAfterSeconds: 3600 }),
       ]),

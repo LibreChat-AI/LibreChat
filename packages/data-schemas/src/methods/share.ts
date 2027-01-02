@@ -15,7 +15,6 @@ import {
 } from 'librechat-data-provider';
 import type { ArtifactVersionRef } from 'librechat-data-provider';
 import type { AnyKeys, QueryFilter, Model } from 'mongoose';
-import type { IndexDescriptionInfo } from 'mongodb';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type * as t from '~/types';
 import {
@@ -24,7 +23,6 @@ import {
 } from '~/utils/stripUIResourceMarkers';
 import { applySharedParents, closeSharedGaps } from './shareParents';
 import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
-import { collectionIndex, servesIndex } from '~/utils/retry';
 import { activeExpirationFilter } from '~/utils/retention';
 import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { hideTrashedMessageFiles } from './messageFiles';
@@ -33,6 +31,7 @@ import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import { holdFiles, holdScope } from './fileHolds';
 import { projectChatId } from './projectChatRows';
+import { collectionIndex } from '~/utils/retry';
 import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
@@ -105,8 +104,6 @@ const claimOf = ({ conversationId, targetMessageId }: ShareKey): string =>
  * requests open while an index builds.
  */
 const CLAIM_INDEX_WAIT_MS = 2_000;
-/** Listing the indexes of a collection that does not exist yet. */
-const NAMESPACE_NOT_FOUND = 26;
 
 /** The claim index is the only unique one a new link can hit, so an unnamed one is it too. */
 const isClaimCollision = (error: unknown): boolean => {
@@ -1298,22 +1295,6 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     conversationId: string,
   ) => Promise<t.DeleteAllSharesResult & { deletedIds: string[] }>;
 } {
-  /**
-   * Whether the collection already holds the claim index. MongoDB checks the `createIndex`
-   * privilege even for an index that exists, so an index provisioned apart from the
-   * application's credentials is found here rather than rebuilt. A collection that does not
-   * exist yet has none.
-   */
-  async function hasClaimIndex(SharedLink: Model<t.ISharedLink>): Promise<boolean> {
-    const indexes = (await SharedLink.listIndexes().catch((error: unknown) => {
-      if ((error as { code?: unknown } | null)?.code === NAMESPACE_NOT_FOUND) {
-        return [];
-      }
-      throw error;
-    })) as IndexDescriptionInfo[];
-    return indexes.some((index) => servesIndex(index, CLAIM_INDEX, CLAIM_INDEX_OPTIONS));
-  }
-
   const ensureClaimIndex = createIndexGate(() => {
     const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
     /** Only this index: building every share index would override `MONGO_AUTO_INDEX=false`. */
@@ -1322,7 +1303,6 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       () => SharedLink.collection,
       CLAIM_INDEX,
       CLAIM_INDEX_OPTIONS,
-      () => hasClaimIndex(SharedLink),
     );
   });
 

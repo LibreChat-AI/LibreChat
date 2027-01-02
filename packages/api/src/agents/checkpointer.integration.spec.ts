@@ -1529,8 +1529,11 @@ describe('setupCheckpointIndexes on a single-index-build engine (mongodb-memory-
     await getAgentCheckpointer(cfg);
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
-      const names = await indexNames('cp_recover').catch(() => []);
-      if (names.length === 6) break;
+      const [cp, writes] = await Promise.all([
+        indexNames('cp_recover').catch(() => []),
+        indexNames('cp_recover_writes').catch(() => []),
+      ]);
+      if (cp.length === 6 && writes.length === 6) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     expect(await indexNames('cp_recover')).toHaveLength(6);

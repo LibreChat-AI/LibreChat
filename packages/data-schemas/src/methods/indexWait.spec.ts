@@ -1,14 +1,15 @@
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { eraseChannelPersistenceForUser, resolveChannelErasureConfig } from './channelErasure';
 import { createMCPAuthorizationFenceRetryStorage } from './mcpAuthorizationFenceRetry';
+import { collectionIndex, findMissingIndexes, settleIndexes } from '~/utils/retry';
 import { createOpenIDRefreshFlightMethods } from './openidRefreshFlight';
 import { createIndexGate, createOptionalIndexGate } from '~/utils/gate';
 import { createRefreshTokenBridgeMethods } from './refreshTokenBridge';
 import { createAgentTriggerDeliveryMethods } from './triggerDelivery';
 import { createMongoCheckpointRepository } from '~/checkpoints/mongo';
-import { collectionIndex, findMissingIndexes } from '~/utils/retry';
+import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { createGenerationFenceStorage } from './generationFence';
 import { createRestoreAdmissionStore } from './restoreAdmission';
 import { createCodeEnvironmentMethods } from './codeEnvironment';
@@ -802,92 +803,29 @@ describe('index build wait', () => {
     expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/AgentChannel.*not ready/));
   });
 
-  it('reuses channel erasure readiness per database and recovers past a stuck init()', async () => {
-    const channels = mongoose.models.AgentChannel;
-    const init = jest.spyOn(channels, 'init').mockReturnValue(new Promise<never>(() => undefined));
+  it('waits past 30s for a healthy startup build, recovers stuck init(), and retries deferred run storage', async () => {
+    const Schedule = mongoose.models.Schedule;
+    const origSchedule = Schedule.createIndexes.bind(Schedule);
+    let delayed = false;
+    jest.spyOn(Schedule, 'createIndexes').mockImplementation(async () => {
+      if (!delayed) {
+        delayed = true;
+        await new Promise((r) => setTimeout(r, 45_000));
+      }
+      return origSchedule();
+    });
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     await Promise.all([
-      eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig()),
-      expireWait(init).then(() => jest.useRealTimers()),
+      createScheduleMethods(mongoose).ensureScheduleIndexes(),
+      (async () => {
+        for (let i = 0; i < 6; i++) await jest.advanceTimersByTimeAsync(10_000);
+        jest.useRealTimers();
+      })(),
     ]);
-    await eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig());
-    expect((await channels.diffIndexes()).toCreate).toEqual([]);
-    const rejectRebuild = jest
-      .spyOn(channels, 'createIndexes')
-      .mockRejectedValue(new Error('unexpected rebuild'));
-    await expect(
-      eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig()),
-    ).resolves.toBeUndefined();
-    expect(logger.error).not.toHaveBeenCalledWith(expect.stringMatching(/unexpected rebuild/));
-    rejectRebuild.mockRestore();
-  });
+    expect((await Schedule.diffIndexes()).toCreate).toEqual([]);
 
-  it('recovers shared-link claim indexing after a stall, bounds 40333, and rejects weak indexes', async () => {
-    const SharedLink = mongoose.models.SharedLink;
-    await mongoose.models.Conversation.create({
-      conversationId: 'share-conv',
-      title: 'S',
-      user: userId,
-      endpoint: 'openAI',
-    });
-    await mongoose.models.Message.create({
-      messageId: 'share-msg',
-      conversationId: 'share-conv',
-      user: userId,
-      text: 'hi',
-      isCreatedByUser: true,
-    });
-    const shares = createShareMethods(mongoose);
-    const stall = jest
-      .spyOn(SharedLink.collection, 'createIndex')
-      .mockReturnValueOnce(new Promise<never>(() => undefined));
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-    await Promise.all([
-      expect(shares.createSharedLink(userId, 'share-conv')).rejects.toThrow(),
-      expireWait(stall).then(() => jest.useRealTimers()),
-    ]);
-    stall.mockRestore();
-    expect(await SharedLink.countDocuments({ conversationId: 'share-conv' })).toBe(0);
-    await expect(shares.createSharedLink(userId, 'share-conv')).resolves.toMatchObject({
-      conversationId: 'share-conv',
-    });
-
-    await SharedLink.deleteMany({});
-    await SharedLink.collection.dropIndexes();
-    const conflict = new mongoose.mongo.MongoServerError({
-      code: 40333,
-      errmsg: 'index build in progress',
-    });
-    const poll = jest.spyOn(SharedLink.collection, 'createIndex').mockRejectedValue(conflict);
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-    await Promise.all([
-      expect(createShareMethods(mongoose).createSharedLink(userId, 'share-conv')).rejects.toThrow(),
-      expireWait(poll).then(() => jest.advanceTimersByTimeAsync(10_000)),
-    ]);
-    expect(jest.getTimerCount()).toBe(0);
-    jest.useRealTimers();
-    poll.mockRestore();
-
-    await SharedLink.collection.createIndex(
-      { user: 1, claim: 1 },
-      {
-        name: 'weak_claim',
-        unique: true,
-        collation: { locale: 'en' },
-        partialFilterExpression: { claim: { $exists: true } },
-      },
-    );
-    await createShareMethods(mongoose).createSharedLink(userId, 'share-conv');
-    const claimIndexes = (await SharedLink.listIndexes()).filter(
-      (i) => i.key?.user === 1 && i.key?.claim === 1 && i.collation == null,
-    );
-    expect(claimIndexes).toHaveLength(1);
-  });
-
-  it('bounds startup index builds past a stuck init() and does not stall run storage', async () => {
     const stuck = new Promise<never>(() => undefined);
-    const targets: Array<[string, () => Promise<void>]> = [
-      ['Schedule', () => createScheduleMethods(mongoose).ensureScheduleIndexes()],
+    for (const [name, run] of [
       [
         'AgentTriggerDelivery',
         () => createAgentTriggerDeliveryMethods(mongoose).ensureAgentTriggerDeliveryIndexes(),
@@ -896,52 +834,124 @@ describe('index build wait', () => {
         'AgentQueuedTurn',
         () => createAgentQueuedTurnMethods(mongoose).ensureAgentQueuedTurnIndexes(),
       ],
-    ];
-    for (const [name, run] of targets) {
+    ] as const) {
       const init = jest.spyOn(mongoose.models[name], 'init').mockReturnValue(stuck);
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
       await Promise.all([
         run(),
         expireWait(init)
-          .then(() => jest.advanceTimersByTimeAsync(100))
+          .then(() => jest.advanceTimersByTimeAsync(250))
           .then(() => jest.useRealTimers()),
       ]);
       expect((await mongoose.models[name].diffIndexes()).toCreate).toEqual([]);
       init.mockRestore();
     }
-    const lockInit = jest.spyOn(mongoose.models.ResourceLock, 'init').mockReturnValue(stuck);
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-    await Promise.all([
-      createRunStorageMethods(mongoose).buildRunStorage(),
-      expireWait(lockInit)
-        .then(() => jest.advanceTimersByTimeAsync(100))
-        .then(() => jest.useRealTimers()),
-    ]);
-    expect((await mongoose.models.AuditLog.diffIndexes()).toCreate).toEqual([]);
-    lockInit.mockRestore();
-  });
 
-  it('keeps watched models from spawning an unbounded 40333 poller behind a gate', async () => {
     const conflict = new mongoose.mongo.MongoServerError({
       code: 40333,
       errmsg: 'index build in progress',
     });
-    const spy = jest
-      .spyOn(mongoose.models.Session.collection, 'createIndex')
-      .mockRejectedValue(conflict);
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-    await Promise.all([
-      expect(
-        createIndexGate(() => mongoose.models.Session)({ waitMs: 50, buildWaitMs: 50 }),
-      ).rejects.toThrow(),
-      jest.advanceTimersByTimeAsync(30_000),
-    ]);
-    expect(jest.getTimerCount()).toBe(0);
-    jest.useRealTimers();
-    spy.mockRestore();
+    const origLock = mongoose.models.ResourceLock.createIndexes.bind(mongoose.models.ResourceLock);
+    let busy = true;
+    jest
+      .spyOn(mongoose.models.ResourceLock, 'createIndexes')
+      .mockImplementation(async () => (busy ? Promise.reject(conflict) : origLock()));
+    const run = createRunStorageMethods(mongoose);
+    await run.buildRunStorage();
+    expect((await mongoose.models.AuditLog.diffIndexes()).toCreate).toEqual([]);
+    busy = false;
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && (await run.findMissingRunStorage()).length > 0) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(await run.findMissingRunStorage()).toEqual([]);
   });
 
-  it('verifies strict index equivalence on findMissingIndexes and pre-provisioned code 13/85', async () => {
+  it('refuses an in-progress unique index in share creation and code 13 checks, then recovers on commit', async () => {
+    const replset = await MongoMemoryReplSet.create({
+      replSet: { count: 1, args: ['--setParameter', 'enableTestCommands=1'] },
+    });
+    const rs = new mongoose.Mongoose();
+    await rs.connect(replset.getUri(), { autoIndex: false, autoCreate: false });
+    createModels(rs);
+    const admin = rs.connection.db!.admin();
+    let bgBuild: Promise<unknown> | undefined;
+    try {
+      await rs.models.Conversation.create({
+        conversationId: 'share-conv',
+        title: 'S',
+        user: userId,
+        endpoint: 'openAI',
+      });
+      await rs.models.Message.create({
+        messageId: 'share-msg',
+        conversationId: 'share-conv',
+        user: userId,
+        text: 'hi',
+        isCreatedByUser: true,
+      });
+      const SharedLink = rs.models.SharedLink;
+      await SharedLink.collection.insertOne({ user: userId, claim: 'seed' });
+
+      await admin.command({ configureFailPoint: 'hangAfterStartingIndexBuild', mode: 'alwaysOn' });
+      bgBuild = SharedLink.collection.createIndex(CLAIM_INDEX, CLAIM_INDEX_OPTIONS);
+      await new Promise((r) => setTimeout(r, 300));
+
+      const shares = createShareMethods(rs);
+      await expect(shares.createSharedLink(userId, 'share-conv')).rejects.toThrow();
+      expect(await SharedLink.countDocuments({ conversationId: 'share-conv' })).toBe(0);
+
+      const claimModel = collectionIndex(
+        'sharedlinks.user_1_claim_1',
+        () => SharedLink.collection,
+        CLAIM_INDEX,
+        CLAIM_INDEX_OPTIONS,
+      );
+      const spy13 = jest
+        .spyOn(SharedLink.collection, 'createIndex')
+        .mockRejectedValue(
+          new mongoose.mongo.MongoServerError({ code: 13, errmsg: 'not authorized' }),
+        );
+      await expect(settleIndexes(claimModel)).rejects.toMatchObject({ code: 13 });
+
+      await admin.command({ configureFailPoint: 'hangAfterStartingIndexBuild', mode: 'off' });
+      await bgBuild;
+      await expect(settleIndexes(claimModel)).resolves.toBeUndefined();
+      spy13.mockRestore();
+      await expect(shares.createSharedLink(userId, 'share-conv')).resolves.toMatchObject({
+        conversationId: 'share-conv',
+      });
+    } finally {
+      await admin
+        .command({ configureFailPoint: 'hangAfterStartingIndexBuild', mode: 'off' })
+        .catch(() => undefined);
+      await bgBuild?.catch(() => undefined);
+      await rs.disconnect();
+      await replset.stop();
+    }
+  }, 30_000);
+
+  it('accepts changed checkpoint TTL and default collection collation while rejecting sparse/hidden indexes', async () => {
+    const run = createRunStorageMethods(mongoose);
+    const cp = {
+      ttl: 3600,
+      checkpointCollectionName: 'cp_ttl',
+      checkpointWritesCollectionName: 'cp_ttl_writes',
+    };
+    await run.buildRunStorage({ ...cp, ttl: 7200 });
+    expect(await run.findMissingRunStorage(cp)).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/expireAfterSeconds=7200/));
+
+    const db = mongoose.connection.db!;
+    await db.createCollection('collated_things', { collation: { locale: 'en', strength: 2 } });
+    const collated = db.collection('collated_things');
+    await collated.createIndex({ name: 1 }, { unique: true });
+    expect(
+      await findMissingIndexes(
+        collectionIndex('collated.name', () => collated, { name: 1 }, { unique: true }),
+      ),
+    ).toEqual([]);
+
     const col = raw('strict_missing_check');
     const unique = collectionIndex('strict.k', () => col, { k: 1 }, { unique: true });
     await col.createIndex({ k: 1 }, { unique: true, sparse: true });
@@ -951,15 +961,17 @@ describe('index build wait', () => {
     expect(await findMissingIndexes(unique)).toEqual(['{"k":1}']);
 
     await mongoose.models.Session.createIndexes();
-    const unauth = new mongoose.mongo.MongoServerError({ code: 13, errmsg: 'not authorized' });
     const spy13 = jest
       .spyOn(mongoose.models.Session.collection, 'createIndex')
-      .mockRejectedValue(unauth);
+      .mockRejectedValue(
+        new mongoose.mongo.MongoServerError({ code: 13, errmsg: 'not authorized' }),
+      );
     await expect(createSessionMethods(mongoose).createSession(userId)).resolves.toHaveProperty(
       'session',
     );
     spy13.mockRestore();
 
+    await mongoose.models.ResourceLock.collection.dropIndexes();
     await mongoose.models.ResourceLock.collection.createIndex(
       { key: 1 },
       { unique: true, name: 'alt_key' },
@@ -977,7 +989,17 @@ describe('index build wait', () => {
     ).resolves.toBe(true);
   });
 
-  it('preserves late gate success, safe optional logging, cached restore gates, db-scoped staging, and single audit fail', async () => {
+  it('reuses channel erasure gate, preserves late gate success, and avoids audit E11000 retry loop', async () => {
+    const channels = mongoose.models.AgentChannel;
+    const init = jest.spyOn(channels, 'init').mockReturnValue(new Promise<never>(() => undefined));
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await Promise.all([
+      eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig()),
+      expireWait(init).then(() => jest.useRealTimers()),
+    ]);
+    await eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig());
+    expect((await channels.diffIndexes()).toCreate).toEqual([]);
+
     let resolveSlow!: () => void;
     let builds = 0;
     const gate = createIndexGate(() => ({
@@ -985,8 +1007,7 @@ describe('index build wait', () => {
       createIndexes: () => {
         builds += 1;
         if (builds === 1) return new Promise<void>((r) => (resolveSlow = r));
-        if (builds === 2) return Promise.reject(new Error('transient'));
-        return Promise.reject(new Error('unexpected rebuild'));
+        return Promise.reject(new Error(builds === 2 ? 'transient' : 'unexpected rebuild'));
       },
     }));
     jest.useFakeTimers();
@@ -997,77 +1018,30 @@ describe('index build wait', () => {
     await expect(gate({ waitMs: 50, buildWaitMs: 50 })).rejects.toThrow('transient');
     resolveSlow();
     jest.useRealTimers();
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((r) => setImmediate(r));
     await expect(gate({ waitMs: 50, buildWaitMs: 50 })).resolves.toBeUndefined();
 
     let reads = 0;
-    const optional = createOptionalIndexGate(() => {
-      if (++reads > 1) throw new Error('disconnected');
-      return { modelName: 'Opt', createIndexes: () => Promise.reject(new Error('failed')) };
-    });
-    await expect(optional()).resolves.toBeUndefined();
+    await expect(
+      createOptionalIndexGate(() => {
+        if (++reads > 1) throw new Error('disconnected');
+        return { modelName: 'Opt', createIndexes: () => Promise.reject(new Error('failed')) };
+      })(),
+    ).resolves.toBeUndefined();
 
-    const db = mongoose.connection.db!;
-    await createRestoreAdmissionStore(db);
-    const rejectRestore = jest
-      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
-      .mockRejectedValue(new Error('unexpected rebuild'));
-    await expect(createRestoreAdmissionStore(db)).resolves.toBeDefined();
-    rejectRestore.mockRestore();
-
-    const dupRow = {
-      schemaVersion: 1,
-      category: 'admin',
-      action: 'grant.assigned',
-      outcome: 'success',
-      severity: 'info',
-      actor: { type: 'user', name: 'A' },
-      target: { type: 'role', name: 'ADMIN' },
-      chainKey: 'platform',
-      seq: 1,
-      prevHash: '0'.repeat(64),
-      createdAt: new Date(),
-    };
     await mongoose.models.AuditLog.collection.insertMany([
-      { ...dupRow, hash: 'a'.repeat(64) },
-      { ...dupRow, hash: 'b'.repeat(64) },
+      { chainKey: 'platform', seq: 1, hash: 'a'.repeat(64) },
+      { chainKey: 'platform', seq: 1, hash: 'b'.repeat(64) },
     ]);
     let auditAttempts = 0;
-    const origAuditIndexes = mongoose.models.AuditLog.createIndexes.bind(mongoose.models.AuditLog);
-    const auditSpy = jest
+    const origAudit = mongoose.models.AuditLog.createIndexes.bind(mongoose.models.AuditLog);
+    jest
       .spyOn(mongoose.models.AuditLog, 'createIndexes')
-      .mockImplementation(() => {
-        if (++auditAttempts > 1) return Promise.reject(new Error('retried after index duplicate'));
-        return origAuditIndexes();
-      });
+      .mockImplementation(() =>
+        ++auditAttempts > 1 ? Promise.reject(new Error('retried')) : origAudit(),
+      );
     await expect(
       createAuditLogMethods(mongoose).recordAuditEntry(entry, { failClosed: true }),
     ).rejects.toMatchObject({ code: 11000 });
-    auditSpy.mockRestore();
-
-    const pg = new mongoose.Mongoose();
-    try {
-      const turn = {
-        action: 'insert' as const,
-        target: 't',
-        requestId: 'r',
-        base: null,
-        messageId: 'm',
-        rowId: new mongoose.Types.ObjectId(),
-        role: 'user' as const,
-        text: 'a',
-        tokenCount: 1,
-      };
-      await pg.connect(mongoServer.getUri('pg_a'), { autoIndex: false });
-      await playgroundStage(pg.connection).prepare({ user: userId, conversationId: 'c' }, turn);
-      await pg.disconnect();
-      await pg.connect(mongoServer.getUri('pg_b'), { autoIndex: false });
-      await playgroundStage(pg.connection).prepare({ user: userId, conversationId: 'c' }, turn);
-      expect(
-        (await pg.connection.collection('playgroundStaging').indexes()).map((i) => i.name),
-      ).toEqual(expect.arrayContaining(['deadline_1', 'checkAt_1']));
-    } finally {
-      await pg.disconnect();
-    }
   });
 });

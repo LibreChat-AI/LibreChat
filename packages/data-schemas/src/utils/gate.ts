@@ -12,10 +12,11 @@ import logger from '~/config/winston';
 const INDEX_WAIT_MS = 10_000;
 /** Ceiling on the growing delay between replacements of a build that never settles. */
 const MAX_STUCK_BUILD_MS = 60_000;
-/** Default overall startup budget for one-shot startup index checks across stuck-build retries. */
-const STARTUP_WAIT_MS = 30_000;
-/** Brief pause before retrying a stalled or transient startup index build. */
-const RETRY_SETTLE_MS = 50;
+/** Growing retry pauses for startup 40333 conflicts, network faults, and stalled attempts. */
+const STARTUP_BACKOFF_BASE_MS = 200;
+const STARTUP_BACKOFF_MAX_MS = 5_000;
+/** Interval between reminder logs while a startup or background index build is still waiting. */
+const STARTUP_LOG_INTERVAL_MS = 60_000;
 
 export class IndexesNotReadyError extends Error {
   readonly code = 'INDEXES_NOT_READY';
@@ -38,11 +39,12 @@ export interface IndexWait {
   buildWaitMs?: number;
 }
 
-export interface StartupIndexWait {
-  /** Overall startup wait budget across replacements and transient topology retries. */
-  startupWaitMs?: number;
-  /** Per-attempt wait before replacing a stalled build. */
-  buildWaitMs?: number;
+export function isRetryableIndexFailure(error: unknown): boolean {
+  return (
+    error instanceof IndexesNotReadyError ||
+    isIndexBuildInProgress(error) ||
+    isTransientTopologyError(error)
+  );
 }
 
 /**
@@ -57,11 +59,8 @@ export function createIndexGate(
 ): (wait?: IndexWait) => Promise<void> {
   let pending: Promise<void> | null = null;
   let settled = false;
-  let resolveReady!: () => void;
-  /** Resolves once any attempt (original or replacement) finishes, avoiding chained races. */
-  const firstSuccess = new Promise<void>((resolve) => {
-    resolveReady = resolve;
-  });
+  /** Active replacement waiters woken if an earlier slow attempt finishes first. */
+  const waiters = new Set<() => void>();
   /** When a build that is still pending counts as stuck; infinite once it succeeds. */
   let stuckAt = 0;
   let currentStuckMs = 0;
@@ -76,7 +75,7 @@ export function createIndexGate(
     buildWaitMs?: number,
   ): { build: Promise<void>; started: boolean } {
     if (settled) {
-      return { build: firstSuccess, started: false };
+      return { build: Promise.resolve(), started: false };
     }
     if (pending && Date.now() < stuckAt) {
       return { build: pending, started: false };
@@ -104,15 +103,23 @@ export function createIndexGate(
         `createIndexes(${label})`,
         settings,
       );
-      /** The replaced build may only be slow; its success still serves everyone waiting. */
-      running = Promise.race([rebuild, firstSuccess]);
+      /** The replaced build may only be slow; wake this attempt without leaving stale listeners. */
+      let wake!: () => void;
+      const earlierSuccess = new Promise<void>((resolve) => {
+        wake = resolve;
+        waiters.add(resolve);
+      });
+      running = Promise.race([rebuild, earlierSuccess]).finally(() => {
+        waiters.delete(wake);
+      });
     }
     const build: Promise<void> = running.then(
       () => {
         settled = true;
         stuckAt = Infinity;
-        pending = firstSuccess;
-        resolveReady();
+        pending = null;
+        for (const resolve of waiters) resolve();
+        waiters.clear();
       },
       (error) => {
         if (pending === build) {
@@ -152,44 +159,61 @@ export function createIndexGate(
   };
 }
 
-/**
- * Bounded startup gate backed by `createIndexGate`. Retries stalled builds, DocumentDB 40333
- * conflicts, and transient primary failovers until `startupWaitMs` so a stuck `Model.init()`
- * is replaced without hanging startup forever or running without required unique indexes.
- */
+/** Waits until indexes exist or fail permanently, replacing hung attempts and backing off transient faults. */
+export async function waitForIndexGate(
+  gate: (wait?: IndexWait) => Promise<void>,
+  getLabel: () => string,
+  {
+    buildWaitMs = INDEX_WAIT_MS,
+    shouldStop,
+    unrefTimers = false,
+  }: { buildWaitMs?: number; shouldStop?: () => boolean; unrefTimers?: boolean } = {},
+): Promise<void> {
+  const startedAt = Date.now();
+  let lastLogAt = startedAt;
+  let stalls = 0;
+  let transientAttempts = 0;
+
+  while (!shouldStop?.()) {
+    try {
+      await gate({ waitMs: Math.min(buildWaitMs * 2 ** stalls, MAX_STUCK_BUILD_MS), buildWaitMs });
+      return;
+    } catch (error) {
+      if (!isRetryableIndexFailure(error)) throw error;
+      if (shouldStop?.()) return;
+      const now = Date.now();
+      if (now - lastLogAt >= STARTUP_LOG_INTERVAL_MS) {
+        lastLogAt = now;
+        logger.warn(
+          `[indexGate] Still waiting for indexes of ${getLabel()} (${Math.round((now - startedAt) / 1000)}s elapsed)`,
+        );
+      }
+      const attempt = error instanceof IndexesNotReadyError ? ++stalls : ++transientAttempts;
+      const delayMs = Math.min(
+        STARTUP_BACKOFF_BASE_MS * 2 ** (attempt - 1),
+        STARTUP_BACKOFF_MAX_MS,
+      );
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delayMs);
+        if (unrefTimers) timer.unref?.();
+      });
+    }
+  }
+}
+
+/** Startup gate with no total deadline while a build can still succeed; permanent errors fail at once. */
 export function createStartupIndexGate(
   models: () => Indexed | Indexed[],
   options: IndexBuildOptions = {},
-): (wait?: StartupIndexWait) => Promise<void> {
-  const gate = createIndexGate(models, options);
-  const label = () =>
+): (wait?: { buildWaitMs?: number }) => Promise<void> {
+  const gate = createIndexGate(models, { peerBuildDeadlineMs: 0, ...options });
+  const getLabel = () =>
     [models()]
       .flat()
       .map((target) => target.modelName)
       .join(', ');
-  return async function ensure({
-    startupWaitMs = STARTUP_WAIT_MS,
-    buildWaitMs = INDEX_WAIT_MS,
-  }: StartupIndexWait = {}): Promise<void> {
-    const deadline = Date.now() + startupWaitMs;
-    for (;;) {
-      const left = deadline - Date.now();
-      if (left <= 0) throw new IndexesNotReadyError(label(), startupWaitMs);
-      try {
-        await gate({ waitMs: Math.min(left, buildWaitMs), buildWaitMs });
-        return;
-      } catch (error) {
-        const retryable =
-          error instanceof IndexesNotReadyError ||
-          isIndexBuildInProgress(error) ||
-          isTransientTopologyError(error);
-        const remaining = deadline - Date.now();
-        if (!retryable) throw error;
-        if (remaining <= 0) throw new IndexesNotReadyError(label(), startupWaitMs);
-        await new Promise((resolve) => setTimeout(resolve, Math.min(RETRY_SETTLE_MS, remaining)));
-      }
-    }
-  };
+  return ({ buildWaitMs = INDEX_WAIT_MS } = {}) =>
+    waitForIndexGate(gate, getLabel, { buildWaitMs });
 }
 
 /**

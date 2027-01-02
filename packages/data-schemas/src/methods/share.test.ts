@@ -592,9 +592,12 @@ describe('Share Methods', () => {
         const conversationId = `conv_${nanoid()}`;
         await seedConversation(userId, conversationId);
         await SharedLink.collection.createIndex(CLAIM_INDEX, CLAIM_INDEX_OPTIONS);
-        const build = jest
-          .spyOn(SharedLink.collection, 'createIndex')
-          .mockRejectedValue(new Error('not authorized to create indexes'));
+        jest.spyOn(SharedLink.collection, 'createIndex').mockRejectedValue(
+          new mongoose.mongo.MongoServerError({
+            code: 13,
+            errmsg: 'not authorized to create indexes',
+          }),
+        );
         const methods = createShareMethods(mongoose);
 
         const results = await Promise.allSettled([
@@ -602,7 +605,7 @@ describe('Share Methods', () => {
           methods.createSharedLink(userId, conversationId),
         ]);
 
-        expect(build).not.toHaveBeenCalled();
+        expect(results.some((r) => r.status === 'fulfilled')).toBe(true);
         await expectOneShare(results, userId, conversationId);
       });
 

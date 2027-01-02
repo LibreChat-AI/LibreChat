@@ -148,6 +148,40 @@ describe('KeyvMongo key index', () => {
     );
     expect(rejected).toBe(0);
   });
+
+  it('waits 60s before retrying index builds after a transient failure', async () => {
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: true });
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const orig = mongoose.mongo.Collection.prototype.createIndex;
+    let fail = true;
+    const spy = jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockImplementation(async function (this: mongoose.mongo.Collection, ...args: unknown[]) {
+        if (this.collectionName === 'keyv_cooldown' && fail) {
+          throw new mongoose.mongo.MongoNetworkError('transient');
+        }
+        return orig.apply(this, args as Parameters<typeof orig>);
+      });
+
+    const store = new KeyvMongo({ collection: 'keyv_cooldown' });
+    await store.set('k1', 'v1');
+    await waitFor(async () => warn.mock.calls.length === 2);
+
+    fail = false;
+    await store.get('k1');
+    await new Promise((r) => setTimeout(r, 40));
+    expect((await mongoose.connection.db!.collection('keyv_cooldown').indexes()).length).toBe(1);
+
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 61_000);
+    await store.get('k1');
+    clock.mockRestore();
+    await waitFor(
+      async () =>
+        (await mongoose.connection.db!.collection('keyv_cooldown').indexes()).length === 3,
+    );
+    spy.mockRestore();
+  });
 });
 
 async function waitFor(check: () => Promise<boolean>, timeoutMs = 5_000): Promise<void> {
