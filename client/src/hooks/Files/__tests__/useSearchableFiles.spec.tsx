@@ -2,7 +2,13 @@ import { RecoilRoot } from 'recoil';
 import { renderHook } from '@testing-library/react';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { TConversation, TEphemeralAgent, TFile, TMessage } from 'librechat-data-provider';
+import type {
+  TFile,
+  TMessage,
+  TConversation,
+  TStartupConfig,
+  TEphemeralAgent,
+} from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ExtendedFile } from '~/common';
 import useSearchableFiles from '../useSearchableFiles';
@@ -42,7 +48,7 @@ interface Case {
   composer?: string;
   projectFiles?: string[];
   excluded?: string[];
-  ragEnabled?: boolean;
+  startup?: Partial<TStartupConfig>;
 }
 
 function shows({
@@ -51,7 +57,7 @@ function shows({
   projectFiles,
   excluded = [],
   latest = 'reply',
-  ragEnabled = true,
+  startup = { fileSearchOffered: true },
   endpoint = 'openAI',
 }: Case): boolean {
   const client = new QueryClient();
@@ -60,9 +66,7 @@ function shows({
   client.setQueryData([QueryKeys.project, 'project-1'], { file_ids: projectFiles });
   jest
     .spyOn(dataProvider, 'useGetStartupConfig')
-    .mockReturnValue({ data: { ragEnabled } } as ReturnType<
-      typeof dataProvider.useGetStartupConfig
-    >);
+    .mockReturnValue({ data: startup } as ReturnType<typeof dataProvider.useGetStartupConfig>);
   jest.spyOn(Providers, 'useFileMapContext').mockReturnValue(fileMap);
   jest.spyOn(Providers, 'useChatContext').mockReturnValue({
     latestMessageId: latest,
@@ -94,7 +98,8 @@ describe('useSearchableFiles', () => {
     ['a file left out of the chat', { excluded: ['indexed'] }, false],
     ['a choice of the person', { choice: false }, false],
     ['a saved agent', { endpoint: 'agents' }, false],
-    ['a server without a RAG API', { ragEnabled: false }, false],
+    ['a deployment that offers no search', { startup: { fileSearchOffered: false } }, false],
+    ['an older server, which does not say', { startup: { ragEnabled: true } }, false],
   ])('knows %s', (_label, input, expected) => {
     expect(shows(input)).toBe(expected);
   });

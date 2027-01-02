@@ -120,6 +120,7 @@ afterEach(() => {
   delete process.env.ALLOW_ACCOUNT_DELETION;
   delete process.env.ALLOW_EMAIL_CHANGE;
   delete process.env.RAG_API_URL;
+  delete process.env.RAG_USE_FULL_CONTEXT;
   delete process.env.ADMIN_PANEL_URL;
   delete process.env.ENABLE_INSIGHTS;
   delete process.env.ANALYTICS_GTM_ID;
@@ -565,6 +566,24 @@ describe('GET /api/config', () => {
       const anonymous = await request(createApp()).get('/api/config');
       expect(anonymous.statusCode).toBe(200);
       expect(anonymous.body).not.toHaveProperty('ragEnabled');
+    });
+
+    it('says whether a direct chat with files gets File Search while nobody has chosen', async () => {
+      const agents = { capabilities: ['file_search'] };
+      const offered = async (config = {}) => {
+        mockGetAppConfig.mockResolvedValue({ ...baseAppConfig, endpoints: { agents }, ...config });
+        const { body } = await request(createApp(mockUser)).get('/api/config');
+        return body.fileSearchOffered;
+      };
+      expect(await offered()).toBe(false);
+
+      process.env.RAG_API_URL = 'http://rag.internal:8000';
+      expect(await offered()).toBe(true);
+      expect(await offered({ endpoints: { agents: { capabilities: [] } } })).toBe(false);
+      expect(await offered({ config: { outputProtection: { version: 1 } } })).toBe(false);
+
+      process.env.RAG_USE_FULL_CONTEXT = 'true';
+      expect(await offered()).toBe(false);
     });
 
     it('drops a policy link that would run script and keeps the rest of the interface', async () => {

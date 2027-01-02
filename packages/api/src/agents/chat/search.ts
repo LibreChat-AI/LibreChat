@@ -9,8 +9,8 @@ import {
   resolveSpecUserToggle,
   hasToolResourceDestination,
 } from 'librechat-data-provider';
+import type { AppConfig, FileMethods } from '@librechat/data-schemas';
 import type { Agent, TModelSpec } from 'librechat-data-provider';
-import type { FileMethods } from '@librechat/data-schemas';
 import type { createRagContextHandlers } from '~/files/rag/context';
 import type { TurnCaller, TurnScope } from '../scope';
 import type { ThreadMessage } from '~/utils/message';
@@ -64,6 +64,24 @@ interface FileSearch {
 }
 
 /**
+ * Whether the deployment gives a direct chat with files the tool while nobody has chosen. The
+ * startup config carries it too, so the switch shows what the turn does.
+ */
+export function isFileSearchOffered(
+  config: Pick<AppConfig, 'config' | 'endpoints'>,
+  rag: RagSettings,
+): boolean {
+  const capabilities = config.endpoints?.[EModelEndpoint.agents]?.capabilities;
+  return (
+    isRagEnabled(rag.url) &&
+    !isEnabled(rag.fullContext) &&
+    /** Answers checked as plain text are withheld once they hold a tool call. */
+    config.config?.outputProtection == null &&
+    capabilities?.includes(AgentCapabilities.file_search) === true
+  );
+}
+
+/**
  * Decides how a chat without a saved agent searches its files. On: the tool. Off, chosen by the
  * person or the model spec: nothing. Not chosen: the tool, if there is something to search. It
  * always takes the File Search capability and permission.
@@ -79,15 +97,8 @@ export function createFileSearch({
   const choice = resolveSpecUserToggle(toggle, modelSpec, 'file_search') ?? modelSpec?.fileSearch;
   const direct = !isAgentsEndpoint(endpoint);
   const fullContext = isEnabled(rag.fullContext);
-  const capabilities = scope.config.endpoints?.[EModelEndpoint.agents]?.capabilities;
   const reads =
-    direct &&
-    !fullContext &&
-    isRagEnabled(rag.url) &&
-    (choice === undefined || compares) &&
-    /** Answers checked as plain text are withheld once they hold a tool call. */
-    scope.config.config?.outputProtection == null &&
-    capabilities?.includes(AgentCapabilities.file_search) === true;
+    direct && (choice === undefined || compares) && isFileSearchOffered(scope.config, rag);
 
   return {
     async find({ project, conversation, requestFiles, conversationId, parentMessageId }, db) {

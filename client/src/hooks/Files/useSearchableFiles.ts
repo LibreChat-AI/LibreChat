@@ -28,7 +28,7 @@ export default function useSearchableFiles(): boolean {
   const { data: exclusion } = useFileExclusionQuery(conversationId, { enabled: false });
   const undecided =
     choice === undefined &&
-    startupConfig?.ragEnabled === true &&
+    startupConfig?.fileSearchOffered === true &&
     conversation?.endpoint != null &&
     !isAgentsEndpoint(conversation.endpoint);
 
