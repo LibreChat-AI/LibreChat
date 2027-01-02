@@ -343,7 +343,10 @@ export async function settleIndexes(model: IndexedModel, acceptExisting = true):
       return;
     } catch (error) {
       if (acceptExisting && isPermissionOrNameConflict(error) && model.schema && model.collection) {
-        const missing = await findMissingIndexes(model).catch(() => null);
+        const missing = await findMissingIndexes(model).catch((checkError: unknown) => {
+          if (isTransientTopologyError(checkError)) throw checkError;
+          return null;
+        });
         if (missing !== null && missing.length === 0) return;
       }
       throw error;

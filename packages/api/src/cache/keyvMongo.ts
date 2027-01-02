@@ -1,7 +1,12 @@
 import mongoose from 'mongoose';
 import { EventEmitter } from 'events';
 import { GridFSBucket } from 'mongodb';
-import { buildIndexWithRetry, isPermanentIndexError, logger } from '@librechat/data-schemas';
+import {
+  logger,
+  buildIndexWithRetry,
+  isPermanentIndexError,
+  isTransientTopologyError,
+} from '@librechat/data-schemas';
 import type { Db, Collection, ReadPreference, IndexDescriptionInfo } from 'mongodb';
 
 interface KeyvMongoOptions {
@@ -24,13 +29,65 @@ interface CollectionClient {
 
 type Client = GridFSClient | CollectionClient;
 
+interface IndexState {
+  inFlight: Promise<void> | null;
+  retryAfter: number;
+}
+
+interface StoreIndexState {
+  key: IndexState;
+  expiry: IndexState;
+  awaitingKey: boolean;
+}
+
 const storeMap = new Map<string, Client>();
-/** Bounds one background peer-build wait so a stuck DocumentDB slot never pins the task open; fixed because KeyvMongo serves traffic unindexed and retries later. */
+/** Bounds one background peer-build wait and how long expiry waits for an open key build; fixed because KeyvMongo serves traffic unindexed and retries later. */
 const KEYV_INDEX_PEER_DEADLINE_MS = 60_000;
-/** Prevents transient index errors from restarting both builds on every cache read or write; fixed because background cache indexing needs no operator setting. */
+/** Prevents transient index errors from restarting failed builds on every cache read or write; fixed because background cache indexing needs no operator setting. */
 const KEYV_INDEX_RETRY_COOLDOWN_MS = 60_000;
-const indexingStores = new WeakMap<Collection, Promise<void>>();
-const retryAfter = new WeakMap<Collection, number>();
+const storeIndexState = new WeakMap<Collection, StoreIndexState>();
+
+const getIndexState = (store: Collection): StoreIndexState => {
+  let state = storeIndexState.get(store);
+  if (!state) {
+    state = {
+      key: { inFlight: null, retryAfter: 0 },
+      expiry: { inFlight: null, retryAfter: 0 },
+      awaitingKey: false,
+    };
+    storeIndexState.set(store, state);
+  }
+  return state;
+};
+
+const launchIndex = (
+  slot: IndexState,
+  build: () => Promise<unknown>,
+  warnMessage: string,
+): Promise<void> | null => {
+  if (slot.inFlight || slot.retryAfter > Date.now()) {
+    return null;
+  }
+  const task = build()
+    .then(
+      () => {
+        slot.retryAfter = Infinity;
+      },
+      (error: unknown) => {
+        slot.retryAfter = isPermanentIndexError(error)
+          ? Infinity
+          : Date.now() + KEYV_INDEX_RETRY_COOLDOWN_MS;
+        logger.warn(warnMessage, error);
+      },
+    )
+    .finally(() => {
+      if (slot.inFlight === task) {
+        slot.inFlight = null;
+      }
+    });
+  slot.inFlight = task;
+  return task;
+};
 
 /** Whether every lookup by `key` can use this index. */
 const servesKey = ({
@@ -52,7 +109,10 @@ const servesKey = ({
  * version may have left a unique `key_1`, which makes the database refuse ours.
  */
 async function acceptExisting(store: Collection, refusal: unknown): Promise<void> {
-  const existing = await store.indexes().catch(() => []);
+  const existing = await store.indexes().catch((checkError: unknown) => {
+    if (isTransientTopologyError(checkError)) throw checkError;
+    return [];
+  });
   if (!existing.some(servesKey)) throw refusal;
 }
 
@@ -306,42 +366,55 @@ class KeyvMongoCustom extends EventEmitter {
   }
 
   private ensureStoreIndexes(store: Collection, collection: string): void {
-    if (indexingStores.has(store) || (retryAfter.get(store) ?? 0) > Date.now()) {
-      return;
-    }
+    const state = getIndexState(store);
     const options = { peerBuildDeadlineMs: KEYV_INDEX_PEER_DEADLINE_MS };
-    /** Build sequentially so single-index-build engines (DocumentDB) never reject the second. */
-    const task = (async () => {
-      let retryLater = false;
-      const run = async (work: Promise<unknown>, msg: string) => {
-        try {
-          await work;
-        } catch (error: unknown) {
-          if (!isPermanentIndexError(error)) retryLater = true;
-          logger.warn(msg, error);
-        }
-      };
-      await run(
+    const startExpiry = () => {
+      launchIndex(
+        state.expiry,
+        () =>
+          buildIndexWithRetry(
+            () => store.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+            `KeyvMongo "${collection}" expiry index`,
+            options,
+          ),
+        `[KeyvMongo] Could not add expiry index to "${collection}"`,
+      );
+    };
+
+    /** Build key before expiry so single-index-build engines (DocumentDB) stay serialized normally. */
+    const keyTask = launchIndex(
+      state.key,
+      () =>
         buildIndexWithRetry(
           () => store.createIndex({ key: 1 }).catch((error) => acceptExisting(store, error)),
           `KeyvMongo "${collection}" key index`,
           options,
         ),
-        `[KeyvMongo] Could not index "${collection}" by key`,
-      );
-      await run(
-        buildIndexWithRetry(
-          () => store.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-          `KeyvMongo "${collection}" expiry index`,
-          options,
-        ),
-        `[KeyvMongo] Could not add expiry index to "${collection}"`,
-      );
-      retryAfter.set(store, retryLater ? Date.now() + KEYV_INDEX_RETRY_COOLDOWN_MS : Infinity);
-    })().finally(() => {
-      if (indexingStores.get(store) === task) indexingStores.delete(store);
+      `[KeyvMongo] Could not index "${collection}" by key`,
+    );
+
+    if (!keyTask) {
+      if (!state.awaitingKey) {
+        startExpiry();
+      }
+      return;
+    }
+
+    if (state.expiry.inFlight || state.expiry.retryAfter === Infinity) {
+      return;
+    }
+
+    state.awaitingKey = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, KEYV_INDEX_PEER_DEADLINE_MS);
+      timer.unref?.();
     });
-    indexingStores.set(store, task);
+    void Promise.race([keyTask, deadline]).then(() => {
+      clearTimeout(timer);
+      state.awaitingKey = false;
+      startExpiry();
+    });
   }
 
   private isGridFSClient(client: Client): client is GridFSClient {

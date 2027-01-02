@@ -1240,4 +1240,35 @@ describe('index build wait', () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(secondRetried).toBe(false);
   });
+
+  it('retries code 13 when existing-index verification fails transiently, but fails permanently when refused', async () => {
+    const Schedule = mongoose.models.Schedule;
+    await Schedule.createIndexes();
+    const unauth = new mongoose.mongo.MongoServerError({ code: 13, errmsg: 'not authorized' });
+    const createSpy = jest.spyOn(Schedule, 'createIndexes').mockRejectedValue(unauth);
+
+    const db = mongoose.connection.db!;
+    const origCmd = db.command.bind(db);
+    let checks = 0;
+    const cmdSpy = jest.spyOn(db, 'command').mockImplementation(async (cmd, ...rest) => {
+      if ('listIndexes' in cmd && ++checks === 1) {
+        throw new mongoose.mongo.MongoNetworkError('transient verification error');
+      }
+      return origCmd(cmd, ...rest);
+    });
+    await expect(
+      createStartupIndexGate(() => Schedule)({ buildWaitMs: 100 }),
+    ).resolves.toBeUndefined();
+    expect(checks).toBeGreaterThanOrEqual(2);
+    cmdSpy.mockRestore();
+
+    createSpy.mockClear();
+    const refusedCheck = new mongoose.mongo.MongoServerError({
+      code: 13,
+      errmsg: 'not authorized to listIndexes',
+    });
+    jest.spyOn(db, 'command').mockRejectedValue(refusedCheck);
+    await expect(createStartupIndexGate(() => Schedule)({ buildWaitMs: 100 })).rejects.toBe(unauth);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+  });
 });

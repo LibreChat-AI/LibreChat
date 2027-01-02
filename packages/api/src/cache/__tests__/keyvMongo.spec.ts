@@ -19,6 +19,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  jest.useRealTimers();
   jest.restoreAllMocks();
   await mongoose.disconnect();
 });
@@ -172,15 +173,216 @@ describe('KeyvMongo key index', () => {
     await new Promise((r) => setTimeout(r, 40));
     expect((await mongoose.connection.db!.collection('keyv_cooldown').indexes()).length).toBe(1);
 
-    const now = Date.now();
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 61_000);
-    await store.get('k1');
-    clock.mockRestore();
-    await waitFor(
-      async () =>
-        (await mongoose.connection.db!.collection('keyv_cooldown').indexes()).length === 3,
-    );
+    const realNow = Date.now.bind(Date);
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + 61_000);
+    try {
+      await store.get('k1');
+      await waitFor(
+        async () =>
+          (await mongoose.connection.db!.collection('keyv_cooldown').indexes()).length === 3,
+      );
+    } finally {
+      clock.mockRestore();
+    }
     spy.mockRestore();
+  });
+
+  it.each(['normal', 'stalled-key', 'late-resolve', 'late-reject', 'transient-key'] as const)(
+    'bounds key wait, preserves order, avoids duplicate open commands, and clears timers (%s)',
+    async (mode) => {
+      await mongoose.connect(mongoServer.getUri(), { autoIndex: true });
+      jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const col = `keyv_mode_${mode}`;
+      const order: string[] = [];
+      let keyCalls = 0;
+      let expiryCalls = 0;
+      let resolveLateKey!: (name: string) => void;
+      let rejectLateKey!: (err: Error) => void;
+      const orig = mongoose.mongo.Collection.prototype.createIndex;
+      const origIndexes = mongoose.mongo.Collection.prototype.indexes;
+      const origUpdateOne = mongoose.mongo.Collection.prototype.updateOne;
+      const origFindOne = mongoose.mongo.Collection.prototype.findOne;
+      jest.spyOn(mongoose.mongo.Collection.prototype, 'indexes').mockImplementation(async function (
+        this: mongoose.mongo.Collection,
+        ...args: unknown[]
+      ) {
+        if (this.collectionName === col) return [];
+        return origIndexes.apply(this, args as Parameters<typeof origIndexes>);
+      });
+      jest
+        .spyOn(mongoose.mongo.Collection.prototype, 'updateOne')
+        .mockImplementation(async function (this: mongoose.mongo.Collection, ...args: unknown[]) {
+          if (this.collectionName === col) return { acknowledged: true } as never;
+          return origUpdateOne.apply(this, args as Parameters<typeof origUpdateOne>);
+        });
+      jest.spyOn(mongoose.mongo.Collection.prototype, 'findOne').mockImplementation(async function (
+        this: mongoose.mongo.Collection,
+        ...args: unknown[]
+      ) {
+        if (this.collectionName === col) return { key: 'k1', value: 'v1' } as never;
+        return origFindOne.apply(this, args as Parameters<typeof origFindOne>);
+      });
+
+      jest
+        .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+        .mockImplementation(async function (this: mongoose.mongo.Collection, ...args: unknown[]) {
+          if (this.collectionName !== col) {
+            return orig.apply(this, args as Parameters<typeof orig>);
+          }
+          const spec = args[0] as Record<string, unknown>;
+          const field = 'key' in spec ? 'key' : 'expiresAt';
+          order.push(field);
+          if (field === 'expiresAt') {
+            expiryCalls += 1;
+            if (mode === 'stalled-key' && expiryCalls === 1) {
+              throw new mongoose.mongo.MongoNetworkError('transient expiry error');
+            }
+            return 'expiresAt_1';
+          }
+          keyCalls += 1;
+          if (mode === 'normal') {
+            await new Promise((r) => setTimeout(r, 10));
+            return 'key_1';
+          }
+          if (mode === 'stalled-key') {
+            return new Promise<string>(() => undefined);
+          }
+          if ((mode === 'late-resolve' || mode === 'late-reject') && keyCalls === 1) {
+            return new Promise<string>((res, rej) => {
+              resolveLateKey = res;
+              rejectLateKey = rej;
+            });
+          }
+          if (mode === 'transient-key' && keyCalls === 1) {
+            throw new mongoose.mongo.MongoNetworkError('transient key error');
+          }
+          return 'key_1';
+        });
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        const store = new KeyvMongo({ collection: col });
+        await store.set('k1', 'v1');
+
+        if (mode === 'normal') {
+          await jest.advanceTimersByTimeAsync(20);
+          expect(order).toEqual(['key', 'expiresAt']);
+          expect(jest.getTimerCount()).toBe(0);
+          return;
+        }
+        if (mode === 'stalled-key') {
+          await store.get('k1');
+          expect([keyCalls, expiryCalls]).toEqual([1, 0]);
+          await jest.advanceTimersByTimeAsync(60_000);
+          expect([keyCalls, expiryCalls]).toEqual([1, 1]);
+          expect(jest.getTimerCount()).toBe(0);
+          await store.get('k1');
+          expect([keyCalls, expiryCalls]).toEqual([1, 1]);
+          await jest.advanceTimersByTimeAsync(60_000);
+          await store.get('k1');
+          await jest.advanceTimersByTimeAsync(10);
+          expect([keyCalls, expiryCalls]).toEqual([1, 2]);
+          expect(jest.getTimerCount()).toBe(0);
+          return;
+        }
+        if (mode === 'late-resolve') {
+          await jest.advanceTimersByTimeAsync(60_000);
+          expect(expiryCalls).toBe(1);
+          resolveLateKey('key_1');
+          await jest.advanceTimersByTimeAsync(61_000);
+          await store.get('k1');
+          expect([keyCalls, expiryCalls]).toEqual([1, 1]);
+          expect(jest.getTimerCount()).toBe(0);
+          return;
+        }
+        if (mode === 'late-reject') {
+          await jest.advanceTimersByTimeAsync(60_000);
+          expect(expiryCalls).toBe(1);
+          rejectLateKey(new mongoose.mongo.MongoNetworkError('late drop'));
+          await jest.advanceTimersByTimeAsync(1_000);
+          await store.get('k1');
+          expect(keyCalls).toBe(1);
+          await jest.advanceTimersByTimeAsync(60_000);
+          await store.get('k1');
+          await jest.advanceTimersByTimeAsync(10);
+          expect(keyCalls).toBe(2);
+          await store.get('k1');
+          expect([keyCalls, expiryCalls]).toEqual([2, 1]);
+          expect(jest.getTimerCount()).toBe(0);
+          return;
+        }
+        // transient-key
+        await jest.advanceTimersByTimeAsync(10);
+        expect(order).toEqual(['key', 'expiresAt']);
+        expect(jest.getTimerCount()).toBe(0);
+        await store.get('k1');
+        expect(keyCalls).toBe(1);
+        await jest.advanceTimersByTimeAsync(60_000);
+        await store.get('k1');
+        await jest.advanceTimersByTimeAsync(10);
+        expect([keyCalls, expiryCalls]).toEqual([2, 1]);
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('retries key index after transient acceptExisting error, but stops when check is refused', async () => {
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: true });
+    jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const unauth = new mongoose.mongo.MongoServerError({ code: 13, errmsg: 'not authorized' });
+    const origCreate = mongoose.mongo.Collection.prototype.createIndex;
+    const origIndexes = mongoose.mongo.Collection.prototype.indexes;
+
+    await mongoose.connection
+      .db!.collection('keyv_accept_transient')
+      .createIndex({ key: 1 }, { unique: true });
+    let createCalls = 0;
+    let indexCalls = 0;
+    jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockImplementation(async function (this: mongoose.mongo.Collection, ...args: unknown[]) {
+        if (
+          this.collectionName.startsWith('keyv_accept_') &&
+          'key' in (args[0] as Record<string, unknown>)
+        ) {
+          createCalls += 1;
+          throw unauth;
+        }
+        return origCreate.apply(this, args as Parameters<typeof origCreate>);
+      });
+    jest.spyOn(mongoose.mongo.Collection.prototype, 'indexes').mockImplementation(async function (
+      this: mongoose.mongo.Collection,
+      ...args: unknown[]
+    ) {
+      if (this.collectionName === 'keyv_accept_transient' && ++indexCalls === 1) {
+        throw new mongoose.mongo.MongoNetworkError('transient listIndexes');
+      }
+      if (this.collectionName === 'keyv_accept_refused') {
+        throw unauth;
+      }
+      return origIndexes.apply(this, args as Parameters<typeof origIndexes>);
+    });
+
+    const transientStore = new KeyvMongo({ collection: 'keyv_accept_transient' });
+    await transientStore.set('k1', 'v1');
+    await waitFor(async () => createCalls === 1 && indexCalls === 1);
+    const clock1 = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    await transientStore.get('k1');
+    clock1.mockRestore();
+    await waitFor(async () => createCalls === 2 && indexCalls === 2);
+
+    createCalls = 0;
+    const refusedStore = new KeyvMongo({ collection: 'keyv_accept_refused' });
+    await refusedStore.set('k1', 'v1');
+    await waitFor(async () => createCalls === 1);
+    await new Promise((r) => setTimeout(r, 40));
+    const clock2 = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    await refusedStore.get('k1');
+    clock2.mockRestore();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(createCalls).toBe(1);
   });
 });
 
