@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { logger } from '@librechat/data-schemas';
-import { createTestIdentity } from './certificate.helper';
+import { createTestChain, createTestIdentity } from './certificate.helper';
 import { createIdentityStore } from './identity';
 
 describe('signing identity', () => {
@@ -199,5 +199,138 @@ describe('signing identity', () => {
       Array(5).fill(expect.objectContaining({ key: other.key })),
     );
     expect(trials).toEqual([good.key, other.key]);
+  });
+
+  it.each([
+    ['expired', 'Old Intermediate', { fromDays: -30, toDays: -1 }, false, 2],
+    ['not_yet_valid', 'Future Intermediate', { fromDays: 5, toDays: 90 }, false, 2],
+    ['expired', 'Old Top Intermediate', { fromDays: -30, toDays: -1 }, true, 2],
+  ] as const)(
+    'rejects a chain with a %s intermediate (%s), keeps the previous pair on renewal, and names its place and subject',
+    async (code, subject, dates, reversed, expectedPlace) => {
+      const bad = createTestChain({
+        intermediates: reversed
+          ? [
+              { subject: 'Current Intermediate', fromDays: -10, toDays: 90 },
+              { subject, ...dates },
+            ]
+          : [{ subject, ...dates }],
+      });
+      const chain = reversed
+        ? [bad.leaf, bad.intermediates[1], bad.intermediates[0]].join('')
+        : bad.chain;
+
+      await write(bad.key, chain);
+      const cold = createIdentityStore(
+        () => paths,
+        async () => true,
+      );
+      await expect(cold.load()).resolves.toBeNull();
+      await expect(cold.load()).resolves.toBeNull();
+      expect(logs).toEqual([
+        expect.stringMatching(
+          new RegExp(
+            `Images are not signed:.*certificate ${expectedPlace} \\("${subject}"\\).*\\(${code}\\)`,
+          ),
+        ),
+      ]);
+      expect(logs[0]).not.toContain(folder);
+      expect(logs[0]).not.toContain('BEGIN');
+
+      logs = [];
+      await write(good.key, good.chain);
+      const hot = createIdentityStore(
+        () => paths,
+        async () => true,
+      );
+      await expect(hot.load()).resolves.toMatchObject({ key: good.key });
+      await write(bad.key, chain);
+      await fs.utimes(paths.chain, 10, 10);
+      await expect(hot.load()).resolves.toMatchObject({ key: good.key });
+      await expect(hot.load()).resolves.toMatchObject({ key: good.key });
+      expect(logs).toEqual([
+        expect.stringMatching(
+          new RegExp(
+            `Keeping the previous certificate:.*certificate ${expectedPlace} \\("${subject}"\\).*\\(${code}\\)`,
+          ),
+        ),
+      ]);
+    },
+  );
+
+  it('warns on the earliest chain expiry, respects clock edges, and stops signing when an intermediate expires while running', async () => {
+    const dayMs = 86_400_000;
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    const validFrom = base + 5_000;
+    const validTo = base + 10 * dayMs;
+    const chain = createTestChain({
+      now: base,
+      leaf: { subject: 'Long Leaf', from: base - dayMs, to: base + 90 * dayMs },
+      intermediates: [{ subject: 'Soon Intermediate', from: validFrom, to: validTo }],
+    });
+    await write(chain.key, chain.chain);
+
+    let clock = validFrom - 1;
+    jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    const store = createIdentityStore(
+      () => paths,
+      async () => true,
+    );
+
+    await expect(store.load()).resolves.toBeNull();
+    expect(logs).toEqual([
+      expect.stringMatching(/certificate 2 \("Soon Intermediate"\).*\(not_yet_valid\)/),
+    ]);
+
+    logs = [];
+    clock = validFrom;
+    await expect(store.load()).resolves.toMatchObject({ key: chain.key, notAfter: validTo });
+    expect(logs).toEqual([
+      expect.stringMatching(/Certificate 2 \("Soon Intermediate"\).*expires in 10 day\(s\)/),
+    ]);
+
+    logs = [];
+    clock = validTo - 1;
+    await expect(store.load()).resolves.toMatchObject({ key: chain.key, notAfter: validTo });
+    expect(logs).toEqual([
+      expect.stringMatching(/Certificate 2 \("Soon Intermediate"\).*expires in 1 day\(s\)/),
+    ]);
+
+    logs = [];
+    clock = validTo;
+    await expect(store.load()).resolves.toBeNull();
+    await expect(store.load()).resolves.toBeNull();
+    expect(logs).toEqual([
+      expect.stringMatching(
+        /Images are not signed:.*certificate 2 \("Soon Intermediate"\).*\(expired\)/,
+      ),
+    ]);
+  });
+
+  it('ignores expired roots, duplicate intermediates and unrelated extra certificates', async () => {
+    const valid = createTestChain({
+      leaf: { subject: 'Valid Leaf', fromDays: -1, toDays: 90 },
+      intermediates: [{ subject: 'Valid Intermediate', fromDays: -10, toDays: 60 }],
+      root: { subject: 'Expired Root', fromDays: -30, toDays: -1 },
+    });
+    const unrelated = createTestChain({
+      intermediates: [{ subject: 'Unrelated Expired', fromDays: -30, toDays: -1 }],
+    });
+
+    for (const [age, pem] of [
+      [1, valid.chain + valid.root],
+      [2, valid.leaf + valid.intermediates[0] + valid.intermediates[0]],
+      [3, valid.chain + unrelated.intermediates[0]],
+    ] as const) {
+      logs = [];
+      await write(valid.key, pem);
+      await fs.utimes(paths.chain, age, age);
+      const store = createIdentityStore(
+        () => paths,
+        async () => true,
+      );
+      await expect(store.load()).resolves.toMatchObject({ key: valid.key });
+      expect(logs).toEqual([]);
+    }
   });
 });

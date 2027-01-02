@@ -124,6 +124,85 @@ export function createTestIdentity(
   };
 }
 
+export interface TestCertificateDates {
+  subject?: string;
+  fromDays?: number;
+  toDays?: number;
+  from?: number;
+  to?: number;
+}
+
+/**
+ * Builds a throwaway signing key, leaf, intermediates (in file order: leaf's direct issuer first)
+ * and self-signed root for chain tests.
+ */
+export function createTestChain(
+  options: {
+    leaf?: TestCertificateDates;
+    intermediates?: TestCertificateDates[];
+    root?: TestCertificateDates;
+    now?: number;
+  } = {},
+): { key: string; leaf: string; intermediates: string[]; root: string; chain: string } {
+  const pair = () => generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const now = options.now ?? Date.now();
+  const bounds = (
+    spec: TestCertificateDates | undefined,
+    defaultFrom: number,
+    defaultTo: number,
+  ) => ({
+    from: spec?.from ?? now + (spec?.fromDays ?? defaultFrom) * DAY_MS,
+    to: spec?.to ?? now + (spec?.toDays ?? defaultTo) * DAY_MS,
+  });
+
+  const rootPair = pair();
+  const rootSubject = options.root?.subject ?? AUTHORITY;
+  const rootIssuer = { name: rootSubject, ...rootPair };
+  const root = certify({
+    issuer: rootIssuer,
+    ca: true,
+    subject: rootSubject,
+    key: rootPair.publicKey,
+    ...bounds(options.root, -1000, 1000),
+  });
+
+  const specs = options.intermediates ?? [];
+  let issuer = rootIssuer;
+  const intermediates: string[] = [];
+  for (let i = specs.length - 1; i >= 0; i--) {
+    const spec = specs[i];
+    const subject = spec.subject ?? `Intermediate ${i + 1}`;
+    const keyPair = pair();
+    intermediates.unshift(
+      certify({
+        issuer,
+        ca: true,
+        subject,
+        key: keyPair.publicKey,
+        ...bounds(spec, -30, 365),
+      }),
+    );
+    issuer = { name: subject, ...keyPair };
+  }
+
+  const leafPair = pair();
+  const leaf = certify({
+    issuer,
+    ca: false,
+    subject: options.leaf?.subject ?? 'Test Signer',
+    key: leafPair.publicKey,
+    ...bounds(options.leaf, -1, 90),
+  });
+
+  return {
+    key: leafPair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    leaf,
+    intermediates,
+    root,
+    chain: [leaf, ...intermediates].join(''),
+  };
+}
+
 /** Answers an RFC 3161 query the way a time stamp server does, with `at` as the time it states. */
 export function createTestStamp(query: Buffer, at: number): Buffer {
   const { key, chain } = createTestIdentity(-1, 90, { usage: TIME_STAMPING });

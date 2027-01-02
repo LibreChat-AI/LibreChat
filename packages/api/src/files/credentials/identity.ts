@@ -45,8 +45,26 @@ const PROBLEMS: Record<IdentityProblem, string> = {
 const DAY_MS = 86_400_000;
 const EXPIRY_WARNING_MS = 30 * DAY_MS;
 const MAX_FILE_BYTES = 64 * 1024;
+const MAX_NAME_LENGTH = 120;
 /** A file this fresh may change again without its size or time showing it, so it is read again. */
 const SETTLE_MS = 2_000;
+
+interface CertificateLabel {
+  /** 1-based position in the PEM certificate file. */
+  place: number;
+  name?: string;
+}
+
+interface LoadedIdentity {
+  identity: SigningIdentity;
+  /** The certificate in the signing chain with the earliest `notAfter`. */
+  expiring: CertificateLabel;
+}
+
+interface IdentityFailure {
+  code: IdentityProblem;
+  certificate?: CertificateLabel;
+}
 
 const CURVES: Record<string, SigningAlgorithm | undefined> = {
   prime256v1: 'es256',
@@ -61,7 +79,10 @@ const REFUSALS: Partial<Record<UnsignedCode, IdentityProblem>> = {
 };
 
 class IdentityError extends Error {
-  constructor(readonly code: IdentityProblem) {
+  constructor(
+    readonly code: IdentityProblem,
+    readonly certificate?: CertificateLabel,
+  ) {
     super(code);
   }
 }
@@ -72,6 +93,145 @@ function attempt<T>(code: IdentityProblem, read: () => T): T {
   } catch {
     throw new IdentityError(code);
   }
+}
+
+function sanitizeName(value: string): string | undefined {
+  let clean = '';
+  let spaced = false;
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) {
+      if (!spaced) {
+        clean += ' ';
+        spaced = true;
+      }
+      continue;
+    }
+    clean += char;
+    spaced = false;
+  }
+  clean = clean.trim();
+  if (!clean) {
+    return undefined;
+  }
+  return clean.length > MAX_NAME_LENGTH ? `${clean.slice(0, MAX_NAME_LENGTH - 3)}...` : clean;
+}
+
+function certificateName(certificate: X509Certificate): string | undefined {
+  const fields = certificate.subject
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (const prefix of ['CN=', 'O=', 'OU=']) {
+    for (const line of fields) {
+      if (line.startsWith(prefix)) {
+        const value = sanitizeName(line.slice(prefix.length));
+        if (value) {
+          return value;
+        }
+      }
+    }
+  }
+  for (const field of fields) {
+    const eq = field.indexOf('=');
+    const value = sanitizeName(eq === -1 ? field : field.slice(eq + 1));
+    if (value) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function describeCertificate({ place, name }: CertificateLabel): string {
+  return name ? `certificate ${place} ("${name}")` : `certificate ${place}`;
+}
+
+function describeProblem({ code, certificate }: IdentityFailure): string {
+  if (certificate && code === 'not_yet_valid') {
+    return `${describeCertificate(certificate)} in the certificate file is not valid yet`;
+  }
+  if (certificate && code === 'expired') {
+    return `${describeCertificate(certificate)} in the certificate file has expired`;
+  }
+  return PROBLEMS[code];
+}
+
+function verifySignature(certificate: X509Certificate, issuer: X509Certificate): boolean {
+  try {
+    return certificate.verify(issuer.publicKey);
+  } catch {
+    return false;
+  }
+}
+
+function isIssuedBy(certificate: X509Certificate, issuer: X509Certificate): boolean {
+  return certificate.checkIssued(issuer) && verifySignature(certificate, issuer);
+}
+
+function isSelfSignedRoot(certificate: X509Certificate): boolean {
+  return certificate.ca && isIssuedBy(certificate, certificate);
+}
+
+/**
+ * Walks from the signing certificate (place 1) up through its issuers in the file, regardless of
+ * their order. Stops before any self-signed root, because readers anchor against their own trust
+ * store and an expired root in the file must not stop signing. Exact duplicates and unrelated
+ * certificates outside the signing chain are ignored.
+ */
+function collectChain(
+  certificates: X509Certificate[],
+): { certificate: X509Certificate; label: CertificateLabel }[] {
+  const unique: { certificate: X509Certificate; place: number }[] = [];
+  const fingerprints = new Set<string>();
+  for (let i = 0; i < certificates.length; i++) {
+    const certificate = certificates[i];
+    const fingerprint = certificate.fingerprint256;
+    if (i > 0 && fingerprints.has(fingerprint)) {
+      continue;
+    }
+    fingerprints.add(fingerprint);
+    unique.push({ certificate, place: i + 1 });
+  }
+
+  const leaf = unique[0].certificate;
+  const chain = [{ certificate: leaf, label: { place: 1, name: certificateName(leaf) } }];
+  if (isSelfSignedRoot(leaf)) {
+    return chain;
+  }
+
+  const visited = new Set<number>([0]);
+  let current = leaf;
+  while (true) {
+    const candidates: number[] = [];
+    for (let i = 1; i < unique.length; i++) {
+      if (!visited.has(i) && isIssuedBy(current, unique[i].certificate)) {
+        candidates.push(i);
+      }
+    }
+    if (
+      candidates.length === 0 ||
+      candidates.some((i) => isSelfSignedRoot(unique[i].certificate))
+    ) {
+      break;
+    }
+    const nextIndex = candidates[0];
+    visited.add(nextIndex);
+    const next = unique[nextIndex];
+    current = next.certificate;
+    chain.push({
+      certificate: current,
+      label: { place: next.place, name: certificateName(current) },
+    });
+  }
+  return chain;
+}
+
+function parseTime(certificate: X509Certificate, field: 'validFromDate' | 'validToDate'): number {
+  const time = certificate[field].getTime();
+  if (!Number.isFinite(time)) {
+    throw new IdentityError('invalid_certificate');
+  }
+  return time;
 }
 
 function resolveAlgorithm(key: KeyObject): SigningAlgorithm {
@@ -89,27 +249,36 @@ function resolveAlgorithm(key: KeyObject): SigningAlgorithm {
   return curve;
 }
 
-function parseIdentity(key: string, chain: string): SigningIdentity {
-  const [certificate] = attempt('invalid_certificate', () => {
-    const certificates = splitChain(chain).map((pem) => new X509Certificate(pem));
-    if (certificates.length === 0) {
+function parseIdentity(key: string, chain: string, now: number): LoadedIdentity {
+  const certificates = attempt('invalid_certificate', () => {
+    const parsed = splitChain(chain).map((pem) => new X509Certificate(pem));
+    if (parsed.length === 0) {
       throw new Error('No certificate');
     }
-    return certificates;
+    return parsed;
   });
   const privateKey = attempt('invalid_key', () => createPrivateKey(key));
   const alg = resolveAlgorithm(privateKey);
-  if (!certificate.checkPrivateKey(privateKey)) {
+  if (!certificates[0].checkPrivateKey(privateKey)) {
     throw new IdentityError('mismatch');
   }
-  if (Date.parse(certificate.validFrom) > Date.now()) {
-    throw new IdentityError('not_yet_valid');
+  const entries = collectChain(certificates);
+  let notAfter = Infinity;
+  let expiring = entries[0].label;
+  for (const { certificate, label } of entries) {
+    if (parseTime(certificate, 'validFromDate') > now) {
+      throw new IdentityError('not_yet_valid', label);
+    }
+    const validTo = parseTime(certificate, 'validToDate');
+    if (validTo <= now) {
+      throw new IdentityError('expired', label);
+    }
+    if (validTo < notAfter) {
+      notAfter = validTo;
+      expiring = label;
+    }
   }
-  const notAfter = Date.parse(certificate.validTo);
-  if (notAfter <= Date.now()) {
-    throw new IdentityError('expired');
-  }
-  return { alg, key, chain, notAfter };
+  return { identity: { alg, key, chain, notAfter }, expiring };
 }
 
 async function inspect(file: string): Promise<{ version: string; settled: boolean }> {
@@ -156,16 +325,28 @@ export function createIdentityStore(
   let seen = '';
   let reported = '';
   let unchecked = '';
-  let identity: SigningIdentity | null = null;
+  let loaded: LoadedIdentity | null = null;
   let warnedAt = 0;
   let tried: { key: string; chain: string; refusal?: IdentityProblem } | undefined;
   let queue: Promise<void> = Promise.resolve();
 
+  const replaceLoaded = (next: LoadedIdentity | null): void => {
+    if (
+      loaded?.identity.key !== next?.identity.key ||
+      loaded?.identity.chain !== next?.identity.chain
+    ) {
+      warnedAt = 0;
+    }
+    loaded = next;
+  };
+
   /** Keeps a pair in use while the new one has no answer from its trial. */
-  const postpone = (next: SigningIdentity, code: UnsignedCode): void => {
-    const previous = identity && identity.notAfter > Date.now() ? identity : next;
-    const replaced = previous.key !== next.key || previous.chain !== next.chain;
-    identity = previous;
+  const postpone = (next: LoadedIdentity, code: UnsignedCode, now: number): void => {
+    const previous = loaded && loaded.identity.notAfter > now ? loaded : next;
+    const replaced =
+      previous.identity.key !== next.identity.key ||
+      previous.identity.chain !== next.identity.chain;
+    replaceLoaded(previous);
     version = '';
     const report = `${replaced}|${seen}`;
     if (report === unchecked) {
@@ -183,7 +364,7 @@ export function createIdentityStore(
   const refresh = async (): Promise<void> => {
     const { key: keyPath, chain: chainPath } = getPaths();
     if (!keyPath || !chainPath) {
-      identity = null;
+      replaceLoaded(null);
       throw new IdentityError('not_configured');
     }
     const files = await Promise.all([inspect(keyPath), inspect(chainPath)]);
@@ -196,57 +377,70 @@ export function createIdentityStore(
       fs.readFile(keyPath, 'utf8'),
       fs.readFile(chainPath, 'utf8'),
     ]);
-    const next = parseIdentity(key, chain);
+    const next = parseIdentity(key, chain, Date.now());
     if (tried?.key !== key || tried.chain !== chain) {
-      const answer = await trySigning(next);
+      const answer = await trySigning(next.identity);
       const refusal = answer === true ? undefined : REFUSALS[answer];
       if (answer !== true && !refusal) {
         tried = undefined;
-        postpone(next, answer);
+        postpone(next, answer, Date.now());
         return;
       }
       tried = { key, chain, refusal };
     }
     if (tried.refusal) {
       /* It may be in use already, when its first trial had no answer. */
-      if (identity?.key === key && identity.chain === chain) {
-        identity = null;
+      if (loaded?.identity.key === key && loaded.identity.chain === chain) {
+        replaceLoaded(null);
       }
       throw new IdentityError(tried.refusal);
     }
-    identity = next;
+    replaceLoaded(next);
     version = files.every((file) => file.settled) ? current : '';
   };
 
   const loadOnce = async (): Promise<SigningIdentity | null> => {
-    let failure: IdentityProblem | undefined;
+    let failure: IdentityFailure | undefined;
     try {
       await refresh();
     } catch (error) {
-      failure = error instanceof IdentityError ? error.code : 'unreadable';
+      failure =
+        error instanceof IdentityError
+          ? { code: error.code, certificate: error.certificate }
+          : { code: 'unreadable' };
     }
     const now = Date.now();
-    if (identity && identity.notAfter <= now) {
-      identity = null;
-      failure ??= 'expired';
+    if (loaded && loaded.identity.notAfter <= now) {
+      const expired = loaded.expiring;
+      replaceLoaded(null);
+      failure ??= { code: 'expired', certificate: expired };
     }
-    const report = `${failure}|${seen}`;
+    const certificateKey = failure?.certificate
+      ? `${failure.certificate.place}:${failure.certificate.name ?? ''}`
+      : '';
+    const report = `${Boolean(loaded)}|${failure?.code ?? ''}|${certificateKey}|${seen}`;
     if (failure && report !== reported) {
       reported = report;
       logger.error(
-        `[imageCredentials] ${identity ? 'Keeping the previous certificate' : 'Images are not signed'}: ${PROBLEMS[failure]} (${failure})`,
+        `[imageCredentials] ${loaded ? 'Keeping the previous certificate' : 'Images are not signed'}: ${describeProblem(failure)} (${failure.code})`,
       );
     }
-    problem = failure;
+    problem = failure?.code;
     if (!failure) {
       reported = '';
     }
-    if (identity && identity.notAfter - now < EXPIRY_WARNING_MS && now - warnedAt > DAY_MS) {
+    if (
+      loaded &&
+      loaded.identity.notAfter - now <= EXPIRY_WARNING_MS &&
+      (warnedAt === 0 || now - warnedAt >= DAY_MS)
+    ) {
       warnedAt = now;
-      const days = Math.ceil((identity.notAfter - now) / DAY_MS);
-      logger.warn(`[imageCredentials] The signing certificate expires in ${days} day(s)`);
+      const days = Math.ceil((loaded.identity.notAfter - now) / DAY_MS);
+      const subject = describeCertificate(loaded.expiring);
+      const label = `${subject[0].toUpperCase()}${subject.slice(1)}`;
+      logger.warn(`[imageCredentials] ${label} in the certificate file expires in ${days} day(s)`);
     }
-    return identity;
+    return loaded?.identity ?? null;
   };
 
   return {
