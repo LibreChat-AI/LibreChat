@@ -212,7 +212,7 @@ export function EventConditionsFields({
   portal?: boolean;
 }) {
   const localize = useLocalize();
-  const filters = f.shape.filters.filter((key) => !page || key !== 'repositories');
+  const filters = f.shape.filters.filter((key) => key !== 'repositories');
   return (
     <div className="flex flex-col gap-4">
       <div className="space-y-2">
@@ -265,13 +265,7 @@ export function EventConditionsFields({
             {localize('com_ui_events_filters')}
           </legend>
           {filters.map((key) => {
-            const note: TranslationKeys | undefined =
-              key === 'repositories' &&
-              f.choice?.kind === 'github_token' &&
-              f.actors === 'write' &&
-              f.filters[key]?.includes('/*')
-                ? 'com_ui_events_private_organization'
-                : filterNotes[key];
+            const note: TranslationKeys | undefined = filterNotes[key];
             return (
               <div key={key} className="space-y-1">
                 <Label htmlFor={`${id}-${key}`} variant="secondary">

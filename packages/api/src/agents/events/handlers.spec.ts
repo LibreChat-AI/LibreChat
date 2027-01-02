@@ -128,13 +128,18 @@ const bindLinear = async () => {
   return bound.value.id;
 };
 
-const body = (connection: string, overrides: Record<string, unknown> = {}) => ({
-  connection,
-  agentId: AGENT,
-  events: ['github.pull_request_review.submitted'],
-  prompt: 'Review the feedback and push a fix.',
-  ...overrides,
-});
+const body = (connection: string, overrides: Record<string, unknown> = {}) => {
+  const events = overrides.events as string[] | undefined;
+  const isGitHub = events == null || events.every((event) => event.startsWith('github.'));
+  return {
+    connection,
+    agentId: AGENT,
+    events: ['github.pull_request_review.submitted'],
+    ...(isGitHub && !('filters' in overrides) && { filters: { repositories: ['acme/widgets'] } }),
+    prompt: 'Review the feedback and push a fix.',
+    ...overrides,
+  };
+};
 
 const create = (connection: string, overrides: Record<string, unknown> = {}, user = OWNER) =>
   request(app).post('/subscriptions').set('x-user', user).send(body(connection, overrides));
@@ -743,7 +748,10 @@ describe('deleting a subscription that chats follow items under', () => {
 describe("a subscription's filters and its connection's provider", () => {
   it('keeps a filter its provider names, and refuses one it never names', async () => {
     const github = await bind();
-    expect((await create(github, { filters: { labels: ['ready'] } })).status).toBe(201);
+    expect(
+      (await create(github, { filters: { repositories: ['acme/widgets'], labels: ['ready'] } }))
+        .status,
+    ).toBe(201);
     const teams = await create(github, { filters: { teams: ['ENG'] } });
     expect(teams.status).toBe(400);
     expect(teams.body).toEqual({ code: 'subscription_invalid' });
@@ -905,18 +913,22 @@ describe("a subscription's conditions", () => {
   });
 
   it('refuses a filters edit if the stored filters changed while it was checked', async () => {
-    const made = await create(await bind(), { filters: { labels: ['ready'] } });
+    const made = await create(await bind(), {
+      filters: { repositories: ['acme/widgets'], labels: ['ready'] },
+    });
     const edit = (patch: object) =>
       request(app).patch(`/subscriptions/${made.body.id}`).send(patch);
     const get = subscriptions.get.bind(subscriptions);
     const pending = jest.spyOn(subscriptions, 'get');
     pending.mockImplementationOnce(async (...args) => {
       const row = await get(...args);
-      await edit({ filters: { labels: ['review'] } }).expect(200);
+      await edit({ filters: { repositories: ['acme/widgets'], labels: ['review'] } }).expect(200);
       return row;
     });
     try {
-      const stale = await edit({ filters: { labels: ['needs-agent'] } });
+      const stale = await edit({
+        filters: { repositories: ['acme/widgets'], labels: ['needs-agent'] },
+      });
       expect(stale.status).toBe(409);
       expect(stale.body).toEqual({ code: 'subscription_conflict' });
     } finally {
@@ -1385,9 +1397,139 @@ describe('a subscription on a GitHub token connection', () => {
     const never = upkeep('unavailable');
     const res = await request(build(undefined, never))
       .post('/subscriptions')
-      .send(body(connection));
+      .send(body(connection, { filters: { repositories: ['acme/widgets'] } }));
     expect(res.status).toBe(201);
     expect(never.check).not.toHaveBeenCalled();
     expect(never.changed).not.toHaveBeenCalled();
+  });
+});
+
+describe('repository requirements on GitHub triggers', () => {
+  it('requires repositories on new GitHub triggers and refuses updates that drop them, without affecting Linear or webhooks', async () => {
+    const github = await bind();
+    for (const overrides of [{ filters: undefined }, { filters: { branches: ['main'] } }]) {
+      const res = await create(github, overrides);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code: 'subscription_repositories' });
+    }
+    expect(await stored()).toBe(0);
+
+    const created = await create(github, { filters: { repositories: ['acme/widgets'] } });
+    expect(created.status).toBe(201);
+    const path = `/subscriptions/${created.body.id}`;
+
+    for (const patch of [{ filters: null }, { filters: {} }, { filters: { branches: ['main'] } }]) {
+      const res = await request(app).patch(path).send(patch);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code: 'subscription_repositories' });
+    }
+    expect((await subscriptions.get(created.body.id, OWNER))?.filters).toEqual({
+      repositories: ['acme/widgets'],
+    });
+
+    const narrowed = await request(app)
+      .patch(path)
+      .send({ filters: { repositories: ['acme/widgets'], branches: ['main'] } });
+    expect(narrowed.status).toBe(200);
+    expect(narrowed.body.filters).toEqual({
+      repositories: ['acme/widgets'],
+      branches: ['main'],
+    });
+
+    const promptOnly = await request(app).patch(path).send({ prompt: 'Updated prompt.' });
+    expect(promptOnly.status).toBe(200);
+    expect(promptOnly.body.filters).toEqual({
+      repositories: ['acme/widgets'],
+      branches: ['main'],
+    });
+
+    const linear = await bindLinear();
+    const linearSub = await create(linear, {
+      events: ['linear.issue.create'],
+      filters: { teams: ['ENG'] },
+    });
+    expect(linearSub.status).toBe(201);
+    expect(
+      (await request(app).patch(`/subscriptions/${linearSub.body.id}`).send({ filters: null }))
+        .status,
+    ).toBe(200);
+
+    const source = await connections.source({
+      name: 'CI',
+      secret: `whsec_${'A'.repeat(43)}=`,
+      createdBy: OWNER,
+    });
+    const hookSub = await create(source.id, { events: ['webhook.received'] });
+    expect(hookSub.status).toBe(201);
+    expect(
+      (await request(app).patch(`/subscriptions/${hookSub.body.id}`).send({ filters: null }))
+        .status,
+    ).toBe(200);
+  });
+
+  it('keeps saved GitHub triggers without repositories and agent follow entries editable', async () => {
+    const github = await bind();
+    const legacy = await subscriptions.create(OWNER, {
+      connection: github,
+      agentId: AGENT,
+      events: ['github.pull_request_review.submitted'],
+      target: 'new',
+      prompt: 'Review changes.',
+      actors: 'write',
+      bots: false,
+      enabled: true,
+    });
+    const legacyPath = `/subscriptions/${legacy.id}`;
+    expect((await request(app).patch(legacyPath).send({ prompt: 'New prompt.' })).status).toBe(200);
+    expect(
+      (
+        await request(app)
+          .patch(legacyPath)
+          .send({ events: ['github.issues.opened'] })
+      ).status,
+    ).toBe(200);
+    expect((await request(app).patch(legacyPath).send({ enabled: false })).status).toBe(200);
+    expect((await request(app).patch(legacyPath).send({ enabled: true })).status).toBe(200);
+    const branchOnly = await request(app)
+      .patch(legacyPath)
+      .send({ filters: { branches: ['main'] } });
+    expect(branchOnly.status).toBe(200);
+    expect(branchOnly.body.filters).toEqual({ branches: ['main'] });
+    expect((await request(app).patch(legacyPath).send({ filters: null })).status).toBe(200);
+
+    // Once repositories are stored on it, a later update cannot drop them.
+    const added = await request(app)
+      .patch(legacyPath)
+      .send({ filters: { repositories: ['acme/*'] } });
+    expect(added.status).toBe(200);
+    const dropped = await request(app).patch(legacyPath).send({ filters: null });
+    expect(dropped.status).toBe(400);
+    expect(dropped.body).toEqual({ code: 'subscription_repositories' });
+
+    const follow = await subscriptions.create(OWNER, {
+      connection: github,
+      agentId: AGENT,
+      events: ['github.pull_request.closed'],
+      target: 'new',
+      prompt: 'Follow up.',
+      actors: 'write',
+      bots: false,
+      enabled: true,
+      watch: true,
+      group: { by: 'item', only: true },
+      madeBy: 'agent',
+    });
+    const followPath = `/subscriptions/${follow.id}`;
+    expect((await request(app).patch(followPath).send({ prompt: 'Updated follow.' })).status).toBe(
+      200,
+    );
+    expect(
+      (
+        await request(app)
+          .patch(followPath)
+          .send({ filters: { labels: ['bug'] } })
+      ).status,
+    ).toBe(200);
+    expect((await request(app).patch(followPath).send({ filters: null })).status).toBe(200);
   });
 });

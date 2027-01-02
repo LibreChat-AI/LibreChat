@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import {
+  REPO,
   ACCOUNT,
   stage,
   review,
@@ -97,6 +98,8 @@ test.describe('agent events', () => {
     const connectionCombo = editor.getByRole('combobox', { name: 'Connection' });
     await connectionCombo.click();
     await page.getByRole('option', { name: `GitHub · ${ACCOUNT}` }).click();
+
+    await editor.getByLabel('Repositories').fill(REPO);
 
     await editor.getByRole('combobox', { name: 'Start a run when' }).click();
     await expect(

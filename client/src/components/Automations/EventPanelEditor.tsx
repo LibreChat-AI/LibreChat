@@ -63,6 +63,7 @@ import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
 import EditorFooter from './EditorFooter';
 import DeleteDialog from './DeleteDialog';
+import { Repositories } from './Trigger';
 import RunNow from './RunNow';
 import { cn } from '~/utils';
 
@@ -512,6 +513,15 @@ function EventPanelBody({
             </Label>
             <fieldset disabled={readOnly || f.isSaving} className="contents">
               <EventConnectionField id={id} f={f} portal={true} agentField={page} />
+              {f.hasRepoField && (
+                <Repositories
+                  id={`${id}-repositories`}
+                  f={f}
+                  disabled={readOnly || f.isSaving}
+                  page={false}
+                  agentField={page}
+                />
+              )}
               <EventTypeField f={f} disabled={readOnly || f.isSaving} agentField={page} />
             </fieldset>
             <div className="flex flex-col gap-2">

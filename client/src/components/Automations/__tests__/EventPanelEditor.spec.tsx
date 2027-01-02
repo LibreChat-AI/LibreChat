@@ -722,7 +722,8 @@ describe('EventPanelEditor', () => {
     const createBtn = screen.getByRole('button', { name: 'Create' });
     expect(createBtn).toBeDisabled();
 
-    // Pick event from MultiSelect
+    // Pick repository and event
+    await user.type(screen.getByLabelText('Repositories'), 'acme/widgets');
     await user.click(screen.getByRole('combobox', { name: 'Start a run when' }));
     await user.click(
       await screen.findByRole('option', { name: 'A pull request review is submitted' }),
@@ -745,6 +746,7 @@ describe('EventPanelEditor', () => {
           connection: 'conn-gh',
           agentId: 'agent-1',
           events: ['github.pull_request_review.submitted'],
+          filters: { repositories: ['acme/widgets'] },
           prompt: 'Check every review.',
           window: { ms: 6000 },
           group: { by: 'item' },
@@ -914,6 +916,7 @@ describe('EventPanelEditor', () => {
       agentId: 'agent-1',
     });
     expect(second.jotaiStore.get(leaveGuardAtom)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Repositories'), { target: { value: 'acme/widgets' } });
     fireEvent.click(screen.getByRole('combobox', { name: 'Start a run when' }));
     fireEvent.click(screen.getByRole('option', { name: 'A pull request review is submitted' }));
     fireEvent.change(screen.getByLabelText('Instructions'), {
