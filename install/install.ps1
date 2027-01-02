@@ -686,6 +686,7 @@ function Suspend-Writer {
 
 # The stores are saved one after another, so a writer in between would make a mixed copy.
 function Assert-Paused {
+    Assert-NoForeignRun
     if ((Get-WriterState) -ne $Lc.Paused) { throw 'LibreChat was started by hand while its data was saved. No data was changed. Run the command again.' }
 }
 

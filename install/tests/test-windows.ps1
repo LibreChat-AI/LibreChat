@@ -796,6 +796,13 @@ $Tests.started_by_hand = {
         Assert-Equal ((Get-ChildItem -LiteralPath "$D/backups").Name -join ' ') 'a.zip' 'no archive with mixed data is left'
         Invoke-Lc @($command); Assert-Exit 0 "$command again"
     }
+    foreach ($list in @(@('backup'), @('update'), @('restore', $A, '--yes'))) {
+        Use-Fresh
+        Invoke-Lc $list @{ STUB_RUN = '*mongodump*' }; Assert-Exit 1 "own command during $($list[0])"; Assert-Said 'docker stop chat-api-run-1'; Assert-Store 'B'; Assert-NoJournal
+        Assert-Equal (Get-Value "$D/pin.env" 'RELEASE_VERSION') $Old 'version'
+        Assert-Equal ((Get-ChildItem -LiteralPath "$D/backups").Name -join ' ') 'a.zip' 'no archive with mixed data is left'
+        Assert-Equal (Get-RunningName) ($All -replace ' api ', ' api api ') 'LibreChat runs again'
+    }
 }
 $Tests.database_does_not_stop = {
     Use-Fresh
