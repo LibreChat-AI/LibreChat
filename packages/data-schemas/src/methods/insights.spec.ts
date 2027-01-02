@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createUsageCoverageModel, createUsageModel } from '../models/usage';
 import { createTransactionModel } from '../models/transaction';
 import { createConversationModel } from '../models/convo';
 import { createMessageModel } from '../models/message';
@@ -65,7 +66,11 @@ beforeAll(async () => {
     createMessageModel(mongoose),
     createTransactionModel(mongoose),
     createUserModel(mongoose),
+    createAgentModel(mongoose),
+    createUsageModel(mongoose),
+    createUsageCoverageModel(mongoose),
   ];
+  // MongoDB fails an aggregation whose collection is created while it runs.
   await Promise.all(models.map((model) => model.init()));
 });
 
