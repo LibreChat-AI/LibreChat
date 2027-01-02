@@ -3,6 +3,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const sharp = require('sharp');
 const mongoose = require('mongoose');
+const { channel } = require('node:diagnostics_channel');
 const { createServer } = require('http');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { createModels } = require('@librechat/data-schemas');
@@ -133,44 +134,65 @@ it('admits only one of two orders that need the same credits', async () => {
   expect(results.flat()).toContainEqual(expect.stringMatching(/medium/));
 });
 
-async function finishOrder(amount, reply) {
-  const controller = new AbortController();
-  answer = (res) => {
-    controller.abort();
-    reply(res);
-  };
+async function finishOrder({ reply, options = {}, controller = new AbortController() }) {
+  if (reply) {
+    answer = (res) => {
+      controller.abort();
+      reply(res);
+    };
+  }
   // The tool caller finishes before the background write. Observe the released balance.
   const client = mongoose.connection.getClient();
   const settled = Promise.withResolvers();
   async function check({ commandName }) {
     if (commandName !== 'update' && commandName !== 'findAndModify') return;
-    if (
-      await mongoose.models.Balance.exists({
-        user,
-        reservedCredits: 0,
-        tokenCredits: 1000000 - amount,
-      })
-    )
-      settled.resolve();
+    if (await mongoose.models.Balance.exists({ user, reservedCredits: 0 })) settled.resolve();
   }
   client.on('commandSucceeded', check);
   try {
-    await expect(generate({}, controller.signal)).rejects.toThrow('Aborted');
+    await expect(generate(options, controller.signal)).rejects.toThrow('Aborted');
     await settled.promise;
   } finally {
     client.off('commandSucceeded', check);
   }
-  await expectCost(amount);
 }
 
 it('settles an accepted order after the turn ends', async () => {
-  await finishOrder(33842, answer);
+  await finishOrder({ reply: answer });
+  await expectCost(33842);
   expect(orders).toEqual(['/v1/images/generations']);
 });
 
 it('records one estimate for an accepted order with no reply', async () => {
-  await finishOrder(200055, (res) => res.destroy());
+  await finishOrder({ reply: (res) => res.destroy() });
+  await expectCost(200055);
   expect(orders).toEqual(['/v1/images/generations']);
+});
+
+it.each(['create', 'edit'])('releases the %s hold when the connection is refused', async (kind) => {
+  const [, source] = await generate();
+  const options = kind === 'edit' ? { image_ids: source.file_ids } : {};
+  const closed = createServer();
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const { port } = closed.address();
+  await new Promise((resolve) => closed.close(resolve));
+  const controller = new AbortController();
+  const sockets = channel('net.client.socket');
+  const observe = ({ socket }) =>
+    socket.once('connectionAttemptFailed', (_, target) => {
+      if (target === port) controller.abort();
+    });
+  const url = process.env.IMAGE_GEN_OAI_BASEURL;
+  process.env.IMAGE_GEN_OAI_BASEURL = `http://127.0.0.1:${port}/v1`;
+  sockets.subscribe(observe);
+  try {
+    await finishOrder({ options, controller });
+    expect(orders).toEqual(['/v1/images/generations']);
+    await expectCost(33842);
+  } finally {
+    sockets.unsubscribe(observe);
+    process.env.IMAGE_GEN_OAI_BASEURL = url;
+  }
 });
 
 it('limits a gateway total to available credits for a deployment alias', async () => {
@@ -215,6 +237,18 @@ it('settles the requested share of a reported total above the estimate', async (
   const [, artifact] = await generate();
   expect(artifact.file_ids).toHaveLength(1);
   await expectCost(220000);
+});
+
+it('settles the original hold when additional credits cannot be reserved', async () => {
+  const collMod = mongoose.models.Balance.collection.name;
+  await mongoose.connection.db.command({ collMod, validator: { reservedCredits: { $lte: 9055 } } });
+  try {
+    const [, artifact] = await generate({ quality: 'low', size: '1024x1024' });
+    expect(artifact.file_ids).toHaveLength(1);
+    await expectCost(9055);
+  } finally {
+    await mongoose.connection.db.command({ collMod, validator: {} });
+  }
 });
 
 it('delivers the stored picture when the transaction write fails', async () => {

@@ -11,6 +11,7 @@ import type { ImageResultParams } from './oai';
 import { bulkWriteTransactions } from '~/agents/transactions';
 import { readImageResult, EMPTY_IMAGE_MESSAGE } from './oai';
 import { reserveCredits } from '~/middleware/checkBalance';
+import { isDefiniteConnectFailure } from '~/utils/errors';
 import { getOutboundTimeout } from '~/utils/timeouts';
 import { getEditSource } from '~/files/area/artifact';
 import { imageSaveFailure } from '~/files/feedback';
@@ -102,6 +103,7 @@ export async function runImageOrder(
       pending = response.ok;
       return response;
     } catch (error) {
+      if (isDefiniteConnectFailure(error)) pending = false;
       if (init?.signal?.aborted) {
         reason = 'timeout';
         controller.abort();
@@ -117,23 +119,24 @@ export async function runImageOrder(
     const total = rows.reduce((sum, row) => sum + row.credits, 0);
     if (!reservation || !(total > 0)) return;
     let extra: HeldBalance | undefined;
+    let warning = '[ImageTool] Image cost exceeded reservation';
     try {
       let needed = total - reservation.credits;
+      // Another order may spend some of the available credits before we can reserve them.
       while (needed > 0) {
         const result = await reserveCredits(user, needed, db, balance ?? undefined);
         extra = result.reservation;
         if (extra || result.balance >= needed) break;
         needed = result.balance;
       }
+    } catch {
+      warning = '[ImageTool] Failed to reserve additional image credits';
+    }
+    try {
       const charged = Math.min(total, reservation.credits + (extra?.credits ?? 0));
       if ((estimate && total > estimate) || charged < total)
-        logger.warn('[ImageTool] Image cost exceeded reservation', {
-          model,
-          user,
-          estimate,
-          total,
-          charged,
-        });
+        logger.warn(warning, { model, user, estimate, total, charged });
+      if (!charged) return;
       const scale = charged / total;
       const docs = rows.map(({ tokenType, amount, credits }) => {
         const tokenValue = -credits * scale;
@@ -254,6 +257,7 @@ export async function runImageOrder(
     return [[{ type: ContentTypes.TEXT, text }], artifact];
   } catch (error) {
     if (billing) {
+      if (isDefiniteConnectFailure(error)) pending = false;
       if (reason === 'provider' && error instanceof Error) {
         let code = 'code' in error ? error.code : undefined;
         if (isAxiosError(error) && error.response) {
