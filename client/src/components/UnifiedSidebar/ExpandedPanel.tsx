@@ -353,7 +353,8 @@ function ExpandedPanel({
               /* With chats it is long enough to scroll, so its edges fade like the other lists. */
               hasChats && 'scroll-pt-7 scroll-pb-9 pb-8',
             )}
-            {...(hasChats && edgeFade)}
+            /* Always heard, so that the fade knows where the list stands when the chats return. */
+            {...(hasChats ? edgeFade : { onScroll: edgeFade.onScroll })}
           >
             <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
             {visibleLinks.map((link) => {

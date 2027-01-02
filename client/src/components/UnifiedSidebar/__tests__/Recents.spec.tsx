@@ -80,6 +80,10 @@ describe('Recents', () => {
     expect(titles()).toHaveLength(12);
     expect(titles()[0]).toContain('Chat 1');
 
+    /** A new tab leaves this page as it is. */
+    fireEvent.click(all, { ctrlKey: true });
+    expect(store.get(chatTabAtom)).toBe('pinned');
+
     /** The page opens on the chats listed here, not on the tab it was left on. */
     fireEvent.click(all);
     expect(window.location.pathname).toBe('/workspace/conversations');

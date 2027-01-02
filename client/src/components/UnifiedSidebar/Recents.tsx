@@ -1,8 +1,10 @@
 import { memo, useEffect, useMemo } from 'react';
 import { useDrop } from 'react-dnd';
+import { useNavigate } from 'react-router-dom';
 import { MessageSquareOff } from 'lucide-react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { Button, Skeleton, EmptyState } from '@librechat/client';
+import type { MouseEvent } from 'react';
 import type { ConversationDragItem } from '~/components/Conversations/dnd';
 import {
   chatTabAtom,
@@ -28,12 +30,14 @@ import {
 import { runningChats, waitingChats, besideChats } from '~/components/Conversations/running';
 import useLoadFailure, { retryAction, useStaleFailure } from '~/hooks/useLoadFailure';
 import { collectPinnedConversations, groupConversations } from '~/utils';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import { useLocalize, useAuthContext, useLocalStorage } from '~/hooks';
 import SectionHeader from '~/components/Conversations/SectionHeader';
 import PinnedSection from '~/components/Conversations/PinnedSection';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { isPlainClick } from '~/components/Projects/links';
 import useLeaveDrawer from '~/hooks/Nav/useLeaveDrawer';
 import { ErrorCard, Collapse } from '~/components/ui';
 import Convo from '~/components/Conversations/Convo';
@@ -48,6 +52,8 @@ const PAGE_SIZE = 25;
 const MAX_PAGES = 4;
 const SKELETONS = 6;
 
+const ALL_CHATS = `/workspace/${DEFAULT_PANEL}`;
+
 const noop = () => undefined;
 const filter = <ChatFilterMenu surface="recents" />;
 
@@ -59,7 +65,9 @@ const filter = <ChatFilterMenu surface="recents" />;
  */
 function Recents() {
   const localize = useLocalize();
+  const navigate = useNavigate();
   const leave = useLeaveDrawer();
+  const ask = useAskBeforeLeaving();
   const phone = useDrawerViewport();
   const { isAuthenticated } = useAuthContext();
   useFreshLocalDay();
@@ -140,14 +148,20 @@ function Recents() {
   const shown = recent.slice(0, SHOWN);
   const isEmpty = shown.length === 0;
   /** Both lists appear together, so that the pinned chats do not push the others down. */
-  const isPending =
-    !failure &&
-    (pinned.isLoading || listing.isLoading || (isEmpty && (isShort || listing.isFetchingNextPage)));
+  const isFirstLoad = !failure && (pinned.isLoading || listing.isLoading);
+  const isPending = isFirstLoad || (!failure && isEmpty && (isShort || listing.isFetchingNextPage));
 
-  const showAll = () => {
-    setStatus('active');
-    setTab('all');
-    leave();
+  /** Only once the page is really left: a new tab or an answer to stay changes nothing here. */
+  const showAll = (event: MouseEvent) => {
+    if (!isPlainClick(event)) {
+      return;
+    }
+    event.preventDefault();
+    ask(() => {
+      setStatus('active');
+      setTab('all');
+      leave(() => navigate(ALL_CHATS));
+    });
   };
 
   /** Without a row there is nothing to head, unless a filter is what hides them. */
@@ -155,7 +169,7 @@ function Recents() {
 
   return (
     <div data-sidebar-recents="" className="flex flex-col">
-      {!isPending && (
+      {!isFirstLoad && (
         <PinnedSection
           compact
           conversations={pinnedChats}
@@ -240,7 +254,7 @@ function Recents() {
                 size="xs"
                 className="flex w-full justify-start"
               >
-                <GuardedLink to={`/workspace/${DEFAULT_PANEL}`} onClick={showAll}>
+                <GuardedLink to={ALL_CHATS} onClick={showAll}>
                   {/* On the line of the titles above it. */}
                   <span className="ps-7.5">{localize('com_ui_view_all')}</span>
                 </GuardedLink>
