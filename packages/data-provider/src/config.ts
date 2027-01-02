@@ -6296,6 +6296,9 @@ export type TStartupConfig = {
   staticBundlerURL?: string;
   /** Whether the deployment has a configured RAG service. */
   ragEnabled?: boolean;
+  /** A direct chat with files gets File Search while nobody has touched its switch. Absent from
+   *  an older server, which never does that. */
+  fileSearchOffered?: boolean;
   sharePointFilePickerEnabled?: boolean;
   sharePointBaseUrl?: string;
   sharePointPickerSharePointScope?: string;

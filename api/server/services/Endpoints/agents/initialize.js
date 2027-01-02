@@ -220,9 +220,11 @@ const initializeClientWithProvider = async ({
       modelSpecs: appConfig?.modelSpecs?.list,
       requestFiles: req.body.files ?? [],
       skillsToggle: req.body.ephemeralAgent?.skills,
+      fileSearchToggle: req.body.ephemeralAgent?.file_search,
     },
     {
       db,
+      rag: { url: process.env.RAG_API_URL, fullContext: process.env.RAG_USE_FULL_CONTEXT },
       tools: {
         createArtifactToolEnd: (queueGeneratedFile) =>
           createToolEndCallback({

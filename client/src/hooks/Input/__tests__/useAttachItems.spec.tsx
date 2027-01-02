@@ -89,6 +89,7 @@ interface Options {
   statefulCodeSessionsAllowedByAgent?: boolean;
   authContext?: TAuthContext;
   initialFileSearch?: boolean;
+  spec?: { name: string; fileSearch: boolean; hideBadgeRow: boolean };
 }
 
 function accessContext(canUseFileSearch?: boolean): TAuthContext {
@@ -151,7 +152,10 @@ function renderEntries(options: Options = {}): string[] {
   mockUseAgentCapabilities.mockReturnValue({ contextEnabled, fileSearchEnabled, codeEnabled });
   mockUseGetAgentsConfig.mockReturnValue({ agentsConfig: { capabilities: [] } });
   mockUseGetStartupConfig.mockReturnValue({
-    data: { sharePointFilePickerEnabled: sharePointEnabled },
+    data: {
+      sharePointFilePickerEnabled: sharePointEnabled,
+      modelSpecs: { list: options.spec ? [options.spec] : [] },
+    },
   });
 
   const { result } = renderHook(
@@ -164,7 +168,7 @@ function renderEntries(options: Options = {}): string[] {
         endpointFileConfig,
         isUnifiedMode,
         conversationId: 'convo-1',
-        conversation: { conversationId: 'convo-1' } as TConversation,
+        conversation: { conversationId: 'convo-1', spec: options.spec?.name } as TConversation,
         files: new Map(),
         setFiles: jest.fn(),
         setFilesLoading: jest.fn(),
@@ -382,6 +386,15 @@ describe('useAttachItems', () => {
           tools: [Tools.file_search],
         }),
       ).toEqual(['local:unified', 'local:file_search']);
+    });
+
+    it('does not offer file search where the model spec keeps it off and hides the switch', () => {
+      const spec = { name: 'locked', fileSearch: false, hideBadgeRow: true };
+      const ids = renderEntries({ ...allCapabilities, spec });
+      expect(ids).not.toContain('local:file_search');
+      expect(
+        renderEntries({ ...allCapabilities, spec: { ...spec, hideBadgeRow: false } }),
+      ).toContain('local:file_search');
     });
 
     it('does not offer explicit destinations for an agent with only code enabled', () => {

@@ -216,6 +216,7 @@ export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
 export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
 export { applyTurnMemoryPolicy } from './agents/chat/policy';
+export { usesFullContext } from './agents/chat/search';
 export { createTurnSteps } from './agents/chat/steps';
 export { createDiscordAskSender } from './channels/discord/commandAuthority';
 export {

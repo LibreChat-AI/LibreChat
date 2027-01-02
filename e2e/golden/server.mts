@@ -251,8 +251,11 @@ export interface Setup {
   code?: boolean;
   /** An approval hook asks about `echo_mcp_plain`, and notes in this file whom it was built for. */
   hook?: string;
-  /** Chats without a saved agent look into their files, in a stand-in (`search.mts`). */
-  search?: boolean;
+  /**
+   * Chats without a saved agent look into their files, in a stand-in (`search.mts`): with the File
+   * Search tool, or with the whole text in the prompt (`RAG_USE_FULL_CONTEXT`).
+   */
+  search?: 'tool' | 'whole';
   /** Model specs are enforced, and only one names an agent: `OFFERED` in `config.mts`. */
   enforced?: boolean;
   /** People can sign in with OpenID (`idp.mts`), and an MCP server wants their token exchanged. */
@@ -413,6 +416,7 @@ export class Server {
       }),
       ...(this.setup.stored && { CODEAPI_JWT_ENABLED: 'true', CODEAPI_JWT_PRIVATE_KEY: CODE_KEY }),
       ...(urls.search && { RAG_API_URL: urls.search }),
+      ...(this.setup.search === 'whole' && { RAG_USE_FULL_CONTEXT: 'true' }),
       ...(urls.service && { NODE_EXTRA_CA_CERTS: urls.service.ca }),
       ...(urls.identity && {
         NODE_EXTRA_CA_CERTS: urls.identity.ca,

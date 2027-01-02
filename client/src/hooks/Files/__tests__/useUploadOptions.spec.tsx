@@ -1,5 +1,6 @@
 import { RecoilRoot } from 'recoil';
 import { renderHook } from '@testing-library/react';
+import { EToolResources } from 'librechat-data-provider';
 import useUploadOptions from '../useUploadOptions';
 
 const mockDragDropContext = {
@@ -24,7 +25,12 @@ jest.mock('~/hooks/Agents/useGetAgentsConfig', () => ({
 }));
 jest.mock('~/hooks/Agents/useAgentCapabilities', () => ({
   __esModule: true,
-  default: () => ({ fileSearchEnabled: false, codeEnabled: false, contextEnabled: false }),
+  default: () => ({ fileSearchEnabled: true, codeEnabled: false, contextEnabled: false }),
+}));
+let mockFileSearchAccess = true;
+jest.mock('~/hooks/Files/useFileSearchAccess', () => ({
+  __esModule: true,
+  default: () => mockFileSearchAccess,
 }));
 jest.mock('~/hooks/Agents/useAgentToolPermissions', () => ({
   __esModule: true,
@@ -62,6 +68,15 @@ describe('useUploadOptions endpoint resolution', () => {
     const { result } = render();
 
     expect(result.current.isUnifiedMode).toBe(true);
+  });
+
+  it.each([true, false])('offers File Search for a dropped file only with access: %s', (access) => {
+    mockAgentId = undefined;
+    mockFileSearchAccess = access;
+    const dropped = [new File(['text'], 'notes.txt', { type: 'text/plain' })];
+    expect(render().result.current.getOptions(dropped).includes(EToolResources.file_search)).toBe(
+      access,
+    );
   });
 
   it('withholds resolution until the saved agent provider lands', () => {

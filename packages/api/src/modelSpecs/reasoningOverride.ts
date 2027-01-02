@@ -20,11 +20,14 @@ import type { BranchLinkRow, HistoryRequest } from '~/messages/history';
 import type { ReasoningCapabilityResult } from '~/types';
 import {
   walkBranch,
+  isWholeBranch,
   requestHistoryOptions,
   historyRevision,
   prepareHistoryBranch,
 } from '~/messages/history';
+import { updateChatTurnState } from '~/agents/chat/state';
 import { isTriggered } from '~/agents/chat/origin';
+import { getThreadData } from '~/utils/message';
 
 /** Override keys whose level also turns thinking on. */
 const THINKING_LEVEL_KEYS: ReadonlySet<string> = new Set([
@@ -331,6 +334,10 @@ async function loadBranchReasoningOverride(
     branch,
     rows.length,
   );
+  if (isWholeBranch(branch)) {
+    const { fileIds } = getThreadData(branch, parentMessageId);
+    updateChatTurnState(req, { branchFiles: { conversationId, parentMessageId, ids: fileIds } });
+  }
   const nearest = branch.find(
     (row) => row.isCreatedByUser === true && row.reasoningOverride != null,
   );

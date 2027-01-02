@@ -18,6 +18,7 @@ import type * as t from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
 import { canWriteAccountStorage } from './storageOwner';
 import { getTimestampedValue } from './timestamps';
+import { getFileSearchChoice } from './choices';
 import { getAgentAvatarUrl } from './agents';
 
 /**
@@ -362,7 +363,8 @@ export function applyModelSpecEphemeralAgent({
   const agent: t.TEphemeralAgent = {
     mcp: modelSpec.mcpServers ?? [],
     web_search: modelSpec.webSearch ?? false,
-    file_search: modelSpec.fileSearch ?? false,
+    /** Left unset when the spec says nothing: `false` means that no file is searched. */
+    file_search: modelSpec.fileSearch,
     execute_code: modelSpec.executeCode ?? false,
     memory: modelSpec.memory ?? false,
     skills: resolveSpecSkillsEnabled(undefined, modelSpec.skills),
@@ -399,6 +401,15 @@ export function applyModelSpecEphemeralAgent({
       }
       try {
         const stored = JSON.parse(raw);
+        /** Earlier versions stored `false` for a spec that says nothing, without a choice. */
+        if (
+          toolKey === 'file_search' &&
+          stored === false &&
+          modelSpec.fileSearch == null &&
+          getFileSearchChoice(key) == null
+        ) {
+          continue;
+        }
         /** Skills route back through the spec rule so a stored `true` cannot
          *  lift a spec's `skills: false`, which every server writer enforces. */
         agent[toolKey] = (

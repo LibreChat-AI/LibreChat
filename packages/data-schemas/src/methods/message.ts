@@ -791,7 +791,7 @@ export type BackgroundToolResultClaim =
 export type BranchLinkRow = Pick<
   IMessage,
   'messageId' | 'parentMessageId' | 'isCreatedByUser' | 'reasoningOverride'
->;
+> & { files?: { file_id?: string }[]; attachments?: { file_id?: string }[] };
 
 export type SubagentThreadViewMessageRecord = Pick<
   IMessage,
@@ -5329,8 +5329,8 @@ export function createMessageMethods(
 
   /**
    * Every message of a conversation, on every branch, reduced to the fields a parent-chain walk
-   * reads. One small read answers which level a branch last ran at and which rows a later history
-   * read can skip; the walks themselves are in memory.
+   * reads. One small read answers which level a branch last ran at, which files it carries and
+   * which rows a later history read can skip; the walks themselves are in memory.
    */
   async function getBranchLinks(
     {
@@ -5346,7 +5346,7 @@ export function createMessageMethods(
     const rows = await Message.find({ user, conversationId })
       .select(
         markerProjection(
-          '-_id messageId parentMessageId isCreatedByUser reasoningOverride',
+          '-_id messageId parentMessageId isCreatedByUser reasoningOverride files.file_id attachments.file_id',
           witness,
         )!,
       )

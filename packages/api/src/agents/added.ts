@@ -33,6 +33,7 @@ import { resolveEphemeralInstructions, withoutDisabledCopy } from './load';
 import { resolveMCPClientCapabilityProfile } from '~/mcp/capabilities';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { getAgentInferencePolicy } from '~/agents/input';
+import { withOfferedSearch } from '~/agents/chat/search';
 import { getCustomEndpointConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
@@ -393,7 +394,11 @@ export async function loadAddedAgent(
   /** Mirror the primary ephemeral loader (`loadEphemeralAgent`): spec flags are
    *  defaults an explicit conversation toggle overrides, and downstream
    *  `createRun` gating (hitlCapable, non-subagent, admin filter) is uniform. */
-  const tools: string[] = resolveEphemeralTools(ephemeralAgent, modelSpec);
+  const tools: string[] = withOfferedSearch(
+    req,
+    resolveEphemeralTools(ephemeralAgent, modelSpec),
+    ephemeralAgent?.file_search ?? modelSpec?.fileSearch,
+  );
 
   const serverToolKeys = await mapWithConcurrency(
     sortNames(mcpServers),

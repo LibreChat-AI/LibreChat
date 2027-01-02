@@ -1,6 +1,7 @@
 import { Constants, LocalStorageKeys } from 'librechat-data-provider';
 import type { TModelSpec, TEphemeralAgent } from 'librechat-data-provider';
 import { applyModelSpecEphemeralAgent } from '../endpoints';
+import { setFileSearchChoice } from '../choices';
 import { setTimestamp } from '../timestamps';
 
 /**
@@ -39,6 +40,27 @@ describe('applyModelSpecEphemeralAgent', () => {
   beforeEach(() => {
     localStorage.clear();
     updateEphemeralAgent = jest.fn();
+  });
+
+  describe('File Search nobody chose', () => {
+    const convoId = 'convo-search';
+    const apply = (fileSearch?: boolean) => {
+      const modelSpec = createModelSpec({ fileSearch });
+      applyModelSpecEphemeralAgent({ convoId, modelSpec, updateEphemeralAgent });
+      return updateEphemeralAgent.mock.calls[0][1]?.file_search;
+    };
+
+    it.each([undefined, true, false])('keeps what the spec says: %s', (fileSearch) => {
+      expect(apply(fileSearch)).toBe(fileSearch);
+    });
+
+    it('ignores a stored off without a choice, and keeps a chosen one', () => {
+      writeToolToggle(LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_, convoId, false);
+      expect(apply()).toBeUndefined();
+      updateEphemeralAgent.mockClear();
+      setFileSearchChoice(convoId, false);
+      expect(apply()).toBe(false);
+    });
   });
 
   // ─── New Conversations ─────────────────────────────────────────────

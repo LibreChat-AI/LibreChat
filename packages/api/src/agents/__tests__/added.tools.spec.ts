@@ -27,7 +27,7 @@ const spec = (name: string, extra: Partial<TModelSpec> = {}) =>
 const seed = (s: TModelSpec): TEphemeralAgent => ({
   mcp: s.mcpServers ?? [],
   web_search: s.webSearch ?? false,
-  file_search: s.fileSearch ?? false,
+  file_search: s.fileSearch,
   execute_code: s.executeCode ?? false,
   memory: s.memory ?? false,
 });

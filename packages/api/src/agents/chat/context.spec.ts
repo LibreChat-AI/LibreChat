@@ -22,6 +22,8 @@ const base: AppConfig = {
   fileStrategy: FileSources.local,
   imageOutputType: EImageOutputType.PNG,
 };
+/** A turn whose prompt has the text of its files. */
+const inPrompt = asTurn({ fileSearch: { offered: false, fullContext: true } });
 const remembering: AppConfig = { ...base, memory: { personalize: true } };
 
 function setup({
@@ -37,7 +39,7 @@ function setup({
   }));
   const agent = { id: 'first', instructions: ' Be brief. ', additional_instructions: ' ' };
   const apply = createResumeContext({
-    req: { user, config, ...rest },
+    req: { user, config, ...inPrompt, ...rest },
     primary: agent,
     conversationId: 'conversation-1',
     mcpManager: {} as MCPManager,
@@ -59,7 +61,7 @@ const earlier: SearchFile = { file_id: 'earlier', filename: 'earlier.txt', embed
 function searching(input: Partial<Search> = {}) {
   const asked: { query: string; files: string[] }[] = [];
   const search: Search = {
-    turn: { endpoint: 'openAI', resendFiles: true },
+    turn: { resendFiles: true },
     files: [paint],
     earlier: [],
     messages: [
@@ -130,12 +132,12 @@ describe('createResumeContext', () => {
   it.each<[string, Partial<Search>, string[]]>([
     [
       'earlier files that are not sent again',
-      { earlier: [earlier], turn: { endpoint: 'openAI', resendFiles: false } },
+      { earlier: [earlier], turn: { resendFiles: false } },
       ['paint'],
     ],
     [
       'earlier files the conversation leaves out',
-      { earlier: [earlier], turn: { endpoint: 'openAI', excludedFiles: ['earlier'] } },
+      { earlier: [earlier], turn: { excludedFiles: ['earlier'] } },
       ['paint'],
     ],
     ['files that were not indexed', { files: [paint, { ...earlier, embedded: false }] }, ['paint']],
@@ -146,12 +148,16 @@ describe('createResumeContext', () => {
     expect(asked).toEqual([{ query: 'Which colour?', files }]);
   });
 
-  it.each<[string, Partial<Search>]>([
-    ['for a saved agent, which has its own file search', { turn: { endpoint: 'agents' } }],
-    ['when no file is left to read', { files: [] }],
-  ])('searches nothing %s', async (_label, input) => {
+  it.each<[string, Partial<Search>, boolean]>([
+    ['for a turn whose prompt does not have the text of its files', {}, false],
+    ['when no file is left to read', { files: [] }, true],
+  ])('searches nothing %s', async (_label, input, fullContext) => {
     const { asked, search } = searching(input);
-    const { agent, apply } = setup({ config: base, search });
+    const { agent, apply } = setup({
+      config: base,
+      search,
+      ...asTurn({ fileSearch: { offered: false, fullContext } }),
+    });
     await apply(agent);
     expect(agent.additional_instructions).toBeUndefined();
     expect(asked).toEqual([]);
@@ -195,7 +201,7 @@ describe('createResumeContext', () => {
     const primary = { id: 'first', instructions: 'Be brief.', additional_instructions: '' };
     const helper = { id: 'helper', instructions: 'Help.', additional_instructions: '' };
     const apply = createResumeContext({
-      req: { user, config: base },
+      req: { user, config: base, ...inPrompt },
       primary,
       conversationAgents: new Set([primary]),
       resumedTurnContext: Promise.resolve({

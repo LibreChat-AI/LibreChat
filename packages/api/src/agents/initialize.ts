@@ -228,6 +228,7 @@ import { getAgentInferencePolicy } from './input';
 import { nameRunProject } from './host/context';
 import { resolveA2ATools } from './a2a/context';
 import { getProviderConfig } from '~/endpoints';
+import { readBranchFiles } from './chat/state';
 import { withAgentPlugins } from './plugins';
 import { primeResources } from './resources';
 import { pinAgentModel } from './pin';
@@ -1972,8 +1973,15 @@ export async function initializeAgent(
     const isRootTurn = parentMessageId === Constants.NO_PARENT;
     /* Provisioning and image-edit fallback both follow the active branch when anchored so
      * sibling branches do not leak files into the turn. */
-    const needsThreadWalk =
+    const followsThread =
       (wantsProvisioning || wantsImageEdit) && threadAnchor != null && getThreadMessages != null;
+    /* What the turn has read of this branch already. A file that a tool adds to an earlier
+     * message meanwhile matters only to code execution and image edits, which read it again. */
+    const branch =
+      followsThread && !wantsCodeFiles && !wantsImageEdit
+        ? readBranchFiles(params.req, conversationId, threadAnchor)
+        : undefined;
+    const needsThreadWalk = followsThread && branch == null;
 
     /**
      * The conversation's file refs and the thread walk share no inputs, so they resolve
@@ -2011,8 +2019,12 @@ export async function initializeAgent(
      *  `getUserCodeFiles` — message ids no longer needed at
      *  this layer. */
     const threadFileIds =
-      (threadMessages && threadMessages.length > 0) || named.length > 0
-        ? withNamed(included(getThreadData(threadMessages ?? [], threadAnchor).fileIds))
+      branch != null || (threadMessages && threadMessages.length > 0) || named.length > 0
+        ? withNamed(
+            included([
+              ...(branch?.ids ?? getThreadData(threadMessages ?? [], threadAnchor).fileIds),
+            ]),
+          )
         : undefined;
 
     /* Linear continuation APIs supply no anchor: the Responses API always continues via
@@ -2032,6 +2044,20 @@ export async function initializeAgent(
       wantsProvisioning && threadAnchor != null && getThreadMessages != null
         ? (threadFileIds ?? [])
         : fileIds;
+    /* Their records too, if only File Search uses them: the rows the first and the last read
+     * below would give. */
+    const records =
+      resendFiles && toolResourceSet.size === 1 && named.length === 0
+        ? branch?.records?.filter(
+            ({ file_id, context }) =>
+              replayToolFileIds.includes(file_id) &&
+              context !== FileContext.execute_code &&
+              context !== FileContext.execute_code_snapshot,
+          )
+        : undefined;
+    const allIndexed = records?.every(
+      (file) => file.embedded === true && file.context !== FileContext.agents,
+    );
     if (wantsImageEdit && requestFileOwnerScope) {
       conversationImageFileIds = provisionFileIds;
     }
@@ -2052,11 +2078,12 @@ export async function initializeAgent(
      * three, and this runs on the agent initialization path. */
     const [toolFiles, codeGeneratedFiles, userCodeFiles, deferredFiles] = await Promise.all([
       resendFiles && requestFileOwnerScope
-        ? (db.getToolFilesByIds(
+        ? (records?.filter((file) => file.embedded === true) ??
+          (db.getToolFilesByIds(
             replayToolFileIds,
             toolResourceSet,
             requestFileOwnerScope,
-          ) as Promise<IMongoFile[]>)
+          ) as Promise<IMongoFile[]>))
         : ([] as IMongoFile[]),
       resendFiles && wantsCodeFiles && db.getCodeGeneratedFiles && requestFileOwnerScope
         ? (db.getCodeGeneratedFiles(
@@ -2074,6 +2101,7 @@ export async function initializeAgent(
         ? (db.getUserCodeFiles(threadFileIds, requestFileOwnerScope) as Promise<IMongoFile[]>)
         : ([] as IMongoFile[]),
       wantsProvisioning &&
+      allIndexed !== true &&
       db.getDeferredProvisionFiles &&
       requestFileOwnerScope &&
       provisionFileIds.length > 0

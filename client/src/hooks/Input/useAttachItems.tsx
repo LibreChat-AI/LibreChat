@@ -10,9 +10,7 @@ import {
 } from 'lucide-react';
 import {
   Providers,
-  Permissions,
   bedrockAccept,
-  PermissionTypes,
   EToolResources,
   EModelEndpoint,
   bedrockMimeTypes,
@@ -28,14 +26,10 @@ import type {
 } from 'librechat-data-provider';
 import type { SharePointFile } from '~/data-provider/Files/sharepoint';
 import type { ExtendedFile, FileSetter } from '~/common';
-import {
-  useHasAccess,
-  useAgentToolPermissions,
-  useAgentCapabilities,
-  useGetAgentsConfig,
-} from '~/hooks';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
+import { useAgentToolPermissions, useAgentCapabilities, useGetAgentsConfig } from '~/hooks';
 import useSharePointEnabled from '~/hooks/Files/useSharePointEnabled';
+import useFileSearchAccess from '~/hooks/Files/useFileSearchAccess';
 import { useFileHandlingNoChatContext } from '~/hooks/Files';
 import { getUploadToolAllowances } from '~/utils';
 import { ephemeralAgentByConvoId } from '~/store';
@@ -169,10 +163,7 @@ export default function useAttachItems({
   const { contextEnabled, fileSearchEnabled, codeEnabled } = useAgentCapabilities(
     agentsConfig?.capabilities ?? defaultAgentCapabilities,
   );
-  const canUseFileSearch = useHasAccess({
-    permissionType: PermissionTypes.FILE_SEARCH,
-    permission: Permissions.USE,
-  });
+  const canUseFileSearch = useFileSearchAccess(agentId, conversation?.spec);
   const { tools, provider } = useAgentToolPermissions(agentId, ephemeralAgent);
   /* The same allowances the drag-and-drop router resolves, so a file reaches
      the same destinations whether it is dropped on the composer or picked

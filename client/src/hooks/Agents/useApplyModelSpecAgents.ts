@@ -112,7 +112,8 @@ export function useApplyAgentTemplate() {
         ...submitted,
         mcp: [...new Set(resolveSpecMcpServers(submitted?.mcp, modelSpec.mcpServers))],
         web_search: submitted?.web_search ?? modelSpec.webSearch ?? false,
-        file_search: submitted?.file_search ?? modelSpec.fileSearch ?? false,
+        /** Left unset when nobody chose: `false` means that no file is searched. */
+        file_search: submitted?.file_search ?? modelSpec.fileSearch,
         execute_code: submitted?.execute_code ?? modelSpec.executeCode ?? false,
         memory: submitted?.memory ?? modelSpec.memory ?? false,
         skills: resolveSpecSkillsEnabled(submitted?.skills, modelSpec.skills),
