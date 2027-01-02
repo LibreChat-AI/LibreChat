@@ -46,20 +46,22 @@ function Queue() {
   const head = (
     <TableHeader filled={false}>
       <TableRow interactive={false}>
-        <TableHead size="compact">{localize('com_ui_name')}</TableHead>
-        <TableHead size="compact" className="hidden w-32 md:table-cell">
+        <TableHead size="compact">
+          <span className="-ms-2 block">{localize('com_ui_name')}</span>
+        </TableHead>
+        <TableHead size="compact" className="hidden w-32 @xl:table-cell">
           {localize('com_marketplace_kind_filter')}
         </TableHead>
-        <TableHead size="compact" className="hidden w-32 lg:table-cell">
-          {localize('com_marketplace_author')}
+        <TableHead size="compact" className="hidden w-32 @5xl:table-cell">
+          {localize('com_agents_list_creator')}
         </TableHead>
-        <TableHead size="compact" className="hidden w-24 sm:table-cell">
+        <TableHead size="compact" className="hidden w-24 @5xl:table-cell">
           {localize('com_marketplace_version')}
         </TableHead>
-        <TableHead size="compact" className="hidden w-32 md:table-cell">
+        <TableHead size="compact" className="hidden w-32 @xl:table-cell">
           {localize('com_marketplace_submitted')}
         </TableHead>
-        <TableHead size="compact" className="hidden w-40 lg:table-cell">
+        <TableHead size="compact" className="hidden w-40 @5xl:table-cell">
           {localize('com_marketplace_status')}
         </TableHead>
         <TableHead size="compact" className="w-28">
@@ -90,24 +92,24 @@ function Queue() {
             {Array.from({ length: 3 }, (_, index) => (
               <TableRow key={index} interactive={false}>
                 <TableCell size="compact">
-                  <div className="flex items-center gap-3">
-                    <Skeleton className="size-9 shrink-0 rounded-lg" />
-                    <TitleLines last="h-4" />
+                  <div className="flex items-start gap-3 sm:-ms-2 @min-[60rem]:items-center">
+                    <Skeleton className="size-9 shrink-0 rounded-md" />
+                    <TitleLines last="h-6 @5xl:hidden" />
                   </div>
                 </TableCell>
-                <TableCell size="compact" className="hidden md:table-cell">
+                <TableCell size="compact" className="hidden @xl:table-cell">
                   {blank}
                 </TableCell>
-                <TableCell size="compact" className="hidden lg:table-cell">
+                <TableCell size="compact" className="hidden @5xl:table-cell">
                   {blank}
                 </TableCell>
-                <TableCell size="compact" className="hidden sm:table-cell">
+                <TableCell size="compact" className="hidden @5xl:table-cell">
                   {blank}
                 </TableCell>
-                <TableCell size="compact" className="hidden md:table-cell">
+                <TableCell size="compact" className="hidden @xl:table-cell">
                   {blank}
                 </TableCell>
-                <TableCell size="compact" className="hidden lg:table-cell">
+                <TableCell size="compact" className="hidden @5xl:table-cell">
                   {blank}
                 </TableCell>
                 <TableCell size="compact">
@@ -219,10 +221,17 @@ export default function Review() {
           selected={view}
           onSelect={setView}
         >
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <div className={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto', fadeInset)}>
+          <div data-workspace-full="" className="relative -mx-2 flex min-h-0 flex-1 flex-col">
+            <div
+              className={cn(
+                '@container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2',
+                fadeInset,
+              )}
+            >
               <Jobs />
-              {view === 'pending' ? <Queue /> : <Reported />}
+              <div className="-mx-2 flex flex-1 flex-col gap-4">
+                {view === 'pending' ? <Queue /> : <Reported />}
+              </div>
             </div>
             <EdgeFades surface="page" />
           </div>

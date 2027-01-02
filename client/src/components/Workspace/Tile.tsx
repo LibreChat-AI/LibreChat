@@ -1,11 +1,12 @@
 import { Link } from 'react-router-dom';
+import { Button } from '@librechat/client';
 import { ChevronRight } from 'lucide-react';
-import { Button, useImageLoad } from '@librechat/client';
+import type { MouseEvent, ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
 import type { VirtualGridProps } from '~/components/ui/VirtualGrid';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import VirtualGrid from '~/components/ui/VirtualGrid';
+import Picture from '~/components/ui/Picture';
 import { cn } from '~/utils';
 
 /** The workspace's collection layout: one column on a phone, then as many as the page
@@ -19,7 +20,7 @@ export function TileGrid(props: Omit<VirtualGridProps, 'tiles'>) {
 /** One item in a `TileGrid`: a mark, the name, two lines of description, and the whole
  *  card as the target. Pass `to` for a page of its own, `onClick` to open it in place. */
 export function Tile({
-  icon: Icon,
+  icon,
   mark,
   image,
   title,
@@ -28,6 +29,7 @@ export function Tile({
   warning = false,
   singleLine = false,
   badge,
+  titleBadge,
   meta,
   actions,
   actionsGutter = 'pe-24',
@@ -51,6 +53,8 @@ export function Tile({
   singleLine?: boolean;
   /** A small status mark beside the chevron, carrying its own accessible name. */
   badge?: ReactNode;
+  /** A text badge that wraps under the title when the two cannot fit side by side. */
+  titleBadge?: ReactNode;
   /** A line under the description, such as a date or a count. */
   meta?: ReactNode;
   /** Controls of the item's own, such as edit and delete, laid over the tile's last line (which
@@ -62,30 +66,20 @@ export function Tile({
   to?: string;
   /** Router state carried with `to`, such as where the item was opened from. */
   state?: unknown;
-  onClick?: () => void;
+  /** Opens the item in place, or is told before `to` leads away. */
+  onClick?: (event: MouseEvent<HTMLElement>) => void;
 }) {
-  const { src: imageSrc, showImage, imgRef, onLoad, onError } = useImageLoad(image);
   const interactive = to != null || onClick != null;
   const body = (
-    <span className="flex w-full items-start gap-3">
-      <span className="bg-surface-tertiary text-text-secondary flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl">
-        {showImage && imageSrc != null ? (
-          <img
-            key={imageSrc}
-            ref={imgRef}
-            src={imageSrc}
-            alt=""
-            aria-hidden="true"
-            className="size-full object-cover"
-            onLoad={onLoad}
-            onError={onError}
-          />
-        ) : (
-          (mark ?? <Icon className="size-5" aria-hidden={true} />)
-        )}
-      </span>
+    <span className="flex w-full min-w-0 items-start gap-3">
+      <Picture icon={icon} mark={mark} image={image} />
       <span className="min-w-0 flex-1 text-start">
-        <span className="flex min-w-0 justify-start">
+        <span
+          className={cn(
+            'flex min-w-0 justify-start',
+            titleBadge != null && 'flex-wrap items-center justify-between gap-x-3 gap-y-1',
+          )}
+        >
           {interactive ? (
             <span
               data-overflow-target=""
@@ -109,6 +103,9 @@ export function Tile({
                 </span>
               }
             />
+          )}
+          {titleBadge != null && (
+            <span className="flex h-5 max-w-full items-center">{titleBadge}</span>
           )}
         </span>
         {note != null && (
@@ -194,8 +191,8 @@ export function Tile({
           description={title}
           side="top"
           render={
-            <Button asChild variant="card" size="row" className="h-full w-full items-start">
-              <Link to={to} state={state}>
+            <Button asChild variant="card" size="row" className="h-full w-full min-w-0 items-start">
+              <Link to={to} state={state} onClick={onClick}>
                 {body}
               </Link>
             </Button>
@@ -209,7 +206,7 @@ export function Tile({
             <Button
               variant="card"
               size="row"
-              className="h-full w-full items-start"
+              className="h-full w-full min-w-0 items-start"
               onClick={onClick}
             >
               {body}

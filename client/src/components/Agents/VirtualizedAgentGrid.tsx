@@ -57,26 +57,17 @@ const OVERSCAN_ROWS = 2;
 const WINDOW_THRESHOLD = 32;
 const FOCUSABLE = 'button:not(:disabled), a[href]';
 
-/** One measured row per virtual item preserves the existing 1–4-column card layout. */
-export default function VirtualizedAgentGrid({
-  agents,
-  scrollElementRef,
-  label,
-  hasNextPage,
-  isFetching,
-  onLoadMore,
-  onSelectAgent,
-  placeholder,
-  placeholderInset = 0,
-  embedded,
-}: VirtualizedAgentGridProps) {
-  const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
-  const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
-  const [layout, setLayout] = useState({ columns: 1, width: 0, gap: 20, margin: 0, estimate: 300 });
+/** The card grid and workspace rows share one selection, revalidation and close lifecycle. */
+export function useDetails({
+  agents = [],
+  trigger,
+}: {
+  agents?: t.Agent[];
+  trigger?: React.RefObject<HTMLElement | null>;
+}) {
+  const opener = useRef<HTMLElement | null>(null);
+  const focusReturnRef = trigger ?? opener;
   const viewerName = useAuthContext().user?.name;
-  const layoutRef = useRef(layout);
-  layoutRef.current = layout;
-  const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
   /**
    * `closing` keeps the dialog mounted briefly after Radix reports a close so the
    * compositor exit can finish and Radix's focus restoration lands cleanly on the
@@ -90,34 +81,9 @@ export default function VirtualizedAgentGrid({
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const closeTimerRef = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(closeTimerRef.current), []);
-  const selectedTriggerRef = useRef<HTMLButtonElement>(null);
-  /**
-   * Where focus goes when the dialog closes. Normally the card it expanded from, but that
-   * card can be gone before the dialog is — a refresh that revoked access, deleted the
-   * agent, or reordered it out of the cached pages — and the dialog deliberately stays
-   * open on its stored selection. Restoring to a detached button drops keyboard focus out
-   * of the page entirely, so the grid host is the fallback; it outlives both the card and
-   * the list, which the empty state replaces.
-   */
-  const focusReturnRef = useRef<HTMLButtonElement | HTMLDivElement | null>(null);
-  const resizeAnchorRef = useRef<number | null>(null);
-  const focusedElementRef = useRef<HTMLElement | null>(null);
-  const pendingFocusRef = useRef<{ id: string; backwards: boolean } | null>(null);
-  const rowCount = Math.ceil(agents.length / layout.columns);
-  const windowed = agents.length > WINDOW_THRESHOLD;
 
-  const indexById = useMemo(() => {
-    const indexes = new Map<string, number>();
-    for (let index = 0; index < agents.length; index++) {
-      indexes.set(agents[index].id, index);
-    }
-    return indexes;
-  }, [agents]);
-  const focusedIndex = focusedAgentId == null ? undefined : indexById.get(focusedAgentId);
-  const selectedIndex = selection ? indexById.get(selection.agent.id) : undefined;
-  const focusedRow = focusedIndex == null ? undefined : Math.floor(focusedIndex / layout.columns);
-  const selectedRow =
-    selectedIndex == null ? undefined : Math.floor(selectedIndex / layout.columns);
+  const index = selection ? agents.findIndex((agent) => agent.id === selection.agent.id) : -1;
+  const selectedIndex = index < 0 ? undefined : index;
   /**
    * Missing from the cursor window is not proof of deletion: sorting, paging, and scope
    * changes can all move a row out of the loaded pages. Ask the per-agent endpoint instead;
@@ -164,6 +130,102 @@ export default function VirtualizedAgentGrid({
       selectedAgent = selection.agent;
     }
   }
+
+  const open = useCallback(
+    (agent: t.Agent, cardElement: HTMLElement | null) => {
+      opener.current = cardElement;
+      clearTimeout(closeTimerRef.current);
+      const origin = reducedMotion ? ZERO_MORPH_OFFSET : computeCardOffset(cardElement);
+      setSelection({ agent, phase: 'open', origin });
+    },
+    [reducedMotion],
+  );
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        return;
+      }
+      clearTimeout(closeTimerRef.current);
+      const closeOrigin = reducedMotion
+        ? ZERO_MORPH_OFFSET
+        : computeCardOffset(focusReturnRef.current);
+      setSelection((current) =>
+        current == null ? current : { ...current, phase: 'closing', origin: closeOrigin },
+      );
+      closeTimerRef.current = setTimeout(
+        () => setSelection(null),
+        reducedMotion ? 0 : MORPH_CLOSE_MS,
+      );
+    },
+    [reducedMotion, focusReturnRef],
+  );
+
+  const details = (
+    <OGDialog
+      open={selection?.phase === 'open'}
+      onOpenChange={handleOpenChange}
+      triggerRef={focusReturnRef}
+    >
+      {selection != null && selectedAgent != null && (
+        <AgentDetailContent
+          key={selectedAgent.id}
+          agent={selectedAgent}
+          viewerName={viewerName}
+          morph={selection.phase}
+          originOffset={selection.origin}
+          actionsUnavailable={selectedAgentUnavailable}
+          actionsDisabled={selectedAgentChecking}
+        />
+      )}
+    </OGDialog>
+  );
+
+  return { open, details, selection };
+}
+
+/** One measured row per virtual item preserves the existing 1–4-column card layout. */
+export default function VirtualizedAgentGrid({
+  agents,
+  scrollElementRef,
+  label,
+  hasNextPage,
+  isFetching,
+  onLoadMore,
+  onSelectAgent,
+  placeholder,
+  placeholderInset = 0,
+  embedded,
+}: VirtualizedAgentGridProps) {
+  const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
+  const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
+  const [layout, setLayout] = useState({ columns: 1, width: 0, gap: 20, margin: 0, estimate: 300 });
+  const viewerName = useAuthContext().user?.name;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
+  const selectedTriggerRef = useRef<HTMLButtonElement>(null);
+  // Return focus to the grid when a refresh removes the selected card.
+  const focusReturnRef = useRef<HTMLButtonElement | HTMLDivElement | null>(null);
+
+  const { open: openDetails, selection, details } = useDetails({ agents, trigger: focusReturnRef });
+  const resizeAnchorRef = useRef<number | null>(null);
+  const focusedElementRef = useRef<HTMLElement | null>(null);
+  const pendingFocusRef = useRef<{ id: string; backwards: boolean } | null>(null);
+  const rowCount = Math.ceil(agents.length / layout.columns);
+  const windowed = agents.length > WINDOW_THRESHOLD;
+
+  const indexById = useMemo(() => {
+    const indexes = new Map<string, number>();
+    for (let index = 0; index < agents.length; index++) {
+      indexes.set(agents[index].id, index);
+    }
+    return indexes;
+  }, [agents]);
+  const focusedIndex = focusedAgentId == null ? undefined : indexById.get(focusedAgentId);
+  const selectedIndex = selection ? indexById.get(selection.agent.id) : undefined;
+  const focusedRow = focusedIndex == null ? undefined : Math.floor(focusedIndex / layout.columns);
+  const selectedRow =
+    selectedIndex == null ? undefined : Math.floor(selectedIndex / layout.columns);
 
   const getScrollElement = useCallback(() => scrollElementRef.current, [scrollElementRef]);
   const estimateSize = useCallback(() => layout.estimate, [layout.estimate]);
@@ -281,44 +343,16 @@ export default function VirtualizedAgentGrid({
 
   const handleSelect = useCallback(
     (agent: t.Agent) => {
-      clearTimeout(closeTimerRef.current);
       const index = indexById.get(agent.id);
       const cardElement =
         index != null && listElement != null
           ? listElement.querySelector<HTMLElement>(`[data-agent-index="${index}"]`)
           : null;
-      const origin = reducedMotion ? ZERO_MORPH_OFFSET : computeCardOffset(cardElement);
       setFocusedAgentId(agent.id);
-      setSelection({ agent, phase: 'open', origin });
+      openDetails(agent, cardElement);
       onSelectAgent?.(agent);
     },
-    [indexById, listElement, onSelectAgent, reducedMotion],
-  );
-  /**
-   * Radix reports the close for every route out of the dialog — close button,
-   * Escape and backdrop — so the exit transition is driven from one place. The
-   * selection is never dropped synchronously: `OGDialog` restores focus to the
-   * selected card's trigger in a macrotask, so that card has to stay mounted
-   * until after it runs, reduced motion included.
-   */
-  const handleOpenChange = useCallback(
-    (open: boolean) => {
-      if (open) {
-        return;
-      }
-      clearTimeout(closeTimerRef.current);
-      const closeOrigin = reducedMotion
-        ? ZERO_MORPH_OFFSET
-        : computeCardOffset(selectedTriggerRef.current);
-      setSelection((current) =>
-        current == null ? current : { ...current, phase: 'closing', origin: closeOrigin },
-      );
-      closeTimerRef.current = setTimeout(
-        () => setSelection(null),
-        reducedMotion ? 0 : MORPH_CLOSE_MS,
-      );
-    },
-    [reducedMotion],
+    [indexById, listElement, onSelectAgent, openDetails],
   );
   const handleFocus = useCallback(
     (event: React.FocusEvent<HTMLDivElement>) => {
@@ -450,11 +484,7 @@ export default function VirtualizedAgentGrid({
   const columns = `repeat(${layout.columns}, minmax(0, 1fr))`;
 
   return (
-    <OGDialog
-      open={selection?.phase === 'open'}
-      onOpenChange={handleOpenChange}
-      triggerRef={focusReturnRef}
-    >
+    <>
       {/* Stays mounted in both states so the dialog always has somewhere to hand focus
           back to, even when the refresh that removed the selected agent also emptied the
           marketplace. */}
@@ -533,17 +563,7 @@ export default function VirtualizedAgentGrid({
           </div>
         )}
       </div>
-      {selection != null && selectedAgent != null && (
-        <AgentDetailContent
-          key={selectedAgent.id}
-          agent={selectedAgent}
-          viewerName={viewerName}
-          morph={selection.phase}
-          originOffset={selection.origin}
-          actionsUnavailable={selectedAgentUnavailable}
-          actionsDisabled={selectedAgentChecking}
-        />
-      )}
-    </OGDialog>
+      {details}
+    </>
   );
 }

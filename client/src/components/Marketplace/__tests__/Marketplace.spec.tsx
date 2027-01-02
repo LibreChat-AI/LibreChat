@@ -17,8 +17,6 @@ import Detail from '../Detail';
 let mockModerator = false;
 let mockCanShare = false;
 let mockDelays: number[] | undefined;
-/** The tests about the agents grid itself render the real one. */
-let mockGrid = true;
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
@@ -38,7 +36,7 @@ jest.mock('librechat-data-provider', () => {
       updateSkillStates: jest.fn(),
       getStartupConfig: jest.fn(),
       getAgentCategories: jest.fn(),
-      getMarketplaceAgents: jest.fn(),
+      listAgents: jest.fn(),
       getRole: jest.fn(),
     },
   };
@@ -52,6 +50,7 @@ jest.mock('~/hooks', () => ({
   }),
   useDebounce: (value: unknown) => value,
   usePageTitle: jest.fn(),
+  useOnline: () => true,
   useHasAccess: () => true,
   useAuthContext: () => ({ user: { id: 'me', role: 'USER' }, isAuthenticated: true }),
   useAgentCategories: () => ({ categories: [] }),
@@ -65,6 +64,7 @@ jest.mock('~/hooks', () => ({
       );
   },
 }));
+jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => true }));
 jest.mock('../Publish', () => ({ usePublishAccess: () => ({ canShareEveryone: false }) }));
 jest.mock('~/components/Sharing', () => ({
   GenericGrantAccessDialog: ({ disabled }: { disabled?: boolean }) => (
@@ -85,15 +85,6 @@ jest.mock('~/components/Agents/MarketplaceAdminSettings', () => ({
   __esModule: true,
   default: () => null,
 }));
-jest.mock('~/components/Agents/AgentGrid', () => {
-  const { createElement } = jest.requireActual('react');
-  const Grid = jest.requireActual('~/components/Agents/AgentGrid').default;
-  return {
-    __esModule: true,
-    default: (props: { category: string }) =>
-      mockGrid ? <p>{`v1 agents in ${props.category}`}</p> : createElement(Grid, props),
-  };
-});
 jest.mock('~/components/MCP/MCPConfigDialog', () => () => null);
 
 const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => ({
@@ -110,6 +101,8 @@ const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => 
   mine: false,
 });
 
+type BrowseParams = { q?: string; mine?: boolean };
+
 const mockService = dataService as unknown as Record<
   | 'getReviewQueue'
   | 'getReportedListings'
@@ -124,17 +117,18 @@ const mockService = dataService as unknown as Record<
   | 'updateSkillStates'
   | 'getStartupConfig'
   | 'getAgentCategories'
-  | 'getMarketplaceAgents'
+  | 'listAgents'
   | 'getRole',
   jest.Mock
 >;
 
-const wrap = (ui: React.ReactElement) => {
+const wrap = (ui: React.ReactElement, path = '/') => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData([QueryKeys.endpoints], { agents: {} });
   return render(
     <RecoilRoot>
       <QueryClientProvider client={client}>
-        <MemoryRouter>{ui}</MemoryRouter>
+        <MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>
       </QueryClientProvider>
     </RecoilRoot>,
   );
@@ -148,13 +142,13 @@ describe('Marketplace browse', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockModerator = false;
-    mockGrid = true;
     mockService.getPromotedListings.mockResolvedValue({ items: [] });
     /* The install leaves the skill explicitly off on the server. */
     mockService.getSkillStates.mockResolvedValue({ 'skill-1': false });
     mockService.updateSkillStates.mockResolvedValue({ 'skill-1': true });
     mockService.getStartupConfig.mockResolvedValue({});
     mockService.getAgentCategories.mockResolvedValue([]);
+    mockService.listAgents.mockResolvedValue({ data: [], has_more: false });
   });
 
   it('announces waiting reviews beyond an empty pending page', async () => {
@@ -203,7 +197,6 @@ describe('Marketplace browse', () => {
     wrap(<Marketplace />);
     await screen.findByText('Listing p1');
 
-    await userEvent.click(screen.getByRole('button', { name: en.com_marketplace_more }));
     await screen.findByText(en.com_marketplace_error_load);
     expect(screen.getByText('Listing p1')).toBeInTheDocument();
 
@@ -230,7 +223,6 @@ describe('Marketplace browse', () => {
     wrap(<Marketplace />);
     await screen.findByText('Listing p1');
 
-    await userEvent.click(screen.getByRole('button', { name: en.com_marketplace_more }));
     await screen.findByText(en.com_marketplace_error_load);
 
     await userEvent.click(screen.getByRole('button', { name: en.com_ui_retry }));
@@ -263,7 +255,7 @@ describe('Marketplace browse', () => {
     expect(await screen.findByText('Listing p1')).toBeInTheDocument();
   });
 
-  it('offers one audience at a time and drops the sort Mine ignores', async () => {
+  it('offers one audience at a time and keeps the chosen sort for Mine', async () => {
     const list = mockService.listListings.mockResolvedValue({
       items: [],
       nextCursor: null,
@@ -281,25 +273,40 @@ describe('Marketplace browse', () => {
 
     await waitFor(() =>
       expect(list).toHaveBeenLastCalledWith(
-        expect.objectContaining({ mine: true, shared: false, sort: 'newest' }),
+        expect.objectContaining({ mine: true, shared: false, sort: 'popular' }),
       ),
     );
   });
 
-  it('lists the agents the v1 list API grants on the Agents tab only', async () => {
-    mockService.listListings.mockResolvedValue({ items: [], nextCursor: null, truncated: false });
-    wrap(<Marketplace />);
-    await screen.findByText(en.com_marketplace_empty);
-    expect(screen.queryByText(en.com_marketplace_shared_with_you)).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Agents' }));
-
-    expect(await screen.findByText(en.com_marketplace_shared_with_you)).toBeInTheDocument();
-    expect(screen.getByText('v1 agents in all')).toBeInTheDocument();
+  it('waits for the last listing before showing direct agents, including after Retry', async () => {
+    let failed = false;
+    mockService.listListings.mockImplementation(async ({ cursor }) => {
+      if (!cursor) return { items: [], nextCursor: 'first' };
+      if (cursor === 'first') return { items: [listing('one', 'agent')], nextCursor: 'last' };
+      if (!failed) {
+        failed = true;
+        throw new Error('unavailable');
+      }
+      return { items: [listing('two', 'agent')], nextCursor: 'last' };
+    });
+    mockService.listAgents.mockResolvedValue({
+      data: [{ id: 'agent_1', name: 'Shared helper', description: '' }],
+      has_more: false,
+    });
+    wrap(<Marketplace />, '/?kind=agent&q=helper');
+    const retry = await screen.findByRole('button', { name: en.com_ui_retry });
+    expect(screen.getByText('Listing one')).toBeVisible();
+    expect(screen.queryByText('Shared helper')).not.toBeInTheDocument();
+    await userEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Shared helper' })).toBeVisible();
+    const rows = screen.getAllByRole('listitem').map((row) => row.textContent);
+    expect(rows[0]).toContain('Listing one');
+    expect(rows[1]).toContain('Listing two');
+    expect(rows[2]).toBe(en.com_marketplace_shared_with_you);
+    expect(rows[3]).toContain('Shared helper');
   });
 
   it('shows an agent once while a listing on the page stands for it', async () => {
-    mockGrid = false;
     mockService.listListings.mockImplementation(async ({ q = '' }) => {
       if (q === 'broken') {
         throw new Error('boom');
@@ -310,19 +317,14 @@ describe('Marketplace browse', () => {
         truncated: false,
       };
     });
-    mockService.getMarketplaceAgents.mockImplementation(async ({ search }) => {
-      if (search === 'failed') {
-        throw Object.assign(new Error('Invalid request'), { response: { status: 400 } });
-      }
-      const data = [{ _id: 'a1', id: 'agent_1', name: 'Published helper' }];
-      if (search !== 'published') {
-        data.push({ _id: 'a2', id: 'agent_2', name: 'Other helper' });
-      }
-      return { data: search === 'empty' ? [] : data, has_more: false };
+    mockService.listAgents.mockImplementation(async ({ search }) => {
+      const data = [{ _id: 'a2', id: 'agent_2', name: 'Other helper' }];
+      if (!search) data.push({ _id: 'a1', id: 'agent_1', name: 'Published helper' });
+      return { data, has_more: false };
     });
     wrap(<Marketplace />);
     await userEvent.click(await screen.findByRole('tab', { name: 'Agents' }));
-    const search = screen.getByRole('textbox', { name: en.com_marketplace_search });
+    const search = screen.getByLabelText(en.com_ui_workspace_search_agents);
     const find = async (word: string) => {
       await userEvent.clear(search);
       await userEvent.type(search, word);
@@ -333,27 +335,38 @@ describe('Marketplace browse', () => {
     expect(screen.getByText('Listing one')).toBeInTheDocument();
     expect(screen.queryByText('Published helper')).not.toBeInTheDocument();
 
-    /* Every agent found is a listing above, so there is no second group to head or call empty. */
-    await find('published');
-    await waitFor(() => expect(heading()).not.toBeVisible());
-    expect(screen.getByRole('status')).toHaveAttribute('id', 'search-results-count');
-
-    await find('empty');
-    expect(await screen.findByText(en.com_ui_no_results_found)).toBeVisible();
-    expect(document.querySelectorAll('#search-results-count')).toHaveLength(1);
-    await find('failed');
-    expect(await screen.findByText(en.com_agents_error_invalid_request)).toBeVisible();
-    expect(document.querySelectorAll('#search-results-count')).toHaveLength(1);
-
-    /* The listing is not found by this word, so the agent stands for itself. */
     await find('helper');
-    expect(await screen.findByText('Published helper')).toBeInTheDocument();
+    expect(await screen.findByText('Other helper')).toBeInTheDocument();
     expect(heading()).toBeVisible();
 
-    /* A list that failed to load names nothing, and no agent is lost with it. */
     await find('broken');
     expect(await screen.findByText(en.com_marketplace_error_load)).toBeInTheDocument();
-    expect(await screen.findByText('Published helper')).toBeInTheDocument();
+    expect(screen.queryByText('Other helper')).not.toBeInTheDocument();
+  });
+
+  it('keeps the featured agents, whatever the search and the filters leave', async () => {
+    mockService.getPromotedListings.mockResolvedValue({ items: [listing('hot', 'agent')] });
+    mockService.listListings.mockImplementation(async ({ q = '', mine }: BrowseParams = {}) => ({
+      items: !mine && 'hot'.includes(q) ? [listing('hot', 'agent')] : [],
+      nextCursor: null,
+      truncated: false,
+    }));
+    wrap(<Marketplace />, '/?kind=agent&mine=1');
+    const cards = () =>
+      within(screen.getByRole('region', { name: en.com_marketplace_promoted })).getByText(
+        'Listing hot',
+      );
+    const card = await waitFor(cards);
+
+    expect(await screen.findByText(en.com_ui_no_results_found)).toBeInTheDocument();
+    expect(cards()).toBe(card);
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_ui_clear_filters }));
+    await waitFor(() => expect(screen.getAllByText('Listing hot')).toHaveLength(2));
+    await userEvent.type(screen.getByLabelText(en.com_ui_workspace_search_agents), 'cold');
+
+    expect(await screen.findByText(en.com_ui_no_results_found)).toBeInTheDocument();
+    expect(cards()).toBe(card);
   });
 });
 
@@ -416,53 +429,29 @@ describe('Marketplace failed loads', () => {
 });
 
 describe('Marketplace promoted rail', () => {
-  it('offers the legacy agent categories by label and never the synthetic ones', async () => {
+  it('offers the agent categories by label and never the synthetic ones', async () => {
     mockService.getAgentCategories.mockResolvedValue([
       { value: 'promoted', label: 'com_agents_top_picks' },
       { value: 'all', label: 'com_agents_all_category' },
       { value: 'rd', label: 'R&D' },
       { value: 'general', label: 'com_agents_category_general' },
     ]);
-    mockService.listListings.mockResolvedValue({ items: [], nextCursor: null, truncated: false });
+    mockService.listListings.mockResolvedValue({
+      items: [listing('one', 'agent')],
+      nextCursor: null,
+      truncated: false,
+    });
     wrap(<Marketplace />);
     await userEvent.click(await screen.findByRole('tab', { name: 'Agents' }));
 
-    await userEvent.click(await screen.findByRole('button', { name: en.com_marketplace_filters }));
+    await userEvent.click(await screen.findByRole('combobox', { name: /^Category/ }));
 
-    expect(await screen.findByRole('menuitemradio', { name: 'R&D' })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: 'R&D' })).toBeInTheDocument();
     expect(
-      screen.getByRole('menuitemradio', { name: en.com_agents_category_general }),
+      screen.getByRole('option', { name: en.com_agents_category_general }),
     ).toBeInTheDocument();
-    expect(
-      screen.queryByRole('menuitemradio', { name: en.com_agents_top_picks }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByRole('menuitemradio', { name: 'all' })).not.toBeInTheDocument();
-  });
-
-  it('does not repeat a promoted listing in the grid below the rail', async () => {
-    mockService.getPromotedListings.mockResolvedValue({ items: [listing('hot', 'prompt')] });
-    mockService.listListings.mockResolvedValue({
-      items: [listing('hot', 'prompt'), listing('plain', 'agent')],
-      nextCursor: null,
-      truncated: false,
-    });
-    wrap(<Marketplace />);
-
-    expect(await screen.findByText('Listing plain')).toBeInTheDocument();
-    expect(screen.getAllByText('Listing hot')).toHaveLength(1);
-  });
-
-  it('shows no empty state when the rail holds every listing', async () => {
-    mockService.getPromotedListings.mockResolvedValue({ items: [listing('hot', 'prompt')] });
-    mockService.listListings.mockResolvedValue({
-      items: [listing('hot', 'prompt')],
-      nextCursor: null,
-      truncated: false,
-    });
-    wrap(<Marketplace />);
-
-    expect(await screen.findByText('Listing hot')).toBeInTheDocument();
-    expect(screen.queryByText(en.com_marketplace_empty)).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: en.com_agents_top_picks })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'all' })).not.toBeInTheDocument();
   });
 });
 
