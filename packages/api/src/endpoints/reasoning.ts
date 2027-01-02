@@ -7,6 +7,7 @@ import {
   CacheKeys,
   ReasoningEffort,
   EModelEndpoint,
+  extractEnvVariable,
   normalizeEndpointName,
   getModelReasoning,
   effectiveModelReasoning,
@@ -316,7 +317,7 @@ function resolveTarget(
     return undefined;
   }
   const name = normalizeEndpointName(endpoint.name);
-  const baseURL = resolveConfigSecret(endpoint.baseURL) ?? '';
+  const baseURL = extractEnvVariable(endpoint.baseURL ?? '');
   const apiKey = resolveConfigSecret(endpoint.apiKey) ?? '';
   if (
     !name ||

@@ -533,3 +533,87 @@ describe('local refresh of a banned account', () => {
     expect(accessToken(sent) == null).toBe(banned);
   });
 });
+
+describe('sessionless refresh dependency', () => {
+  const originalSecret = process.env.JWT_REFRESH_SECRET;
+  const originalNodeEnv = process.env.NODE_ENV;
+
+  beforeEach(() => {
+    process.env.JWT_REFRESH_SECRET = JWT_REFRESH_SECRET;
+  });
+
+  afterEach(() => {
+    process.env.JWT_REFRESH_SECRET = originalSecret;
+    process.env.NODE_ENV = originalNodeEnv;
+  });
+
+  it('still requires a live session when NODE_ENV=CI unless skipSessionCheck is passed', async () => {
+    process.env.NODE_ENV = 'CI';
+    const deps = buildDeps({
+      getUserById: jest.fn().mockResolvedValue({ _id: USER_ID, provider: 'local' }),
+      findSession: jest.fn().mockResolvedValue(null),
+    });
+    const res = buildRes();
+
+    await createLocalRefreshHandler(deps)({ query: {} } as never, res, signRefreshToken(USER_ID));
+
+    expect(deps.findSession).toHaveBeenCalled();
+    expect(deps.setAuthTokens).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+  });
+
+  it('skips session lookup when skipSessionCheck is passed, while sanitizing the user and checking retirement', async () => {
+    process.env.NODE_ENV = 'production';
+    const deps = buildDeps({
+      skipSessionCheck: true,
+      getUserById: jest.fn().mockResolvedValue({
+        toObject: () => ({
+          _id: USER_ID,
+          email: 'local@example.com',
+          provider: 'local',
+          password: 'hashed-password',
+          totpSecret: 'totp-secret',
+          twoFactorEnrolledAt: new Date(Date.now() - 60_000),
+        }),
+      }),
+    });
+    const res = buildRes();
+
+    await createLocalRefreshHandler(deps as never)(
+      { query: {} } as never,
+      res,
+      signRefreshToken(USER_ID),
+    );
+
+    expect(deps.findSession).not.toHaveBeenCalled();
+    expect(deps.setAuthTokens).toHaveBeenCalledWith(USER_ID, res, null, expect.anything());
+    expect(res.send).toHaveBeenCalledWith({
+      token: 'new-token',
+      user: {
+        _id: USER_ID,
+        email: 'local@example.com',
+        provider: 'local',
+        twoFactorEnrolledAt: expect.any(Date),
+      },
+    });
+
+    const staleRes = buildRes();
+    const staleDeps = buildDeps({
+      skipSessionCheck: true,
+      getUserById: jest.fn().mockResolvedValue({
+        _id: USER_ID,
+        provider: 'local',
+        twoFactorEnabled: true,
+        twoFactorEnrolledAt: new Date(Date.now() + 60_000),
+      }),
+    });
+    await createLocalRefreshHandler(staleDeps as never)(
+      { query: {} } as never,
+      staleRes,
+      signRefreshToken(USER_ID),
+    );
+
+    expect(staleDeps.setAuthTokens).not.toHaveBeenCalled();
+    expect(staleRes.status).toHaveBeenCalledWith(401);
+  });
+});

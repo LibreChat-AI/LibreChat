@@ -74,6 +74,8 @@ const legacyCredentialFingerprints: Partial<Record<CredentialName, string[]>> = 
 
 const legacyJwtCredentialNames = new Set<CredentialName>(['JWT_SECRET', 'JWT_REFRESH_SECRET']);
 
+export const MIN_JWT_SECRET_LENGTH = 32;
+
 function rejectLegacyJwtCredential(name: CredentialName, value: string): void {
   if (!legacyJwtCredentialNames.has(name) || !isLegacyCredential(name, value)) {
     return;
@@ -176,7 +178,7 @@ function isUsableTemporaryCredential(
     return /^[0-9a-f]{32}$/i.test(value);
   }
 
-  return value.length >= 32;
+  return value.length >= MIN_JWT_SECRET_LENGTH;
 }
 
 function generateCredential(name: CredentialName): string {
@@ -518,4 +520,16 @@ export function isLegacyCredential(name: CredentialName, value: string | undefin
 
 export function getLegacyCredentialNames(env: NodeJS.ProcessEnv = process.env): CredentialName[] {
   return credentialNames.filter((name) => isLegacyCredential(name, env[name]));
+}
+
+export function isShortJwtCredential(name: CredentialName, value: string | undefined): boolean {
+  if (!legacyJwtCredentialNames.has(name)) {
+    return false;
+  }
+  const trimmed = value?.trim();
+  return trimmed != null && trimmed.length > 0 && trimmed.length < MIN_JWT_SECRET_LENGTH;
+}
+
+export function getShortJwtCredentialNames(env: NodeJS.ProcessEnv = process.env): CredentialName[] {
+  return credentialNames.filter((name) => isShortJwtCredential(name, env[name]));
 }

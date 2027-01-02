@@ -1,12 +1,16 @@
+import { encryptV3 } from '@librechat/data-schemas';
 import { getModelReasoning } from 'librechat-data-provider';
 import type { TEndpoint } from 'librechat-data-provider';
 import type { ReasoningCapabilityDeps } from '~/types';
 import { loadReasoningCapabilities, withSupportedEffort, catalogRequestHeaders } from './reasoning';
 
-jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
-  logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
-}));
+jest.mock('@librechat/data-schemas', () => {
+  process.env.CREDS_KEY ??= '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  return {
+    ...jest.requireActual('@librechat/data-schemas'),
+    logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
+  };
+});
 
 const OPENROUTER = 'https://openrouter.ai/api/v1';
 
@@ -1457,5 +1461,34 @@ describe('configured query parameters across catalog pages', () => {
     await loadReasoningCapabilities([endpoint()], deps);
 
     expect(fetchSpy.mock.calls[1][0].url).toBe('https://openrouter.ai/api/v1/models?offset=100');
+  });
+});
+
+describe('custom endpoint baseURL resolution', () => {
+  const ENV_VAR = 'OPENROUTER_BASE_URL_REASONING_TEST';
+
+  afterEach(() => {
+    delete process.env[ENV_VAR];
+  });
+
+  it('expands environment variable references in baseURL and leaves encrypted strings literal', async () => {
+    process.env[ENV_VAR] = OPENROUTER;
+    const { deps, fetchSpy } = makeDeps();
+
+    const fromEnv = await loadReasoningCapabilities(
+      [endpoint({ baseURL: `\${${ENV_VAR}}` })],
+      deps,
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(Object.keys(fromEnv.capabilities)).toEqual(['OpenRouter']);
+
+    const encryptedDeps = makeDeps();
+    const encryptedUrl = encryptV3(OPENROUTER);
+    const fromEncrypted = await loadReasoningCapabilities(
+      [endpoint({ baseURL: encryptedUrl })],
+      encryptedDeps.deps,
+    );
+    expect(encryptedDeps.fetchSpy).not.toHaveBeenCalled();
+    expect(fromEncrypted.capabilities).toEqual({});
   });
 });

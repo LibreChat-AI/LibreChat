@@ -35,7 +35,6 @@ const {
   clearOpenIDAuthTokens,
   setCloudFrontAuthCookies,
   resetPassword,
-  setAuthTokens,
   registerUser,
 } = require('~/server/services/AuthService');
 const {
@@ -219,7 +218,6 @@ const refreshLocalSession = createLocalRefreshHandler({
   findSession,
   generateToken,
   generateRefreshToken,
-  setAuthTokens,
   setCloudFrontAuthCookies,
   deleteAllUserSessions,
   deleteSession,
