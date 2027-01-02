@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import type { Document } from 'mongodb';
 import type { Json } from './json.mts';
 import type { Turn } from './provider.mts';
 import type { Setup } from './server.mts';
@@ -255,6 +256,7 @@ export function golden(
       assert.equal(message.trashAware, true);
       delete message.trashAware;
     }
+    checkSources([...conversations, ...messages]);
     const recorded = current.names.apply({
       caller: seen,
       provider: attempts,
@@ -271,6 +273,17 @@ export function golden(
     compare(name, options.parallel ? settleOrder(recorded) : recorded, { write, settle });
     if (HOSTED) compareFenced(name, [...conversations, ...messages]);
   });
+}
+
+/** A stored memory names the versions it was made from, by ids that differ in each run. */
+function checkSources(rows: Document[]): void {
+  for (const { contextAnchor = [], contextUpdates = [] } of rows) {
+    for (const entry of [...contextAnchor, ...contextUpdates]) {
+      if (entry.key !== 'memory') continue;
+      assert.ok(entry.sources?.length > 0, 'a stored memory names its versions');
+      delete entry.sources;
+    }
+  }
 }
 
 function compare(
