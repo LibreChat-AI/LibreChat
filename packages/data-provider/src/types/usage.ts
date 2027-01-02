@@ -51,16 +51,18 @@ export const toolDoubts = ['cut_off', 'nothing_relevant', 'wrong_target'] as con
 export type ToolDoubt = (typeof toolDoubts)[number];
 /** Stands for every tool name the agent does not have. No real tool can have this name. */
 export const UNKNOWN_TOOL = '?';
+/** The combined calls outside the selected agent's saved tools. */
+export const OTHER_TOOLS = '*';
 
 export type ToolResults = Record<ToolCause, number> & {
   name: string;
   uses: number;
-  users: number | null;
+  users?: number | null;
 };
 export type ToolResultsParams = UsagePeriod & { page?: number; order?: 'count' | 'share' };
 export type ToolResultsPage = {
   items: ToolResults[];
-  page: number;
+  page?: number;
   hasMore: boolean;
   partial: boolean;
 };
@@ -96,28 +98,39 @@ export type ToolFix = {
   /** The agent that nearly all of these calls come from, though others use the tool more. */
   agent?: { id: string; name: string };
   /** How many agents these calls come from. Deleted agents are left out. */
-  agents: number;
+  agents?: number;
   /** Whether that is every agent that uses the tool or server. */
-  every: boolean;
+  every?: boolean;
   /** The day of the first such call, when there were calls on earlier days of the period. */
   since?: string;
 };
 export type ToolFixes = {
   /** Whether the selected agent can be opened in the workspace editor. */
   canOpenAgent?: boolean;
-  items: ToolFix[];
+  items: (ToolFix | { reason: 'other'; count: number; calls: number; agent?: never })[];
   /** Whether results are checked, so that reasons from the check can appear. */
   checked: boolean;
   partial: boolean;
   /** How many days a line needs, when the period has fewer and so cannot have a line. */
   minDays?: number;
 };
-export type UsageSection = ItemUsage & {
+export type UsageSection = {
   kind: UsageKind;
-  items: UsageRow[];
+  uses: number;
+  limited?: boolean;
+  users?: number;
+  failed?: number;
+  items?: UsageRow[];
+  daily?: { date: string; uses: number }[];
   /** A selected agent with neither runs nor tool results in the period. */
   empty?: 'older' | 'expired' | 'outside' | 'unavailable';
 };
+
+export type FullUsageSection = ItemUsage &
+  Pick<UsageSection, 'empty'> & {
+    kind: UsageKind;
+    items: UsageRow[];
+  };
 
 /** A check of whether a tool call's result delivers what its label says. Never holds text of either. */
 export interface ToolRating {

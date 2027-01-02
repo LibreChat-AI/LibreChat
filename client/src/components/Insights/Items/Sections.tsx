@@ -105,7 +105,7 @@ export default function Sections({ agentId, active, range, period, locale, fallb
         />
       )}
       <div className={agentId ? 'grid gap-3' : 'grid gap-3 @4xl/insights:grid-cols-2'}>
-        {query.data.map(({ kind, uses, users, items, daily, failed }) => (
+        {query.data.map(({ kind, uses, users, items, daily, failed, limited }) => (
           <Card
             key={kind}
             title={localize(agentId ? 'com_insights_runs' : labels[kind])}
@@ -126,14 +126,21 @@ export default function Sections({ agentId, active, range, period, locale, fallb
                     label={localize(agentId ? 'com_insights_total' : 'com_ui_item_uses')}
                     value={exact(uses, locale)}
                   />
-                  {agentId ? (
+                  {agentId && failed != null && (
                     <Metric label={localize('com_ui_failed')} value={exact(failed, locale)} />
-                  ) : (
+                  )}
+                  {!agentId && users != null && (
                     <Metric label={localize('com_ui_item_users')} value={exact(users, locale)} />
                   )}
                 </dl>
-                <Daily daily={daily} {...chart} locale={locale} />
-                {!agentId && (
+                {limited && (
+                  <EmptyState
+                    icon={SectionIcons.insights}
+                    title={localize('com_ui_item_limited')}
+                  />
+                )}
+                {daily && <Daily daily={daily} {...chart} locale={locale} />}
+                {!agentId && items && (
                   <div className="mt-4">
                     <BarList
                       striped

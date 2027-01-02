@@ -7,6 +7,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import {
   SystemRoles,
+  OTHER_TOOLS,
+  Constants,
   agentsEndpointSchema,
   PrincipalType,
   PrincipalModel,
@@ -64,6 +66,7 @@ function fixture() {
     getUsageSince: async (_tenantId, now = new Date(), kind) => (kind ? now : new Date(0)),
     getToolResults,
     getUsageCalls,
+    getUsageAgentTools: async () => ({ tools: [], skills: false, authoring: false }),
     getUsageSections: async () => [],
     getUsageComparison: async () => ({ page: 1, items: [], hasMore: false }),
   });
@@ -296,7 +299,154 @@ describe('selected usage', () => {
     await read().expect(404);
   });
 
+  it("tool lists name the selected agent's own tools", async () => {
+    const db = createMethods(mongoose);
+    const agent = { tenantId, id: 'agent_a' };
+    const saved = 'lookup_mcp_My_Server';
+    const extra = ['read_mcp_Personal_mcp_My_Server', 'other_mcp_Extra'];
+    const grant = await mongoose.models.AclEntry.findOne({ principalId: viewer }).lean();
+    await mongoose.models.AclEntry.create({
+      ...grant,
+      _id: new Types.ObjectId(),
+      principalId: owner,
+      permBits: PermissionBits.EDIT | PermissionBits.DELETE | PermissionBits.SHARE | bits,
+    });
+    await mongoose.models.Agent.updateOne(agent, {
+      tools: [saved],
+      skills_enabled: true,
+      skills_scope: 'all',
+    });
+    for (const [i, itemId] of [saved, ...extra].entries()) {
+      for (let n = 0; n < 6; n++) {
+        await db.recordItemUsage({
+          tenantId,
+          userId: user.id,
+          kind: 'call',
+          agentId: agent.id,
+          secret: 'test',
+          itemId,
+          at: new Date(Date.now() - (1 + (n % 3)) * 86400000),
+          cause: 'failed',
+          fault: i ? 'network' : 'auth',
+        });
+      }
+    }
+    const read = async (person: typeof user, view: string) =>
+      (
+        await request(usageServer(person))
+          .get(url(view) + agent.id)
+          .expect(200)
+      ).body.items;
+    const admin = { ...user, role: SystemRoles.ADMIN };
+    expect(await read(admin, 'tools')).toMatchObject(
+      [saved, ...extra].sort().map((name) => ({ name, uses: 6, failed: 6 })),
+    );
+    expect(await read(admin, 'fixes')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tool: 'lookup', reason: 'auth', count: 6 }),
+        expect.objectContaining({ tool: 'other', reason: 'network', count: 6 }),
+      ]),
+    );
+    for (const person of [user, { ...user, id: String(owner) }]) {
+      expect(await read(person, 'tools')).toMatchObject([
+        { name: OTHER_TOOLS, uses: 12, failed: 12 },
+        { name: saved, uses: 6, failed: 6 },
+      ]);
+      expect(await read(person, 'fixes')).toEqual([
+        { reason: 'other', count: 12, calls: 12 },
+        expect.objectContaining({ tool: 'lookup', server: 'My_Server', reason: 'auth', count: 6 }),
+      ]);
+    }
+    await mongoose.models.Agent.updateOne(agent, { tools: [] });
+    expect(await read(user, 'tools')).toMatchObject([{ name: OTHER_TOOLS, uses: 18, failed: 18 }]);
+    expect(await read(user, 'fixes')).toEqual([{ reason: 'other', count: 18, calls: 18 }]);
+  });
+
+  it('uses the saved server, action, skill and built-in selections for earlier calls', async () => {
+    const db = createMethods(mongoose);
+    const skill = new Types.ObjectId();
+    const other = new Types.ObjectId();
+    await mongoose.models.Skill.collection.insertMany([
+      { _id: skill, tenantId, name: 'lookup', author: owner, allowedTools: ['find_mcp_Index'] },
+      {
+        _id: other,
+        tenantId: 'two',
+        name: 'prices',
+        author: owner,
+        allowedTools: ['read_mcp_Price'],
+      },
+    ]);
+    const agentId = 'agent_a';
+    await mongoose.models.Agent.updateOne(
+      { tenantId, id: agentId },
+      {
+        tools: [
+          'memory',
+          Constants.mcp_all + Constants.mcp_delimiter + 'My Server',
+          'lookup_action_data---test',
+          'get_action_old',
+        ],
+        actions: ['data---test_action_act-1'],
+        skills_enabled: true,
+        skills_scope: 'selected',
+        skills: [String(skill), String(other)],
+      },
+    );
+    const saved = ['set_memory', 'lookup_action_data_test', 'find_mcp_Index', 'read_mcp_My_Server'];
+    for (const itemId of [
+      ...saved,
+      'read_mcp_Price',
+      'get_action_old',
+      'read_mcp_Extra_mcp_My_Server',
+    ]) {
+      await db.recordItemUsage({
+        tenantId,
+        userId: user.id,
+        kind: 'call',
+        agentId,
+        secret: 'test',
+        itemId,
+      });
+    }
+    const result = await request(usageServer(user))
+      .get(url('tools') + agentId)
+      .expect(200);
+    expect(result.body.items).toMatchObject([
+      { name: OTHER_TOOLS, uses: 3 },
+      ...saved.sort().map((name) => ({ name, uses: 1 })),
+    ]);
+  });
+
+  it('shows selected run totals and adds daily detail at five users', async () => {
+    const read = async (person = user) =>
+      (
+        await request(usageServer(person))
+          .get(url('sections') + 'agent_a')
+          .expect(200)
+      ).body[0];
+    for (let uses = 1; uses <= 4; uses++) {
+      await record(String(new Types.ObjectId()));
+      expect(await read()).toEqual({ kind: 'agent', uses, limited: true });
+    }
+    expect(await read({ ...user, role: SystemRoles.ADMIN })).toMatchObject({
+      users: 4,
+      uses: 4,
+      lastUsed: expect.any(String),
+    });
+    await record(user.id);
+    expect(await read()).toEqual({
+      kind: 'agent',
+      uses: 5,
+      failed: 0,
+      daily: [{ date: expect.any(String), uses: 5 }],
+    });
+  });
+
   it('keeps failures on different servers separate even with a common suffix', async () => {
+    await mongoose.models.Agent.updateOne(
+      { tenantId, id: 'agent_a' },
+      { tools: ['search_mcp_East_mcp_Library', 'search_mcp_West_mcp_Library'] },
+    );
     const db = createMethods(mongoose);
     const client = request(usageServer(user));
     const read = async () => (await client.get(url('fixes') + 'agent_a').expect(200)).body.items;
@@ -357,6 +507,7 @@ describe('selected usage', () => {
         TS_NODE_BASEURL: '.',
         TS_NODE_COMPILER_OPTIONS: JSON.stringify({
           module: 'NodeNext',
+          allowJs: false,
           moduleResolution: 'NodeNext',
         }),
       },

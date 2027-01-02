@@ -1,4 +1,4 @@
-import { Constants, toolDoubts, toolFaults } from 'librechat-data-provider';
+import { Constants, OTHER_TOOLS, toolDoubts, toolFaults } from 'librechat-data-provider';
 import type { ToolDoubt, ToolFault } from 'librechat-data-provider';
 import type { createUsageModel } from '~/models/usage';
 import { usagePartition } from './usageScope';
@@ -16,7 +16,37 @@ export function agentCalls(agentId: string): {
   };
 }
 
+/** Use the same key before either report groups, sorts or pages the calls. */
+export function callName(
+  agentId: string,
+  selection?: CallScope['selection'],
+): Record<string, object> {
+  const name = { $substrBytes: ['$itemId', Buffer.byteLength(agentId + '/'), -1] };
+  if (!selection) return name;
+  const exact = { $in: [name, { $literal: selection.names }] };
+  if (!selection.servers.length) return { $cond: [exact, name, OTHER_TOOLS] };
+  // Match the entire suffix after the first delimiter. A longer server name
+  // ending in a saved name must not count as that server.
+  const delimiter = Constants.mcp_delimiter;
+  const index = { $indexOfBytes: [name, delimiter] };
+  const server = {
+    $cond: [
+      { $gt: [index, 0] },
+      { $substrBytes: [name, { $add: [index, delimiter.length] }, -1] },
+      '',
+    ],
+  };
+  return {
+    $cond: [
+      { $or: [exact, { $in: [server, { $literal: selection.servers }] }] },
+      name,
+      OTHER_TOOLS,
+    ],
+  };
+}
+
 export type CallScope = {
+  selection?: { names: string[]; servers: string[] };
   agentId?: string;
   tenantId: string | undefined;
   start: Date;
@@ -54,7 +84,7 @@ const days = Object.fromEntries(
 /** The calls of a period by agent and tool, with the days on which each kind of miss happened. */
 export async function groupCalls(
   model: ReturnType<typeof createUsageModel>,
-  { tenantId, start, end, now, agentId }: CallScope,
+  { tenantId, start, end, now, agentId, selection }: CallScope,
 ): Promise<CallGroup[]> {
   const rows = await model.aggregate<Sums>(
     [
@@ -67,14 +97,21 @@ export async function groupCalls(
           expiresAt: { $gt: now },
         },
       },
-      { $group: { _id: '$itemId', first: { $min: dayOf('uses') }, ...sums, ...days } },
+      {
+        $group: {
+          _id: agentId ? callName(agentId, selection) : '$itemId',
+          first: { $min: dayOf('uses') },
+          ...sums,
+          ...days,
+        },
+      },
     ],
     { allowDiskUse: true },
   );
   return rows.map(({ _id, uses, rated, first, ...row }) => {
-    const slash = _id.indexOf('/');
+    const slash = agentId ? -1 : _id.indexOf('/');
     return {
-      agentId: _id.slice(0, slash),
+      agentId: agentId ?? _id.slice(0, slash),
       tool: _id.slice(slash + 1),
       uses,
       rated,

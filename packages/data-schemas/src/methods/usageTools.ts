@@ -1,20 +1,15 @@
 import { toolCauses } from 'librechat-data-provider';
 import type { ToolResults, ToolResultsPage, ToolResultsParams } from 'librechat-data-provider';
 import type { createUsageModel } from '~/models/usage';
+import type { CallScope } from './usageCalls';
+import { agentCalls, callName } from './usageCalls';
 import { usagePartition } from './usageScope';
-import { agentCalls } from './usageCalls';
 
 /** Below this many calls a share says little, so such tools come last when sorted by it. */
 const FEW = 20;
 
-export type ToolReport = Required<Pick<ToolResultsParams, 'page' | 'order'>> & {
-  tenantId: string | undefined;
-  agentId?: string;
-  start: Date;
-  end: Date;
-  now: Date;
-  limit: number;
-};
+export type ToolReport = CallScope &
+  Required<Pick<ToolResultsParams, 'page' | 'order'>> & { limit: number };
 
 const counts = ['uses', ...toolCauses];
 const sums = Object.fromEntries(counts.map((field) => [field, { $sum: '$' + field }]));
@@ -23,7 +18,7 @@ const shown = Object.fromEntries(['users', ...counts].map((field) => [field, 1])
 /** The tools with calls in the period, those that most often gave no result first. */
 export async function rankTools(
   model: ReturnType<typeof createUsageModel>,
-  { tenantId, start, end, now, limit, page, order, agentId }: ToolReport,
+  { tenantId, start, end, now, limit, page, order, agentId, selection }: ToolReport,
 ): Promise<Omit<ToolResultsPage, 'partial'>> {
   const rows = await model.aggregate<ToolResults>(
     [
@@ -40,11 +35,11 @@ export async function rankTools(
         ? [
             {
               $group: {
-                _id: { $substrBytes: ['$itemId', Buffer.byteLength(agentId + '/'), -1] },
+                _id: callName(agentId, selection),
                 ...sums,
               },
             },
-            { $addFields: { users: null } },
+            ...(selection ? [] : [{ $addFields: { users: null } }]),
           ]
         : [
             { $group: { _id: { name: '$itemId', actor: '$actor' }, ...sums } },

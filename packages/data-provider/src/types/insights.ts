@@ -47,14 +47,14 @@ export type TInsightsUser = {
 };
 
 export type TInsightsChurnedUser = TInsightsUser & {
-  firstSeen: string;
+  firstSeen?: string;
   lastSeen: string;
 };
 
 export type TInsightsConversation = {
   conversationId: string;
   title: string;
-  agentId: string;
+  agentId?: string;
   agentName: string;
   endpoint: string;
   model: string;
@@ -81,9 +81,9 @@ export type TInsightsSummary = {
 export type TInsightsModel = {
   model: string;
   messages: number;
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
   cost: number | null;
 };
 
@@ -125,10 +125,10 @@ export type TInsightsResponse = {
 
 export type TInsightsConversationsResponse = {
   conversations: TInsightsConversation[];
-  page: number;
-  pageSize: number;
+  page?: number;
+  pageSize?: number;
   pages: number;
-  total: number;
+  total?: number;
 };
 
 export type TInsightsAccessResponse = {

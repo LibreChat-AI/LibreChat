@@ -8,6 +8,7 @@ import type { createInsightsAccessResolver } from './access';
 import type { ServerRequest } from '~/types';
 import { hasAdminInsights } from './access';
 import { insightsConfig } from './handlers';
+import { selectedTools } from './selection';
 import { getFixes } from './record';
 import { findFixes } from './fixes';
 
@@ -19,6 +20,7 @@ type Deps = Pick<
   | 'getUsageComparison'
   | 'getUsageSections'
   | 'getToolResults'
+  | 'getUsageAgentTools'
   | 'getUsageCalls'
 > & {
   isInsightsEnabled: () => boolean;
@@ -26,6 +28,7 @@ type Deps = Pick<
 };
 
 const route = z.object({ view: z.enum(['item', 'comparison', 'sections', 'tools', 'fixes']) });
+const smallAudience = (users: number) => users > 0 && users < 5;
 const day = 86_400_000;
 const dates = z.enum(['7', '30', '90']).transform((value) => Number(value) as UsageDays);
 const kind = z.enum(usageKinds);
@@ -132,7 +135,7 @@ export function createUsageHandler(deps: Deps) {
         const { uses, users } = totals;
         // An empty window has its own state. Small cohorts disclose only the two totals.
         const detail: UsageDetail =
-          !admin && users > 0 && users < 5
+          !admin && smallAudience(users)
             ? { ...entry, uses, users, limited: true }
             : {
                 ...entry,
@@ -171,6 +174,10 @@ export function createUsageHandler(deps: Deps) {
         res.sendStatus(403);
         return;
       }
+      const loadSelection = async () =>
+        agentId && !admin
+          ? selectedTools(await deps.getUsageAgentTools(scope.tenantId, agentId))
+          : undefined;
       const limit = insights.limit ?? 8;
       if (view === 'tools') {
         const parsed = tools.safeParse(query);
@@ -182,10 +189,26 @@ export function createUsageHandler(deps: Deps) {
         const { page = 1, order = 'count' } = parsed.data;
         const { tenantId } = scope;
         const [results, since] = await Promise.all([
-          deps.getToolResults({ tenantId, agentId, ...window, now, limit, page, order }),
+          loadSelection().then((selection) =>
+            deps.getToolResults({
+              tenantId,
+              agentId,
+              ...window,
+              now,
+              limit,
+              page,
+              order,
+              selection,
+            }),
+          ),
           deps.getUsageSince(tenantId, now, agentId ? 'call' : 'tool'),
         ]);
-        const report: ToolResultsPage = { ...results, partial: partial(window.start, since) };
+        const report: ToolResultsPage = {
+          items: results.items,
+          hasMore: results.hasMore,
+          ...(admin && { page: results.page }),
+          partial: partial(window.start, since),
+        };
         res.json(report);
         return;
       }
@@ -197,13 +220,15 @@ export function createUsageHandler(deps: Deps) {
           return;
         }
         const [calls, since] = await Promise.all([
-          deps.getUsageCalls({ ...scope, agentId, ...window, now }),
+          loadSelection().then((selection) =>
+            deps.getUsageCalls({ ...scope, agentId, ...window, now, selection }),
+          ),
           deps.getUsageSince(scope.tenantId, now, 'call'),
         ]);
         const rules = getFixes(config.insights);
         const short = window.end.getTime() - window.start.getTime() < rules.minDays * day;
         const report: ToolFixes = {
-          items: findFixes(calls, rules),
+          items: findFixes(calls, rules, !admin),
           ...(agentId && { canOpenAgent }),
           checked: req.config?.endpoints?.agents?.toolRating?.enabled === true,
           partial: partial(window.start, since),
@@ -224,7 +249,18 @@ export function createUsageHandler(deps: Deps) {
       }
       const options = { ...scope, ...window, now, limit };
       if (view === 'sections') {
-        res.json(await deps.getUsageSections({ ...options, agentId }));
+        const sections = await deps.getUsageSections({ ...options, agentId });
+        if (admin) {
+          res.json(sections);
+          return;
+        }
+        res.json(
+          sections.map(({ kind, uses, users, daily, failed, empty }) => {
+            if (smallAudience(users)) return { kind, uses, limited: true };
+            if (!uses) return { kind, uses, empty };
+            return { kind, uses, failed, daily: daily.map(({ date, uses }) => ({ date, uses })) };
+          }),
+        );
         return;
       }
       const { kind, page = 1, order } = parsed.data;

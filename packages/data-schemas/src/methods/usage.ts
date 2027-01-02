@@ -1,13 +1,14 @@
 import { createHmac } from 'node:crypto';
-import { usageKinds } from 'librechat-data-provider';
+import { usageKinds, resolveAgentSkillsScope, SkillsScope } from 'librechat-data-provider';
 import type {
   ItemUsage,
+  AgentToolOptions,
   ToolCause,
   ToolFault,
   ToolDoubt,
   UsagePage,
   UsageItem,
-  UsageSection,
+  FullUsageSection,
   UsageRow,
   UsageDays,
   UsageKind,
@@ -22,6 +23,8 @@ import { createUsageModel, createUsageCoverageModel } from '~/models/usage';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createConversationModel } from '~/models/convo';
 import { agentCalls, groupCalls } from './usageCalls';
+import { createAgentModel } from '~/models/agent';
+import { createSkillModel } from '~/models/skill';
 import { usageCatalog } from './usageCatalog';
 import { usagePartition } from './usageScope';
 import { agentChats } from './insightsScope';
@@ -85,9 +88,20 @@ export interface UsageMethods {
   getUsageComparison(
     input: Report & { page: number; kind?: UsageKind; order?: 'asc' | 'desc' },
   ): Promise<UsagePage>;
-  getUsageSections(input: Report & { agentId?: string }): Promise<UsageSection[]>;
+  getUsageSections(input: Report & { agentId?: string }): Promise<FullUsageSection[]>;
   /** Several uses are sent to the database together. */
   recordItemUsage(...uses: Use[]): Promise<void>;
+  getUsageAgentTools(
+    tenantId: string | undefined,
+    agentId: string,
+  ): Promise<{
+    tools: string[];
+    actions?: string[];
+    servers?: string[];
+    options?: AgentToolOptions;
+    skills: boolean;
+    authoring: boolean;
+  }>;
   getToolResults(input: ToolReport): Promise<Omit<ToolResultsPage, 'partial'>>;
   /** The calls of each agent and tool, with what their rows name: the agents that still exist among
    *  those with a miss, and the servers. */
@@ -425,7 +439,9 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     return { items, page, hasMore: false };
   }
 
-  async function getUsageSections(input: Report & { agentId?: string }): Promise<UsageSection[]> {
+  async function getUsageSections(
+    input: Report & { agentId?: string },
+  ): Promise<FullUsageSection[]> {
     if (input.agentId) {
       const { agentId, tenantId, now, start, end } = input;
       const totals = await getItemUsage({
@@ -436,7 +452,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
         end,
         now,
       });
-      const section: UsageSection = { ...totals, kind: 'agent', items: [] };
+      const section: FullUsageSection = { ...totals, kind: 'agent', items: [] };
       if (totals.uses) return [section];
       // A detached result can arrive on a later day than its run.
       const partition = { tenantId: usagePartition(tenantId), expiresAt: { $gt: now } };
@@ -500,6 +516,42 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     );
   }
 
+  /** Read the saved selection afresh. An all-skills run can also load personal plugins. */
+  const getUsageAgentTools: UsageMethods['getUsageAgentTools'] = async (tenant, agentId) => {
+    const tenantId = usagePartition(tenant);
+    const agent = await createAgentModel(mongoose)
+      .findOne({ tenantId, id: agentId })
+      .select(
+        'tools actions mcpServerNames tool_options skills skills_enabled skills_scope skill_authoring_enabled',
+      )
+      .read('primary')
+      .lean();
+    const scope = resolveAgentSkillsScope(
+      agent?.skills,
+      agent?.skills_enabled,
+      agent?.skills_scope,
+    );
+    const ids =
+      scope === SkillsScope.selected
+        ? agent?.skills?.filter((id) => mongoose.isObjectIdOrHexString(id))
+        : undefined;
+    const skills = ids?.length
+      ? await createSkillModel(mongoose)
+          .find({ tenantId, _id: { $in: ids }, deletingAt: { $exists: false } })
+          .select('allowedTools')
+          .read('primary')
+          .lean()
+      : [];
+    return {
+      tools: [...(agent?.tools ?? []), ...skills.flatMap((skill) => skill.allowedTools ?? [])],
+      actions: agent?.actions,
+      servers: agent?.mcpServerNames,
+      options: agent?.tool_options,
+      skills: scope !== SkillsScope.none,
+      authoring: agent?.skill_authoring_enabled === true,
+    };
+  };
+
   async function getUsageCalls(input: CallScope & Pick<Catalog, 'configured'>) {
     const calls = await groupCalls(model, input);
     const missed = calls.filter(({ agentId, misses }) => agentId && misses.length > 0);
@@ -522,6 +574,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     getUsageSections,
     getToolResults: (input) => rankTools(model, input),
     getUsageCalls,
+    getUsageAgentTools,
     recordItemUsage,
     getItemUsage,
     purgeItemUsage,

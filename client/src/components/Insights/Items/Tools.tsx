@@ -2,7 +2,13 @@ import { useMemo } from 'react';
 import { atom, useAtom } from 'jotai';
 import { parseToolName } from '@librechat/chat';
 import { useQuery } from '@tanstack/react-query';
-import { QueryKeys, UNKNOWN_TOOL, dataService, toolCauses } from 'librechat-data-provider';
+import {
+  QueryKeys,
+  OTHER_TOOLS,
+  UNKNOWN_TOOL,
+  dataService,
+  toolCauses,
+} from 'librechat-data-provider';
 import {
   Dropdown,
   EmptyState,
@@ -190,7 +196,9 @@ function Row({ row, locale }: { row: ToolResults; locale: string }) {
   const { name, uses, users } = row;
   const { toolName, mcpServer, friendlyKey } = parseToolName(name, servers);
   const unknown = name === UNKNOWN_TOOL;
-  const label = unknown ? 'com_ui_tool_results_unknown' : friendlyKey;
+  let label: TranslationKeys | undefined = friendlyKey;
+  if (unknown) label = 'com_ui_tool_results_unknown';
+  if (name === OTHER_TOOLS) label = 'com_ui_schedule_consent_other_tools';
   const title = label ? localize(label) : toolName;
   const detail = unknown
     ? localize('com_ui_tool_results_unknown_help')

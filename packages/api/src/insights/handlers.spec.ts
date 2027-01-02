@@ -171,6 +171,37 @@ describe('Insights handlers', () => {
     expect(getInsights).not.toHaveBeenCalled();
   });
 
+  it('returns the displayed model, people and conversation fields for one agent', async () => {
+    const req = createRequest({ scope: 'agents', agentIds: ['agent-a'] });
+    const data = dashboard();
+    const model = { model: 'demo', messages: 1, cost: 0.1 };
+    const person = { userId: 'one', lastSeen: '2026-01-03' };
+    data.getInsights.mockResolvedValue({
+      topAgents: [agents[0]],
+      models: [{ ...model, promptTokens: 10, completionTokens: 5, totalTokens: 15 }],
+      churnedUsers: [{ ...person, firstSeen: '2026-01-01' }],
+    });
+    const result = createResponse();
+    await data.handler(req, result.response);
+    expect(result.json).toHaveBeenCalledWith({
+      topAgents: [],
+      models: [model],
+      churnedUsers: [person],
+    });
+
+    const list = conversations();
+    list.getInsightsConversations.mockResolvedValue({
+      ...page,
+      conversations: [{ agentId: 'agent-a', conversationId: 'chat' }],
+    });
+    const rows = createResponse();
+    await list.handler(req, rows.response);
+    expect(rows.json).toHaveBeenCalledWith({
+      pages: 1,
+      conversations: [{ conversationId: 'chat' }],
+    });
+  });
+
   it('sorts and deduplicates an authorized agent subset', async () => {
     const { handler, getInsights } = dashboard();
 

@@ -182,11 +182,12 @@ function List({
   agentId,
   canOpenAgent,
 }: {
-  items: ToolFix[];
+  items: ToolFixes['items'];
   locale: string;
   agentId?: string;
   canOpenAgent: boolean;
 }) {
+  const localize = useLocalize();
   const { data: servers } = useMCPServersQuery();
   const target = useTarget(servers, canOpenAgent, agentId);
   // Selected reports carry only normalized tool suffixes. Restore names
@@ -195,6 +196,21 @@ function List({
   return (
     <ul className="divide-border-light -my-2.5 flex flex-col divide-y">
       {items.map((fix) => {
+        if (fix.reason === 'other') {
+          return (
+            <li key="other" className="flex items-center justify-between gap-3 py-2.5 text-sm">
+              <h3 className="font-medium">{localize('com_ui_schedule_consent_other_tools')}</h3>
+              <div className="text-end tabular-nums">
+                <div className="font-semibold">{exact(fix.count, locale)}</div>
+                {fix.calls > fix.count && (
+                  <div className="text-text-secondary text-xs">
+                    {localize('com_ui_fixes_of_calls', { calls: exact(fix.calls, locale) })}
+                  </div>
+                )}
+              </div>
+            </li>
+          );
+        }
         const server = agentId && fix.server ? aliases?.get(fix.server) : fix.server;
         return (
           <Line
@@ -244,7 +260,7 @@ function Line({
   const place = !agent && subject === server ? rest : server;
   let who: string | undefined;
   if (!selected && !agent && every) who = localize('com_ui_fixes_every_agent');
-  else if (!selected && !agent && agents > 0)
+  else if (!selected && !agent && agents != null && agents > 0)
     who = localize('com_ui_fixes_agents', { count: agents });
   const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const since =

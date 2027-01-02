@@ -35,6 +35,7 @@ router.get(
     getUsageSections: db.getUsageSections,
     getToolResults: db.getToolResults,
     getUsageCalls: db.getUsageCalls,
+    getUsageAgentTools: db.getUsageAgentTools,
   }),
 );
 router.get('/access', createInsightsAccessHandler({ resolveAccess }));
