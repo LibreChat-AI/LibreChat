@@ -152,7 +152,7 @@ describe('authorizeAgent', () => {
     await grant(viewer, agent, PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS);
     const resolve = createInsightsAccessResolver({
       isInsightsEnabled: () => true,
-      getAgents: async () => [agent],
+      getAgents: async (filter, select) => mongoose.models.Agent.find(filter, select).lean().exec(),
       getUserPrincipals: methods.getUserPrincipals,
       getRoleByName: methods.getRoleByName,
       hasCapabilityForPrincipals: methods.hasCapabilityForPrincipals,
