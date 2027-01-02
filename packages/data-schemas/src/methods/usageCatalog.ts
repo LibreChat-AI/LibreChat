@@ -30,8 +30,13 @@ const resources = {
 
 /** The names a tool's server can have. Both halves of a tool's name may hold the delimiter. */
 export function endings(tool: string): string[] {
-  const parts = tool.split(Constants.mcp_delimiter);
-  return parts.slice(1).map((_, i) => parts.slice(i + 1).join(Constants.mcp_delimiter));
+  const delimiter = Constants.mcp_delimiter;
+  const names: string[] = [];
+  // Adjacent delimiters can share an underscore, as in lookup_mcp_mcp_Library.
+  for (let i = tool.indexOf(delimiter); i !== -1; i = tool.indexOf(delimiter, i + 1)) {
+    names.push(tool.slice(i + delimiter.length));
+  }
+  return names;
 }
 
 export function usageCatalog(mongoose: typeof import('mongoose')): {

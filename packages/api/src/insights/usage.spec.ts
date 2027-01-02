@@ -489,7 +489,7 @@ describe('selected usage', () => {
       );
     const name = 'gitlab-get_mcp_server_version_mcp_gitlab';
     const overlap = 'search_mcp_a_mcp_gitlab';
-    for (const itemId of [name, overlap]) {
+    const seed = async (itemId: string) => {
       for (let n = 0; n < 6; n++) {
         await db.recordItemUsage({
           tenantId,
@@ -503,7 +503,9 @@ describe('selected usage', () => {
           fault: 'auth',
         });
       }
-    }
+    };
+    await seed(name);
+    await seed(overlap);
     const add = (serverName: string, tenant = tenantId) =>
       mongoose.models.MCPServer.create({ tenantId: tenant, author: owner, config: {}, serverName });
     await add('a mcp gitlab');
@@ -542,6 +544,21 @@ describe('selected usage', () => {
         expect.objectContaining({ tool: 'search', server: 'a_mcp_gitlab', count: 6 }),
       ]),
     );
+
+    const lookup = 'lookup_mcp_mcp_Library';
+    await seed(lookup);
+    await select('Library');
+    await add('Library');
+    expect(await read('tools')).toMatchObject([
+      { name: OTHER_TOOLS, uses: 12 },
+      { name: lookup, uses: 6 },
+    ]);
+    expect(await read('fixes')).toContainEqual(
+      expect.objectContaining({ tool: 'lookup_mcp', server: 'Library', count: 6 }),
+    );
+    await add('mcp_Library');
+    expect(await read('tools')).toMatchObject([{ name: OTHER_TOOLS, uses: 18 }]);
+    expect(await read('fixes')).toEqual([{ reason: 'other', count: 18, calls: 18 }]);
   });
 
   it('shows selected run totals and adds daily detail at five users', async () => {
