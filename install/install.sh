@@ -317,7 +317,8 @@ ui_start() {
   case "$TERM:${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
     linux:*) ;;
     *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
-      S_OK="$C_GOOD✓$C_END " S_WARN="$C_WARN!$C_END " S_HERE="❯" S_TO="→" S_FULL="━" S_REST="━" S_DOT="●" S_RING="○" S_CUT="…"
+      # The braces are needed: bash 3.2 on macOS takes the first byte of such a sign for a letter of the name.
+      S_OK="${C_GOOD}✓$C_END " S_WARN="$C_WARN!$C_END " S_HERE="❯" S_TO="→" S_FULL="━" S_REST="━" S_DOT="●" S_RING="○" S_CUT="…"
       S_HINT="↑↓ move   ↵ select   q quit" S_MOVE=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
       ;;
   esac
@@ -490,7 +491,7 @@ ui_save() {
   other="$(printf '%s\n' "$text" | awk -v mark="$UI_MARK" 'NF && index($0, mark) != 1')" || true
   if [ "$VERBOSE" -eq 1 ] && [ -n "$other" ]; then ui_lines <<<"$other"; fi
   UI_OUTPUT="$(tail -n 20 <<<"$other")"
-  UI_HELD="$UI_HELD$(LC_ALL=C awk -v mark="$UI_MARK" '{ print index($0, mark) == 1 ? substr($0, length(mark) + 1) : $0 }' <<<"$text")$NL"
+  UI_HELD="$UI_HELD$(LC_ALL=C awk -v mark="$UI_MARK" '{ print (index($0, mark) == 1 ? substr($0, length(mark) + 1) : $0) }' <<<"$text")$NL"
   ui_write
 }
 

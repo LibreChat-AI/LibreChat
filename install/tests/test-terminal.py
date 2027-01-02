@@ -21,6 +21,8 @@ class Terminal:
         self.master, self.slave = pty.openpty()
         self.resize(cols, rows)
         self.before = self.mode()
+        self.status, report = os.pipe()
+        hold, self.hold = os.pipe()
         self.pid = os.fork()
         if self.pid == 0:
             os.setsid()
@@ -28,10 +30,16 @@ class Terminal:
                 fcntl.ioctl(self.slave, termios.TIOCSCTTY, 0)
             for stream in (0, 1, 2):
                 os.dup2(self.slave, stream)
+            kept = [fcntl.fcntl(pipe, fcntl.F_DUPFD_CLOEXEC, 100) for pipe in (hold, report)]
             os.closerange(3, 64)
-            # The shell of the user stays there when the command is killed.
-            shell = ["sh", "-c", '"$@"; rc=$?; [ $rc != 137 ] || sleep 3; exit $rc', "sh"]
+            os.dup2(kept[0], 8)
+            os.dup2(kept[1], 9)
+            # The shell of the user stays there after the command, until end() has looked at everything. macOS takes the
+            # terminal away when it ends. After a kill the command needs a moment to give the terminal back.
+            shell = ["sh", "-c", 'trap : INT; "$@" 8<&- 9>&-; rc=$?; [ $rc != 137 ] || sleep 3; echo $rc >&9; read -r _ <&8', "sh"]
             os.execvpe("sh", shell + command, {**os.environ, **PLAIN, **env})
+        os.close(report)
+        os.close(hold)
 
     def mode(self):
         mode = termios.tcgetattr(self.slave)
@@ -69,11 +77,9 @@ class Terminal:
 
     def read(self, seconds=0.1):
         """False when the command has ended and nothing is left."""
-        if self.code is None:
-            pid, status = os.waitpid(self.pid, os.WNOHANG)
-            if pid:
-                self.code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
-        if not select.select([self.master], [], [], 0 if self.code is not None else seconds)[0]:
+        if self.code is None and select.select([self.status], [], [], 0)[0]:
+            self.code = int(os.read(self.status, 16) or b"-1")
+        if self.code == -1 or not select.select([self.master], [], [], seconds)[0]:
             return self.code is None
         self.rest += os.read(self.master, 65536)
         try:
@@ -110,6 +116,8 @@ class Terminal:
         check(self.code == code, "ended with %s, expected %s" % (self.code, code), self)
         check(self.mode() == self.before, "the terminal mode is not the one from before", self)
         check(not self.hidden, "the cursor stays hidden", self)
+        os.close(self.hold)
+        os.waitpid(self.pid, 0)
 
 
 WRONG = []
