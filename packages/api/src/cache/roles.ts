@@ -234,7 +234,6 @@ export async function startRoleCacheInvalidation({
   const run = async (): Promise<void> => {
     while (!closed) {
       let delay = settings.retryDelayMs;
-      let inCacheWrite = false;
       try {
         cursor = open({ resumeAfter, maxAwaitTimeMs: settings.maxAwaitTimeMs });
         let established = false;
@@ -244,12 +243,7 @@ export async function startRoleCacheInvalidation({
             break;
           }
           if (!established || event) {
-            inCacheWrite = true;
-            try {
-              await cache.invalidate();
-            } finally {
-              inCacheWrite = false;
-            }
+            await cache.invalidate();
             onInvalidate?.(event ? 'change' : 'connected');
             established = true;
             retryAttempt = 0;
@@ -261,7 +255,7 @@ export async function startRoleCacheInvalidation({
         }
       } catch (error) {
         if (!closed) {
-          const code = inCacheWrite ? undefined : errorCodeOf(error);
+          const code = errorCodeOf(error);
           if (typeof code === 'number' && PERSISTENT_CHANGE_STREAM_CODES.has(code)) {
             if (loggedPersistentCode !== code) {
               loggedPersistentCode = code;
