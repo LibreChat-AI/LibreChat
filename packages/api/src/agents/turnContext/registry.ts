@@ -380,12 +380,12 @@ const SOURCES: ContextSource[] = [
     renderUpdate: (_key, value) => value ?? '',
   },
   {
-    /** The plan finds what to tell (`tellAnswers`). Last, as its end is looked for in checkpoints. */
+    /** Added by the plan. Last in a message, which is how its end is found in a checkpoint. */
     key: ANSWERS_CONTEXT_KEY,
     kind: 'message',
     collect: () => [],
     renderUpdate: (_key, value) => {
-      const note = value ? readAnswersNote(value) : undefined;
+      const note = readAnswersNote(value);
       return note ? renderAnswersNote(note) : '';
     },
   },

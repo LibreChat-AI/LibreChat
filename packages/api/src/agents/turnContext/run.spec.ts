@@ -220,7 +220,7 @@ describe('the turn context of a run outside the web chat', () => {
       const run = setup({ earlier: summarized });
       const context = await run.open();
       expect(context?.notes?.get(2)).toContain('Q: Which colour?\nA: Blue');
-      expect(context?.answers).toBeUndefined();
+      expect(context?.missesAnswers).toBe(false);
       const told = run.req.turnContextUpdates;
       expect(told).toMatchObject({
         messageId: 'asked',
@@ -239,10 +239,10 @@ describe('the turn context of a run outside the web chat', () => {
       expect(later?.notes?.get(3) ?? '').not.toContain('Blue');
     });
 
-    it('hands it out apart when the turn has no message of the person', async () => {
+    it('says that it is missing when the turn has no message of the person', async () => {
       const run = setup({ earlier: summarized, sent: [{ ...answered, role: 'tool' }] });
       const context = await run.open();
-      expect(context?.answers).toContain('Q: Which colour?\nA: Blue');
+      expect(context?.missesAnswers).toBe(true);
       expect(JSON.stringify([...(context?.notes ?? [])])).not.toContain('Blue');
       expect(run.req.turnContextUpdates).toBeUndefined();
     });

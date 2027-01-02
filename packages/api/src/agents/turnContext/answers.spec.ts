@@ -36,7 +36,6 @@ const reply = (messageId: string, content: object[], rest: Partial<Row> = {}): R
 const agent = (rest: object = {}) => ({
   id: 'agent',
   provider: 'openAI',
-  toolDefinitions: [{ name: ASK }],
   maxContextTokens: WINDOW,
   ...rest,
 });
@@ -55,7 +54,7 @@ interface Turn {
 async function play(rows: Row[], turn: Turn = {}) {
   const { branch = rows, opts, reused, primary = agent(), peers = [], config = {} } = turn;
   const req: TurnContextRequest = { user: { id: 'person' }, config };
-  const answers = await prepareRetainedAnswers({
+  const answers = prepareRetainedAnswers({
     branch,
     config: undefined,
     countTokens: (words) => words.length,
@@ -92,7 +91,7 @@ async function play(rows: Row[], turn: Turn = {}) {
   return {
     sent,
     stored,
-    apart: answers.block,
+    missed: context?.plan.missesAnswers(),
     /** The messages that hold the answer in a note. */
     noted: sent.flatMap((words, i) => (words.includes('A: Blue') ? [rows[i].messageId] : [])),
   };
@@ -101,60 +100,50 @@ async function play(rows: Row[], turn: Turn = {}) {
 const asked = [person('u1'), reply('a1', [ask('Which colour?', 'Blue'), text('Fine')])];
 
 describe('the answers to questions of earlier turns', () => {
-  it('are not told where the model reads the result of the question', async () => {
-    const turn = await play([...asked, person('u2')]);
-    expect(turn.noted).toEqual([]);
-    expect(turn.stored).toEqual([]);
-    expect(turn.apart).toBeUndefined();
+  it('are told with the next message, and below half of the size never again', async () => {
+    const rows = [...asked];
+    let sent: string[] = [];
+    for (let turn = 2; turn <= 11; turn++) {
+      rows.push(person(`u${turn}`));
+      const played = await play(rows);
+      expect(played.noted).toEqual(['u2']);
+      expect(played.sent.slice(0, sent.length)).toEqual(sent);
+      sent = played.sent;
+      rows[rows.length - 1].contextUpdates = played.stored;
+      rows.push(reply(`a${turn}`, [text('Yes')]));
+    }
   });
 
-  it.each<[string, Turn]>([
-    ['the agent lost the tool', { primary: agent({ toolDefinitions: [] }) }],
-    ['the result is longer than results may be', { primary: agent({ maxToolResultChars: 50 }) }],
-    ['another agent reads the chat too', { peers: [agent({ id: 'peer' })] }],
-    [
-      'old results are trimmed',
-      { config: { summarization: { contextPruning: { enabled: true } } } },
-    ],
-    ['the size of the context is not known', { primary: agent({ maxContextTokens: undefined }) }],
-  ])('are told with the new message when %s', async (_why, turn) => {
-    const { noted, stored } = await play([...asked, person('u2')], turn);
-    expect(noted).toEqual(['u2']);
-    expect(stored).toEqual([NOTE]);
-  });
-
-  it('are told when the provider was sent shortened results before', async () => {
-    const fading = { v: 2, budgetTokens: 100, masked: true } as const;
-    const rows = [asked[0], { ...asked[1], contextMeta: { fading } }, person('u2')];
-    expect((await play(rows)).noted).toEqual(['u2']);
-  });
-
-  it('are told once the history is half as long as where a summary starts, and only then', async () => {
-    /** A summary starts at 85 % of the window. */
-    const half = (WINDOW * 0.85) / 2;
-    const long = (tokenCount: number) => [asked[0], { ...asked[1], tokenCount }, person('u2')];
-    expect((await play(long(half - 100))).noted).toEqual([]);
-    const rows = long(half);
-    const turn = await play(rows);
-    expect(turn.noted).toEqual(['u2']);
-
-    const next = [
-      ...rows.slice(0, 2),
-      person('u2', { contextUpdates: turn.stored }),
-      reply('a2', [text('Yes')]),
+  it('are told with every message above half of the size', async () => {
+    /** A summary starts at 85 % of what the SDK fills of the window. */
+    const half = (WINDOW * 0.95 * 0.85) / 2;
+    const long = (tokenCount: number) => [
+      ...asked,
+      person('u2', { contextUpdates: [NOTE] }),
+      reply('a2', [text('Long')], { tokenCount }),
       person('u3'),
     ];
-    const later = await play(next);
-    expect(later.noted).toEqual(['u2']);
-    expect(later.stored).toEqual([]);
-    expect(later.sent.slice(0, 3)).toEqual(turn.sent);
+    expect((await play(long(half - 100))).noted).toEqual(['u2']);
+    const rows = long(half);
+    const turn = await play(rows);
+    expect(turn.noted).toEqual(['u2', 'u3']);
+
+    rows[4].contextUpdates = turn.stored;
+    const later = await play([...rows, reply('a3', [text('Yes')]), person('u4')]);
+    expect(later.noted).toEqual(['u2', 'u3', 'u4']);
+    expect(later.sent.slice(0, 5)).toEqual(turn.sent);
   });
 
   it('follow the admin who lets a summary start earlier', async () => {
-    const rows = [asked[0], { ...asked[1], tokenCount: 1200 }, person('u2')];
+    const rows = [
+      ...asked,
+      person('u2', { contextUpdates: [NOTE] }),
+      reply('a2', [text('Long')], { tokenCount: 1200 }),
+      person('u3'),
+    ];
     const config = { summarization: { compaction: { threshold: 0.2 } } };
-    expect((await play(rows)).noted).toEqual([]);
-    expect((await play(rows, { config })).noted).toEqual(['u2']);
+    expect((await play(rows)).noted).toEqual(['u2']);
+    expect((await play(rows, { config })).noted).toEqual(['u2', 'u3']);
   });
 
   it('are told after a summary, and again after the next one', async () => {
@@ -189,7 +178,7 @@ describe('the answers to questions of earlier turns', () => {
       reply('a2', [ask('Which colour?', 'Red')]),
       person('u3'),
     ];
-    const { sent, stored } = await play(rows, { primary: agent({ toolDefinitions: [] }) });
+    const { sent, stored } = await play(rows);
     expect(stored).toEqual([
       { key: 'answers', value: JSON.stringify({ sets: ['Q: Which colour?\nA: Red'] }) },
     ]);
@@ -206,7 +195,7 @@ describe('the answers to questions of earlier turns', () => {
       args: JSON.stringify({ questions }),
     });
     const rows = [asked[0], reply('a1', [both]), person('u2')];
-    const { stored } = await play(rows, { primary: agent({ toolDefinitions: [] }) });
+    const { stored } = await play(rows);
     const sets = [`${TOLD}\n\nQ: Which size?\nA: Small`];
     expect(stored).toEqual([{ key: 'answers', value: JSON.stringify({ sets }) }]);
   });
@@ -218,7 +207,7 @@ describe('the answers to questions of earlier turns', () => {
       ask('Which shape?', ''),
     ];
     const rows = [asked[0], reply('a1', parts), person('u2')];
-    const { stored } = await play(rows, { primary: agent({ toolDefinitions: [] }) });
+    const { stored } = await play(rows);
     expect(stored).toEqual([]);
   });
 
@@ -239,31 +228,21 @@ describe('the answers to questions of earlier turns', () => {
     const rows = [reply('a2', [summary, text('On')])];
     const branch = [...asked, person('u2'), ...rows];
     const turn = await play(rows, { branch, opts: { isEdited: true } });
-    expect(turn.apart).toContain(TOLD);
+    expect(turn.missed).toBe(true);
     expect(turn.stored).toBeUndefined();
-  });
-
-  it('do not stand apart only because the chat is long', async () => {
-    const rows = [
-      asked[0],
-      { ...asked[1], tokenCount: WINDOW * 0.6 },
-      person('u2'),
-      reply('a2', [text('Half')]),
-    ];
-    expect((await play(rows, { opts: { isEdited: true } })).apart).toBeUndefined();
+    rows.push(person('u3', { contextUpdates: [NOTE] }), reply('a3', [text('Half')]));
+    expect((await play(rows, { branch, opts: { isEdited: true } })).missed).toBe(false);
   });
 
   it('read the same when the message that tells them is answered again', async () => {
     const rows = [...asked, person('u2')];
-    const primary = agent({ toolDefinitions: [] });
-    const turn = await play(rows, { primary });
+    const turn = await play(rows);
     const again = await play(rows, {
-      primary,
       opts: { isRegenerate: true },
       reused: turn.stored,
     });
     expect(again.sent).toEqual(turn.sent);
     expect(again.stored).toBeUndefined();
-    expect(again.apart).toBeUndefined();
+    expect(again.missed).toBe(false);
   });
 });

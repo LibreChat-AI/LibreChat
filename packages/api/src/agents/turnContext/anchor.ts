@@ -1,4 +1,3 @@
-import type { IAgentEventActorContextMeta } from '@librechat/data-schemas';
 import type { ContextEntry, TurnContextAgent } from './registry';
 import type { ContextAgent } from '../systemParts';
 import type { ToolPlan } from './tools';
@@ -20,8 +19,6 @@ export interface TurnContextMessage {
   contextUpdates?: readonly ContextEntry[] | null;
   /** Anchor of the segment that starts after this message's summary. */
   contextAnchor?: readonly ContextEntry[] | null;
-  /** What the run that wrote this answer left for the next one. */
-  contextMeta?: Pick<IAgentEventActorContextMeta, 'fading' | 'fadingTiers'> | null;
 }
 
 /** Reads the anchor stored on a conversation. */

@@ -15,13 +15,13 @@ import {
   collectRetainedAnswers,
   orderConversationBranch,
   reachesBranchRoot,
-  fitAnswers,
+  readAnswersNote,
   renderAnswersNote,
+  findUntoldAnswers,
+  fitRetainedAnswers,
   resolveRetainedAnswersConfig,
   RETAINED_ANSWER_ROW_FIELDS,
-  composeRetainedAnswers,
   prepareRetainedAnswers,
-  readShownAnswers,
   withRetainedAnswerTokenCounter,
 } from './answers';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
@@ -230,9 +230,9 @@ describe('orderConversationBranch', () => {
   });
 });
 
-describe('fitAnswers', () => {
-  const renderRetainedAnswers = (...args: Parameters<typeof fitAnswers>) => {
-    const note = fitAnswers(...args);
+describe('fitRetainedAnswers', () => {
+  const renderRetainedAnswers = async (...args: Parameters<typeof fitRetainedAnswers>) => {
+    const note = await fitRetainedAnswers(...args);
     return note && renderAnswersNote(note);
   };
   const sets = [
@@ -248,7 +248,7 @@ describe('fitAnswers', () => {
   ];
 
   test('renders every answer oldest first under the header when the budget allows', async () => {
-    const text = renderRetainedAnswers(sets, 10_000, countChars);
+    const text = await renderRetainedAnswers(sets, 10_000, countChars);
     expect(text).toContain(
       '# Answers the user gave to questions asked earlier in this conversation',
     );
@@ -259,8 +259,8 @@ describe('fitAnswers', () => {
   });
 
   test('drops the oldest sets first once the budget is exceeded and says how many answers went', async () => {
-    const newest = renderRetainedAnswers([sets[2]], 10_000, countChars) as string;
-    const text = renderRetainedAnswers(sets, newest.length + 5, countChars) as string;
+    const newest = (await renderRetainedAnswers([sets[2]], 10_000, countChars)) as string;
+    const text = (await renderRetainedAnswers(sets, newest.length + 5, countChars)) as string;
     expect(text).toContain('Q: Fourth?\nA: four');
     expect(text).not.toContain('Second?');
     expect(text).toContain('(3 earlier answers omitted');
@@ -271,34 +271,34 @@ describe('fitAnswers', () => {
       toolCallId: `tc-${index}`,
       answers: [{ question: 'Q?', answer: 'y' }],
     }));
-    const newest = renderRetainedAnswers([tiny[59]], 10_000, countChars) as string;
+    const newest = (await renderRetainedAnswers([tiny[59]], 10_000, countChars)) as string;
     const maxTokens = newest.length + 120;
-    const text = renderRetainedAnswers(tiny, maxTokens, countChars) as string;
+    const text = (await renderRetainedAnswers(tiny, maxTokens, countChars)) as string;
     expect(text.length).toBeLessThanOrEqual(maxTokens);
     expect(text).toContain('earlier answers omitted');
     expect(text.endsWith('Q: Q?\nA: y')).toBe(true);
   });
 
   test('does not reserve the omission note when every set fits without it', async () => {
-    const full = renderRetainedAnswers(sets, 10_000, countChars) as string;
+    const full = (await renderRetainedAnswers(sets, 10_000, countChars)) as string;
     expect(full).not.toContain('omitted');
-    const exact = renderRetainedAnswers(sets, full.length, countChars) as string;
+    const exact = (await renderRetainedAnswers(sets, full.length, countChars)) as string;
     expect(exact).toBe(full);
-    const short = renderRetainedAnswers(sets, full.length - 1, countChars) as string;
+    const short = (await renderRetainedAnswers(sets, full.length - 1, countChars)) as string;
     expect(short).toContain('omitted');
     expect(short).not.toContain('First?');
   });
 
   test('always keeps the newest set even when it alone exceeds the budget', async () => {
-    const text = renderRetainedAnswers(sets, 1, countChars) as string;
+    const text = (await renderRetainedAnswers(sets, 1, countChars)) as string;
     expect(text).toContain('Q: Fourth?\nA: four');
     expect(text).not.toContain('First?');
   });
 
   test('measures whole blocks when the tokenizer charges per-message overhead', async () => {
     const framed = (text: string) => text.length + 10;
-    const full = renderRetainedAnswers(sets, 10_000, framed) as string;
-    expect(renderRetainedAnswers(sets, framed(full), framed)).toBe(full);
+    const full = (await renderRetainedAnswers(sets, 10_000, framed)) as string;
+    expect(await renderRetainedAnswers(sets, framed(full), framed)).toBe(full);
   });
 
   test('stops tokenizing old answers once the retained suffix fills the budget', async () => {
@@ -306,14 +306,14 @@ describe('fitAnswers', () => {
       answers: [{ question: `Q${index}?`, answer: 'yes' }],
     }));
     const counter = jest.fn(countChars);
-    const text = renderRetainedAnswers(history, 600, counter);
+    const text = await renderRetainedAnswers(history, 600, counter);
     expect(text).toContain('Q9999?');
     expect(text?.length).toBeLessThanOrEqual(600);
     expect(counter.mock.calls.length).toBeLessThan(30);
   });
 
   test('does not claim omissions when the only set exceeds the budget', async () => {
-    expect(renderRetainedAnswers([sets[0]], 1, countChars)).not.toContain('omitted');
+    expect(await renderRetainedAnswers([sets[0]], 1, countChars)).not.toContain('omitted');
   });
 
   test.each(['o200k_base', 'claude'] as const)(
@@ -329,9 +329,9 @@ describe('fitAnswers', () => {
       }));
       const counter = (text: string) =>
         countFormattedMessageTokens({ role: 'user', content: text }, encoding) ?? 0;
-      const full = renderRetainedAnswers(history, 100_000, counter) as string;
-      expect(renderRetainedAnswers(history, counter(full), counter)).toBe(full);
-      const limited = renderRetainedAnswers(history, 300, counter) as string;
+      const full = (await renderRetainedAnswers(history, 100_000, counter)) as string;
+      expect(await renderRetainedAnswers(history, counter(full), counter)).toBe(full);
+      const limited = (await renderRetainedAnswers(history, 300, counter)) as string;
       expect(counter(limited)).toBeGreaterThan(0);
       expect(counter(limited)).toBeLessThanOrEqual(300);
       expect(limited).toContain('Choose 99');
@@ -339,7 +339,7 @@ describe('fitAnswers', () => {
   );
 
   test('returns undefined for no sets', async () => {
-    expect(renderRetainedAnswers([], 100, countChars)).toBeUndefined();
+    expect(await renderRetainedAnswers([], 100, countChars)).toBeUndefined();
   });
 });
 
@@ -377,7 +377,7 @@ describe('resolveRetainedAnswersConfig', () => {
 describe('retained answers context', () => {
   const buildRetainedAnswersContext = async (
     input: Parameters<typeof prepareRetainedAnswers>[0],
-  ): Promise<string | undefined> => composeRetainedAnswers(input);
+  ): Promise<string | undefined> => (await prepareRetainedAnswers(input)).block;
   const answered = askPart(batchRequest, JSON.stringify({ answers: { environment: 'staging' } }));
   const summary = {
     type: ContentTypes.SUMMARY,
@@ -749,39 +749,36 @@ describe('applyRetainedAnswers', () => {
 });
 
 describe('retained answer lifecycle', () => {
-  const apart = async (input: Parameters<typeof prepareRetainedAnswers>[0]) => {
-    const answers = await prepareRetainedAnswers(input);
-    answers.tellApart(answers.findMissing([]));
-    return answers;
-  };
   const asked = (question: string, answer: string) => askPart({ question }, answer);
   const answersOf = (...content: object[]) =>
-    prepareRetainedAnswers({
-      branch: [{ messageId: 'a', parentMessageId: NO_PARENT, content }],
-      config: undefined,
-      countTokens: countChars,
-    });
+    prepareRetainedAnswers({ branch: [{ content }], config: undefined, countTokens: countChars });
   const readState = (messages: unknown) => jest.fn(async () => ({ values: { messages } }));
   const event = new HumanMessage({ id: 'event', content: 'event' });
+  const [staging, now, production] = [
+    'Q: Where?\nA: staging',
+    'Q: When?\nA: now',
+    'Q: Where?\nA: production',
+  ];
 
   test('tells a warm checkpoint the answers once, over repeated serialized turns', async () => {
     const answers = await answersOf(asked('Where?', 'staging'));
     let checkpoint: ReturnType<typeof messagesStateReducer> = [];
-    const stored: unknown[] = [];
+    const store = jest.fn();
     let sent = '';
     for (let turn = 0; turn < 5; turn++) {
       const next = new HumanMessage({ id: `event-${turn}`, content: `event ${turn}` });
-      const invocation = await prepareRetainedAnswerInvocationMessages(
+      const read = readState(checkpoint);
+      const input = await prepareRetainedAnswerInvocationMessages(
         [next],
         true,
-        readState(checkpoint),
+        read,
         answers,
-        (entries) => stored.push(entries),
+        store,
       );
-      expect(invocation).toHaveLength(1);
-      checkpoint = messagesStateReducer(checkpoint, invocation);
       checkpoint = mapStoredMessagesToChatMessages(
-        JSON.parse(JSON.stringify(mapChatMessagesToStoredMessages(checkpoint))),
+        JSON.parse(
+          JSON.stringify(mapChatMessagesToStoredMessages(messagesStateReducer(checkpoint, input))),
+        ),
       );
       const text = JSON.stringify(checkpoint.map(({ content }) => content));
       expect(text.startsWith(sent.slice(0, -1))).toBe(true);
@@ -791,50 +788,39 @@ describe('retained answer lifecycle', () => {
     expect(checkpoint[0].content).toMatch(
       /^<context_update>\n# Answers[^]*\nA: staging\n<\/context_update>\n\nevent 0$/,
     );
-    expect(stored).toEqual([
-      [{ key: 'answers', value: JSON.stringify({ sets: ['Q: Where?\nA: staging'] }) }],
+    expect(store.mock.calls).toEqual([
+      [[{ key: 'answers', value: JSON.stringify({ sets: [staging] }) }]],
     ]);
   });
 
-  test('leaves the block of an earlier version where it is in a warm checkpoint', async () => {
+  test('tells a warm checkpoint the answers with each message once it is half full', async () => {
     const answers = await answersOf(asked('Where?', 'staging'));
-    const { messages } = applyRetainedAnswers({
-      block: await composeRetainedAnswers({
-        branch: [{ content: [asked('Where?', 'staging')] }],
-        config: undefined,
-        countTokens: countChars,
-      }),
-      messages: [new HumanMessage('before')],
-      tokenCounter: () => 1,
-    });
-    const input = [event];
-    const store = jest.fn();
-    await expect(
-      prepareRetainedAnswerInvocationMessages(input, true, readState(messages), answers, store),
-    ).resolves.toEqual(input);
-    expect(store).not.toHaveBeenCalled();
-  });
-
-  test('tells a warm checkpoint again what may be cut from the window', async () => {
-    const answers = await answersOf(asked('Where?', 'staging'));
-    const told = new HumanMessage('Q: Where?\nA: staging');
-    const tell = async (length: number, window?: number) => {
-      const history = [told, new AIMessage('x'.repeat(length))];
+    const tells = async (length: number) => {
+      const history = [new HumanMessage(staging), new AIMessage('x'.repeat(length))];
       const store = jest.fn();
       const read = readState(history);
-      await prepareRetainedAnswerInvocationMessages([event], true, read, answers, store, window);
-      return store.mock.calls.length;
+      await prepareRetainedAnswerInvocationMessages([event], true, read, answers, store, 500);
+      return store.mock.calls.length === 1;
     };
-    expect(await tell(1_000, 1_000)).toBe(0);
-    expect(await tell(3_000, 1_000)).toBe(1);
-    expect(await tell(3_000)).toBe(0);
+    expect(await tells(1_000)).toBe(false);
+    expect(await tells(2_000)).toBe(true);
   });
 
-  test('does not take a longer answer for a shorter one', async () => {
+  test.each([
+    ['the block of an earlier version', new HumanMessage(`# Answers\n\n${staging}`), true],
+    ['a longer answer', new HumanMessage(`${staging} and production`), false],
+    ['the answer of the model', new AIMessage(staging), false],
+    [
+      'an earlier try of the same event',
+      new HumanMessage({ id: 'event', content: staging }),
+      false,
+    ],
+  ])('looks for told answers in a warm checkpoint: %s', async (_what, message, told) => {
     const answers = await answersOf(asked('Where?', 'staging'));
-    const text = 'Q: Where?\nA: staging and production';
-    expect(answers.findIn(text)).toEqual([]);
-    expect(answers.findIn(`${text}\n\nQ: Where?\nA: staging`)).toHaveLength(1);
+    const store = jest.fn();
+    const read = readState([message]);
+    await prepareRetainedAnswerInvocationMessages([event], true, read, answers, store);
+    expect(store).toHaveBeenCalledTimes(told ? 0 : 1);
   });
 
   test('reads no warm state for a cold turn, without answers, or after a failure', async () => {
@@ -850,21 +836,16 @@ describe('retained answer lifecycle', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  test('tells from the oldest answer that is missing, so a changed answer stays the last', async () => {
+  test('tells from the oldest untold answer, so a changed answer stays the last', async () => {
     const answers = await answersOf(
       asked('Where?', 'staging'),
       asked('When?', 'now'),
       asked('Where?', 'production'),
     );
-    const [staging, now, production] = [
-      'Q: Where?\nA: staging',
-      'Q: When?\nA: now',
-      'Q: Where?\nA: production',
-    ];
-    expect(answers.findMissing([])).toEqual({ sets: [staging, now, production] });
-    expect(answers.findMissing([[staging], [production]])).toEqual({ sets: [now, production] });
-    expect(answers.findMissing([[staging, now]])).toEqual({ sets: [production] });
-    expect(answers.findMissing([[staging], [now], [production]])).toBeUndefined();
+    expect(findUntoldAnswers(answers, [])?.sets).toEqual([staging, now, production]);
+    expect(findUntoldAnswers(answers, [[staging], [production]])?.sets).toEqual([now, production]);
+    expect(findUntoldAnswers(answers, [[staging, now]])?.sets).toEqual([production]);
+    expect(findUntoldAnswers(answers, [[staging], [now], [production]])).toBeUndefined();
   });
 
   test('takes an answer given again for a new one', async () => {
@@ -873,47 +854,30 @@ describe('retained answer lifecycle', () => {
       asked('Where?', 'production'),
       asked('Where?', 'staging'),
     );
-    const told = ['Q: Where?\nA: staging', 'Q: Where?\nA: production'];
-    const all = [...told, told[0]];
-    expect(answers.findMissing([told])?.sets).toEqual(all);
-    expect(answers.findMissing([told, told])?.sets).toEqual(all);
-    expect(answers.findMissing([all])).toBeUndefined();
-    expect(answers.findMissing([answers.findIn(all.join('\n\n'))])).toBeUndefined();
+    const told = [staging, production];
+    const all = [...told, staging];
+    expect(findUntoldAnswers(answers, [told, told])?.sets).toEqual(all);
+    expect(findUntoldAnswers(answers, [all])).toBeUndefined();
   });
 
   test('does not tell again what the budget left out', async () => {
-    const content = Array.from({ length: 30 }, (_, i) => asked(`Number ${i}?`, 'yes'));
     const answers = await prepareRetainedAnswers({
-      branch: [{ content }],
+      branch: [{ content: Array.from({ length: 30 }, (_, i) => asked(`Number ${i}?`, 'yes')) }],
       config: { retainedAnswers: { maxTokens: 600 } },
       countTokens: countChars,
     });
-    const note = answers.findMissing([]);
+    const note = findUntoldAnswers(answers, []);
     expect(note?.omitted).toBeGreaterThan(0);
     expect(note?.sets.length).toBeGreaterThan(1);
-    expect(answers.findMissing([note?.sets ?? []])).toBeUndefined();
+    expect(findUntoldAnswers(answers, [note?.sets ?? []])).toBeUndefined();
   });
 
   test('keeps of a stored note only the answers that are still on the branch', async () => {
     const answers = await answersOf(asked('Where?', 'staging'));
-    const kept = JSON.stringify({ sets: ['Q: Where?\nA: staging'] });
-    expect(answers.keep(kept)).toBe(kept);
-    const both = JSON.stringify({ sets: ['Q: When?\nA: now', 'Q: Where?\nA: staging'] });
-    expect(answers.keep(both)).toBe(kept);
-    expect(answers.keep(JSON.stringify({ sets: ['Q: When?\nA: now'] }))).toBeUndefined();
-    expect(answers.keep('not a note')).toBeUndefined();
-  });
-
-  test('counts a tool result only where the model reads it whole', () => {
-    const part = asked('Where?', 'staging');
-    const refused = { ...part, tool_call: { ...part.tool_call, inputValidationError: true } };
-    const summary = { type: ContentTypes.SUMMARY, text: 'Until now' };
-    expect(readShownAnswers([part], 1000)).toEqual(['Q: Where?\nA: staging']);
-    expect(readShownAnswers([part], 20)).toEqual([]);
-    expect(readShownAnswers([part, summary], 1000)).toEqual([]);
-    expect(readShownAnswers([summary, part], 1000)).toHaveLength(1);
-    expect(readShownAnswers([refused], 1000)).toEqual([]);
-    expect(readShownAnswers('staging', 1000)).toEqual([]);
+    const read = (...sets: string[]) => readAnswersNote(JSON.stringify({ sets }), answers)?.sets;
+    expect(read(now, staging)).toEqual([staging]);
+    expect(read(now)).toBeUndefined();
+    expect(readAnswersNote('not a note', answers)).toBeUndefined();
   });
 
   test('rejects imported and caller-authored stamps while preserving exact HITL answer provenance', () => {
@@ -945,7 +909,7 @@ describe('retained answer lifecycle', () => {
   });
 
   test('exact-counts only marked retained text across serialization and merged large content', async () => {
-    const prepared = await apart({
+    const prepared = await prepareRetainedAnswers({
       messages: [
         {
           messageId: 'a',
@@ -1032,7 +996,7 @@ describe('retained answer lifecycle', () => {
           `call-${index}`,
         ),
       );
-      const prepared = await apart({
+      const prepared = await prepareRetainedAnswers({
         messages: [{ messageId: 'answer', parentMessageId: NO_PARENT, content }],
         parentMessageId: 'answer',
         config: { retainedAnswers: { maxTokens: 4096 } },
@@ -1086,7 +1050,7 @@ describe('retained answer lifecycle', () => {
         },
       ]),
     );
-    const prepared = await apart({
+    const prepared = await prepareRetainedAnswers({
       messages: [rows[2]],
       storedRows: rows,
       parentMessageId: 'a2',

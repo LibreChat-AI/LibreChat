@@ -14,7 +14,7 @@ import {
   collectLiveContext,
 } from './registry';
 import { collectAnchoredToolNames, findToolResets, isToolGroupKey, planTools } from './tools';
-import { ANSWERS_CONTEXT_KEY, readAnswersNote, readShownAnswers } from '../hitl/answers';
+import { ANSWERS_CONTEXT_KEY, findUntoldAnswers, readAnswersNote } from '../hitl/answers';
 import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
 import { applyMemoryDiff, diffMemory, retractsMemory } from './memory';
 import { summarySegmentAt } from '../contextUpdates';
@@ -62,13 +62,13 @@ export interface TurnPlan {
     readable?: readonly string[],
   ) => void;
   /** First message index expected to survive SDK window pruning; updates before it are not assumed known. */
-  setRetainedFrom: (index: number) => void;
-  /**
-   * Finds the answers to earlier questions that the model would not read, and tells them with the
-   * message sent this turn. Tool results of up to `limit` characters tell their own. Call it again
-   * once the size of the history is known.
-   */
-  tellAnswers: (limit: number) => void;
+  setRetainedFrom: (
+    index: number,
+    /** Tell all answers with the message sent this turn, also those told before. */
+    repeatAnswers?: boolean,
+  ) => void;
+  /** Whether this turn, which sends no message, leaves out answers of the person. */
+  missesAnswers: () => boolean;
   /** Entries the message sent this turn announced, once rendered; undefined when none is sent. */
   currentEntries?: ContextEntry[];
   /**
@@ -428,20 +428,28 @@ export function planTurnContext({
   const { eventsFrom } = segment;
   /** The files of earlier messages that are still there. */
   let readable: ReadonlySet<string> = new Set();
-  const keepAnswers = (entry: ContextEntry): ContextEntry =>
-    entry.key === ANSWERS_CONTEXT_KEY
-      ? { ...entry, value: answers?.keep(entry.value ?? '') ?? null }
-      : entry;
   /** What a message told, without passages of files and answers that are not there any more. */
   const readSent = ({ contextUpdates }: TurnContextMessage): ContextEntry[] =>
     readEntries(contextUpdates)
-      .map(keepAnswers)
+      .map((entry) =>
+        entry.key === ANSWERS_CONTEXT_KEY
+          ? { ...entry, value: JSON.stringify(readAnswersNote(entry.value, answers)) ?? null }
+          : entry,
+      )
       .filter(
         ({ key, value }) =>
           key !== ContextPartKeys.rag ||
           readOwned(value ?? '').owners.every((id) => readable.has(id)),
       )
       .sort((a, b) => compareContextKeys(a.key, b.key));
+  let repeats = false;
+  const findAnswers = () => {
+    const told = messages.slice(windowStart, currentIndex).map(({ contextUpdates }) => {
+      const entry = contextUpdates?.find(({ key }) => key === ANSWERS_CONTEXT_KEY);
+      return readAnswersNote(entry?.value, answers)?.sets ?? [];
+    });
+    return answers && findUntoldAnswers(answers, repeats ? [] : told);
+  };
   let cachedToolPlan: { plan: ToolPlan | undefined } | undefined;
 
   const plan: TurnPlan & RenderedAnchor = {
@@ -480,30 +488,11 @@ export function planTurnContext({
         live.delete(ContextPartKeys.rag);
       }
     },
-    setRetainedFrom: (index) => {
+    setRetainedFrom: (index, repeatAnswers = false) => {
       windowStart = Math.max(segment.visibleFrom, index);
+      repeats = repeatAnswers;
     },
-    tellAnswers: (limit) => {
-      if (answers == null) {
-        return;
-      }
-      const told = messages.slice(windowStart).map((message, i) => {
-        if (windowStart + i === currentIndex) {
-          return [];
-        }
-        const sent = readSent(message).find(({ key }) => key === ANSWERS_CONTEXT_KEY)?.value;
-        const noted = sent ? (readAnswersNote(sent)?.sets ?? []) : [];
-        return [...noted, ...readShownAnswers(message.content, limit)];
-      });
-      const note = answers.findMissing(told);
-      if (currentIndex == null) {
-        answers.tellApart(note);
-      } else if (note != null) {
-        live.set(ANSWERS_CONTEXT_KEY, JSON.stringify(note));
-      } else {
-        live.delete(ANSWERS_CONTEXT_KEY);
-      }
-    },
+    missesAnswers: () => currentIndex == null && findAnswers() != null,
     previewLines: (message, i) => {
       if (i === currentIndex) {
         const lines: string[] = [];
@@ -586,6 +575,10 @@ export function planTurnContext({
       const isCurrent = i === currentIndex;
       let entries: ContextEntry[];
       if (isCurrent) {
+        const note = findAnswers();
+        if (note) {
+          live.set(ANSWERS_CONTEXT_KEY, JSON.stringify(note));
+        }
         entries = diffLive(retainedKnown, live, withheld, unavailable);
         plan.currentEntries = entries;
       } else {

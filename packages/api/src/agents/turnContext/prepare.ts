@@ -29,11 +29,10 @@ import {
   getMCPServerInstructions,
 } from '~/mcp/instructions';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
-import { ASK_USER_QUESTION_TOOL_NAME } from '../hitl/askUserQuestionTool';
+import { DEFAULT_RESERVE_RATIO, halfCompactionSize } from '../overflow';
 import { findSegment, planTurnContext, readTold } from './ledger';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { resolveCompactionPolicy } from '../overflow';
 import { checkAccess } from '~/middleware/access';
 import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
@@ -110,7 +109,6 @@ type RunAgent = TurnContextAgent &
     memory_access?: MemoryAccess | null;
     instructions?: string | null;
     maxContextTokens?: number;
-    maxToolResultChars?: number;
     summarization?: SummarizationConfig;
   };
 
@@ -279,11 +277,10 @@ interface TurnContextParams {
   /** Context window budget used to estimate which historical updates survive SDK pruning. */
   maxContextTokens?: number;
   /** The answers the person gave on this branch. */
-  answers?: RetainedAnswers | Promise<RetainedAnswers>;
+  answers?: Promise<RetainedAnswers>;
   db: Pick<TurnContextDb, 'getConvoContextAnchor' | 'getRoleByName'>;
 }
 
-const DEFAULT_RESERVE_RATIO = 0.05;
 const REPLY_PRIMER_TOKENS = 3;
 
 function computeRetainedFrom({
@@ -316,43 +313,6 @@ function computeRetainedFrom({
     used += tokens;
   }
   return visibleFrom;
-}
-
-/**
- * How long a tool result may be for the model to read it whole. None is trusted once the provider
- * sent shortened ones, which goes on in later turns, or where old ones are trimmed. Otherwise the
- * limit is a quarter of what the SDK allows by default, which halves it for a wide batch of calls.
- */
-function readResultLimit(
-  agent: RunAgent,
-  messages: readonly TurnContextMessage[],
-  config: SummarizationConfig | null | undefined,
-  maxContextTokens: number | undefined,
-): number {
-  let last = messages.length - 1;
-  while (last > 0 && messages[last].contextMeta == null) last--;
-  const meta = messages[last]?.contextMeta;
-  if (
-    !maxContextTokens ||
-    meta?.fading != null ||
-    meta?.fadingTiers?.length ||
-    config?.contextPruning?.enabled === true ||
-    !agent.toolDefinitions?.some(({ name }) => name === ASK_USER_QUESTION_TOOL_NAME)
-  ) {
-    return 0;
-  }
-  return Math.min(agent.maxToolResultChars ?? Infinity, maxContextTokens * 0.3);
-}
-
-/** Whether the history fills more than half of the size at which it is summarized or cut. */
-function isHalfFull(
-  tokens: number,
-  config: SummarizationConfig | null | undefined,
-  maxContextTokens: number,
-): boolean {
-  const { threshold = 1 } = resolveCompactionPolicy(config?.compaction);
-  const reserve = config?.reserveRatio ?? DEFAULT_RESERVE_RATIO;
-  return tokens > (maxContextTokens * Math.min(threshold, 1 - reserve)) / 2;
 }
 
 /**
@@ -514,13 +474,6 @@ async function planTurn({
   const { carrier } = plan.segment;
   const carrierId = carrier >= 0 ? resolvedMessages[carrier].messageId : undefined;
   const windowBudget = maxContextTokens ?? agent.maxContextTokens;
-  const summarization = agent.summarization ?? req.config?.summarization;
-  /** Another agent of the run may not be given the parts that hold the results. */
-  const resultLimit =
-    peerAgents.length === 0
-      ? readResultLimit(agent, resolvedMessages, summarization, windowBudget)
-      : 0;
-  plan.tellAnswers(resultLimit);
   const pin: TurnContextPin = {
     messageId: carrierId ?? null,
     withheld: [...plan.withheld],
@@ -553,14 +506,14 @@ async function planTurn({
         const reserveRatio = req.config?.summarization?.reserveRatio ?? DEFAULT_RESERVE_RATIO;
         const instructionChars = (agent.instructions?.length ?? 0) + plan.block.length;
         const instructionTokens = Math.ceil(instructionChars / 4);
-        const toolChars = plan.anchor.reduce(
-          (total, { key, value }) => total + (isToolGroupKey(key) ? (value?.length ?? 0) : 0),
-          0,
-        );
-        let tokens = instructionTokens + Math.ceil(toolChars / 4);
+        let tokens = instructionTokens;
+        for (const { key, value } of plan.anchor) {
+          tokens += isToolGroupKey(key) ? (value?.length ?? 0) / 4 : 0;
+        }
         for (let i = plan.segment.visibleFrom; i < messages.length; i++) {
           tokens += counts[i] ?? 0;
         }
+        const config = agent.summarization ?? req.config?.summarization;
         plan.setRetainedFrom(
           computeRetainedFrom({
             messagesLength: messages.length,
@@ -570,10 +523,8 @@ async function planTurn({
             reserveRatio,
             instructionTokens,
           }),
-        );
-        /** Told early, so that a run which outgrows its context has them beside its question. */
-        plan.tellAnswers(
-          sends && isHalfFull(tokens, summarization, windowBudget) ? 0 : resultLimit,
+          /** A summary in the middle of the run keeps what stands beside the newest message. */
+          tokens > halfCompactionSize(windowBudget, config),
         );
       },
       lines: (message, i) => {

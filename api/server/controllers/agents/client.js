@@ -116,7 +116,9 @@ const {
   withRetainedAnswerTokenCounter,
   applyRetainedAnswers,
   prepareRetainedAnswerInvocationMessages,
+  withoutToldAnswers,
   storeContextUpdates,
+  halfCompactionSize,
   resolveRetainedAnswersConfig,
   hydrateResumeRunSteps,
   createContentIndexOffsetHandlers,
@@ -2186,7 +2188,7 @@ class AgentClient extends BaseClient {
      * summary, or a warm event-actor turn holds only its new event message) the
      * module completes the branch from the rows that read already fetched, or
      * through the stored-row query when there was no read. The turn context tells
-     * those the model would not read with the new message.
+     * them with the new message.
      */
     const retainedAnswersPromise = prepareRetainedAnswers({
       messages,
@@ -2685,7 +2687,7 @@ class AgentClient extends BaseClient {
     }
     this.memoryPayload = memoryPayload;
 
-    this.retainedAnswers = await retainedAnswersPromise;
+    this.retainedAnswers = withoutToldAnswers(await retainedAnswersPromise, turnContext);
     promptTokens = getAgentPromptTokenEstimate(
       promptTokens + this.retainedAnswers.tokenCount,
       this.maxContextTokens,
@@ -4491,7 +4493,10 @@ class AgentClient extends BaseClient {
             () => run.graphRunnable.getState(config),
             this.retainedAnswers,
             storeContextUpdates(this.options.req, this.parentMessageId),
-            this.maxContextTokens,
+            halfCompactionSize(
+              this.maxContextTokens,
+              this.options.agent.summarization ?? appConfig?.summarization,
+            ),
           );
           await loop.execute((built) =>
             processAssistantStream(built, { messages: invocationMessages }, config, {

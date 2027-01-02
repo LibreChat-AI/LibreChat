@@ -1,7 +1,7 @@
 import { Constants, ContentTypes } from 'librechat-data-provider';
 import type { ReusedUserMessage, HistoryBranch, HistoryRequest, HistoryFilter } from './history';
 import { indexHistoryRows, loadHistoryRows, walkBranch, prepareHistoryBranch } from './history';
-import { orderConversationBranch, composeRetainedAnswers } from '~/agents/hitl/answers';
+import { orderConversationBranch, prepareRetainedAnswers } from '~/agents/hitl/answers';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { warn: jest.fn(), debug: jest.fn(), error: jest.fn(), info: jest.fn() },
@@ -486,13 +486,15 @@ describe('loadHistoryRows for the retained-answer scan', () => {
   const newUser = { messageId: 'new-user', parentMessageId: 'a3b', isCreatedByUser: true };
 
   const blockFor = async (rows: Stored[]): Promise<string | undefined> =>
-    composeRetainedAnswers({
-      messages: [newUser],
-      parentMessageId: newUser.messageId,
-      storedRows: rows,
-      config: undefined,
-      countTokens: countChars,
-    });
+    (
+      await prepareRetainedAnswers({
+        messages: [newUser],
+        parentMessageId: newUser.messageId,
+        storedRows: rows,
+        config: undefined,
+        countTokens: countChars,
+      })
+    ).block;
 
   it('finds every answer on the branch, past a checkpoint summary, and none from a sibling branch', async () => {
     const store = createStore([

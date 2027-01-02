@@ -1,10 +1,13 @@
 import { logger } from '@librechat/data-schemas';
 import type { ClaimQueuedCompaction, ContextUsageEvent, TokenCounter } from '@librechat/agents';
-import type { CompactionPolicy } from 'librechat-data-provider';
+import type { CompactionPolicy, SummarizationConfig } from 'librechat-data-provider';
 import type { BaseMessage } from '@langchain/core/messages';
 
 /** Share of the context budget at which a run compacts before its next model call. */
 export const DEFAULT_COMPACTION_THRESHOLD = 0.85;
+
+/** Share of the context window that the SDK keeps free. */
+export const DEFAULT_RESERVE_RATIO = 0.05;
 
 /**
  * Share of the context budget at which a generic rejection reads as an overflow. Matches the
@@ -49,6 +52,16 @@ export function resolveCompactionPolicy(policy?: CompactionPolicy): ResolvedComp
   }
   const valid = typeof threshold === 'number' && threshold > 0 && threshold <= 1;
   return { threshold: valid ? threshold : DEFAULT_COMPACTION_THRESHOLD, overflowRecovery };
+}
+
+/** Half of the size at which a run compacts, or cuts its history where it does not. */
+export function halfCompactionSize(
+  maxContextTokens: number,
+  config?: Pick<SummarizationConfig, 'compaction' | 'reserveRatio'> | null,
+): number {
+  const { threshold = 1 } = resolveCompactionPolicy(config?.compaction);
+  const reserve = config?.reserveRatio ?? DEFAULT_RESERVE_RATIO;
+  return (maxContextTokens * (1 - reserve) * threshold) / 2;
 }
 
 export interface ContextPressure {

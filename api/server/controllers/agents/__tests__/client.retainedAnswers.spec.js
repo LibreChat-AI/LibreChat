@@ -403,7 +403,7 @@ describe('AgentClient retained answers', () => {
     await client.buildMessages([latestUserMessage()], 'u3', {});
 
     expect(getMessages).toHaveBeenCalledWith(...ROW_QUERY);
-    expect(client.retainedAnswers.findMissing([])).toEqual({ sets: [ANSWER_LINE] });
+    expect(client.retainedAnswers.note).toEqual({ sets: [ANSWER_LINE] });
   });
 
   it('leaves an array-form user row and its memory copy untouched', async () => {

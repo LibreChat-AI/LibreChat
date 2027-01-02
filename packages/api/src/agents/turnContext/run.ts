@@ -66,8 +66,8 @@ export interface RunContextParams extends Pick<RunInstructions, 'configServers'>
 export interface RunTurnContext extends TurnContextRecord {
   /** What the model reads before the messages of the person, by their place in the history. */
   notes?: ReadonlyMap<number, string>;
-  /** The answers of the person, for a turn without a message that could tell them. */
-  answers?: string;
+  /** Whether answers of the person are in none of them. */
+  missesAnswers?: boolean;
   /** Completes the instructions of one agent. */
   complete(agent: AgentWithTools, files?: string): Promise<unknown>;
   /** Call once all agents are complete. */
@@ -128,15 +128,14 @@ export async function openRunContext(
   let sent = messages.length - 1;
   while (sent >= stored && messages[sent].role !== 'user') sent--;
   const encoding = encodingForModel(primary.model_parameters?.model || primary.model || '');
-  const answers = prepareRetainedAnswers({
-    branch: params.messages.slice(0, stored),
-    config: req.config?.endpoints?.agents?.askUserQuestion,
-    encoding,
-  });
   const context = await resolveTurnContext(
     {
       req,
-      answers,
+      answers: prepareRetainedAnswers({
+        branch: params.messages.slice(0, stored),
+        config: req.config?.endpoints?.agents?.askUserQuestion,
+        encoding,
+      }),
       messages,
       ...(sent >= stored && { index: sent }),
       conversationId,
@@ -178,7 +177,7 @@ export async function openRunContext(
   });
   return {
     notes,
-    answers: (await answers).block,
+    missesAnswers: context.plan.missesAnswers(),
     complete,
     storeAnchor,
     pin: context.pin,
