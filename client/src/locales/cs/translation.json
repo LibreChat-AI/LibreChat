@@ -428,7 +428,6 @@
   "com_ui_import": "Importovat",
   "com_ui_import_conversation_error": "Při importu konverzací došlo k chybě",
   "com_ui_import_conversation_file_type_error": "Nepodporovaný typ souboru pro import",
-  "com_ui_import_conversation_success": "Konverzace úspěšně importovány",
   "com_ui_input": "Vstup",
   "com_ui_instructions": "Instrukce",
   "com_ui_latest_footer": "AICon se může plést. Vždy kontrolujte důležité informace.",
