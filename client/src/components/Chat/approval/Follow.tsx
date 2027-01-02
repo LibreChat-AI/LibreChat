@@ -83,7 +83,7 @@ function Answer({
         className="whitespace-normal after:absolute after:inset-0"
         onClick={onChoose}
       >
-        <span className="font-medium">{title}</span>
+        <span className="text-text-primary font-medium">{title}</span>
       </Button>
       {children != null && (
         <div id={noteId} className="text-text-secondary pointer-events-none relative text-xs">
