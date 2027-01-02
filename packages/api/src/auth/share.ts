@@ -88,12 +88,19 @@ export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {
     return session ? verified : null;
   };
 
-  const getOpenIdUser = async (
+  const getOpenIdUser = (
     parsed: Record<string, string>,
     req: ShareRequest,
-  ): Promise<VerifiedUser | null> => {
+  ): VerifiedUser | null => {
+    if (
+      parsed.token_provider !== 'openid' ||
+      !(deps.enabled ?? isEnabled)(process.env.OPENID_REUSE_TOKENS)
+    ) {
+      return null;
+    }
     const refreshToken = parsed.refreshToken;
-    if (!refreshToken) {
+    const sessionTokens = req.session?.openidTokens;
+    if (!refreshToken || !sessionTokens) {
       return null;
     }
     const marker = verifyOpenIDReuseMarker(
@@ -101,30 +108,17 @@ export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {
       process.env.JWT_REFRESH_SECRET,
       refreshToken,
     );
-    if (marker.status === 'invalid') {
+    if (
+      marker.status === 'invalid' ||
+      !matchesOpenIDSessionOwner(sessionTokens, refreshToken, marker.userId)
+    ) {
       return null;
     }
-    const credential: VerifiedUser = {
+    return {
       userId: marker.userId,
       issuedAt: marker.issuedAt,
       issuedAtMs: marker.issuedAtMs,
     };
-    const sessionTokens = req.session?.openidTokens;
-    if (sessionTokens) {
-      if (!matchesOpenIDSessionOwner(sessionTokens, refreshToken, marker.userId)) {
-        return null;
-      }
-      if (marker.status === 'legacy') {
-        return credential;
-      }
-    } else if (marker.status === 'legacy') {
-      return null;
-    }
-
-    const session = await deps.runAsSystem(() =>
-      deps.findSession({ userId: marker.userId, refreshToken }),
-    );
-    return session ? credential : null;
   };
 
   const clearCookies = (res: Response, user: ShareUser): void => {
@@ -153,15 +147,9 @@ export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {
         return;
       }
       const parsed = deps.parseCookie(cookieHeader);
-      const isOpenIdReuse =
-        parsed.token_provider === 'openid' &&
-        (deps.enabled ?? isEnabled)(process.env.OPENID_REUSE_TOKENS);
-      let verified: VerifiedUser | null = null;
-      if (isOpenIdReuse) {
-        verified = await getOpenIdUser(parsed, req);
-      } else if (parsed.refreshToken) {
-        verified = await getRefreshTokenUser(parsed.refreshToken);
-      }
+      const verified =
+        getOpenIdUser(parsed, req) ||
+        (parsed.refreshToken ? await getRefreshTokenUser(parsed.refreshToken) : null);
       if (!verified) {
         next();
         return;

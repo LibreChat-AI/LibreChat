@@ -1471,7 +1471,7 @@ describe('custom endpoint baseURL resolution', () => {
     delete process.env[ENV_VAR];
   });
 
-  it('expands environment variable references in baseURL without decrypting encrypted payloads', async () => {
+  it('expands environment variable references in baseURL and leaves encrypted strings literal', async () => {
     process.env[ENV_VAR] = OPENROUTER;
     const { deps, fetchSpy } = makeDeps();
 

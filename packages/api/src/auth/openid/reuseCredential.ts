@@ -35,6 +35,7 @@ export function verifyOpenIDReuseMarker(
   token: string | undefined,
   jwtRefreshSecret: string | undefined,
   refreshToken: string | undefined,
+  onVerifyError?: (error: unknown) => void,
 ): OpenIDReuseMarkerResult {
   if (!token || !jwtRefreshSecret || !refreshToken) {
     return { status: 'invalid' };
@@ -66,7 +67,8 @@ export function verifyOpenIDReuseMarker(
     return actual.length === expected.length && timingSafeEqual(actual, expected)
       ? { status: 'authenticated', ...credential }
       : { status: 'invalid' };
-  } catch {
+  } catch (error) {
+    onVerifyError?.(error);
     return { status: 'invalid' };
   }
 }

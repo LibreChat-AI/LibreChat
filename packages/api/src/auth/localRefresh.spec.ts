@@ -562,7 +562,7 @@ describe('sessionless refresh dependency', () => {
     expect(res.status).toHaveBeenCalledWith(401);
   });
 
-  it('skips session lookup when skipSessionCheck is explicitly injected and still sanitizes and checks retirement', async () => {
+  it('skips session lookup when skipSessionCheck is passed, while sanitizing the user and checking retirement', async () => {
     process.env.NODE_ENV = 'production';
     const deps = buildDeps({
       skipSessionCheck: true,

@@ -464,7 +464,7 @@ describe('checkVariables startup warnings', () => {
     ['remote ldap:// alongside ldaps://', 'ldaps://primary.example.com ldap://backup.example.com'],
     ['comma-separated local and remote ldap://', 'ldap://127.0.0.1:389, ldap://remote.example.com'],
     ['non-loopback 128.0.0.1', 'ldap://128.0.0.1:389'],
-    ['localhost prefix spoofing', 'ldap://localhost.example.com:389'],
+    ['hostname that starts with localhost', 'ldap://localhost.example.com:389'],
   ])('warns at startup for %s without StartTLS', (_label, ldapUrl) => {
     process.env.LDAP_URL = ldapUrl;
 
@@ -483,6 +483,7 @@ describe('checkVariables startup warnings', () => {
     ['ldaps://', 'ldaps://directory.example.com:636', undefined],
     ['ldap:// with StartTLS enabled', 'ldap://directory.example.com:389', 'true'],
     ['localhost', 'ldap://localhost:389', undefined],
+    ['hostless ldap:///', 'ldap:/// ldap:///dc=example,dc=com', undefined],
     ['127.0.0.0/8 loopback', 'ldap://127.0.0.1:389 ldap://127.42.0.9:389', undefined],
     ['IPv6 loopback', 'ldap://[::1]:389', undefined],
     [
@@ -500,7 +501,7 @@ describe('checkVariables startup warnings', () => {
   });
 
   it.each(['JWT_SECRET', 'JWT_REFRESH_SECRET'] as const)(
-    'warns once without throwing, leaking value, or leaking exact length when %s is very short',
+    'warns once when %s is very short, without the value or its length',
     (setting) => {
       const shortValue = 'tiny-secret-17chr';
       process.env[setting] = shortValue;

@@ -26,10 +26,10 @@ LOCAL_LDAP_IPS.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
 export const LDAP_UNENCRYPTED_URL_WARNING =
   '[ldap] LDAP_URL configures an unencrypted ldap:// connection to a non-local host without LDAP_STARTTLS=true. Use ldaps:// or enable LDAP_STARTTLS=true to protect directory credentials in transit.';
 
-/** Whether `hostname` names this machine (`localhost`, `127.0.0.0/8`, or `::1`). */
+/** Whether `hostname` names this machine (empty host, `localhost`, `127.0.0.0/8`, or `::1`). */
 export function isLocalLdapHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
-  if (host === 'localhost' || host === 'localhost.') {
+  if (host === '' || host === 'localhost' || host === 'localhost.') {
     return true;
   }
   const literal = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
@@ -44,8 +44,8 @@ export function isLocalLdapHost(hostname: string): boolean {
 }
 
 /**
- * Whether any address in `rawUrl` uses cleartext `ldap://` to a non-local host while StartTLS is
- * off. Multiple addresses separated by whitespace or commas are each checked individually.
+ * Whether any address in `rawUrl` uses `ldap://` to a non-local host while StartTLS is off.
+ * Multiple addresses separated by whitespace or commas are each checked.
  */
 export function hasUnencryptedLdapUrl(
   rawUrl: string | undefined,
@@ -173,6 +173,8 @@ export function isLdapDomainAllowed(
 
 type LdapDone = (error: unknown, user?: unknown, info?: { message: string }) => void;
 
+let warnedMissingEmail = false;
+
 /**
  * Builds the LDAP verify callback: `login` runs only for a directory entry with a usable account
  * id, and any other sign-in is refused before a lookup.
@@ -193,7 +195,8 @@ export function createLdapVerify(
       return done(null, false, { message: ErrorTypes.AUTH_FAILED });
     }
     const profile = ldapProfile(entry, ldapId, fields);
-    if (profile.generated) {
+    if (profile.generated && !warnedMissingEmail) {
+      warnedMissingEmail = true;
       const attributes = Object.keys(entry);
       const emailAttr = fields.email?.trim() || 'not set';
       logger.warn(

@@ -184,7 +184,17 @@ function getSignedOpenIdUserId(
   token: string | undefined,
   refreshToken: string,
 ): OpenIDReuseMarkerResult {
-  const result = verifyOpenIDReuseMarker(token, process.env.JWT_REFRESH_SECRET, refreshToken);
+  const result = verifyOpenIDReuseMarker(
+    token,
+    process.env.JWT_REFRESH_SECRET,
+    refreshToken,
+    (error) => {
+      logger.warn(
+        '[imageAuthorization] Invalid signed OpenID user token',
+        error instanceof Error ? error.message : undefined,
+      );
+    },
+  );
   if (result.status === 'invalid' || !OBJECT_ID_PATTERN.test(result.userId)) {
     return { status: 'invalid' };
   }

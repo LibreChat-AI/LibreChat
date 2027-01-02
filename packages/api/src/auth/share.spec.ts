@@ -88,8 +88,10 @@ describe('createOptionalShareFileAuth OpenID reuse marker', () => {
     else process.env.OPENID_REUSE_TOKENS = originalReuse;
   });
 
-  it('accepts a hashed marker bound to the session refresh token and owner, including after Express session expiry', async () => {
-    const { middleware, deps } = createMiddleware();
+  it('accepts a hashed marker with a matching active session even when no stored session row exists', async () => {
+    const { middleware, deps } = createMiddleware({
+      findSession: jest.fn().mockResolvedValue(null),
+    });
     const marker = signMarker({ id: 'user-a', refreshTokenHash: hashToken('rt-1') });
     const cookie = `token_provider=openid; refreshToken=rt-1; openid_user_id=${marker}`;
 
@@ -98,7 +100,7 @@ describe('createOptionalShareFileAuth OpenID reuse marker', () => {
       session: { openidTokens: { refreshToken: 'rt-1', appUserId: 'user-a' } },
     });
     expect(active.req.user).toMatchObject({ id: 'user-a' });
-    expect(deps.findSession).toHaveBeenCalledWith({ userId: 'user-a', refreshToken: 'rt-1' });
+    expect(deps.findSession).not.toHaveBeenCalled();
 
     const duringInlineRotation = await run(middleware, {
       headers: { cookie },
@@ -107,9 +109,7 @@ describe('createOptionalShareFileAuth OpenID reuse marker', () => {
       },
     });
     expect(duringInlineRotation.req.user).toMatchObject({ id: 'user-a' });
-
-    const expiredExpress = await run(middleware, { headers: { cookie } });
-    expect(expiredExpress.req.user).toMatchObject({ id: 'user-a' });
+    expect(deps.findSession).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -138,13 +138,19 @@ describe('createOptionalShareFileAuth OpenID reuse marker', () => {
       { refreshToken: 'rt-1', appUserId: 'user-a' },
     ],
     [
-      'legacy marker belonging to another session user',
+      'old marker belonging to another session user',
       'rt-1',
       () => signMarker({ id: 'user-b' }),
       { refreshToken: 'rt-1', appUserId: 'user-a' },
     ],
     [
-      'legacy marker when Express session is gone',
+      'hashed marker when Express session is absent',
+      'rt-1',
+      () => signMarker({ id: 'user-a', refreshTokenHash: hashToken('rt-1') }),
+      undefined,
+    ],
+    [
+      'old marker when Express session is absent',
       'rt-1',
       () => signMarker({ id: 'user-a' }),
       undefined,
@@ -167,33 +173,29 @@ describe('createOptionalShareFileAuth OpenID reuse marker', () => {
     expect(req.user).toBeUndefined();
   });
 
-  it('rejects a hashed marker when the durable session is gone', async () => {
-    const { middleware } = createMiddleware({ findSession: jest.fn().mockResolvedValue(null) });
-    const marker = signMarker({ id: 'user-a', refreshTokenHash: hashToken('rt-1') });
-    const cookie = `token_provider=openid; refreshToken=rt-1; openid_user_id=${marker}`;
-
-    const withSession = await run(middleware, {
-      headers: { cookie },
-      session: { openidTokens: { refreshToken: 'rt-1', appUserId: 'user-a' } },
+  it('falls back to a stored refresh token when OpenID session auth returns null', async () => {
+    const { middleware, deps } = createMiddleware();
+    const refreshJwt = signMarker({ id: 'local-1' });
+    const { req } = await run(middleware, {
+      headers: { cookie: `token_provider=openid; refreshToken=${refreshJwt}` },
     });
-    const withoutSession = await run(middleware, { headers: { cookie } });
 
-    expect(withSession.req.user).toBeUndefined();
-    expect(withoutSession.req.user).toBeUndefined();
+    expect(deps.findSession).toHaveBeenCalledWith({ userId: 'local-1', refreshToken: refreshJwt });
+    expect(req.user).toMatchObject({ id: 'local-1' });
   });
 
-  it('keeps legacy unhashed markers working on matching active sessions until expiry', async () => {
+  it('keeps old unhashed markers working on matching active sessions until expiry', async () => {
     const { middleware, deps } = createMiddleware();
-    const legacyMarker = signMarker({ id: 'user-a' });
-    const cookie = `token_provider=openid; refreshToken=rt-legacy; openid_user_id=${legacyMarker}`;
+    const oldMarker = signMarker({ id: 'user-a' });
+    const cookie = `token_provider=openid; refreshToken=rt-old; openid_user_id=${oldMarker}`;
 
     const owned = await run(middleware, {
       headers: { cookie },
-      session: { openidTokens: { refreshToken: 'rt-legacy', appUserId: 'user-a' } },
+      session: { openidTokens: { refreshToken: 'rt-old', appUserId: 'user-a' } },
     });
     const unstamped = await run(middleware, {
       headers: { cookie },
-      session: { openidTokens: { refreshToken: 'rt-legacy' } },
+      session: { openidTokens: { refreshToken: 'rt-old' } },
     });
 
     expect(owned.req.user).toMatchObject({ id: 'user-a' });
@@ -201,7 +203,7 @@ describe('createOptionalShareFileAuth OpenID reuse marker', () => {
     expect(deps.findSession).not.toHaveBeenCalled();
   });
 
-  it('preserves local sign-in, OpenID without token reuse, and anonymous public share access', async () => {
+  it('preserves local sign-in, OpenID without token reuse, and public share links', async () => {
     const { middleware } = createMiddleware();
     const localToken = signMarker({ id: 'local-1' });
 

@@ -79,31 +79,6 @@ describe('findLdapUser', () => {
 });
 
 describe('createLdapVerify missing email logging', () => {
-  it('logs only attribute names and never values when a directory entry has no email', async () => {
-    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const login = jest.fn().mockResolvedValue(undefined);
-    const verify = createLdapVerify(login, { email: 'businessMail' });
-    const entry = {
-      uid: 'secret-uid-42',
-      cn: 'Alice Secret',
-      employeeNumber: 'emp-99999',
-    };
-
-    await verify(entry, jest.fn());
-
-    expect(login).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledTimes(1);
-    const logged = JSON.stringify(warn.mock.calls);
-    expect(logged).toContain('uid');
-    expect(logged).toContain('cn');
-    expect(logged).toContain('employeeNumber');
-    expect(logged).not.toContain('secret-uid-42');
-    expect(logged).not.toContain('Alice Secret');
-    expect(logged).not.toContain('emp-99999');
-    expect(logged).not.toContain('@ldap.local');
-    warn.mockRestore();
-  });
-
   it('does not warn when the directory entry supplies an email attribute', async () => {
     const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
     const verify = createLdapVerify(jest.fn().mockResolvedValue(undefined), {});
@@ -111,6 +86,37 @@ describe('createLdapVerify missing email logging', () => {
     await verify({ uid: 'u1', mail: 'alice@example.com' }, jest.fn());
 
     expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('logs only attribute names once per process when directory entries have no email', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const login = jest.fn().mockResolvedValue(undefined);
+    const verify = createLdapVerify(login, { email: 'businessMail' });
+    const firstEntry = {
+      uid: 'user-uid-42',
+      cn: 'Alice Example',
+      employeeNumber: 'emp-99999',
+    };
+    const secondEntry = {
+      uid: 'user-uid-43',
+      cn: 'Bob Example',
+    };
+
+    await verify(firstEntry, jest.fn());
+    await verify(secondEntry, jest.fn());
+    await createLdapVerify(login, { email: 'businessMail' })(secondEntry, jest.fn());
+
+    expect(login).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain('uid');
+    expect(logged).toContain('cn');
+    expect(logged).toContain('employeeNumber');
+    expect(logged).not.toContain('user-uid-42');
+    expect(logged).not.toContain('Alice Example');
+    expect(logged).not.toContain('emp-99999');
+    expect(logged).not.toContain('@ldap.local');
     warn.mockRestore();
   });
 });
