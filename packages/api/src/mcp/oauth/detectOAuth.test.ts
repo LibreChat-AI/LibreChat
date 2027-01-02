@@ -73,10 +73,49 @@ describe('detectOAuthRequirement', () => {
       expect(mockFetch.mock.calls[1][1]).toEqual(
         expect.objectContaining({
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+          },
           body: JSON.stringify({}),
         }),
       );
+    });
+
+    it('detects OAuth when a strict-Accept server requires application/json and text/event-stream on POST', async () => {
+      const hintUrl = 'https://mcp.example.com/.well-known/oauth-protected-resource';
+      mockFetch.mockImplementation(async (_url, init) => {
+        if (init?.method === 'HEAD') {
+          return { status: 405, headers: new Headers() } as Response;
+        }
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        if (!accept.includes('application/json') || !accept.includes('text/event-stream')) {
+          return { status: 406, headers: new Headers() } as Response;
+        }
+        return {
+          status: 401,
+          headers: new Headers({
+            'www-authenticate': `Bearer resource_metadata="${hintUrl}"`,
+          }),
+        } as Response;
+      });
+      mockDiscoverOAuthProtectedResourceMetadata.mockImplementationOnce(async (_url, opts) => {
+        if (!opts?.resourceMetadataUrl) {
+          throw new Error('No protected resource metadata');
+        }
+        return {
+          resource: 'https://mcp.example.com/mcp',
+          authorization_servers: ['https://auth.example.com'],
+        };
+      });
+
+      const result = await detectOAuthRequirement('https://mcp.example.com/mcp');
+
+      expect(result.requiresOAuth).toBe(true);
+      expect(result.method).toBe('401-challenge-metadata');
+      expect(result.metadata).toMatchObject({
+        authorization_servers: ['https://auth.example.com'],
+      });
     });
 
     it('tries POST when HEAD returns non-401 status', async () => {
@@ -188,6 +227,37 @@ describe('detectOAuthRequirement', () => {
 
       expect(result.requiresOAuth).toBe(false);
       expect(result.method).toBe('no-metadata-found');
+      expect(result.unauthorized).toBe(true);
+    });
+
+    it('reports unauthorized on HEAD 405 plus bare POST 401 without flipping requiresOAuth alone', async () => {
+      mockFetch
+        .mockResolvedValueOnce({ status: 405, headers: new Headers() } as Response)
+        .mockResolvedValueOnce({ status: 401, headers: new Headers() } as Response);
+
+      const result = await detectOAuthRequirement('https://mcp.example.com/mcp');
+
+      expect(result.requiresOAuth).toBe(false);
+      expect(result.method).toBe('no-metadata-found');
+      expect(result.unauthorized).toBe(true);
+    });
+
+    it('does not mark 403 or 500 responses as unauthorized', async () => {
+      mockFetch
+        .mockResolvedValueOnce({ status: 403, headers: new Headers() } as Response)
+        .mockResolvedValueOnce({ status: 403, headers: new Headers() } as Response);
+
+      const forbidden = await detectOAuthRequirement('https://mcp.example.com/mcp');
+      expect(forbidden.requiresOAuth).toBe(false);
+      expect(forbidden.unauthorized).toBeUndefined();
+
+      mockFetch
+        .mockResolvedValueOnce({ status: 500, headers: new Headers() } as Response)
+        .mockResolvedValueOnce({ status: 500, headers: new Headers() } as Response);
+
+      const serverError = await detectOAuthRequirement('https://mcp.example.com/mcp');
+      expect(serverError.requiresOAuth).toBe(false);
+      expect(serverError.unauthorized).toBeUndefined();
     });
 
     it('does not detect OAuth when 401 has non-Bearer auth scheme', async () => {

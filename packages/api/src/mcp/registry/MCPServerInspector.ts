@@ -13,12 +13,12 @@ import {
   isToolAllowed,
 } from '~/mcp/utils';
 import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/domain';
+import { detectOAuthRequirement, resolveOAuthRequirement } from '~/mcp/oauth';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { warnOnIneffectiveOptional } from '~/mcp/optional';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
-import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
 import { resolveServerProxy } from '~/mcp/proxy';
 import { isEnabled } from '~/utils';
@@ -193,7 +193,7 @@ export class MCPServerInspector {
       this.allowedAddresses,
       resolveServerProxy(this.config),
     );
-    this.config.requiresOAuth = result.requiresOAuth;
+    this.config.requiresOAuth = resolveOAuthRequirement(this.config, result);
     this.config.oauthMetadata = result.metadata;
   }
 

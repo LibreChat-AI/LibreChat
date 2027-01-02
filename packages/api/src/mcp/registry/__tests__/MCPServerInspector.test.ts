@@ -9,7 +9,10 @@ import { detectOAuthRequirement } from '~/mcp/oauth';
 import { getMCPErrorResponse } from '~/mcp/errors';
 
 // Mock external dependencies
-jest.mock('../../oauth/detectOAuth');
+jest.mock('../../oauth/detectOAuth', () => ({
+  ...jest.requireActual('../../oauth/detectOAuth'),
+  detectOAuthRequirement: jest.fn(),
+}));
 jest.mock('../../MCPConnectionFactory');
 
 const mockDetectOAuthRequirement = detectOAuthRequirement as jest.MockedFunction<
@@ -576,6 +579,213 @@ describe('MCPServerInspector', () => {
 
       // An explicit oauth config must take precedence over the apiKey short-circuit.
       expect(mockDetectOAuthRequirement).toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(true);
+    });
+
+    it.each([
+      [
+        'full credentials',
+        {
+          authorization_url: 'https://auth.example.com/oauth/authorize',
+          token_url: 'https://auth.example.com/oauth/token',
+          client_id: 'client-123',
+          client_secret: 'secret-456',
+          scope: 'read write',
+        },
+      ],
+      ['client_id only', { client_id: 'client-123' }],
+      ['empty oauth block', {}],
+    ])(
+      'classifies a bare 401 server with %s as requiring OAuth without opening an unsigned connection',
+      async (_label, oauth) => {
+        const rawConfig: t.MCPOptions = {
+          type: 'streamable-http',
+          url: 'https://api.example.com/mcp',
+          oauth,
+        };
+        mockDetectOAuthRequirement.mockResolvedValue({
+          requiresOAuth: false,
+          method: 'no-metadata-found',
+          metadata: null,
+          unauthorized: true,
+        });
+
+        const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+        expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+        expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+        expect(result.requiresOAuth).toBe(true);
+      },
+    );
+
+    it('keeps an open server with a leftover oauth block non-OAuth and lists its tools', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://open.example.com/mcp',
+        oauth: {
+          client_id: 'stale-client',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig, mockConnection);
+
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(result.requiresOAuth).toBe(false);
+      expect(mockConnection.fetchTools).toHaveBeenCalled();
+      expect(result.tools).toBe('listFiles');
+    });
+
+    it('keeps apiKey plus oauth on a bare 401 as non-OAuth like dev', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        apiKey: {
+          source: 'user',
+          authorization_type: 'bearer',
+        },
+        oauth: {
+          client_id: 'client-123',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(false);
+    });
+
+    it('keeps obo plus oauth on a bare 401 as non-OAuth like dev', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
+        oauth: {
+          client_id: 'client-123',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(false);
+    });
+
+    it.each([
+      ['headers', { headers: { Authorization: 'Bearer static-token' } }],
+      ['requestHeaders', { requestHeaders: { 'X-API-Key': 'static-key' } }],
+      [
+        'customUserVars',
+        {
+          customUserVars: {
+            API_KEY: { title: 'API Key', description: 'Your API key' },
+          },
+        },
+      ],
+    ])('keeps %s plus oauth on a bare 401 as non-OAuth like dev', async (_label, extra) => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        oauth: {
+          client_id: 'client-123',
+        },
+        ...extra,
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig, mockConnection);
+
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(result.requiresOAuth).toBe(false);
+    });
+
+    it('still classifies empty headers plus oauth on a bare 401 as OAuth', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        headers: {},
+        requestHeaders: {},
+        oauth: {
+          client_id: 'client-123',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(true);
+    });
+
+    it('keeps startup: false plus oauth as non-OAuth without probing like dev', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        startup: false,
+        oauth: {
+          client_id: 'client-123',
+        },
+      };
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(mockDetectOAuthRequirement).not.toHaveBeenCalled();
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(false);
+    });
+
+    it('allows YAML configs with ${VAR} placeholders in all three OAuth URLs to start', async () => {
+      const rawConfig: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        source: 'yaml',
+        oauth: {
+          authorization_url: '${IDP_AUTHORIZE_URL}',
+          token_url: 'https://idp.example.com:${IDP_PORT}/token',
+          revocation_endpoint: '${IDP_REVOKE_URL}',
+          client_id: 'client-123',
+          client_secret: 'secret-456',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
       expect(result.requiresOAuth).toBe(true);
     });
 

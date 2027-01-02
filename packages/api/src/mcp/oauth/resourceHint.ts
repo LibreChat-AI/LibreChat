@@ -15,6 +15,10 @@ export interface ResourceHintProbeResult {
    * flip the fallback.
    */
   headAuthChallenge: boolean;
+  /** True when the HEAD or POST probe received HTTP 401 (with or without WWW-Authenticate). */
+  unauthorized?: boolean;
+  /** True when HEAD threw while POST still observed HTTP 401, so HEAD status remains unknown. */
+  headFailed?: boolean;
 }
 
 /**
@@ -53,7 +57,11 @@ export async function probeResourceMetadataHint(
   if (postResult?.resourceMetadataUrl || postResult?.bearerChallenge) {
     // Carry HEAD's auth-challenge observation forward if we got one — the fallback
     // decision is HEAD-only, so POST must not overwrite it back to false.
-    return { ...postResult, headAuthChallenge: !!headResult?.headAuthChallenge };
+    return {
+      ...postResult,
+      headAuthChallenge: !!headResult?.headAuthChallenge,
+      unauthorized: !!(headResult?.unauthorized || postResult.unauthorized),
+    };
   }
 
   /**
@@ -61,9 +69,15 @@ export async function probeResourceMetadataHint(
    * the server. If HEAD threw (DNS, timeout, reset), signal "unknown" with `null` so
    * the `MCP_OAUTH_ON_AUTH_ERROR` fallback can still retry a fresh HEAD — otherwise a
    * transient HEAD failure plus a normal POST 200 would silently skip the fallback
-   * and misclassify an OAuth-required server as open.
+   * and misclassify an OAuth-required server as open. Preserve a bare POST 401 with
+   * `headFailed: true` so both callers still see the exact signal they need.
    */
-  if (!headResult) return null;
+  if (!headResult) {
+    if (postResult?.unauthorized) {
+      return { ...postResult, headAuthChallenge: false, headFailed: true };
+    }
+    return null;
+  }
   if (postResult) return mergeProbes(headResult, postResult);
   return headResult;
 }
@@ -81,6 +95,7 @@ function mergeProbes(
      * that are not OAuth-protected at all).
      */
     headAuthChallenge: head.headAuthChallenge,
+    unauthorized: head.unauthorized || post.unauthorized,
   };
 }
 
@@ -96,20 +111,25 @@ async function probeWithMethod(
     };
 
     if (method === 'POST') {
-      fetchOptions.headers = { 'Content-Type': 'application/json' };
+      fetchOptions.headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      };
       fetchOptions.body = JSON.stringify({});
     }
 
     const response = await fetchFn(serverUrl, fetchOptions);
+    await response.body?.cancel().catch(() => undefined);
+    const unauthorized = response.status === 401;
     const headAuthChallenge =
       method === 'HEAD' && (response.status === 401 || response.status === 403);
 
-    if (response.status !== 401) {
-      return { bearerChallenge: false, headAuthChallenge };
+    if (!unauthorized) {
+      return { bearerChallenge: false, headAuthChallenge, unauthorized: false };
     }
 
     const wwwAuth = response.headers.get('www-authenticate');
-    if (!wwwAuth) return { bearerChallenge: false, headAuthChallenge };
+    if (!wwwAuth) return { bearerChallenge: false, headAuthChallenge, unauthorized: true };
 
     const bearerChallenge = /bearer/i.test(wwwAuth);
 
@@ -122,7 +142,7 @@ async function probeWithMethod(
     const sdkParsed = extractWWWAuthenticateParams(response);
     const resourceMetadataUrl = sdkParsed.resourceMetadataUrl ?? extractHintFromHeader(wwwAuth);
 
-    return { resourceMetadataUrl, bearerChallenge, headAuthChallenge };
+    return { resourceMetadataUrl, bearerChallenge, headAuthChallenge, unauthorized: true };
   } catch {
     return null;
   }
