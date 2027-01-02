@@ -578,7 +578,8 @@ function Invoke-Docker {
             try { $process.StandardInput.Close() } catch [System.IO.IOException] { Write-Verbose "$_" }
         }
         if ($Say) {
-            while ($null -ne ($line = $process.StandardError.ReadLine())) { [Console]::Error.WriteLine((Remove-ControlCode $line)) }
+            $known = @(Get-SecretPattern)
+            while ($null -ne ($line = $process.StandardError.ReadLine())) { [Console]::Error.WriteLine((Hide-Secret $line $known)) }
         }
         if (-not $Show) {
             $out = $outTask.GetAwaiter().GetResult()
@@ -814,25 +815,63 @@ function Start-AndCheck {
 
 function Show-FailureHint {
     $logs = Invoke-Docker (Get-ComposeArgument @('logs', '--no-color', '--tail', '40', 'api'))
-    Write-Info "`nRecent LibreChat API logs (common secrets removed, check before sharing):"
+    Write-Info "`nRecent LibreChat API logs (known secrets removed, check before sharing):"
     Write-Info "$(Hide-Secret ($logs.Text + $logs.Err))`n"
 }
 
 # ---------------------------------------------------------------- redaction
 
-function Hide-Secret {
-    param([string]$Text)
-    $Text = Remove-ControlCode $Text
-    if ($Lc.Dir -and (Test-File (InFolder '.env'))) {
-        foreach ($line in [System.IO.File]::ReadAllLines((InFolder '.env'))) {
-            $key = ($line -split '=', 2)[0]
-            if ($key -notmatch '^[^#]*(KEY|SECRET|TOKEN|PASS|CREDS|CREDENTIAL|AUTH|PRIVATE|_URI$|_URL$|_STRING$)') { continue }
-            $val = Read-EnvValue (InFolder '.env') $key.Trim()
-            # An address counts only when it carries a user or password.
-            if ($val.Length -lt 8 -or $val -eq 'user_provided' -or ($val -match '://' -and $val -notmatch '://.*@')) { continue }
-            $Text = $Text.Replace($val, '[REDACTED]')
-        }
+# The one rule for a secret, the same as in install.sh: the name of the setting ends in one of these words. A number, or a
+# word that says which copy it is, can follow. Passwords in addresses count too, whatever the name is.
+$SecretName = '(KEY|SECRET|TOKEN|PASS|PASSWORD|PASSWD|PASSPHRASE|_PWD|CREDS|CREDS_IV|CREDENTIAL|AUTH|AUTHORIZATION|AUTH_HEADER|HEADERS|PRIVATE|JWK|ACCESS_KEY_ID|_STRING)S?(_?[0-9]+|_(PREVIOUS|OLD|NEW|BASE64|JSON|DEV|TEST|PROD))?$'
+
+# Every secret value of the installed .env, the longest first. A value over several lines also gives one for each line.
+# From 8 characters on, or from 4 when the name says that it is a secret.
+function Get-SecretValue {
+    if (-not $Lc.Dir -or -not (Test-File (InFolder '.env'))) { return }
+    $text = (Remove-ControlCode ([System.IO.File]::ReadAllText((InFolder '.env')))) -replace '\r'
+    $name = '^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*'
+    $quoted = '("(?:\\.|[^"\\])*"|''[^'']*''|`[^`]*`)'
+    # Every line counts for itself, and a value in quotes also over several lines.
+    $settings = @([regex]::Matches($text, "(?m)$name(.*)$")) +
+        @([regex]::Matches($text, "(?ms)$name$quoted") | Where-Object { $_.Groups[2].Value.Contains("`n") })
+    $found = foreach ($setting in $settings) {
+        $key = $setting.Groups[1].Value; $value = $setting.Groups[2].Value
+        $quote = if ($value -match '^["''`]') { $value.Substring(0, 1) } else { '' }
+        if (-not $quote) { $value = $value -replace '(^|[ \t]+)#.*$' }
+        elseif ($value -match "(?s)^$quoted") { $value = $Matches[1].Substring(1, $Matches[1].Length - 2) }
+        else { $value = $value.Substring(1) -replace "$quote[^$quote]*$"; $quote = '' }
+        if ($value.Trim() -match '^(true|false|null|none|user_provided)?$') { continue }
+        $least = if ($key -match $SecretName -and $key -notmatch 'MAX_TOKENS$') { 4 } else { 8 }
+        if ($least -eq 8 -and $value -notmatch '(?s)://.*@') { continue }
+        $forms = @($value)
+        # Only double quotes know a backslash as an escape.
+        if ($quote -eq '"') { $forms += [regex]::Replace($value, '(?s)\\(.)', { param($m) $m.Groups[1].Value -creplace '^[nr]$', "`n" }) }
+        $passwords = @([regex]::Matches($forms[-1], '://[^:/]*:([^/]*)@') | ForEach-Object { $_.Groups[1].Value; [Uri]::UnescapeDataString($_.Groups[1].Value) })
+        foreach ($form in $forms) { @($form) + @($form -split '\\n|\n') | ForEach-Object { $_.Trim(' ', "`t") } | Where-Object { $_.Length -ge $least } }
+        $passwords | Where-Object { $_.Length -ge 8 }
     }
+    return @($found | Where-Object { -not $_.Contains("`n") -and $_ -cnotmatch '^-----[A-Z0-9 ]+-----$' } | Select-Object -Unique | Sort-Object Length -Descending)
+}
+
+# A pattern for each value. It finds the value also in an address (%40) and behind a backslash. A short one counts only as
+# a whole word, and the \n of a text in one line is no part of a word.
+function Get-SecretPattern {
+    foreach ($value in @(Get-SecretValue)) {
+        $out = [regex]::Replace($value, '(?s)[\uD800-\uDBFF][\uDC00-\uDFFF]|[^A-Za-z0-9_-]', {
+                param($m)
+                $code = @($Utf8.GetBytes($m.Value) | ForEach-Object { '%{0:x2}' -f $_ }) -join ''
+                if ($m.Value -eq ' ') { '(?:[ +]|%20)' } else { '(?:\\?' + [regex]::Escape($m.Value) + "|(?i:$code))" }
+            })
+        if ($value.Length -ge 8) { $out } else { "(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))$out(?![A-Za-z0-9_])" }
+    }
+}
+
+# Takes the control codes and the known secrets out of text of other programs. Never for our own sentences.
+function Hide-Secret {
+    param([string]$Text, [string[]]$Known = @(Get-SecretPattern))
+    $Text = Remove-ControlCode $Text
+    foreach ($pattern in $Known) { $Text = $Text -creplace $pattern, '[REDACTED]' }
     $words = '(?:api[_-]?key|access[_-]?key|master[_-]?key|private[_-]?key|creds[_-]?(?:key|iv)|secret(?:[_-]?key)?|token|password|passwd|passphrase|credentials?)'
     $rules = @(
         @('([a-z][a-z0-9+.-]*://)[^\s/"''<>]*@', '$1[REDACTED]@'),
@@ -842,7 +881,8 @@ function Hide-Secret {
         @('(sk|pk|rk|gsk|xai|ghp|gho|ghs|github_pat|xox[abprs]|glpat|hf|r8)[_-][a-z0-9_-]{12,}', '[REDACTED]'),
         @('AIza[a-z0-9_-]{20,}', '[REDACTED]'),
         @('(AKIA|ASIA)[A-Z0-9]{16}', '[REDACTED]'),
-        @('eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*', '[REDACTED]')
+        @('eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*', '[REDACTED]'),
+        @('(\[REDACTED\]){2,}', '[REDACTED]')
     )
     foreach ($rule in $rules) { $Text = $Text -replace $rule[0], $rule[1] }
     return $Text
@@ -2003,7 +2043,7 @@ Next steps:
 
 Useful commands${where}:
 $(& $line 'status')Show the version and the state of the services
-$(& $line 'logs')Show recent logs (common secrets removed, check before sharing)
+$(& $line 'logs')Show recent logs (known secrets removed, check before sharing)
 $(& $line 'backup')Save everything in one archive
 $(& $line 'restore')Bring back an archive. $BackupWarning
 $(& $line 'update')Update to a newer reviewed release
@@ -2627,7 +2667,7 @@ Commands:
   update     Back up, update to the newest reviewed release, go back if it does not start
              --check only looks, --yes, --allow-downgrade, --pin-file <file>
   status     Show the version, the address and the services
-  logs       Show recent logs (common secrets removed, check before sharing)
+  logs       Show recent logs (known secrets removed, check before sharing)
              --tail <lines>, or the name of a service
   doctor     Look for common problems
   repair     Put back missing or changed installation files. Changes no data

@@ -439,6 +439,43 @@ the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017
 '@ }
     Assert-NotSaid 'secret'; Assert-Said 'mongodb://mongodb:27017/LibreChat'; Assert-Said 'port=3080'
 }
+$Tests.known_secrets = {
+    Use-Fresh
+    $long = 'Z' * 100; $one = [char]1
+    [System.IO.File]::AppendAllText("$D/.env", @"
+REDIS_KEY_PREFIX=librechat
+RUM_AUTH_MODE=proxy
+MCP_OAUTH_DETECTION_TIMEOUT=5000
+REFRESH_TOKEN_GRACE_MS=60000
+export EXPORTED_TOKEN=s1leaked-value
+SHORT_PASS=s2leak
+DB_PASSWORD='s3leaked@a/b'
+BACKTICK_KEY=``s4leaked-value``
+SINGLE_KEY='s5leaked-value\'
+BETWEEN_SECRET=s6leaked-value
+AFTER_KEY='s7leaked-value'
+CONTROL_SECRET=s8leaked${one}value
+LONG_KEY=${long}home
+MONGO_URI=mongodb://admin:s9leaked%40value@db/x
+LINES_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----
+s10leaked-line
+-----END PRIVATE KEY-----"
+
+"@)
+    $plain = "librechat proxy 5000 60000 /home/a s2leaks. Run: librechat restore $A"
+    Invoke-Lc 'logs' @{ STUB_LOGS = @"
+$plain
+s1leaked-value (s2leak) s3leaked@a/b s3leaked%40a%2fb s4leaked-value s5leaked-value\ s6leaked-value s7leaked-value
+s8leakedvalue s8leaked${one}value ${long}home s9leaked%40value s9leaked@value
+s10leaked-line
+"@ }
+    Assert-Exit 0; Assert-Said $plain
+    $rest = (($T.Out -split '\r?\n' | Select-Object -Skip 1) -join '|').TrimEnd('|')
+    Assert-Equal $rest "[REDACTED] ([REDACTED])$(' [REDACTED]' * 6)|[REDACTED]$(' [REDACTED]' * 4)|[REDACTED]" 'nothing else of a secret stays'
+    # An error of Docker is cleaned in the same way, and our own command stays.
+    Invoke-Lc 'start' @{ STUB_FAIL = '*up -d*'; STUB_FAIL_TEXT = 'no: s1leaked-value' }
+    Assert-Exit 1; Assert-Said 'no: [REDACTED]'; Assert-True ($T.Out -match 'Run \S*librechat\S* doctor to look') 'our own command'
+}
 $Tests.control_codes = {
     $esc = "$([char]27)]0;pwned$([char]7)$([char]27)[2J"
     $check = {
