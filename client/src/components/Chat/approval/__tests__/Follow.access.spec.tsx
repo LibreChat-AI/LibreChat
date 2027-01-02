@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   ToolApproval,
@@ -11,6 +11,7 @@ import {
   useApprovalContext,
 } from '@librechat/chat/components';
 import type { Agents, RunGrantView } from 'librechat-data-provider';
+import { renderFollowChoice } from '../choice';
 import FollowChoice from '../Follow';
 
 const mockGrant = jest.fn();
@@ -70,6 +71,7 @@ function renderCard(props: {
   subscribe?: Parameters<typeof ToolApproval>[0]['subscribe'];
   schedule?: Parameters<typeof ToolApproval>[0]['schedule'];
   submit?: (id: string, d: Agents.ToolApprovalResolution[]) => Promise<void>;
+  renderChoice?: Parameters<typeof ToolApproval>[0]['renderFollowChoice'];
 }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Harness() {
@@ -96,7 +98,9 @@ function renderCard(props: {
                     allowed_decisions: ['approve', 'reject', 'respond'],
                     allow_always: true,
                   }}
-                  renderFollowChoice={(choice) => <FollowChoice {...choice} />}
+                  renderFollowChoice={
+                    props.renderChoice ?? ((choice) => <FollowChoice {...choice} />)
+                  }
                 />
                 <Probe />
               </ResumeSubmitContext.Provider>
@@ -106,7 +110,7 @@ function renderCard(props: {
       </MemoryRouter>
     );
   }
-  return render(<Harness />);
+  return { ...render(<Harness />), client };
 }
 
 const decisions = () => JSON.parse(screen.getByTestId('decisions').textContent ?? '[]');
@@ -135,13 +139,16 @@ it('disables Always allow while follow or schedule access loads or failed', asyn
   mockGrant
     .mockImplementationOnce(() => new Promise((_r, rej) => (rejectGrant = rej)))
     .mockImplementationOnce(() => new Promise((res) => (resolveGrant = res)));
-  const follow = renderCard({ subscribe: SUB });
+  const follow = renderCard({ subscribe: SUB, renderChoice: renderFollowChoice });
   const always = screen.getByRole('button', { name: /Always allow/i });
+  // Disabled immediately by the Suspense fallback before the lazy FollowChoice chunk mounts.
   expect(always).toBeDisabled();
-  rejectGrant(new Error('down'));
+  await waitFor(() => expect(mockGrant).toHaveBeenCalledTimes(1));
+  expect(always).toBeDisabled();
+  await act(async () => rejectGrant(new Error('down')));
   await userEvent.click(await screen.findByRole('button', { name: /Retry/i }));
   expect(always).toBeDisabled();
-  resolveGrant(grantView());
+  await act(async () => resolveGrant(grantView()));
   await waitFor(() => expect(always).toBeEnabled());
   follow.unmount();
 
@@ -152,8 +159,77 @@ it('disables Always allow while follow or schedule access loads or failed', asyn
   });
   const schedAlways = screen.getByRole('button', { name: /Always allow/i });
   expect(schedAlways).toBeDisabled();
-  resolveOffer(grantView({ state: 'missing', revision: null, expiresAtMs: null }));
+  await act(async () =>
+    resolveOffer(grantView({ state: 'missing', revision: null, expiresAtMs: null })),
+  );
   await waitFor(() => expect(schedAlways).toBeEnabled());
+});
+
+it('keeps the shown choices, focus, and answer during background reads, and clears on a new revision', async () => {
+  let resolveSame!: (v: RunGrantView) => void;
+  let rejectBg!: (e: Error) => void;
+  mockGrant
+    .mockResolvedValueOnce(grantView({ revision: 'rev-1' }))
+    .mockImplementationOnce(() => new Promise((res) => (resolveSame = res)))
+    .mockImplementationOnce(() => new Promise((_r, rej) => (rejectBg = rej)))
+    .mockResolvedValueOnce(
+      grantView({
+        revision: 'rev-2',
+        tools: {
+          offered: ['execute_code', READ, 'web_search'],
+          allowed: ['execute_code', READ, 'web_search'],
+          kept: [READ],
+          servers: ['github'],
+          effects: { [READ]: 'reads' },
+        },
+      }),
+    );
+
+  const { client } = renderCard({ subscribe: SUB });
+  const keep = await screen.findByRole('button', { name: /Follow with the 2 tools it has/i });
+  await userEvent.click(keep);
+  expect(keep).toHaveFocus();
+  expect(decisions()).toEqual([
+    { tool_call_id: 'call-1', decision: 'approve', access: { keep: 'rev-1' } },
+  ]);
+
+  // Background refetch in flight keeps choices, focus, answer, and Always allow enabled.
+  const sameRefetch = client.refetchQueries();
+  await waitFor(() => expect(mockGrant).toHaveBeenCalledTimes(2));
+  expect(keep).toBeInTheDocument();
+  expect(keep).toHaveFocus();
+  expect(screen.getByRole('button', { name: /Always allow/i })).toBeEnabled();
+  expect(decisions()).toEqual([
+    { tool_call_id: 'call-1', decision: 'approve', access: { keep: 'rev-1' } },
+  ]);
+  await act(async () => {
+    resolveSame(grantView({ revision: 'rev-1' }));
+    await sameRefetch;
+  });
+  expect(decisions()).toEqual([
+    { tool_call_id: 'call-1', decision: 'approve', access: { keep: 'rev-1' } },
+  ]);
+
+  // Failed background refetch keeps what is shown and keeps the answer.
+  const failRefetch = client.refetchQueries();
+  await waitFor(() => expect(mockGrant).toHaveBeenCalledTimes(3));
+  await act(async () => {
+    rejectBg(new Error('offline'));
+    await failRefetch;
+  });
+  expect(keep).toBeInTheDocument();
+  expect(decisions()).toEqual([
+    { tool_call_id: 'call-1', decision: 'approve', access: { keep: 'rev-1' } },
+  ]);
+
+  // Background refetch with a new revision clears the old answer and shows the updated access.
+  await act(async () => {
+    await client.refetchQueries();
+  });
+  await waitFor(() => expect(decisions()).toEqual([]));
+  expect(
+    await screen.findByRole('button', { name: /Follow with the 3 tools it has/i }),
+  ).toBeInTheDocument();
 });
 
 it('re-reads access after a failed submit and clears a stale keep decision', async () => {

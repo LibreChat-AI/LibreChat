@@ -1,9 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { grantLifetime } from 'librechat-data-provider';
 import type { Connection, ToolNeeds, Watch, WatchHold } from 'librechat-data-provider';
-import type { SubscriptionRecord } from '~/models/subscription';
 import type { WatchRecord } from '~/models/watch';
-import { createAgentEventSubscriptionModel } from '~/models/subscription';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventWatchModel } from '~/models/watch';
 import { createChannelIndexGate } from './channelIndexes';
@@ -36,8 +33,6 @@ export interface WatchBounds {
   max: number;
   ttlMs: number;
   now?: Date;
-  /** Require the subscription's stored grant to still stand at this revision when storing. */
-  grantRevision?: string;
 }
 
 /**
@@ -62,7 +57,7 @@ export interface WatchClaim {
  */
 export type WatchAdd =
   | { ok: true; value: Watch; created: boolean }
-  | { ok: false; error: { code: 'limit' | 'access_changed' } };
+  | { ok: false; error: { code: 'limit' } };
 
 export type Watches = {
   /** Has an owner's conversation follow an item, once per conversation and item. */
@@ -157,33 +152,7 @@ function duplicate(error: unknown): boolean {
 
 export function createWatches(mongoose: typeof import('mongoose')): Watches {
   const Model = createAgentEventWatchModel(mongoose);
-  const Subscriptions = createAgentEventSubscriptionModel(mongoose);
   const indexed = createChannelIndexGate(() => [Model]);
-
-  async function grantStands(
-    owner: string,
-    draft: WatchDraft,
-    revision: string,
-    now: Date,
-  ): Promise<boolean> {
-    const row = await Subscriptions.findOne(
-      {
-        id: draft.subscription,
-        user: owner,
-        agentId: draft.agentId,
-        enabled: true,
-        watch: true,
-        'grant.revision': revision,
-        'grant.revokedAtMs': null,
-      },
-      { revision: 1, grant: 1 },
-    )
-      .read('primary')
-      .lean<Pick<SubscriptionRecord, 'revision' | 'grant'>>();
-    if (row?.grant == null || row.grant.scheduleRevision !== row.revision) return false;
-    const { revoked, expiresAtMs } = grantLifetime(row.grant);
-    return !revoked && expiresAtMs > now.getTime();
-  }
 
   /**
    * An owner's watch on one item in one conversation, renewed to last from `now`. It takes the
@@ -254,11 +223,6 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     await indexed();
     const now = bounds.now ?? new Date();
     const expiresAt = new Date(now.getTime() + bounds.ttlMs);
-    const { grantRevision } = bounds;
-    const stale: WatchAdd = { ok: false, error: { code: 'access_changed' } };
-    const stands = () =>
-      grantRevision == null || grantStands(owner, draft, grantRevision, bounds.now ?? new Date());
-    if (!(await stands())) return stale;
     const renewed = await renew(owner, draft, expiresAt, now);
     if (renewed != null) return { ok: true, value: view(renewed), created: false };
     // Ended watches the TTL monitor has not removed yet still hold their item and place.
@@ -280,7 +244,6 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
       let slot = 0;
       while (taken.has(slot)) slot += 1;
       if (slot >= bounds.max) return limit;
-      if (!(await stands())) return stale;
       try {
         const doc = await Model.create({
           id: `watch_${randomUUID()}`,
@@ -301,16 +264,11 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
           ...(draft.needs != null && { needs: draft.needs }),
           expiresAt,
         });
-        if (!(await stands())) {
-          await Model.deleteOne({ id: doc.id, user: owner });
-          return stale;
-        }
         return { ok: true, value: view(doc.toObject()), created: true };
       } catch (error) {
         if (!duplicate(error)) throw error;
         // Another call made the same watch first: this one renews it instead. Otherwise it
         // took the same place, and the places are read again.
-        if (!(await stands())) return stale;
         const raced = await renew(owner, draft, expiresAt, now);
         if (raced != null) return { ok: true, value: view(raced), created: false };
       }

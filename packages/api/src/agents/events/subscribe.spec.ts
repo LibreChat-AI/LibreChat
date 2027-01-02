@@ -1031,10 +1031,18 @@ describe('who gets the tools', () => {
                 } as never),
         }),
       };
-      const run = await open({ userId, deps: { grants: () => service, jobs } });
-      const callKeep = async (item: string, access: unknown) => {
+      const run = await open({
+        userId,
+        subscribe: { maxPerHour: 6 },
+        deps: { grants: () => service, jobs },
+      });
+      const callKeep = async (item: string, access: unknown, setup: Setup = {}) => {
         currentAccess = access as FollowAccess;
-        const tool = await run.resolve(SUBSCRIBE)?.();
+        const target =
+          Object.keys(setup).length > 0
+            ? await open({ userId, ...setup, deps: { grants: () => service, jobs } })
+            : run;
+        const tool = await target.resolve(SUBSCRIBE)?.();
         const res = await tool!.invoke(
           { id: 'call-keep', name: SUBSCRIBE, args: { item }, type: 'tool_call' },
           { configurable: { requestBody: { messageId: 'm1', conversationId: CHAT } } },
@@ -1108,13 +1116,21 @@ describe('who gets the tools', () => {
       expect(await run.held()).toEqual([]);
     });
 
-    it('keeps exactly the shown grant when its revision still stands', async () => {
+    it('keeps exactly the shown grant when its revision still stands and updates an untouched hourly limit', async () => {
       const { run, identity, service, callKeep } = await withGrant();
+      const [beforeSub] = await run.made();
+      expect(beforeSub.cap).toEqual({ perHour: 6 });
       const before = await service.view(identity);
-      expect((await callKeep(PULL_43, { keep: before.revision! })).subscribed).toBeDefined();
+      expect(
+        (await callKeep(PULL_43, { keep: before.revision! }, { subscribe: { maxPerHour: 4 } }))
+          .subscribed,
+      ).toBeDefined();
       const watches = await run.held();
       expect(watches).toHaveLength(2);
       expect(watches[1].tools).toBeUndefined();
+      const [afterSub] = await run.made();
+      expect(afterSub.revision).toBe(beforeSub.revision);
+      expect(afterSub.cap).toEqual({ perHour: 4 });
       const after = await service.view(identity);
       expect(after).toMatchObject({
         revision: before.revision,

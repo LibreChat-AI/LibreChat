@@ -577,11 +577,12 @@ async function subscribe(
   ) {
     return ACCESS_CHANGED;
   }
-  if (
-    isKeep &&
-    (kept == null || !(await keepAccess(deps.grants(), identity(subscription.id), kept)))
-  ) {
-    return ACCESS_CHANGED;
+  if (isKeep) {
+    if (kept == null || !(await keepAccess(deps.grants(), identity(subscription.id), kept))) {
+      return ACCESS_CHANGED;
+    }
+    const synced = await deps.subscriptions.adopt(userId, draft, 0);
+    if (synced === 'limit' || synced.id !== subscription.id) return ACCESS_CHANGED;
   }
   const needs = openNeeds(args.needs, approval?.access);
   const link = subscriptionLink(deps, subscription.id);
@@ -603,13 +604,9 @@ async function subscribe(
       // Without a card nobody was asked, so only what the agent needs is kept, to offer later.
       ...(!approval && needs && { needs }),
     },
-    {
-      max: allowed.maxPerChat,
-      ttlMs: days * DAY_MS,
-      ...(kept != null && { grantRevision: kept }),
-    },
+    { max: allowed.maxPerChat, ttlMs: days * DAY_MS },
   );
-  if (!added.ok) return added.error.code === 'access_changed' ? ACCESS_CHANGED : LIMIT;
+  if (!added.ok) return LIMIT;
   // The webhook that covers the item may have been made for a trigger that needs fewer events.
   if (connection.kind === 'github_token') await deps.changed(connection.id);
   const missing = undelivered(subscription, subscription.bots || added.value.bots === true);

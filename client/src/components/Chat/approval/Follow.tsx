@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { readScheduleEnd } from '@librechat/chat';
 import { Button, ErrorCard, Spinner } from '@librechat/client';
@@ -122,15 +122,53 @@ export default function FollowChoice({
   const scheduled = useScheduleMCPOffer(schedule ? agentId : '');
   const own = isNew ? offer : grant;
   const query = schedule ? scheduled : own;
-  const failure = useQueryFailure(query, `${agentId}:${subscription}`);
+  const queryFailure = useQueryFailure(query, `${agentId}:${subscription}`);
   const followed = useFollowedItems(subscription, !isNew);
-  /** A choice is checked against the offer it was made from, so an older one is not shown. */
-  const isReading = query.isFetching === true;
-  const data = failure == null && !isReading ? query.data : undefined;
-  const isRead = data != null;
+  const { refetch } = query;
+  const [wasDisabled, setWasDisabled] = useState(disabled);
+  const [recheck, setRecheck] = useState<{ state: 'idle' | 'loading' | 'failed'; run: number }>({
+    state: 'idle',
+    run: 0,
+  });
+  if (disabled !== wasDisabled) {
+    setWasDisabled(disabled);
+    if (wasDisabled && !disabled && refetch != null) {
+      setRecheck((prev) => ({ state: 'loading', run: prev.run + 1 }));
+    }
+  }
   useEffect(() => {
+    if (recheck.state !== 'loading') return;
+    let alive = true;
+    void Promise.resolve(refetch?.()).then(
+      (result) => {
+        if (!alive) return;
+        const failed = (result as { isError?: boolean } | undefined)?.isError === true;
+        setRecheck((prev) =>
+          prev.run === recheck.run ? { ...prev, state: failed ? 'failed' : 'idle' } : prev,
+        );
+      },
+      () => {
+        if (alive) {
+          setRecheck((prev) => (prev.run === recheck.run ? { ...prev, state: 'failed' } : prev));
+        }
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [recheck.state, recheck.run, refetch]);
+  useEffect(() => {
+    if (recheck.state === 'failed' && queryFailure == null && !query.isFetching) {
+      setRecheck((prev) => ({ ...prev, state: 'idle' }));
+    }
+  }, [recheck.state, queryFailure, query.isFetching]);
+  /** A choice is checked against the offer it was made from; background reads keep what is shown. */
+  const hides = recheck.state !== 'idle' || (schedule != null && query.isFetching === true);
+  const data = hides ? undefined : query.data;
+  const failure = recheck.state === 'failed' || query.data == null ? queryFailure : null;
+  const isRead = data != null && failure == null;
+  useLayoutEffect(() => {
     onReady?.(isRead);
-    return () => onReady?.(false);
   }, [isRead, onReady]);
   const state = useGrantChoice(data, true, true);
   const [isPicking, setIsPicking] = useState(false);
@@ -172,13 +210,6 @@ export default function FollowChoice({
   useEffect(() => {
     if (isStale && !disabled) onDecide(null);
   }, [isStale, disabled, onDecide]);
-  const wasDisabled = useRef(disabled);
-  const { refetch } = query;
-  useEffect(() => {
-    const isBack = wasDisabled.current && !disabled;
-    wasDisabled.current = disabled;
-    if (isBack) void refetch?.();
-  }, [disabled, refetch]);
   /** The list opens with what the chosen answer allows, and without one with what there is. */
   const answered = keeps ? held : granted;
   const ticked = picks ?? answered ?? (isYes && access === 'none' ? [] : state.other);

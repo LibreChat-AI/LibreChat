@@ -137,11 +137,11 @@ export default function ToolApproval({
   const deferToComposer = surface === 'thread' && composerPresents;
   const isFollow = renderFollowChoice != null && asksForTools({ subscribe, schedule });
   const canAllowAlways = approval.allow_always === true && allowedDecisions.includes('approve');
-  const [readyFor, setReadyFor] = useState<string | null>(null);
+  const [unreadyFor, setUnreadyFor] = useState<string | null>(null);
   const readyKey = `${actionId}:${toolCallId}`;
-  const accessReady = !isFollow || readyFor === readyKey;
+  const accessReady = !isFollow || unreadyFor !== readyKey;
   const onAccessReady = useCallback(
-    (ready: boolean) => setReadyFor(ready ? readyKey : null),
+    (ready: boolean) => setUnreadyFor(ready ? null : readyKey),
     [readyKey],
   );
   const {
@@ -226,7 +226,7 @@ export default function ToolApproval({
   /** Recompute and store this card's decision whenever inputs change. A null
    *  resolution (e.g. invalid edit JSON) clears it so submit stays disabled. */
   useEffect(() => {
-    if (locked) {
+    if (locked || deferToComposer) {
       return;
     }
     if (active == null) {
@@ -295,6 +295,7 @@ export default function ToolApproval({
     responseText,
     reason,
     locked,
+    deferToComposer,
     setDecision,
     actionId,
     toolCallId,
