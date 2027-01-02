@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useId, useEffect, useRef, useState } from 'react';
 import { ExternalLink, Unplug } from 'lucide-react';
 import { apiBaseUrl } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { Button, Spinner, Alert, Dropdown } from '@librechat/client';
+import { Button, Spinner, Dropdown } from '@librechat/client';
 import type {
   AdminConnection,
   IntegrationAccountView,
   IntegrationFeature,
 } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import {
   watchIntegrationSignIn,
@@ -17,12 +18,14 @@ import {
   useDefaultIntegrationMutation,
 } from '~/data-provider/Integrations';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
-import { Picture, Line } from '~/components/Nav/Settings/Place';
+import { Picture, Line, Notice } from '~/components/Nav/Settings/Place';
 import { useEventTokenMutations } from '~/data-provider/Events';
 import { pullRequestSignInSession } from '~/data-provider';
 import useNotify from '~/components/Channels/useNotify';
 import { useLocalize } from '~/hooks';
+import { isHeld } from './Follow';
 import Confirm from './Confirm';
+import { Paused } from './Item';
 
 type SignInError = 'com_ui_pr_account_connect_error' | 'com_ui_pr_account_popup_blocked';
 
@@ -92,6 +95,7 @@ export function useIntegrationSignIn(onConnected?: () => void) {
   const queryClient = useQueryClient();
   const connect = useConnectIntegrationMutation();
   const [error, setError] = useState<SignInError | null>(null);
+  const [target, setTarget] = useState<string | null>(null);
   const notify = useNotify();
   const [waiting, setWaiting] = useState(false);
   const cleanup = useRef<() => void>();
@@ -114,6 +118,7 @@ export function useIntegrationSignIn(onConnected?: () => void) {
     cleanup.current?.();
     const current = ++attempt.current;
     setError(null);
+    setTarget(account ?? null);
     const popup = window.open('', '_blank');
     if (popup == null) {
       setError('com_ui_pr_account_popup_blocked');
@@ -148,8 +153,12 @@ export function useIntegrationSignIn(onConnected?: () => void) {
               finish();
               if (result.outcome === 'succeeded') {
                 popup.close();
+                setTarget(null);
                 onConnected?.();
                 notify.success('com_ui_events_connected');
+              } else if (result.error === 'access_denied') {
+                popup.close();
+                setTarget(null);
               } else setError('com_ui_pr_account_connect_error');
             });
             const timer = setInterval(() => {
@@ -189,8 +198,9 @@ export function useIntegrationSignIn(onConnected?: () => void) {
     connect.reset();
     setWaiting(false);
     setError(null);
+    setTarget(null);
   };
-  return { start, waiting, busy: connect.isLoading || waiting, error, clear };
+  return { start, waiting, busy: connect.isLoading || waiting, error, clear, target };
 }
 
 export function AccountActions({
@@ -259,11 +269,15 @@ interface RowProps {
   connection?: AdminConnection;
   canRetry: boolean;
   reading: boolean;
+  busy: boolean;
+  onResume?: (connection: AdminConnection, done: () => void) => void;
   onManage: () => void;
 }
 export function AccountRow(props: RowProps) {
   const { account, features, signIn, privateOption, idle, connection, canRetry, onManage } = props;
   const localize = useLocalize();
+  const id = useId();
+  const manage = useRef<HTMLButtonElement>(null);
   const { create } = useEventTokenMutations();
   const name = accountName(account);
   const again = features.filter((feature) => account.features[feature]);
@@ -282,21 +296,46 @@ export function AccountRow(props: RowProps) {
   else if (legacy) note = localize('com_ui_github_legacy');
   else if (account.client === 'oauth_app')
     note = localize(privateAccess ? 'com_ui_github_private' : 'com_ui_github_public');
+  const resume = !failed && active && connection && isHeld(connection) && props.onResume;
   let fault;
   if (failed) fault = localize('com_ui_integrations_disconnect_unchanged');
   else if (account.status !== 'active')
     fault = [localize(STATUS[account.status]), permissions].filter(Boolean).join(': ');
   else if (connection?.status === 'suspended') fault = localize('com_ui_integrations_paused');
   else if (retry) fault = localize('com_ui_github_setup_failed');
+  const forAccount = !failed && !active && signIn.target === account.id;
+  let action: ReactNode = null;
+  if (failed) action = <AccountActions account={account} connection={connection?.id} />;
+  else if (retry)
+    action = (
+      <Button
+        variant="alert-action"
+        size="bare"
+        disabled={create.isLoading}
+        aria-busy={props.reading}
+        aria-disabled={props.reading || create.isLoading}
+        onClick={() => !props.reading && create.mutate({ integration: account.id })}
+      >
+        {create.isLoading && <Spinner className="size-4" />}
+        {localize('com_ui_retry')}
+      </Button>
+    );
+  else if (!active) action = <Reconnect account={account} features={again} signIn={signIn} />;
+  let message: string | undefined;
+  if (forAccount && signIn.error) message = localize(signIn.error);
+  else if (create.isError) message = localize('com_ui_events_error');
+  const status =
+    forAccount && !signIn.error && signIn.waiting ? localize('com_ui_github_waiting') : undefined;
   return (
     <>
       <Line
+        id={id}
         healthy={active && !fault && !broken && !idle && !account.disconnecting}
         name={name}
         picture={<Picture name={name} avatar={account.account.avatar} dim={!active} />}
         note={
-          <>
-            {note}{' '}
+          <span className="flex flex-wrap items-center gap-x-2">
+            {note}
             {!account.disconnecting && upgrade && (
               <Button
                 variant="alert-action"
@@ -304,15 +343,17 @@ export function AccountRow(props: RowProps) {
                 disabled={signIn.busy}
                 onClick={() => signIn.start(legacy ? features : again, account.id, true)}
               >
-                {localize(
-                  legacy && features.includes('events')
-                    ? 'com_ui_github_upgrade'
-                    : 'com_ui_github_add_private',
-                )}
+                <span className="font-normal">
+                  {localize(
+                    legacy && features.includes('events')
+                      ? 'com_ui_github_upgrade'
+                      : 'com_ui_github_add_private',
+                  )}
+                </span>
                 <ExternalLink className="size-3" aria-hidden />
               </Button>
             )}
-          </>
+          </span>
         }
       >
         {account.disconnecting ? (
@@ -324,6 +365,7 @@ export function AccountRow(props: RowProps) {
               size="sm"
               id={props.manageId}
               aria-label={localize('com_ui_github_manage', { 0: name })}
+              ref={manage}
               onClick={onManage}
             >
               {localize('com_ui_manage')}
@@ -331,39 +373,43 @@ export function AccountRow(props: RowProps) {
           )
         )}
       </Line>
-      {!account.disconnecting && fault && (
-        <Alert variant="warning">
-          {fault}
-          <div>
-            {failed && <AccountActions account={account} connection={connection?.id} />}
-            {!failed && retry && (
-              <Button
-                variant="alert-action"
-                size="bare"
-                disabled={create.isLoading}
-                aria-busy={props.reading}
-                aria-disabled={props.reading || create.isLoading}
-                onClick={() => !props.reading && create.mutate({ integration: account.id })}
-              >
-                {create.isLoading && <Spinner className="size-4" />}
-                {localize('com_ui_retry')}
-              </Button>
-            )}
-            {!failed && !active && again.length > 0 && account.reason !== 'host_changed' && (
-              <Button
-                variant="alert-action"
-                size="bare"
-                disabled={signIn.busy}
-                onClick={() => signIn.start(again, account.id)}
-              >
-                {localize('com_ui_integrations_account_reconnect')}
-                <ExternalLink className="size-3" aria-hidden />
-              </Button>
-            )}
-          </div>
-          {create.isError && localize('com_ui_events_error')}
-        </Alert>
+      {!account.disconnecting && resume && connection && (
+        <Paused
+          id={id}
+          busy={props.busy}
+          onResume={() => resume(connection, () => manage.current?.focus())}
+        />
+      )}
+      {!account.disconnecting && fault && !resume && (
+        <Notice text={fault} action={action} message={message} status={status} />
       )}
     </>
+  );
+}
+
+function Reconnect({
+  account,
+  features,
+  signIn,
+}: Pick<RowProps, 'account' | 'features' | 'signIn'>) {
+  const localize = useLocalize();
+  if (
+    !features.length ||
+    account.reason === 'host_changed' ||
+    account.disconnecting ||
+    account.disconnectFailed
+  )
+    return null;
+  return (
+    <Button
+      type="button"
+      variant="alert-action"
+      size="bare"
+      disabled={signIn.busy}
+      onClick={() => signIn.start(features, account.id)}
+    >
+      {localize('com_ui_integrations_account_reconnect')}
+      <ExternalLink className="size-3" aria-hidden />
+    </Button>
   );
 }

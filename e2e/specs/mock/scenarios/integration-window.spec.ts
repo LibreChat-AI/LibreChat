@@ -233,7 +233,7 @@ test.describe('the GitHub window', () => {
 
     await page.keyboard.press('Escape');
     await expect(github).toBeHidden();
-    await expect(settings.getByText('acme-robotics')).toBeVisible();
+    await expect(settings.getByText('Your account isn’t connected')).toBeVisible();
     await expect(row).toBeFocused();
   });
 

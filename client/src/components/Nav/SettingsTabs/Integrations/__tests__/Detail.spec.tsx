@@ -1,8 +1,8 @@
 import { createRef } from 'react';
 import { Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { dataService, PermissionBits } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { dataService, PermissionBits, QueryKeys } from 'librechat-data-provider';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import type {
   AdminConnections,
@@ -77,11 +77,12 @@ const member = { read: false, manage: false, use: true };
 /** Rejections are part of these tests; keep React Query from logging each one. */
 const logger = { log: () => undefined, warn: () => undefined, error: () => undefined };
 
-const show = (props: Partial<ComponentProps<typeof Detail>> = {}) =>
+const show = (
+  props: Partial<ComponentProps<typeof Detail>> = {},
+  client = new QueryClient({ logger, defaultOptions: { queries: { retry: false } } }),
+) =>
   render(
-    <QueryClientProvider
-      client={new QueryClient({ logger, defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={client}>
       <Provider>
         <Detail
           open
@@ -484,6 +485,31 @@ describe('Detail', () => {
     expect(await screen.findByText('com_ui_pr_account_connect_error')).toBeVisible();
   });
 
+  it('keeps a token draft alongside Retry after a failed account refresh', async () => {
+    both({}, [], true);
+    const client = new QueryClient({ logger });
+    const read = jest.mocked(dataService.getIntegrations).mockResolvedValue(offered);
+    show({}, client);
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_github_add_account' }));
+    await userEvent.click(await screen.findByLabelText('com_ui_github_token'));
+    const token = await screen.findByLabelText('com_ui_events_token_field');
+    await userEvent.type(token, 'draft');
+    read.mockRejectedValueOnce(new Error('offline'));
+    await client.invalidateQueries([QueryKeys.integrations]);
+    expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeEnabled();
+    expect(screen.getByLabelText('com_ui_events_token_field')).toHaveValue('draft');
+  });
+
+  it('offers retry instead of a disconnected account when GitHub accounts cannot load', async () => {
+    both({}, []);
+    jest.mocked(dataService.getIntegrations).mockRejectedValueOnce(new Error('offline'));
+    show({ pull: true });
+    expect(await screen.findByText('com_ui_integrations_accounts_error')).toBeVisible();
+    expect(screen.queryByText('com_ui_pr_account_not_connected')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByText('com_ui_pr_account_not_connected')).toBeVisible();
+  });
+
   it('says what could not be read and reads it again', async () => {
     both(connected);
     const read = jest.mocked(dataService.getAgentEventSetupConnections);
@@ -645,5 +671,27 @@ describe('Detail', () => {
     await waitFor(() =>
       expect(dataService.startAgentEventInstall).toHaveBeenCalledWith({ provider: 'linear' }),
     );
+  });
+
+  it('shows blocked popup once inside the account notice below Reconnect', async () => {
+    both({ connected: false }, []);
+    jest.mocked(dataService.getIntegrations).mockResolvedValue({
+      ...offered,
+      accounts: [{ ...mine({ pulls: true, events: true }), status: 'expired' }],
+    } as unknown as TIntegrationList);
+    const open = jest.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      show({ pull: true });
+      const reconnect = await screen.findByRole('button', {
+        name: 'com_ui_integrations_account_reconnect',
+      });
+      await userEvent.click(reconnect);
+      const msg = screen.getByText('com_ui_pr_account_popup_blocked');
+      expect(msg).toHaveAttribute('role', 'alert');
+      expect(reconnect).toBeEnabled();
+      expect(screen.getAllByText('com_ui_pr_account_popup_blocked')).toHaveLength(1);
+    } finally {
+      open.mockRestore();
+    }
   });
 });

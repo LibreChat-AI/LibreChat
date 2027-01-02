@@ -1,9 +1,53 @@
 import { useState } from 'react';
-import { Spinner } from '@librechat/client';
 import { Building2, User } from 'lucide-react';
 import { resolveAppUrl } from 'librechat-data-provider';
+import { Alert, Spinner, labelVariants } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { cn } from '~/utils';
+
+/** When the action needs its own row, reclaim the alert icon and gap below the message. */
+export const recovery =
+  'contents @max-[10rem]:-ms-7 @max-[10rem]:mt-2 @max-[10rem]:flex @max-[10rem]:justify-end @max-[10rem]:empty:hidden @max-[10rem]:*:h-auto @max-[10rem]:*:min-h-theme-button-sm @max-[10rem]:*:max-w-full @max-[10rem]:*:gap-1 @max-[10rem]:*:p-1 @max-[10rem]:*:wrap-anywhere @max-[10rem]:*:whitespace-normal';
+
+/** A warning card with its label and action on the first row, and any status or error full-width below. */
+export function Notice({
+  text,
+  action,
+  message,
+  status,
+}: {
+  text: ReactNode;
+  action?: ReactNode;
+  message?: ReactNode;
+  status?: ReactNode;
+}) {
+  return (
+    <Alert variant="warning" className="@container">
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="min-w-28 flex-1 wrap-anywhere @max-[10rem]:min-w-0 @max-[10rem]:basis-full">
+            <span>{text}</span>
+          </div>
+          {action != null && (
+            <div className="shrink-0 empty:hidden @max-[10rem]:w-full">
+              <div className={recovery}>{action}</div>
+            </div>
+          )}
+        </div>
+        {message != null && (
+          <div role="alert" className="wrap-anywhere">
+            {message}
+          </div>
+        )}
+        {status != null && (
+          <div role="status" className="wrap-anywhere">
+            {status}
+          </div>
+        )}
+      </div>
+    </Alert>
+  );
+}
 
 /** One part of a provider's window: what it is, what it does in one line, and what is in it. */
 export function Part({
@@ -29,7 +73,7 @@ export function Part({
             className={
               about
                 ? 'text-text-primary text-sm font-medium'
-                : 'text-text-secondary text-xs font-medium uppercase'
+                : labelVariants({ variant: 'section' })
             }
           >
             {title}

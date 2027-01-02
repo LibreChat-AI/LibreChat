@@ -7,7 +7,7 @@ import { cn } from '~/utils';
 
 type ShellProps = {
   icon: LucideIcon;
-  tone: 'success' | 'error';
+  tone: 'success' | 'error' | 'neutral';
   title: string;
   children: React.ReactNode;
 };
@@ -29,14 +29,18 @@ export default function Shell({ icon: Icon, tone, title, children }: ShellProps)
           <div
             className={cn(
               'mb-5 flex size-12 items-center justify-center rounded-full',
-              tone === 'success' ? 'bg-status-success-subtle' : 'bg-status-error-subtle',
+              tone === 'neutral' && 'bg-surface-secondary',
+              tone === 'success' && 'bg-status-success-subtle',
+              tone === 'error' && 'bg-status-error-subtle',
             )}
           >
             <Icon
               aria-hidden="true"
               className={cn(
                 'size-6',
-                tone === 'success' ? 'text-status-success' : 'text-status-error',
+                tone === 'neutral' && 'text-text-secondary',
+                tone === 'success' && 'text-status-success',
+                tone === 'error' && 'text-status-error',
               )}
             />
           </div>
