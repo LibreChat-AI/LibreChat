@@ -9,7 +9,10 @@ import { detectOAuthRequirement } from '~/mcp/oauth';
 import { getMCPErrorResponse } from '~/mcp/errors';
 
 // Mock external dependencies
-jest.mock('../../oauth/detectOAuth');
+jest.mock('../../oauth/detectOAuth', () => ({
+  ...jest.requireActual('../../oauth/detectOAuth'),
+  detectOAuthRequirement: jest.fn(),
+}));
 jest.mock('../../MCPConnectionFactory');
 
 const mockDetectOAuthRequirement = detectOAuthRequirement as jest.MockedFunction<
@@ -568,15 +571,14 @@ describe('MCPServerInspector', () => {
       };
 
       mockDetectOAuthRequirement.mockResolvedValue({
-        requiresOAuth: false,
-        method: 'no-metadata-found',
+        requiresOAuth: true,
+        method: 'protected-resource-metadata',
       });
 
-      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+      const result = await MCPServerInspector.inspect('test_server', rawConfig, mockConnection);
 
-      // An explicit oauth config sets requiresOAuth directly without unsigned probing or connecting.
-      expect(mockDetectOAuthRequirement).not.toHaveBeenCalled();
-      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      // An explicit oauth config must take precedence over the apiKey short-circuit.
+      expect(mockDetectOAuthRequirement).toHaveBeenCalled();
       expect(result.requiresOAuth).toBe(true);
     });
 
@@ -584,164 +586,150 @@ describe('MCPServerInspector', () => {
       [
         'full credentials',
         {
-          client_id: 'typed-client',
-          client_secret: 'typed-secret',
-          authorization_url: 'https://idp.example.com/authorize',
-          token_url: 'https://idp.example.com/token',
-          scope: 'mcp:read',
+          authorization_url: 'https://auth.example.com/oauth/authorize',
+          token_url: 'https://auth.example.com/oauth/token',
+          client_id: 'client-123',
+          client_secret: 'secret-456',
+          scope: 'read write',
         },
       ],
-      ['client_id only', { client_id: 'public-client' }],
-      ['scope only', { scope: 'mcp:read' }],
+      ['client_id only', { client_id: 'client-123' }],
       ['empty oauth block', {}],
     ])(
-      'treats a configured oauth block (%s) as requiring OAuth without opening unsigned',
+      'classifies a bare 401 server with %s as requiring OAuth without opening an unsigned connection',
       async (_label, oauth) => {
-        const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
-        lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+        const rawConfig: t.MCPOptions = {
+          type: 'streamable-http',
+          url: 'https://api.example.com/mcp',
+          oauth,
+        };
         mockDetectOAuthRequirement.mockResolvedValue({
           requiresOAuth: false,
           method: 'no-metadata-found',
           metadata: null,
+          unauthorized: true,
         });
-        try {
-          const rawConfig: t.ParsedServerConfig = {
-            type: 'streamable-http',
-            url: 'https://mcp.example.com/mcp',
-            source: 'user',
-            oauth,
-          };
 
-          const result = await MCPServerInspector.inspect('test_server', rawConfig);
+        const result = await MCPServerInspector.inspect('test_server', rawConfig);
 
-          expect(result.requiresOAuth).toBe(true);
-          expect(mockDetectOAuthRequirement).not.toHaveBeenCalled();
-          expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
-        } finally {
-          lookup.mockRestore();
-        }
+        expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+        expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+        expect(result.requiresOAuth).toBe(true);
       },
     );
 
-    it('keeps explicit requiresOAuth: false winning over a configured oauth block', async () => {
-      const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
-      lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
-      try {
-        const rawConfig: t.MCPOptions = {
-          type: 'streamable-http',
-          url: 'https://mcp.example.com/mcp',
-          requiresOAuth: false,
-          oauth: { scope: 'mcp:read' },
-        };
+    it('keeps an open server with a leftover oauth block non-OAuth and lists its tools', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://open.example.com/mcp',
+        oauth: {
+          client_id: 'stale-client',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+      });
 
-        const result = await MCPServerInspector.inspect('test_server', rawConfig, mockConnection);
+      const result = await MCPServerInspector.inspect('test_server', rawConfig, mockConnection);
 
-        expect(result.requiresOAuth).toBe(false);
-        expect(mockDetectOAuthRequirement).not.toHaveBeenCalled();
-        expect(result.tools).toBe('listFiles');
-      } finally {
-        lookup.mockRestore();
-      }
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(result.requiresOAuth).toBe(false);
+      expect(mockConnection.fetchTools).toHaveBeenCalled();
+      expect(result.tools).toBe('listFiles');
     });
 
-    it('validates typed OAuth endpoint addresses even when the server is not opened', async () => {
-      const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
-      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-      lookup.mockImplementation(async (hostname: string) => {
-        if (hostname === 'missing.example.invalid') {
-          throw new Error(`getaddrinfo ENOTFOUND ${hostname}`);
-        }
-        if (hostname === 'private-dns.example.com') {
-          return [{ address: '10.0.0.5', family: 4 }];
-        }
-        return [{ address: '93.184.216.34', family: 4 }];
+    it('keeps apiKey plus oauth on a bare 401 as non-OAuth like dev', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        apiKey: {
+          source: 'user',
+          authorization_type: 'bearer',
+        },
+        oauth: {
+          client_id: 'client-123',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
       });
-      const inspectWithOAuth = (
-        oauth: NonNullable<t.MCPOptions['oauth']>,
-        options: {
-          source?: t.MCPServerSource;
-          allowedDomains?: string[] | null;
-          allowedAddresses?: string[] | null;
-        } = {},
-      ) =>
-        MCPServerInspector.inspect(
-          'test_server',
-          {
-            type: 'streamable-http',
-            url: 'https://mcp.example.com/mcp',
-            source: options.source ?? 'user',
-            oauth,
-          } as t.ParsedServerConfig,
-          undefined,
-          options.allowedDomains,
-          options.allowedAddresses,
-        ).then(
-          () => null,
-          (error: unknown) => getMCPErrorResponse(error),
-        );
-      try {
-        // Private literal token_url refused
-        const privateToken = await inspectWithOAuth({
-          authorization_url: 'https://idp.example.com/authorize',
-          token_url: 'http://127.0.0.1:8080/token',
-          client_id: 'cid',
-        });
-        expect(privateToken?.body.error).toBe('MCP_DOMAIN_NOT_ALLOWED');
-        expect(privateToken?.body.message).toContain('mcpSettings.allowedAddresses');
 
-        // DNS-to-private authorization_url refused without leaking IP
-        const privateDns = await inspectWithOAuth({
-          authorization_url: 'https://private-dns.example.com/authorize',
-          token_url: 'https://idp.example.com/token',
-          client_id: 'cid',
-        });
-        expect(privateDns?.body.error).toBe('MCP_DOMAIN_NOT_ALLOWED');
-        expect(privateDns?.body.message).not.toContain('10.0.0.5');
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
 
-        // Unresolvable revocation_endpoint refused for user with same message, allowed for YAML retry
-        const unresolvedUser = await inspectWithOAuth({
-          revocation_endpoint: 'https://missing.example.invalid/revoke',
-        });
-        expect(unresolvedUser?.body.error).toBe('MCP_DOMAIN_NOT_ALLOWED');
-        expect(unresolvedUser?.body.message).toContain('mcpSettings.allowedAddresses');
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(false);
+    });
 
-        const unresolvedYaml = await inspectWithOAuth(
-          { revocation_endpoint: 'https://missing.example.invalid/revoke' },
-          { source: 'yaml' },
-        );
-        expect(unresolvedYaml).toBeNull();
+    it('keeps obo plus oauth on a bare 401 as non-OAuth like dev', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
+        oauth: {
+          client_id: 'client-123',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
 
-        // Private OAuth URL blocked when allowedDomains is active and unmatched, even with allowedAddresses
-        const bypassAttempt = await inspectWithOAuth(
-          { token_url: 'http://127.0.0.1:8080/token' },
-          { allowedDomains: ['mcp.example.com'], allowedAddresses: ['127.0.0.1:8080'] },
-        );
-        expect(bypassAttempt?.body.error).toBe('MCP_DOMAIN_NOT_ALLOWED');
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
 
-        // Public cross-domain IdP allowed even when allowedDomains restricts the MCP server domain
-        const publicIdp = await inspectWithOAuth(
-          {
-            authorization_url: 'https://idp.other.example/authorize',
-            token_url: 'https://idp.other.example/token',
-            client_id: 'cid',
-          },
-          { allowedDomains: ['mcp.example.com'] },
-        );
-        expect(publicIdp).toBeNull();
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(false);
+    });
 
-        // Private OAuth URL allowed when exempted in allowedAddresses (and allowedDomains if active)
-        const exemptedPrivate = await inspectWithOAuth(
-          { token_url: 'http://127.0.0.1:8080/token' },
-          {
-            allowedDomains: ['mcp.example.com', 'http://127.0.0.1:8080'],
-            allowedAddresses: ['127.0.0.1:8080'],
-          },
-        );
-        expect(exemptedPrivate).toBeNull();
-      } finally {
-        lookup.mockRestore();
-        warn.mockRestore();
-      }
+    it('keeps startup: false plus oauth as non-OAuth without probing like dev', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        startup: false,
+        oauth: {
+          client_id: 'client-123',
+        },
+      };
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(mockDetectOAuthRequirement).not.toHaveBeenCalled();
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(false);
+    });
+
+    it('allows YAML configs with ${VAR} placeholders in all three OAuth URLs to start', async () => {
+      const rawConfig: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        source: 'yaml',
+        oauth: {
+          authorization_url: '${IDP_AUTHORIZE_URL}',
+          token_url: 'https://idp.example.com:${IDP_PORT}/token',
+          revocation_endpoint: '${IDP_REVOKE_URL}',
+          client_id: 'client-123',
+          client_secret: 'secret-456',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(true);
     });
 
     it('should fetch capabilities when server has no tools', async () => {

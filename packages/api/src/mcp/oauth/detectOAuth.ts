@@ -7,6 +7,7 @@
 
 import { discoverOAuthProtectedResourceMetadata } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport';
+import type { MCPOptions } from 'librechat-data-provider';
 import type { MCPServerProxy } from '../proxy';
 import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
 import { probeResourceMetadataHint } from './resourceHint';
@@ -18,6 +19,29 @@ export interface OAuthDetectionResult {
   requiresOAuth: boolean;
   method: 'protected-resource-metadata' | '401-challenge-metadata' | 'no-metadata-found';
   metadata?: Record<string, unknown> | null;
+  /** True when an unauthenticated HEAD or POST probe received HTTP 401. */
+  unauthorized?: boolean;
+}
+
+/**
+ * Resolves whether an MCP server requires OAuth after probing its endpoint.
+ *
+ * When discovery finds metadata or a Bearer challenge, OAuth is required as usual.
+ * When discovery finds neither, an HTTP 401 refusal still classifies the server as
+ * OAuth-required if an explicit `oauth` block is configured and neither `apiKey` nor
+ * `obo` is present. Open servers with a leftover `oauth` block stay non-OAuth.
+ */
+export function resolveOAuthRequirement(
+  config: Pick<MCPOptions, 'oauth' | 'apiKey' | 'obo'>,
+  result: OAuthDetectionResult,
+): boolean {
+  if (result.requiresOAuth) {
+    return true;
+  }
+  if (config.apiKey != null || config.obo != null) {
+    return false;
+  }
+  return config.oauth != null && result.unauthorized === true;
 }
 
 /**
@@ -83,7 +107,7 @@ export async function detectOAuthRequirement(
         metadata: null,
       };
     }
-    if (hint === null) {
+    if (hint === null || hint.headFailed) {
       const fallbackResult = await checkAuthErrorFallback(serverUrl, fetchFn);
       if (fallbackResult) return fallbackResult;
     }
@@ -93,6 +117,7 @@ export async function detectOAuthRequirement(
     requiresOAuth: false,
     method: 'no-metadata-found',
     metadata: null,
+    ...(hint?.unauthorized && { unauthorized: true }),
   };
 }
 

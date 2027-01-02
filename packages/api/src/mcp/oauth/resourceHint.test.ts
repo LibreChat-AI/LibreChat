@@ -32,6 +32,7 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: new URL(hintUrl),
       bearerChallenge: true,
       headAuthChallenge: true,
+      unauthorized: true,
     });
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0][1]).toEqual(expect.objectContaining({ method: 'HEAD' }));
@@ -90,6 +91,43 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: new URL(hintUrl),
       bearerChallenge: true,
       headAuthChallenge: false,
+      unauthorized: true,
+    });
+  });
+
+  it('marks unauthorized when HEAD returns 405 and POST returns a bare 401 without WWW-Authenticate', async () => {
+    const cancel = jest.fn().mockResolvedValue(undefined);
+    mockFetch
+      .mockResolvedValueOnce({ status: 405, headers: new Headers() } as Response)
+      .mockResolvedValueOnce({
+        status: 401,
+        headers: new Headers(),
+        body: { cancel } as unknown as ReadableStream,
+      } as Response);
+
+    const result = await probeResourceMetadataHint('https://example.com/mcp');
+
+    expect(result).toEqual({
+      resourceMetadataUrl: undefined,
+      bearerChallenge: false,
+      headAuthChallenge: false,
+      unauthorized: true,
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves bare POST 401 with headFailed when HEAD throws', async () => {
+    mockFetch
+      .mockRejectedValueOnce(new Error('ECONNRESET'))
+      .mockResolvedValueOnce({ status: 401, headers: new Headers() } as Response);
+
+    const result = await probeResourceMetadataHint('https://example.com/mcp');
+
+    expect(result).toEqual({
+      bearerChallenge: false,
+      headAuthChallenge: false,
+      unauthorized: true,
+      headFailed: true,
     });
   });
 
@@ -129,6 +167,7 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: undefined,
       bearerChallenge: true,
       headAuthChallenge: true,
+      unauthorized: true,
     });
     // HEAD Bearer without hint → POST runs too.
     expect(mockFetch).toHaveBeenCalledTimes(2);
@@ -157,6 +196,7 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: undefined,
       bearerChallenge: true,
       headAuthChallenge: true,
+      unauthorized: true,
     });
   });
 
@@ -188,6 +228,7 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: undefined,
       bearerChallenge: false,
       headAuthChallenge: false,
+      unauthorized: false,
     });
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
@@ -217,6 +258,7 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: undefined,
       bearerChallenge: true,
       headAuthChallenge: true,
+      unauthorized: true,
     });
     // HEAD + POST both via customFetch (Bearer-no-hint doesn't short-circuit).
     expect(customFetch).toHaveBeenCalledTimes(2);
@@ -241,6 +283,7 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: undefined,
       bearerChallenge: false,
       headAuthChallenge: true,
+      unauthorized: true,
     });
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
@@ -254,6 +297,7 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: undefined,
       bearerChallenge: false,
       headAuthChallenge: true,
+      unauthorized: false,
     });
   });
 
@@ -285,6 +329,7 @@ describe('probeResourceMetadataHint', () => {
       resourceMetadataUrl: undefined,
       bearerChallenge: false,
       headAuthChallenge: false,
+      unauthorized: false,
     });
   });
 });

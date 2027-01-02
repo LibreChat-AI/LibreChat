@@ -12,18 +12,13 @@ import {
   isUserSourced,
   isToolAllowed,
 } from '~/mcp/utils';
-import {
-  findMCPRefusal,
-  findMCPOAuthUrlRefusal,
-  getAddressRule,
-  extractMCPServerDomain,
-} from '~/auth/domain';
+import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/domain';
+import { detectOAuthRequirement, resolveOAuthRequirement } from '~/mcp/oauth';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { warnOnIneffectiveOptional } from '~/mcp/optional';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
-import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
 import { resolveServerProxy } from '~/mcp/proxy';
 import { isEnabled } from '~/utils';
@@ -33,69 +28,11 @@ import { isEnabled } from '~/utils';
  * host. Such a name exists only once the value is filled in, and the connection checks the address
  * it then has.
  */
-function hasVariableHost(config: t.MCPOptions, origin: string, url?: string): boolean {
-  const target = url != null ? { ...config, url } : config;
-  if (hasRuntimeUrlPlaceholders(target) && origin.includes('{{librechat_')) return true;
+function hasVariableHost(config: t.MCPOptions, origin: string): boolean {
+  if (hasRuntimeUrlPlaceholders(config) && origin.includes('{{librechat_')) return true;
   return Object.keys(config.customUserVars ?? {}).some((name) =>
     origin.includes(`{{${name.toLowerCase()}}}`),
   );
-}
-
-const OAUTH_ENDPOINT_FIELDS = ['authorization_url', 'token_url', 'revocation_endpoint'] as const;
-
-function extractOrigin(url: string): string {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return 'unknown';
-  }
-}
-
-function isHttpUrl(url: string): boolean {
-  try {
-    const { protocol } = new URL(url);
-    return protocol === 'http:' || protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-async function assertAllowedOAuthEndpoints(
-  serverName: string,
-  server: t.ParsedServerConfig,
-  allowedDomains?: string[] | null,
-  allowedAddresses?: string[] | null,
-): Promise<void> {
-  if (server.url == null || server.oauth == null || server.requiresOAuth === false) return;
-
-  const endpoints = OAUTH_ENDPOINT_FIELDS.flatMap((field) => {
-    const url = server.oauth?.[field];
-    if (typeof url !== 'string' || url.trim() === '') return [];
-    const origin = extractOrigin(url);
-    if (hasVariableHost(server, origin, url) && isHttpUrl(url)) return [];
-    return [{ field, url, origin }];
-  });
-
-  if (endpoints.length === 0) return;
-
-  const refusals = await Promise.all(
-    endpoints.map(({ url }) => findMCPOAuthUrlRefusal(url, allowedDomains, allowedAddresses)),
-  );
-
-  for (let i = 0; i < endpoints.length; i++) {
-    const refusal = refusals[i];
-    const { field, origin } = endpoints[i];
-    if (refusal === 'domain') {
-      throw new MCPDomainNotAllowedError(origin);
-    }
-    const unknown = refusal === 'unresolved' && isUserSourced(server);
-    if (refusal === 'blocked' || unknown) {
-      const reason =
-        refusal === 'blocked' ? 'it has a private address' : 'its host could not be looked up';
-      logger.warn(`[MCP][${serverName}] OAuth ${field} ${origin} was refused because ${reason}`);
-      throw new MCPDomainNotAllowedError(origin, getAddressRule('mcpSettings.allowedAddresses'));
-    }
-  }
 }
 
 /**
@@ -149,8 +86,6 @@ export class MCPServerInspector {
       logger.warn(`[MCP][${serverName}] ${domain} was refused because ${reason}`);
       throw new MCPDomainNotAllowedError(domain, getAddressRule('mcpSettings.allowedAddresses'));
     }
-
-    await assertAllowedOAuthEndpoints(serverName, server, allowedDomains, allowedAddresses);
 
     const useSSRFProtection = true;
     const start = Date.now();
@@ -236,16 +171,8 @@ export class MCPServerInspector {
       return;
     }
     if (this.config.requiresOAuth != null) return;
-    if (this.config.url == null) {
-      this.config.requiresOAuth = false;
-      return;
-    }
-    if (this.config.oauth != null) {
-      this.config.requiresOAuth = true;
-      return;
-    }
     if (hasRuntimeUrlPlaceholders(this.config)) return;
-    if (this.config.startup === false) {
+    if (this.config.url == null || this.config.startup === false) {
       this.config.requiresOAuth = false;
       return;
     }
@@ -253,8 +180,9 @@ export class MCPServerInspector {
     // API key auth (admin- or user-provided) is API-key, not OAuth, and OBO exchanges the
     // signed-in user's token at connect time. A credential-less probe of a bearer server
     // returns the same 401 challenge as an OAuth server, so detection would misclassify
-    // it; trust the configured auth method.
-    if (this.config.apiKey != null || this.config.obo != null) {
+    // it; trust the configured auth method. An explicit `oauth` block still wins if both
+    // are somehow set.
+    if ((this.config.apiKey != null || this.config.obo != null) && this.config.oauth == null) {
       this.config.requiresOAuth = false;
       return;
     }
@@ -265,7 +193,7 @@ export class MCPServerInspector {
       this.allowedAddresses,
       resolveServerProxy(this.config),
     );
-    this.config.requiresOAuth = result.requiresOAuth;
+    this.config.requiresOAuth = resolveOAuthRequirement(this.config, result);
     this.config.oauthMetadata = result.metadata;
   }
 

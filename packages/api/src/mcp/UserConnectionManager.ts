@@ -44,13 +44,13 @@ import {
   isAuthorizationRequired,
 } from '~/mcp/errors';
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from '~/mcp/openid';
+import { detectOAuthRequirement, resolveOAuthRequirement } from '~/mcp/oauth';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
 import { OAuthLifecycleRelay } from '~/mcp/oauth/pending';
 import { preProcessGraphTokens } from '~/utils/graph';
-import { detectOAuthRequirement } from '~/mcp/oauth';
 import { awaitOboOperation } from '~/mcp/oauth/obo';
 import { isMCPDomainAllowed } from '~/auth/domain';
 import { fingerprintUserVars } from '~/mcp/auth';
@@ -1621,16 +1621,11 @@ export abstract class UserConnectionManager {
     requestBody?: t.UserMCPConnectionOptions['requestBody'];
     graph?: GraphTokenOptions;
   }): Promise<t.ParsedServerConfig> {
-    if (config.requiresOAuth != null) {
-      return config;
-    }
-    if (config.oauth != null && config.url != null) {
-      return {
-        ...config,
-        requiresOAuth: true,
-      };
-    }
-    if (config.apiKey != null || config.obo != null || !hasRuntimeUrlPlaceholders(config)) {
+    if (
+      config.requiresOAuth != null ||
+      ((config.apiKey != null || config.obo != null) && config.oauth == null) ||
+      !hasRuntimeUrlPlaceholders(config)
+    ) {
       return config;
     }
 
@@ -1671,7 +1666,7 @@ export abstract class UserConnectionManager {
 
     return {
       ...config,
-      requiresOAuth: result.requiresOAuth,
+      requiresOAuth: resolveOAuthRequirement(config, result),
       oauthMetadata: result.metadata,
     };
   }

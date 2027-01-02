@@ -9613,6 +9613,66 @@ describe('MCPManager', () => {
       expect(getMCPToolApprovalAuthKind(runtime.serverConfig)).toBe('oauth');
     });
 
+    it('classifies a runtime placeholder URL with an oauth block as OAuth on bare 401 and non-OAuth when open', async () => {
+      const runtimeUrlConfig: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/users/{{LIBRECHAT_USER_ID}}/mcp',
+        source: 'yaml',
+        oauth: { client_id: 'client-123' },
+      };
+      mockAppConnections({
+        has: jest.fn().mockResolvedValue(false),
+      });
+      (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue(runtimeUrlConfig);
+      mockProcessMCPEnv.mockImplementation(({ options, user }) => ({
+        ...options,
+        ...('url' in options && {
+          url: options.url?.replace('{{LIBRECHAT_USER_ID}}', user?.id ?? ''),
+        }),
+      }));
+      (MCPConnectionFactory.create as jest.Mock).mockResolvedValue(mockConnection);
+
+      mockDetectOAuthRequirement.mockResolvedValueOnce({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      await manager.getUserConnection({
+        serverName,
+        user: mockUser,
+        flowManager: mockFlowManager as unknown as t.UserMCPConnectionOptions['flowManager'],
+      });
+
+      expect(MCPConnectionFactory.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          serverConfig: expect.objectContaining({ requiresOAuth: true }),
+        }),
+        expect.objectContaining({ useOAuth: true }),
+      );
+
+      mockDetectOAuthRequirement.mockResolvedValueOnce({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+      });
+
+      await manager.getUserConnection({
+        serverName,
+        user: { ...mockUser, id: 'open-user-456' } as typeof mockUser,
+        flowManager: mockFlowManager as unknown as t.UserMCPConnectionOptions['flowManager'],
+      });
+
+      expect(MCPConnectionFactory.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          serverConfig: expect.objectContaining({ requiresOAuth: false }),
+        }),
+        expect.not.objectContaining({ useOAuth: true }),
+      );
+    });
+
     it('should not classify an obo server with runtime URL placeholders as interactive OAuth', async () => {
       const oboConfig: t.ParsedServerConfig = {
         type: 'streamable-http',

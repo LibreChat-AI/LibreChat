@@ -7,7 +7,6 @@ import { lookup } from 'node:dns/promises';
 import { logger } from '@librechat/data-schemas';
 import {
   extractMCPServerDomain,
-  findMCPOAuthUrlRefusal,
   isActionDomainAllowed,
   isAddressAllowed,
   isEmailDomainAllowed,
@@ -1955,58 +1954,5 @@ describe('destination hostname and port validation', () => {
       expect(isOAuthUrlAllowed(wrong, domains)).toBe(false);
       await expect(isMCPDomainAllowed({ url: wrong }, domains, addresses)).resolves.toBe(false);
     }
-  });
-});
-
-describe('findMCPOAuthUrlRefusal', () => {
-  afterEach(() => {
-    jest.clearAllMocks();
-  });
-
-  it('allows public IdPs, blocks private or non-HTTP URLs, and keeps allowedDomains from broadening exemptions', async () => {
-    mockedLookup.mockImplementation(async (hostname) => {
-      if (hostname === 'missing.example.invalid') {
-        throw new Error('ENOTFOUND');
-      }
-      if (hostname === 'private.example.com') {
-        return [{ address: '10.0.0.5', family: 4 }] as never;
-      }
-      return [{ address: '93.184.216.34', family: 4 }] as never;
-    });
-
-    await expect(
-      findMCPOAuthUrlRefusal('https://idp.other.example/token', ['mcp.vendor.example'], null),
-    ).resolves.toBeNull();
-    await expect(findMCPOAuthUrlRefusal('http://127.0.0.1:8080/token')).resolves.toBe('blocked');
-    await expect(
-      findMCPOAuthUrlRefusal('http://127.0.0.1:8080/token', null, ['127.0.0.1:8080']),
-    ).resolves.toBeNull();
-    await expect(
-      findMCPOAuthUrlRefusal(
-        'http://127.0.0.1:8080/token',
-        ['mcp.vendor.example'],
-        ['127.0.0.1:8080'],
-      ),
-    ).resolves.toBe('blocked');
-    await expect(
-      findMCPOAuthUrlRefusal('http://127.0.0.1:8080/token', ['http://127.0.0.1:8080'], null),
-    ).resolves.toBe('blocked');
-    await expect(
-      findMCPOAuthUrlRefusal(
-        'http://127.0.0.1:8080/token',
-        ['http://127.0.0.1:8080'],
-        ['127.0.0.1:8080'],
-      ),
-    ).resolves.toBeNull();
-    await expect(findMCPOAuthUrlRefusal('https://private.example.com/token')).resolves.toBe(
-      'blocked',
-    );
-    await expect(findMCPOAuthUrlRefusal('https://missing.example.invalid/token')).resolves.toBe(
-      'unresolved',
-    );
-    await expect(findMCPOAuthUrlRefusal('ftp://idp.example.com/token')).resolves.toBe('domain');
-    await expect(findMCPOAuthUrlRefusal('10.0.0.5/oauth', null, ['10.0.0.5:443'])).resolves.toBe(
-      'domain',
-    );
   });
 });
