@@ -116,6 +116,8 @@ function createOpenAIImageTools(fields = {}) {
   const order = {
     req,
     db,
+    fetch,
+    apiKey,
     model: imageModel,
     display: displayMessage,
     save: fields.saveBase64Image,
@@ -142,11 +144,6 @@ function createOpenAIImageTools(fields = {}) {
       if (!gate.ok) {
         return returnValue(gate.message);
       }
-      /** @type {OpenAI} */
-      const openai = new OpenAI({
-        ...closureConfig,
-        ...getImageGenClientOptions(req?.config, getOutboundDispatcher),
-      });
       const output_format = resolveImageOutputFormat(background, imageOutputType, () => {
         logger.warn(
           '[ImageGenOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
@@ -155,8 +152,12 @@ function createOpenAIImageTools(fields = {}) {
 
       const count = Math.min(Math.max(1, n), 10);
       const text = replaceUnwantedChars(prompt);
-      const generate = (signal) =>
-        openai.images.generate(
+      const generate = (signal, request) =>
+        new OpenAI({
+          ...closureConfig,
+          ...getImageGenClientOptions(req?.config, getOutboundDispatcher),
+          fetch: request,
+        }).images.generate(
           {
             model: imageModel,
             prompt: text,
@@ -183,6 +184,7 @@ function createOpenAIImageTools(fields = {}) {
             references: 0,
             signal: runnableConfig?.signal,
             configurable: runnableConfig?.configurable,
+            endpoint: runnableConfig?.metadata?.provider,
             options: {
               format: output_format,
               read: readRemoteFileBuffer,
@@ -191,7 +193,7 @@ function createOpenAIImageTools(fields = {}) {
               redact: imageGenTool.redact ?? fields.redact,
               secrets: [apiKey],
             },
-            send: (signal) => sendImageGeneration(generate(signal)),
+            send: (signal, request) => sendImageGeneration(generate(signal, request)),
           }),
         );
       } catch (error) {
@@ -326,6 +328,7 @@ function createOpenAIImageTools(fields = {}) {
             ids: image_ids,
             signal: runnableConfig?.signal,
             configurable: runnableConfig?.configurable,
+            endpoint: runnableConfig?.metadata?.provider,
             options: {
               format: output_format,
               read: readRemoteFileBuffer,

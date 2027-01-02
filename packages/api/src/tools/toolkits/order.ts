@@ -1,15 +1,17 @@
 import { randomUUID } from 'crypto';
+import { isAxiosError } from 'axios';
 import { logger } from '@librechat/data-schemas';
 import { AuthType, ContentTypes, FileContext } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
 import type { HeldBalance } from '~/middleware/checkBalance';
 import type { SaveBase64ImageParams } from '~/files/images';
-import type { ImageUsage, Order } from './price';
+import type { ImageCost, ImageUsage, Order } from './price';
 import type { ImageResultParams } from './oai';
 import { bulkWriteTransactions } from '~/agents/transactions';
 import { readImageResult, EMPTY_IMAGE_MESSAGE } from './oai';
 import { reserveCredits } from '~/middleware/checkBalance';
+import { getOutboundTimeout } from '~/utils/timeouts';
 import { getEditSource } from '~/files/area/artifact';
 import { imageSaveFailure } from '~/files/feedback';
 import { getBalanceConfig } from '~/app/config';
@@ -46,14 +48,20 @@ export async function sendImageGeneration(
   return request.withResponse ? request.withResponse() : { data: await request };
 }
 
+type ImageFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
 interface ImageOrder extends Order {
   req: SaveBase64ImageParams['req'];
   own: boolean;
+  endpoint?: string;
+  apiKey: string;
+  fetch: ImageFetch;
   signal?: AbortSignal;
   configurable?: { thread_id?: string; run_id?: string; requestBody?: { messageId?: string } };
   options: ImageResultParams;
   send: (
     signal?: AbortSignal,
+    request?: ImageFetch,
   ) => Promise<{ data: Answer; headers?: Record<string, string>; response?: Response }>;
   save: (url: string, params: SaveBase64ImageParams) => Promise<TFile>;
   db: Pick<
@@ -77,20 +85,90 @@ export async function runImageOrder(
   const billing = balance?.enabled;
   const user = req?.user?.id;
   const price = billing
-    ? imagePrice(order, options.baseUrl, req.config?.endpoints?.custom)
+    ? imagePrice(order, options.baseUrl, order.apiKey, req.config?.endpoints?.custom)
     : undefined;
   const estimate = price?.estimate() ?? 0;
   let reservation: HeldBalance | undefined;
   let reason = 'reservation';
+  let pending = false;
+  const controller = new AbortController();
+  // Check each SDK attempt, including retries scheduled before the turn ended.
+  const request: ImageFetch = async (input, init) => {
+    if (signal?.aborted) controller.abort();
+    controller.signal.throwIfAborted();
+    pending = true;
+    try {
+      const response = await order.fetch(input, init);
+      pending = response.ok;
+      return response;
+    } catch (error) {
+      if (init?.signal?.aborted) {
+        reason = 'timeout';
+        controller.abort();
+      }
+      throw error;
+    }
+  };
 
   const unpaid = (reason: string) =>
     logger.warn('[ImageTool] Image order was not charged', { model, user, reason, estimate });
+
+  async function book(rows: ImageCost[]) {
+    const total = rows.reduce((sum, row) => sum + row.credits, 0);
+    if (!reservation || !(total > 0)) return;
+    let extra: HeldBalance | undefined;
+    try {
+      let needed = total - reservation.credits;
+      while (needed > 0) {
+        const result = await reserveCredits(user, needed, db, balance ?? undefined);
+        extra = result.reservation;
+        if (extra || result.balance >= needed) break;
+        needed = result.balance;
+      }
+      const charged = Math.min(total, reservation.credits + (extra?.credits ?? 0));
+      if ((estimate && total > estimate) || charged < total)
+        logger.warn('[ImageTool] Image cost exceeded reservation', {
+          model,
+          user,
+          estimate,
+          total,
+          charged,
+        });
+      const scale = charged / total;
+      const docs = rows.map(({ tokenType, amount, credits }) => {
+        const tokenValue = -credits * scale;
+        const doc = {
+          user,
+          model,
+          context: 'image_generation',
+          tokenType,
+          rawAmount: -amount,
+          tokenValue,
+          rate: -tokenValue / amount,
+          conversationId: configurable?.thread_id,
+          messageId: configurable?.run_id ?? configurable?.requestBody?.messageId,
+        };
+        return { doc, tokenValue, balance };
+      });
+      await bulkWriteTransactions(
+        { user, docs, hold: reservation.credits ? reservation.hold : extra?.hold },
+        { insertMany: db.bulkInsertTransactions, updateBalance: db.updateBalance },
+      );
+    } catch {
+      logger.error('[ImageTool] Failed to record image charge', { model, user, estimate, total });
+    } finally {
+      await extra?.release();
+    }
+  }
+
   try {
-    if (billing && price && estimate) {
+    if (billing && price && !price.free) {
       const result = await reserveCredits(user, estimate, db, balance);
-      if (!result.reservation) {
-        return order.quality === 'auto' && result.balance >= price.estimate('medium')
-          ? 'Insufficient balance for automatic quality. Retry with quality "medium".'
+      if (!result.reservation || result.balance <= 0) {
+        const quality =
+          estimate && ['medium', 'low'].find((tier) => price.estimate(tier) <= result.balance);
+        return quality
+          ? `Insufficient balance for this quality. Retry with quality "${quality}".`
           : 'Insufficient balance to generate an image.';
       }
       reservation = result.reservation;
@@ -98,7 +176,15 @@ export async function runImageOrder(
     reason = 'stopped before sending';
     if (billing) signal?.throwIfAborted();
     reason = 'provider';
-    const { data: answer, headers, response } = await order.send(billing ? undefined : signal);
+    pending = options.tool === 'image_edit_oai';
+    const {
+      data: answer,
+      headers,
+      response,
+    } = await order.send(billing ? controller.signal : signal, billing ? request : undefined);
+    pending = false;
+    if (!billing && !answer && options.tool === 'image_gen_oai')
+      return 'Something went wrong when trying to generate the image. The OpenAI API may be unavailable';
     const gateway = Number(
       response?.headers.get('x-litellm-response-cost') ?? headers?.['x-litellm-response-cost'],
     );
@@ -106,7 +192,7 @@ export async function runImageOrder(
     const content: { type: ContentTypes.IMAGE_URL; image_url: { url: string } }[] = [];
     const file_ids: string[] = [];
     const files: TFile[] = [];
-    const artifact = { content, file_ids, [storedImages]: files };
+    const artifact = { content, file_ids, ...(billing && { [storedImages]: files }) };
     const name = options.tool!;
     const source = getEditSource(
       order.attach?.(artifact, {
@@ -114,6 +200,7 @@ export async function runImageOrder(
         setting: req?.config?.fileConfig?.imageGeneration,
       }),
     );
+    reason = 'refused or invalid image';
     let failure: string = EMPTY_IMAGE_MESSAGE;
     for (const part of parts) {
       const image = await readImageResult({
@@ -127,11 +214,11 @@ export async function runImageOrder(
       }
       const file_id = randomUUID();
       if (billing) {
-        reason = 'storage';
-        failure = imageSaveFailure();
+        let file: TFile | undefined;
         try {
-          const file = await order.save(image.url, {
+          file = await order.save(image.url, {
             req,
+            endpoint: order.endpoint,
             file_id,
             filename: name + '_img_' + randomUUID(),
             context: FileContext.image_generation,
@@ -139,58 +226,25 @@ export async function runImageOrder(
             editedFrom: source?.file_id,
             parent: source?.image,
           });
-          if (!file?.file_id) continue;
-          files.push(file);
         } catch {
+          file = undefined;
+        }
+        if (!file?.file_id) {
+          reason = 'storage';
+          failure = imageSaveFailure();
           continue;
         }
+        files.push(file);
       }
       content.push({ type: ContentTypes.IMAGE_URL, image_url: { url: image.url } });
       file_ids.push(file_id);
     }
     if (billing && price) {
-      if (!files.length || files.length < parts.length)
-        unpaid(reason === 'storage' ? reason : 'refused or invalid image');
+      if (!files.length || files.length < parts.length) unpaid(reason);
       if (!price.priced && !(gateway > 0 && Number.isFinite(gateway)))
         warnOnce(`[ImageTool] No image price for ${model}. Images are uncharged.`, Infinity);
-      if (files.length) {
-        reason = 'booking';
-        const rows = price.cost(answer, gateway, files.length, parts.length);
-        const total = rows.reduce((sum, row) => sum + row.credits, 0);
-        if (!reservation && total > 0) {
-          reservation = (await reserveCredits(user, Math.ceil(total), db, balance)).reservation;
-          if (!reservation) unpaid('insufficient balance for reported cost');
-        }
-        if (reservation && total > 0) {
-          const scale = Math.min(1, reservation.credits / total);
-          if (scale < 1)
-            logger.warn('[ImageTool] Image cost exceeded reservation', {
-              model,
-              user,
-              estimate,
-              total,
-            });
-          const docs = rows.map(({ tokenType, amount, credits }) => {
-            const tokenValue = -credits * scale;
-            const doc = {
-              user,
-              model,
-              context: 'image_generation',
-              tokenType,
-              rawAmount: -amount,
-              tokenValue,
-              rate: -tokenValue / amount,
-              conversationId: configurable?.thread_id,
-              messageId: configurable?.run_id ?? configurable?.requestBody?.messageId,
-            };
-            return { doc, tokenValue, balance };
-          });
-          await bulkWriteTransactions(
-            { user, docs, hold: reservation.hold },
-            { insertMany: db.bulkInsertTransactions, updateBalance: db.updateBalance },
-          );
-        }
-      }
+      if (files.length)
+        await book(price.cost(answer, gateway, files.length, answer.data?.length ?? 0));
     }
     if (!content.length) return failure;
     let text =
@@ -201,16 +255,21 @@ export async function runImageOrder(
   } catch (error) {
     if (billing) {
       if (reason === 'provider' && error instanceof Error) {
-        const code = 'code' in error ? error.code : undefined;
-        if (code === 'contentFilter' || code === 'content_policy_violation') reason = 'refused';
+        let code = 'code' in error ? error.code : undefined;
+        if (isAxiosError(error) && error.response) {
+          pending = false;
+          code = error.response.data?.error?.code;
+        }
         if (
-          error.name === 'APIConnectionTimeoutError' ||
-          code === 'ETIMEDOUT' ||
-          code === 'ECONNABORTED'
+          ['moderation_blocked', 'contentFilter', 'content_policy_violation'].includes(String(code))
         )
+          reason = 'refused';
+        if (getOutboundTimeout(error) || code === 'ETIMEDOUT' || code === 'ECONNABORTED')
           reason = 'timeout';
       }
-      unpaid(reason);
+      if (pending && signal?.aborted && estimate && reason !== 'refused') {
+        await book([{ tokenType: 'completion', amount: order.n, credits: estimate }]);
+      } else unpaid(reason);
     }
     throw error;
   } finally {

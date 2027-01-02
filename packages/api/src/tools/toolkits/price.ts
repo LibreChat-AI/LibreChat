@@ -1,4 +1,6 @@
+import { extractEnvVariable } from 'librechat-data-provider';
 import type { TEndpoint } from 'librechat-data-provider';
+import { resolveCustomEndpointSecrets } from '~/admin/secrets';
 import { extractBaseURL } from '~/utils/url';
 
 interface Details {
@@ -53,7 +55,10 @@ function outputTokens(model: string, quality: string, size: string) {
 
 const count = (value?: number) => (value && Number.isSafeInteger(value) && value > 0 ? value : 0);
 
+export type ImageCost = { tokenType: 'prompt' | 'completion'; amount: number; credits: number };
+
 interface Price {
+  free: boolean;
   priced: boolean;
   estimate: (quality?: string) => number;
   cost: (
@@ -61,23 +66,44 @@ interface Price {
     gateway: number,
     delivered: number,
     returned: number,
-  ) => { tokenType: 'prompt' | 'completion'; amount: number; credits: number }[];
+  ) => ImageCost[];
 }
-export function imagePrice(order: Order, baseUrl: string, endpoints?: Partial<TEndpoint>[]): Price {
+export function imagePrice(
+  order: Order,
+  baseUrl: string,
+  key: string,
+  endpoints?: Partial<TEndpoint>[],
+): Price {
   const model = order.model.replace(/^(azure|openai)\//, '').replace(/-\d{4}-\d{2}-\d{2}$/, '');
   const mini = model === 'gpt-image-1-mini';
   const legacy = model === 'gpt-image-1.5';
   const known = mini || legacy || /^gpt-image-2(?:\.[56]-(flare|sunburst))?$/.test(model);
-  const endpoint = endpoints?.find(
-    (e) =>
-      e.baseURL && extractBaseURL(e.baseURL)?.replace(/\/$/, '') === baseUrl.replace(/\/$/, ''),
+  const address = baseUrl.replace(/\/$/, '');
+  const matches = (endpoints ?? []).filter(
+    (e) => extractBaseURL(extractEnvVariable(e.baseURL ?? ''))?.replace(/\/$/, '') === address,
   );
-  const config = endpoint?.tokenConfig;
-  const admin =
-    config && Object.prototype.hasOwnProperty.call(config, order.model)
-      ? config[order.model]
-      : config?.['*'];
-  const free = endpoint?.freeOfCharge === true;
+  const keyed = matches.filter(
+    (e) => key && extractEnvVariable(resolveCustomEndpointSecrets(e).apiKey ?? '') === key,
+  );
+  const candidates = keyed.length ? keyed : matches;
+  const rates = candidates.map((e) => {
+    const exact = Object.entries(e.tokenConfig ?? {}).find(
+      ([name]) => extractEnvVariable(name) === order.model,
+    )?.[1];
+    const named =
+      exact ||
+      e.models?.default?.some(
+        (item) => extractEnvVariable(typeof item === 'string' ? item : item.name) === order.model,
+      );
+    const free =
+      e.freeOfCharge || (exact?.prompt === 0 && exact.completion === 0 && !exact.cacheRead);
+    return { free, exact, named, fallback: e.tokenConfig?.['*'] };
+  });
+  const named = rates.filter((entry) => entry.named);
+  const paid = (named.length ? named : rates).filter((entry) => !entry.free);
+  const free = rates.length > 0 && !paid.length;
+  const exact = paid.find((entry) => entry.exact)?.exact;
+  const admin = exact ?? (!known ? paid.find((entry) => entry.fallback)?.fallback : undefined);
   const text = Math.abs(admin?.prompt ?? (mini ? 2 : 5));
   const image = Math.abs(admin?.prompt ?? (mini ? 2.5 : 8));
   const cache = mini ? 0.1 : 0.25;
@@ -112,7 +138,7 @@ export function imagePrice(order: Order, baseUrl: string, endpoints?: Partial<TE
       amount,
       credits,
     });
-    if (!admin && Number.isSafeInteger(Math.ceil(gateway * 1e6)) && gateway > 0) {
+    if (!exact && Number.isSafeInteger(Math.ceil(gateway * 1e6)) && gateway > 0) {
       return [completion(delivered, gateway * 1e6 * fraction)];
     }
     if (!priced) return [];
@@ -123,8 +149,6 @@ export function imagePrice(order: Order, baseUrl: string, endpoints?: Partial<TE
       count(u?.output_tokens) ||
       count(u?.completion_tokens) ||
       count(out?.image_tokens) + count(out?.text_tokens);
-    if (!generated)
-      return [completion(delivered, delivered * picture(answer.quality, answer.size))];
     const total =
       count(u?.input_tokens) ||
       count(u?.prompt_tokens) ||
@@ -156,10 +180,12 @@ export function imagePrice(order: Order, baseUrl: string, endpoints?: Partial<TE
       (images - cached) * image +
       cached * cachedImage;
     const textOut = Math.min(generated, count(out?.text_tokens));
-    const result = completion(
-      generated * fraction,
-      ((generated - textOut) * output + textOut * (legacy && !admin ? 10 : output)) * fraction,
-    );
+    const result = generated
+      ? completion(
+          generated * fraction,
+          ((generated - textOut) * output + textOut * (legacy && !admin ? 10 : output)) * fraction,
+        )
+      : completion(delivered, delivered * picture(answer.quality, answer.size));
     return total
       ? [
           { tokenType: 'prompt' as const, amount: total * fraction, credits: prompt * fraction },
@@ -167,5 +193,5 @@ export function imagePrice(order: Order, baseUrl: string, endpoints?: Partial<TE
         ]
       : [result];
   };
-  return { estimate, cost, priced: priced || free };
+  return { estimate, cost, free, priced: priced || free };
 }

@@ -30,6 +30,7 @@ beforeAll(async () => {
     monitorCommands: true,
   });
   createModels(mongoose);
+  await mongoose.models.Transaction.createCollection();
   paths.imageOutput = await fs.mkdtemp(path.join(os.tmpdir(), 'image-order-'));
   png = (
     await sharp({ create: { width: 16, height: 16, channels: 3, background: 'blue' } })
@@ -53,6 +54,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   orders = [];
+  delete config.endpoints;
   process.env.IMAGE_GEN_OAI_MODEL = 'gpt-image-1.5';
   await mongoose.models.Transaction.deleteMany({});
   await mongoose.models.Balance.deleteMany({});
@@ -131,19 +133,24 @@ it('admits only one of two orders that need the same credits', async () => {
   expect(results.flat()).toContainEqual(expect.stringMatching(/medium/));
 });
 
-it('settles an accepted order after the turn ends', async () => {
+async function finishOrder(amount, reply) {
   const controller = new AbortController();
-  const respond = answer;
   answer = (res) => {
     controller.abort();
-    respond(res);
+    reply(res);
   };
   // The tool caller finishes before the background write. Observe the released balance.
   const client = mongoose.connection.getClient();
   const settled = Promise.withResolvers();
   async function check({ commandName }) {
     if (commandName !== 'update' && commandName !== 'findAndModify') return;
-    if (await mongoose.models.Balance.exists({ user, reservedCredits: 0, tokenCredits: 966158 }))
+    if (
+      await mongoose.models.Balance.exists({
+        user,
+        reservedCredits: 0,
+        tokenCredits: 1000000 - amount,
+      })
+    )
       settled.resolve();
   }
   client.on('commandSucceeded', check);
@@ -153,7 +160,73 @@ it('settles an accepted order after the turn ends', async () => {
   } finally {
     client.off('commandSucceeded', check);
   }
-  await expectCost(33842);
+  await expectCost(amount);
+}
+
+it('settles an accepted order after the turn ends', async () => {
+  await finishOrder(33842, answer);
+  expect(orders).toEqual(['/v1/images/generations']);
+});
+
+it('records one estimate for an accepted order with no reply', async () => {
+  await finishOrder(200055, (res) => res.destroy());
+  expect(orders).toEqual(['/v1/images/generations']);
+});
+
+it('limits a gateway total to available credits for a deployment alias', async () => {
+  process.env.IMAGE_GEN_OAI_MODEL = 'custom';
+  const reply = answer;
+  answer = (res) => {
+    res.setHeader('x-litellm-response-cost', '2');
+    reply(res);
+  };
+  await generate();
+  await expectCost(1000000);
+  expect((await generate())[0]).toMatch(/Insufficient balance/);
+  expect(orders).toEqual(['/v1/images/generations']);
+});
+
+it('matches a shared endpoint by its configured address and key', async () => {
+  const baseURL = '${IMAGE_GEN_OAI_BASEURL}';
+  config.endpoints = {
+    custom: [
+      {
+        baseURL,
+        apiKey: 'other',
+        tokenConfig: { 'gpt-image-1.5': { prompt: 2, completion: 3, context: 1 } },
+      },
+      {
+        baseURL,
+        apiKey: '${IMAGE_GEN_OAI_API_KEY}',
+        tokenConfig: { 'gpt-image-1.5': { prompt: 1, completion: 2, context: 1 } },
+      },
+    ],
+  };
+  const [, artifact] = await generate();
+  expect(artifact.file_ids).toHaveLength(1);
+  await expectCost(2122);
+});
+
+it('settles the requested share of a reported total above the estimate', async () => {
+  answer = (res) => {
+    res.setHeader('x-litellm-response-cost', '0.66');
+    res.end(JSON.stringify({ data: Array(3).fill({ b64_json: png }) }));
+  };
+  const [, artifact] = await generate();
+  expect(artifact.file_ids).toHaveLength(1);
+  await expectCost(220000);
+});
+
+it('delivers the stored picture when the transaction write fails', async () => {
+  const collMod = mongoose.models.Transaction.collection.name;
+  await mongoose.connection.db.command({ collMod, validator: { user: { $exists: false } } });
+  try {
+    const [, artifact] = await generate();
+    expect(artifact.file_ids).toHaveLength(1);
+    await expectCost(0);
+  } finally {
+    await mongoose.connection.db.command({ collMod, validator: {} });
+  }
 });
 
 it('releases the hold on a content filter response', async () => {
