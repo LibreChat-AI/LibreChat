@@ -159,6 +159,7 @@ export function createIdentityStore(
   let identity: SigningIdentity | null = null;
   let warnedAt = 0;
   let tried: { key: string; chain: string; refusal?: IdentityProblem } | undefined;
+  let queue: Promise<void> = Promise.resolve();
 
   /** Keeps a pair in use while the new one has no answer from its trial. */
   const postpone = (next: SigningIdentity, code: UnsignedCode): void => {
@@ -217,36 +218,45 @@ export function createIdentityStore(
     version = files.every((file) => file.settled) ? current : '';
   };
 
+  const loadOnce = async (): Promise<SigningIdentity | null> => {
+    let failure: IdentityProblem | undefined;
+    try {
+      await refresh();
+    } catch (error) {
+      failure = error instanceof IdentityError ? error.code : 'unreadable';
+    }
+    const now = Date.now();
+    if (identity && identity.notAfter <= now) {
+      identity = null;
+      failure ??= 'expired';
+    }
+    const report = `${failure}|${seen}`;
+    if (failure && report !== reported) {
+      reported = report;
+      logger.error(
+        `[imageCredentials] ${identity ? 'Keeping the previous certificate' : 'Images are not signed'}: ${PROBLEMS[failure]} (${failure})`,
+      );
+    }
+    problem = failure;
+    if (!failure) {
+      reported = '';
+    }
+    if (identity && identity.notAfter - now < EXPIRY_WARNING_MS && now - warnedAt > DAY_MS) {
+      warnedAt = now;
+      const days = Math.ceil((identity.notAfter - now) / DAY_MS);
+      logger.warn(`[imageCredentials] The signing certificate expires in ${days} day(s)`);
+    }
+    return identity;
+  };
+
   return {
-    load: async () => {
-      let failure: IdentityProblem | undefined;
-      try {
-        await refresh();
-      } catch (error) {
-        failure = error instanceof IdentityError ? error.code : 'unreadable';
-      }
-      const now = Date.now();
-      if (identity && identity.notAfter <= now) {
-        identity = null;
-        failure ??= 'expired';
-      }
-      const report = `${failure}|${seen}`;
-      if (failure && report !== reported) {
-        reported = report;
-        logger.error(
-          `[imageCredentials] ${identity ? 'Keeping the previous certificate' : 'Images are not signed'}: ${PROBLEMS[failure]} (${failure})`,
-        );
-      }
-      problem = failure;
-      if (!failure) {
-        reported = '';
-      }
-      if (identity && identity.notAfter - now < EXPIRY_WARNING_MS && now - warnedAt > DAY_MS) {
-        warnedAt = now;
-        const days = Math.ceil((identity.notAfter - now) / DAY_MS);
-        logger.warn(`[imageCredentials] The signing certificate expires in ${days} day(s)`);
-      }
-      return identity;
+    load: () => {
+      const next = queue.then(loadOnce, loadOnce);
+      queue = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
     },
   };
 }

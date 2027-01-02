@@ -47,6 +47,65 @@ describe('image signing queue', () => {
     expect(next).not.toBe(first);
   });
 
+  it('retries a concurrent time-stamped sibling across consecutive timeouts and drops nearly-expired ones', async () => {
+    const stamped = (image: number[], timeoutMs = 5000) =>
+      signer
+        .sign(
+          { ...request(image[0]), image: Buffer.from(image), timestampUrl: 'http://127.0.0.1:1' },
+          timeoutMs,
+        )
+        .then((result) => (result.ok ? result.image[0] : result.code));
+    const first = await stamped([QUICK]);
+    const [stuck1, shortSibling, stuck2, sibling] = await Promise.all([
+      stamped([HANG], 300),
+      stamped([HANG], 700),
+      stamped([HANG], 1200),
+      stamped([SLOW, 14], 5000),
+    ]);
+
+    expect(stuck1).toBe('timeout');
+    expect(shortSibling).toBe('queue_timeout');
+    expect(stuck2).toBe('timeout');
+    expect(sibling).toEqual(expect.any(Number));
+    expect(sibling).not.toBe(first);
+  });
+
+  it('retries a concurrent sibling one at a time after a worker crash', async () => {
+    const stamped = (mode: number, timeoutMs = 5000) =>
+      signer
+        .sign({ ...request(mode), timestampUrl: 'http://127.0.0.1:1' }, timeoutMs)
+        .then((result) => (result.ok ? result.image[0] : result.code));
+    const [crashed, sibling] = await Promise.all([stamped(CRASH), stamped(SLOW)]);
+
+    expect(crashed).toBe('worker_stopped');
+    expect(sibling).toEqual(expect.any(Number));
+  });
+
+  it('starts a smaller waiting image once a blocking large image at the front expires', async () => {
+    const stamped = (image: number[], timeoutMs: number, original?: Buffer) =>
+      signer
+        .sign(
+          {
+            ...request(image[0]),
+            image: Buffer.from(image),
+            original,
+            timestampUrl: 'http://127.0.0.1:1',
+          },
+          timeoutMs,
+        )
+        .then((result) => (result.ok ? result.image[0] : result.code));
+    await stamped([QUICK], 5000);
+    const [running, large, small] = await Promise.all([
+      stamped([SLOW, 15], 5000),
+      stamped([QUICK], 300, Buffer.alloc(96 * 1024 * 1024)),
+      stamped([QUICK], 900),
+    ]);
+
+    expect(large).toBe('queue_timeout');
+    expect(small).toEqual(expect.any(Number));
+    expect(running).toEqual(expect.any(Number));
+  });
+
   it('replaces a worker that dies', async () => {
     await expect(thread(CRASH)).resolves.toBe('worker_stopped');
     await expect(thread(QUICK)).resolves.toEqual(expect.any(Number));
@@ -230,5 +289,100 @@ describe('built signing worker', () => {
 
     expect({ stamp, state }).toEqual({ stamp: false, state: 'Valid' });
     expect(image.includes('sigTst2')).toBe(false);
+  });
+
+  it('time-stamps 10 concurrent images when the time stamp service takes 1.5 s', async () => {
+    const at = Math.floor(Date.now() / 1000) * 1000;
+    const server = createServer(async (req, res) => {
+      const query: Buffer[] = [];
+      for await (const chunk of req) {
+        query.push(chunk);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      res.end(createTestStamp(Buffer.concat(query), at));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      signer = createImageSigner(built, async () => ({ ...identity, key, chain }));
+      const image = await sharp({
+        create: { width: 64, height: 64, channels: 3, background: '#4080c0' },
+      })
+        .png()
+        .toBuffer();
+      const results = await Promise.all(
+        Array.from({ length: 10 }, () =>
+          signer.sign(
+            {
+              ...request(QUICK),
+              image,
+              original: image,
+              originalType: 'image/png',
+              timestampUrl: `http://127.0.0.1:${port}`,
+            },
+            10_000,
+          ),
+        ),
+      );
+
+      expect(results.map((result) => (result.ok ? result.stamp : result.code))).toEqual(
+        Array(10).fill(true),
+      );
+      const first = results[0];
+      if (!first.ok) {
+        throw new Error(first.code);
+      }
+      const { state, stampedAt } = await readRecord(first.image);
+      expect(state).toBe('Valid');
+      expect(Date.parse(stampedAt ?? '')).toBe(at);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('budgets the time stamp from the parent deadline after worker start and hashing', async () => {
+    let arrivedMs = 0;
+    let startedAt = 0;
+    let onAbort: ((ms: number) => void) | undefined;
+    const aborted = new Promise<number>((resolve) => {
+      onAbort = resolve;
+    });
+    const server = createServer((req, _res) => {
+      arrivedMs = performance.now() - startedAt;
+      req.on('close', () => onAbort?.(performance.now() - startedAt));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      signer = createImageSigner(built, async () => ({ ...identity, key, chain }));
+      const image = await sharp({
+        create: { width: 1860, height: 1860, channels: 3, background: '#4080c0' },
+      })
+        .png({ compressionLevel: 0 })
+        .toBuffer();
+      startedAt = performance.now();
+      const result = await signer.sign(
+        {
+          ...request(QUICK),
+          image,
+          original: image,
+          originalType: 'image/png',
+          timestampUrl: `http://127.0.0.1:${port}`,
+        },
+        3_000,
+      );
+      const abortedMs = await aborted;
+
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.stamp).toBe(false);
+      }
+      expect(arrivedMs).toBeGreaterThan(0);
+      expect(abortedMs - arrivedMs).toBeLessThan(1_500 - arrivedMs / 4 + 50);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });

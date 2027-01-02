@@ -168,4 +168,36 @@ describe('signing identity', () => {
     }
     expect(logs).toHaveLength(2);
   });
+
+  it('checks a renewed pair once for concurrent callers and never hands out the old certificate afterwards', async () => {
+    const trials: string[] = [];
+    let releaseFirstTrial: (() => void) | undefined;
+    await write(good.key, good.chain);
+    const store = createIdentityStore(
+      () => paths,
+      async ({ key }) => {
+        trials.push(key);
+        if (key === good.key) {
+          await new Promise<void>((resolve) => {
+            releaseFirstTrial = resolve;
+          });
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        return true;
+      },
+    );
+
+    const first = store.load();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await write(other.key, other.chain);
+    const renewed = Promise.all(Array.from({ length: 5 }, () => store.load()));
+    releaseFirstTrial?.();
+
+    await expect(first).resolves.toMatchObject({ key: good.key });
+    await expect(renewed).resolves.toEqual(
+      Array(5).fill(expect.objectContaining({ key: other.key })),
+    );
+    expect(trials).toEqual([good.key, other.key]);
+  });
 });
