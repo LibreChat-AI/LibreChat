@@ -479,7 +479,8 @@ html.high-contrast.dark .btn-neutral:hover {
 /* Alpha mask on scrolling sidebar and page lists so both rows and native/overlay
    scrollbars fade smoothly at the top (1.25rem) and bottom (1.75rem) edges without
    intercepting wheel, touch, or thumb-drag input. */
-.scroll-edge-fade {
+.scroll-edge-fade,
+[data-edge-fade='both'] {
   mask-image: linear-gradient(
     to bottom,
     transparent,

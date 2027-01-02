@@ -3,7 +3,6 @@ import type { ComponentType, FocusEvent, ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import EdgeFades from '~/components/ui/EdgeFades';
 import { cn } from '~/utils';
-import './fades.css';
 
 const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
 const PRIMARY_FOCUS_SELECTOR = 'button:not(:disabled)';

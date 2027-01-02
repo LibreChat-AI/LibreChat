@@ -7,6 +7,8 @@ import './AnimatedTabs.css';
 export interface TabItem {
   id?: string;
   label: React.ReactNode;
+  /** Shown before the label. Decoration only: the label has to say it all. */
+  icon?: React.ReactNode;
   /** The tab's own panel. Leave it out when the tabs filter one shared panel (`children`). */
   content?: React.ReactNode;
   disabled?: boolean;
@@ -345,12 +347,13 @@ function AnimatedTabList({
               variant === 'page' ? PAGE_TAB_RING : TAB_RING,
               (tone === 'muted' || variant === 'page') &&
                 'text-text-secondary hover:text-text-primary',
-              variant === 'page' && 'shrink-0 pt-1 pb-2.5 font-normal',
+              variant === 'page' && 'shrink-0 gap-1.5 pt-1 pb-2.5 font-normal',
               tabClassName,
             )}
             data-state={id === selectedId ? 'active' : 'inactive'}
           >
             {/* TypeScript workaround for React i18next children type compatibility */}
+            {item.icon}
             {item.label}
           </Tab>
         );

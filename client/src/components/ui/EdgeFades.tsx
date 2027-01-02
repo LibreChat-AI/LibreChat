@@ -1,4 +1,7 @@
+import { useCallback, useState } from 'react';
+import type { UIEvent } from 'react';
 import { cn } from '~/utils';
+import './fades.css';
 
 type EdgeFadeSurface = 'page' | 'sidebar';
 
@@ -6,6 +9,29 @@ type EdgeFadeSurface = 'page' | 'sidebar';
  *  zones (`1.25rem` top, `1.75rem` bottom) so content sits clear at rest while both rows and
  *  native/overlay scrollbars fade smoothly into transparency at either edge. */
 export const fadeInset = 'pt-6 pb-8 scroll-edge-fade';
+
+/**
+ * The edge mask of a scroller whose first row rests close under what is above it: only the end
+ * fades while the list is at its start, and both edges once it is scrolled. Spread it on the
+ * scroller, which keeps its own padding; `onScroll` is the scroller's own handler.
+ */
+export function useEdgeFade<T extends HTMLElement>(onScroll?: (event: UIEvent<T>) => void) {
+  const [isScrolled, setIsScrolled] = useState(false);
+  const handleScroll = useCallback(
+    (event: UIEvent<T>) => {
+      /* A list scrolled inside this one bubbles its own event up in React. */
+      if (event.target === event.currentTarget) {
+        setIsScrolled(event.currentTarget.scrollTop > 1);
+      }
+      onScroll?.(event);
+    },
+    [onScroll],
+  );
+  return {
+    onScroll: handleScroll,
+    'data-edge-fade': isScrolled ? 'both' : 'bottom',
+  } as const;
+}
 
 /**
  * Decorative geometry markers matching the top (`1.25rem`) and bottom (`1.75rem`) fade zones

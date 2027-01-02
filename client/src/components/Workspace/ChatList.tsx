@@ -9,7 +9,7 @@ import type { GridMeasurements } from '~/components/ui/VirtualGrid';
 import type { TranslationKeys } from '~/hooks';
 import { runningChats, waitingChats, besideChats } from '~/components/Conversations/running';
 import { resolveProjectTimestamp } from '~/components/Projects/format';
-import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
+import EdgeFades, { useEdgeFade } from '~/components/ui/EdgeFades';
 import { formatChatDate } from '~/components/Conversations/date';
 import { useRelativeClock } from '~/components/Projects/clock';
 import { useKeptFailure } from '~/hooks/useLoadFailure';
@@ -20,7 +20,6 @@ import { useActiveJobs } from '~/data-provider';
 import { VirtualGrid } from '~/components/ui';
 import { RowSkeletons } from './Skeletons';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 /** A row is one 44px line plus the list's 1px gap. */
 const ROW_HEIGHT = 45;
@@ -279,23 +278,22 @@ function ChatList({
     );
   }
 
+  const edgeFade = useEdgeFade<HTMLDivElement>((event) => {
+    if (restoredKeyRef.current === scrollKeyRef.current) {
+      const top = event.currentTarget.scrollTop;
+      store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, top }));
+    }
+  });
+
   return (
     /* Rows reach past the column by their own inset, so their titles line up with the page's
        name and their hover reaches beyond it. */
     <div className="relative -mx-3 flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollerRef}
-        className={cn(
-          'min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto',
-          fadeInset,
-        )}
+        className="min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto pt-2 pb-8"
         aria-busy={isLoading || isFetchingNextPage}
-        onScroll={(event) => {
-          if (restoredKeyRef.current === scrollKeyRef.current) {
-            const top = event.currentTarget.scrollTop;
-            store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, top }));
-          }
-        }}
+        {...edgeFade}
       >
         {body}
       </div>
