@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 
-import { jestFailures, resolveAliasBudgetMinutes, runAliasCoverage } from './jest.mts';
+import { jestFailures, listRelatedTests, resolveAliasBudgetMinutes, runAliasCoverage } from './jest.mts';
 
 type DefaultResolver = (request: string, options: { basedir: string }) => string;
 type SourceResolver = ((
@@ -264,5 +264,26 @@ test('the source-alias config resolves every setup file, relative or absolute, t
   }
   for (const file of files) {
     assert.ok(existsSync(file), `${file} does not exist`);
+  }
+});
+
+test('listRelatedTests throws a clear error when the Jest launcher exits 0 with empty stdout', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'librechat-jest-empty-'));
+  try {
+    const launcher = join(dir, 'empty-jest.js');
+    writeFileSync(launcher, '// exits 0 without writing JSON stdout\n');
+    assert.throws(
+      () =>
+        listRelatedTests({
+          jestBin: launcher,
+          config: join(dir, 'jest.config.js'),
+          cwd: dir,
+          env: process.env,
+          files: ['a.js'],
+        }),
+      /Jest test selection produced empty output/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
