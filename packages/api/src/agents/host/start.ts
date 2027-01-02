@@ -60,17 +60,21 @@ function protocolOf(path: string): RunHandoverProtocol {
   return path === RUN_HANDOVER_PATHS.responses ? 'responses' : 'chat.completions';
 }
 
-async function serve(deps: RunHostDependencies): Promise<Server> {
+async function serve(deps: RunHostDependencies): Promise<Server | undefined> {
   assertNoWebSecrets(deps.env);
   await deps.connectCache();
+  if (isShutdownInProgress()) return undefined;
   const { metricsMiddleware, metricsRouter } = createMetrics();
   await deps.connectDatabase();
+  if (isShutdownInProgress()) return undefined;
   const config = await deps.loadConfig();
+  if (isShutdownInProgress()) return undefined;
   assertNoWebSecrets(deps.env, readWorkerTokenNames(config));
   const app = express();
   app.disable('x-powered-by');
   app.set('json replacer', createImageReplacer(deps.env));
   await deps.prepare(app, config);
+  if (isShutdownInProgress()) return undefined;
   const settings = deps.readSettings(config);
   if (!settings) throw new Error('endpoints.agents.host is not configured');
 
@@ -100,6 +104,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   });
   deps.mount(app, config);
 
+  if (isShutdownInProgress()) return undefined;
   const server = app.listen(
     Number(deps.env.PORT) || DEFAULT_PORT,
     deps.env.HOST || DEFAULT_ADDRESS,
@@ -110,9 +115,14 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
     server.once('listening', resolve);
     server.once('error', reject);
   });
+  if (isShutdownInProgress()) {
+    server.close();
+    return undefined;
+  }
   const address = server.address();
   if (address == null || typeof address === 'string') throw new Error('No port to listen on');
   await deps.open({ config, settings, address });
+  if (isShutdownInProgress()) return undefined;
   ready = true;
   logger.info(`Agent host listening on port ${address.port}`);
   return server;
@@ -123,7 +133,8 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
  * answers only holders of the service token, serves no page, and creates no queued work itself.
  * A start that fails closes what it had opened and ends the process.
  */
-export async function startRunHost(deps: RunHostDependencies): Promise<Server> {
+export async function startRunHost(deps: RunHostDependencies): Promise<Server | undefined> {
+  setupGracefulShutdown();
   registerShutdownTask('artifact checker', deps.close, { phase: 'pre-drain' });
   /* The leader's work, such as removing expired files, is started by web processes only. */
   abstainFromLeadership();
