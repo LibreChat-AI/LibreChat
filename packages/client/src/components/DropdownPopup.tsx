@@ -374,6 +374,8 @@ const SubMenuItem: React.FC<{
         gutter={(item.subMenuGutter ?? 14) * remScale}
         portal={true}
         hideAll={hideSubmenuAndParents}
+        /* `.popover-ui` reaches 2px past its end, which eats the gap of a submenu that opens there. */
+        className="me-0!"
         style={{ maxHeight: 'min(24rem, var(--popover-available-height, 24rem))' }}
       />
     </Ariakit.MenuProvider>
