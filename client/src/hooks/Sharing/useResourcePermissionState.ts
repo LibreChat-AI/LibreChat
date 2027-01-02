@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
+import { QueryKeys } from 'librechat-data-provider';
 import {
   useGetResourcePermissionsQuery,
   useUpdateResourcePermissionsMutation,
 } from 'librechat-data-provider/react-query';
 import type { TPrincipal, ResourceType, AccessRoleIds } from 'librechat-data-provider';
+import useLoadFailure from '~/hooks/useLoadFailure';
 import { getResourceConfig } from '~/utils';
 
 /**
@@ -25,15 +27,21 @@ export const useResourcePermissionState = (
   // Only enable the query if we have a valid resourceDbId
   const isValidResourceId = !!resourceDbId && resourceDbId.trim() !== '';
 
+  const permissionsQuery = useGetResourcePermissionsQuery(resourceType, resourceDbId || '', {
+    enabled: enabled && isValidResourceId,
+  });
   const {
     data: permissionsData,
     isLoading: isLoadingPermissions,
     isFetching: isFetchingPermissions,
     error: permissionsError,
     refetch: refetchPermissions,
-  } = useGetResourcePermissionsQuery(resourceType, resourceDbId || '', {
-    enabled: enabled && isValidResourceId,
-  });
+  } = permissionsQuery;
+  const permissionsFailure = useLoadFailure(
+    permissionsQuery,
+    `${resourceType}:${resourceDbId ?? ''}`,
+    [QueryKeys.resourcePermissions, resourceType, resourceDbId || ''],
+  );
 
   const updatePermissionsMutation = useUpdateResourcePermissionsMutation();
 
@@ -75,6 +83,7 @@ export const useResourcePermissionState = (
     isLoadingPermissions,
     isFetchingPermissions,
     permissionsError,
+    permissionsFailure,
     refetchPermissions,
     updatePermissionsMutation,
     currentShares,
