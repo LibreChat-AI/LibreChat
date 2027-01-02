@@ -1195,6 +1195,26 @@ t_signup_goes_back() {
   eq "$RC" 1 "another setting wins"; has "Sign-up is still open"; eq "$(sha "$D/.env")" "$before" "the old .env"
 }
 
+# ---------------------------------------------------------------- tests: in a terminal
+
+in_terminal() { # CASE command...
+  run python3 "$REPO/install/tests/test-terminal.py" "$@"
+  eq "$RC" 0 "terminal: $1"
+}
+t_terminal_update() {
+  fresh; in_terminal update "$H/bin/librechat" update
+  eq "$(api_version)" "$NEW" "running image"; no_journal
+}
+t_terminal_failed_update() {
+  fresh; echo "$NEW" > "$S/sick"; echo 'MY_TOKEN=plainlogsecret' >> "$D/.env"
+  STUB_LOGS='plainlogsecret and the last words' in_terminal failed "$H/bin/librechat" update --timeout 1
+  agrees "$OLD"; expect B
+}
+t_terminal_home() { fresh; echo 0 > "$S/accounts"; in_terminal home "$H/bin/librechat"; eq "$(signup_in) $(running)" "False $ALL" "only sign-up was changed"; }
+t_terminal_stop_keys() { fresh; in_terminal stop_keys "$H/bin/librechat"; }
+t_terminal_plain() { fresh; in_terminal plain "$H/bin/librechat"; }
+t_terminal_piped() { reset_state; in_terminal piped "$SCRIPT" --dir "$D" --bin-dir "$H/bin" --pin-file "$NEW_PIN"; }
+
 # ---------------------------------------------------------------- run
 
 reset_state

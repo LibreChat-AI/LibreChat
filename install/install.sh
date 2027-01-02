@@ -88,6 +88,7 @@ JOURNAL_LIVE=0        # 1 while this command carries out the recorded work
 COMMAND="" ARGS=()    # what the user called
 TOUCHED=0             # 1 after this command started a container or replaced data
 BYE="" PATH_LINE=""   # last lines after an install
+CANCELLED=0           # 1 when the user said no, which is no failure
 WHY=""                # log of a LibreChat that did not start, for the choice at the end
 
 # ---------------------------------------------------------------- drawing
@@ -117,7 +118,7 @@ UI_HELPER=""          # process that draws the moving sign, or with --verbose th
 UI_SAID=0 UI_SHOWN="" # 1 after an error was shown, and all text that was shown
 UI_CAUSE=""
 UI_WAIT=0 UI_LATER="" # 1 while warnings wait for the title
-UI_LOG="" UI_HELD="" UI_SECRETS="" UI_OUTPUT=""
+UI_LOG="" UI_HELD="" UI_SECRETS="" UI_ENV="" UI_OUTPUT=""
 UI_THEN="Unpacking"   # shown when everything is here and Docker is not finished yet
 UI_COLS=80 UI_ROWS=24 UI_CHANGED=0 UI_GUARD=""
 MENU=() NOTE=() CHOICE=0 REPLY=""
@@ -130,7 +131,7 @@ S_OK="" S_WARN="" S_HERE="" S_TO="" S_FULL="" S_REST="" S_HINT="" S_DOT="" S_RIN
 # A subshell can be there only to catch the text, so it always gets the plain one.
 is_plain() { [ "$UI" = plain ] || [ "$BASH_SUBSHELL" -gt 0 ]; }
 
-log_info() { if is_plain; then printf '%s\n' "$*"; else ui_show "" "" "$*"; fi; }
+log_info() { if is_plain; then printf '%s\n' "$*"; else ui_later; ui_show "" "" "$*"; fi; }
 detail() { if is_plain; then printf '%s\n' "$*"; else ui_note "$*"; fi; }
 log_err() {
   if is_plain; then printf 'Error: %s\n' "$*" >&2; return; fi
@@ -140,12 +141,15 @@ log_err() {
   ui_cause
 }
 die() { log_err "$*"; exit 1; }
+# The text so far says already why the command ends without its result.
+explained() { UI_SAID=1; }
 
 brief() {
   local line
   if is_plain; then printf '%s\n' "$1"; return; fi
   ui_note "$1"
   shift
+  ui_later
   for line in "$@"; do ui_show "" "" "$line"; done
 }
 caution() {
@@ -198,6 +202,21 @@ step_bad() {
   ui_show "$S_WARN" "" "$1"
   ui_cause
   ui_save
+}
+# part NAME PROBLEMS: one area of a check. A single short problem stands on the same line.
+part() {
+  local line
+  if is_plain; then return 0; fi
+  if [ -z "$2" ]; then step_ok "$1"; return; fi
+  ui_size
+  line="${2%"$NL"}"
+  if [[ "$line" != *"$NL"* ]] && [ $((${#1} + ${#line} + 5)) -le "$UI_COLS" ]; then
+    UI_STEP="" UI_SAID=1
+    ui_show "$S_WARN" "" "$1" "$line"
+    return
+  fi
+  step_bad "$1"
+  while IFS= read -r line; do [ -z "$line" ] || ui_show "  " "$C_DIM" "$line"; done <<<"$2"
 }
 step_end() { if is_plain; then return 0; fi; ui_pause; UI_STEP=""; ui_go; }
 # The look before the title: nothing is known yet.
@@ -273,16 +292,18 @@ ui_start() {
   rm -f "$file"
   UI=rich
   C_BOLD=$'\033[1m' C_DIM=$'\033[2m' C_GOOD=$'\033[32m' C_WARN=$'\033[33m' C_LINE=$'\033[4m' C_END=$'\033[0m'
-  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  # The text console of Linux has UTF-8, but not these signs.
+  case "$TERM:${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    linux:*) ;;
     *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
       S_OK="$C_GOOD✓$C_END " S_WARN="$C_WARN!$C_END " S_HERE="❯" S_TO="→" S_FULL="━" S_REST="━" S_DOT="●" S_RING="○" S_CUT="…"
       S_HINT="↑↓ move   ↵ select   q quit" S_MOVE=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
       ;;
-    *)
-      S_OK="$C_GOOD+$C_END " S_WARN="$C_WARN!$C_END " S_HERE=">" S_TO="->" S_FULL="#" S_REST="-" S_DOT="*" S_RING="o" S_CUT="~"
-      S_HINT="up/down move   enter select   q quit" S_MOVE=('|' / - "\\")
-      ;;
   esac
+  if [ -z "$S_OK" ]; then
+    S_OK="$C_GOOD+$C_END " S_WARN="$C_WARN!$C_END " S_HERE=">" S_TO="->" S_FULL="#" S_REST="-" S_DOT="*" S_RING="o" S_CUT="~"
+    S_HINT="up/down move   enter select   q quit" S_MOVE=('|' / - "\\")
+  fi
   ui_tty work
   ui_note "---- $(date -u '+%Y-%m-%d %H:%M:%S') UTC, $1"
   ui_go
@@ -291,6 +312,11 @@ ui_start() {
 # The terminal: "work" without echo, "keys" key by key, "before" as it was.
 ui_tty() {
   [ -n "$UI_TTY" ] || return 0
+  if [ -z "$UI_GUARD" ] && [ "$1" != before ]; then
+    # Gives the terminal back when this command is gone without a word (kill -9).
+    (trap - EXIT INT TERM HUP WINCH; set +e; while kill -0 "$$"; do sleep 1 3<&- 4>&-; done; ui_gone) 2>/dev/null &
+    UI_GUARD=$!
+  fi
   stty "$UI_TTY" <&3 2>/dev/null || true
   case "$1" in
     work) stty -echo susp undef <&3 2>/dev/null || true ;;
@@ -325,6 +351,12 @@ ui_note() { printf '%s%s\n' "$UI_MARK" "$1" 2>/dev/null || true; [ "$VERBOSE" -e
 ui_show() {
   local sign="$1" style="$2" text="$3" note="${4:-}" line="" word width
   printf '%s%s\n' "$UI_MARK" "$text${note:+ ($note)}" 2>/dev/null || true
+  # The install folder as people write it. Behind a quote, and in a command line, a path stays as it is.
+  case "$text" in '  '*) ;; *) if [ -n "$INSTALL_DIR" ]; then
+    word="$(short_path "$INSTALL_DIR")"
+    case "$text" in "$INSTALL_DIR"*) text="$word${text#"$INSTALL_DIR"}" ;; esac
+    text="${text//" $INSTALL_DIR"/ $word}"
+  fi ;; esac
   UI_SHOWN="$UI_SHOWN$text$NL"
   ui_pause
   ui_size
@@ -358,8 +390,9 @@ ui_show() {
 ui_pause() {
   [ -n "$UI_HELPER" ] || return 0
   if [ "$VERBOSE" -eq 1 ]; then
-    # It prints what is left first.
-    { kill "$UI_HELPER" && wait "$UI_HELPER"; } 2>/dev/null || true
+    # It prints what is left first, and ends at this line.
+    printf '%s\n' "$UI_MARK$UI_MARK" 2>/dev/null || kill -9 "$UI_HELPER" 2>/dev/null || true
+    wait "$UI_HELPER" 2>/dev/null || true
   else
     { kill -9 "$UI_HELPER" && wait "$UI_HELPER"; } 2>/dev/null || true
     printf '\r\033[K\033[?25h' >&4 2>/dev/null || true
@@ -374,23 +407,22 @@ ui_go() {
   UI_HELPER=$!
 }
 
-# When the command is gone without a word (kill -9), the helper gives the terminal back.
+# The command is gone without a word, so a helper gives the terminal back.
 ui_gone() {
   printf '\r\033[K\033[?25h' >&4
   [ -z "$UI_TTY" ] || stty "$UI_TTY" <&3
 }
 
 ui_follow() {
-  local line part="" last=0
+  local line part=""
   set +e
-  trap 'last=1' TERM
+  trap - EXIT INT TERM HUP
   while :; do
     while IFS= read -r line <&7; do
       line="$part$line" part=""
-      case "$line" in "$UI_MARK"*) ;; *) printf '%s\n' "$C_DIM$line$C_END" >&4 ;; esac
+      case "$line" in "$UI_MARK$UI_MARK") exit 0 ;; "$UI_MARK"*) ;; *) printf '%s\n' "$C_DIM$line$C_END" >&4 ;; esac
     done
     part="$part$line"
-    [ "$last" -eq 0 ] || exit 0
     kill -0 "$$" || exit 0
     sleep 0.1 || exit 0
   done 2>/dev/null
@@ -491,12 +523,17 @@ ui_numbers() {
 # Puts the private text into the log file, without numbers for the bar and without secrets. Keeps the last lines
 # of other programs in UI_OUTPUT.
 ui_save() {
-  local text
-  text="$(cat <&6 | awk '/^[{]"error":true,"message":"/ { sub(/^[^:]*:[^:]*:"/, ""); sub(/"[}]$/, ""); sub(/\\n.*/, "") } !/^[{]"/' | tr -d '\000-\010\013-\034\036\037')" || true
+  local text env
+  text="$(cat <&6 | awk -v end="$UI_MARK$UI_MARK" '$0 == end { next } /^[{]"error":true,"message":"/ { sub(/^[^:]*:[^:]*:"/, ""); sub(/"[}]$/, ""); sub(/\\n.*/, "") } !/^[{]"/' | tr -d '\000-\010\013-\034\036\037')" || true
   [ -n "$text" ] || return 0
   # .env can be replaced while a command runs, so the old values stay known. The longest one is taken out first.
-  UI_SECRETS="$({ printf '%s\n' "$UI_SECRETS"; [ ! -f "$INSTALL_DIR/.env" ] || secret_values; } | awk 'NF && !seen[$0]++ { print length($0), $0 }' | sort -rn | cut -d' ' -f2-)" || true
-  text="$(printf '%s\n' "$text" | scrub_secrets)" || text="(left out, because it could not be searched for secrets)"
+  # Reading them takes a second, so that is done only for a new content.
+  env="$(cksum < "$INSTALL_DIR/.env" 2>/dev/null)" || env=""
+  if [ "$env" != "$UI_ENV" ]; then
+    UI_SECRETS="$({ printf '%s\n' "$UI_SECRETS"; [ -z "$env" ] || secret_values; } | awk 'NF && !seen[$0]++ { print length($0), $0 }' | sort -rn | cut -d' ' -f2-)" || true
+    UI_ENV="$env"
+  fi
+  text="$(printf '%s\n' "$text" | scrub_secrets known)" || text="(left out, because it could not be searched for secrets)"
   UI_OUTPUT="$(printf '%s\n' "$text" | awk -v mark="$UI_MARK" 'NF && index($0, mark) != 1' | tail -n 20)" || true
   UI_HELD="$UI_HELD$(printf '%s' "$text" | tr -d "$UI_MARK")$NL"
   ui_write
@@ -525,10 +562,9 @@ ui_menu() {
   ui_pause
   ui_tty keys
   # What was typed during the work is not an answer.
+  stty time 0 <&3 2>/dev/null || true
   dd bs=1024 count=1 <&3 >/dev/null 2>&1 || true
-  # Gives the terminal back when this command is gone without a word.
-  (trap - EXIT INT TERM HUP WINCH; set +e; while kill -0 "$$"; do sleep 1; done; ui_gone) 2>/dev/null &
-  UI_GUARD=$!
+  stty time 5 <&3 2>/dev/null || true
   UI_CHANGED=1
   trap 'UI_CHANGED=1' WINCH
   while :; do
@@ -561,8 +597,6 @@ ui_menu() {
     esac
   done
   trap - WINCH
-  { kill -9 "$UI_GUARD" && wait "$UI_GUARD"; } 2>/dev/null || true
-  UI_GUARD=""
   [ "$first" -eq 1 ] || printf '\r\033[%dA\033[J' "$((shown + 1))" >&4 || true
   printf '\033[?25h' >&4 || true
   ui_tty work
@@ -1524,33 +1558,10 @@ secret_values() {
     }' | LC_ALL=C awk 'length($0) > 3 && !seen[$0]++ { print length($0), $0 }' | LC_ALL=C sort -rn | cut -d' ' -f2-
 }
 
-# secret_rules: values on stdin, a sed command for each on stdout, so that no value is an argument of a program. It
-# finds the value also in an address (%40) and behind a backslash. A short one counts only as a whole word, and the \n
-# of a text in one line is no part of a word.
-secret_rules() {
-  LC_ALL=C awk '
-    function hex(n) { return n < 10 ? n : "[" substr("AaBbCcDdEeFf", n * 2 - 19, 2) "]" }
-    BEGIN { for (i = 32; i < 256; i++) code[sprintf("%c", i)] = i; end = sprintf("%c", 1); print "# secrets" }
-    {
-      out = ""; groups = 2
-      for (i = 1; i <= length($0); i++) {
-        c = substr($0, i, 1)
-        if (c ~ /[A-Za-z0-9_-]/ || !(c in code)) { out = out c; continue }
-        groups++
-        out = out "(" (c == " " ? "[ +]" : "\\\\?" (index("][\\.^$*+?(){}|", c) ? "\\" : "") c) "|%" hex(int(code[c] / 16)) hex(code[c] % 16) ")"
-      }
-      if (length($0) >= 8) { print "s" end out end "[REDACTED]" end "g"; next }
-      out = "s" end "(^|[^A-Za-z0-9_]|\\\\[nrt])" out "($|[^A-Za-z0-9_])" end "\\1[REDACTED]\\" groups end "g"
-      # Twice, because two words can share the character between them.
-      print out; print out
-    }'
-}
-
-# Takes the control codes and the known secrets out of text of other programs. Known are those of the installed .env
-# and of an unpacked backup. Never for our own sentences.
+# scrub_secrets [known]: "known" when UI_SECRETS has the values of the present .env.
 scrub_secrets() {
   local values="$UI_SECRETS" line val words quote='["'\'']'
-  [ ! -f "$INSTALL_DIR/.env" ] || values="$values$NL$(secret_values)"
+  { [ "${1:-}" = known ] || [ ! -f "$INSTALL_DIR/.env" ]; } || values="$values$NL$(secret_values)"
   words="$(any_case '(api[_-]?key|access[_-]?key|master[_-]?key|private[_-]?key|creds[_-]?(key|iv)|secret([_-]?key)?|token|password|passwd|passphrase|credentials?)')"
   # One script in the order of its lines: the sed of busybox runs every "-e" before a "-f".
   LC_ALL=C sed -E -f <(
@@ -1680,9 +1691,10 @@ say_safety() {
   [ -z "$J_CONFIG_COPY" ] || log_info "Copy of your settings from before: $J_CONFIG_COPY"
   [ -n "$J_SAFETY_BACKUP" ] || return 1
   if safety_ok; then
-    log_info "Safety copy of the data from before (LibreChat $(safety_version)): $J_SAFETY_BACKUP"
+    brief "Safety copy of the data from before (LibreChat $(safety_version)): $J_SAFETY_BACKUP" \
+      "$(if [ "$J_OP" = update ]; then printf 'What %s wrote is saved in' "${J_TARGET_VERSION#v}"; else printf 'The data from before is saved in'; fi) $(short_path "$J_SAFETY_BACKUP")"
   else
-    log_info "Warning: the safety copy is missing or damaged. It must be at: $J_SAFETY_BACKUP"
+    caution "Warning: the safety copy is missing or damaged. It must be at: $J_SAFETY_BACKUP"
     return 1
   fi
 }
@@ -1698,7 +1710,7 @@ say_update_backup() {
 # Says what is unfinished, where the safety copy is and which command goes on.
 explain_journal() {
   local next change=0 label="Continue the $J_OP"
-  log_info ""
+  [ "$COMMAND" = home ] || log_info ""
   case "$J_OP:$J_PHASE" in
     backup:dump|restore:save|update:pull|update:backup)
       log_info "Unfinished $J_OP: nothing was changed yet, but services may be stopped."
@@ -1872,11 +1884,12 @@ say_end() {
 # command that started nothing and replaced nothing did not change data. Unfinished work has its own text.
 say_data() {
   local rc=0
+  # These two write no log file.
+  case "$COMMAND" in doctor|home) return 0 ;; esac
   [ "$1" -ne 0 ] || { ui_save; return 0; }
-  case "$COMMAND" in doctor|home) ui_save; return 0 ;; esac
   journal_read || rc=$?
   case "$rc:$UI_SHOWN" in
-    1:*othing" was changed"*|1:*"o data was changed"*|1:*"data was not changed"*) ;;
+    1:*othing" was changed"*|1:*"o data was changed"*|1:*"data was not changed"*|1:*"data is as it was before"*) ;;
     1:*)
       if [ ! -e "$INSTALL_DIR/.librechat-managed" ]; then [ -n "$UPDATE_LOCK_HELD" ] || log_info "Nothing was changed."
       elif [ "$TOUCHED" -eq 0 ]; then log_info "Your data was not changed."
@@ -1884,13 +1897,17 @@ say_data() {
       ;;
   esac
   ui_save
-  [ -z "$UI_LOG" ] || hint "Details: $(short_path "$UI_LOG")"
+  [ -z "$UI_LOG" ] || [ "$CANCELLED" -eq 1 ] || hint "Details: $(short_path "$UI_LOG")"
 }
 
 # The last lines after an install.
 say_bye() {
+  local name
   [ -n "$BYE" ] || return 0
-  hint "$BYE"
+  name="$(prog_name)"
+  # Without a special character the short form works in a terminal too.
+  if [ -n "$PATH_LINE" ]; then case "$(short_path "$CLI_INSTALLED_PATH")" in *[!A-Za-z0-9._/~-]*) ;; *) name="$(short_path "$CLI_INSTALLED_PATH")" ;; esac; fi
+  hint "Type $name whenever you need it."
   [ -n "$PATH_LINE" ] || return 0
   hint "To type only librechat, add its folder to your PATH:"
   log_info "  $PATH_LINE"
@@ -1900,7 +1917,7 @@ say_bye() {
 # one, and its exit code counts. Without an answer the commands stay there as text.
 choose_next() {
   local rc="$1" i line arg again keep="$OFFERS" action
-  if [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] && [ "$COMMAND" != home ]; then
+  if [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] && [ "$COMMAND" != home ] && [ "$CANCELLED" -eq 0 ]; then
     if [ "$OFFERS" -eq 0 ] && [ "$COMMAND" != doctor ]; then
       again="$(sh_quote "$BASH") $(sh_quote "$0")"
       for arg in "${ARGS[@]}"; do again="$again $(sh_quote "$arg")"; done
@@ -1920,7 +1937,8 @@ choose_next() {
       '') break ;;
       why) printf '%s\n' "$WHY" | tail -n 20 >&4; WHY="" ;;
       '@'*) "${line#@}"; return "$rc" ;;
-      *) ui_run "$BASH" -c "$line"; return ;;
+      # In an exit handler a "return" without a number means the code from before.
+      *) ui_run "$BASH" -c "$line"; return $? ;;
     esac
   done
   for ((i = 0; i < keep; i++)); do
@@ -2106,13 +2124,16 @@ needs_repair() {
     read_note
     ! archive_ok "$NOTE_PATH" "$NOTE_SHA" || from="$NOTE_PATH"
     log_info "The file must come from a backup of the data that is installed now, because its .env holds the keys for this data."
-    log_info "To repair the installation, run:"
-    log_info "  $(cmd_line repair --from "${from:-/path/to/your-backup.tar.gz}")"
+    if [ -n "$from" ]; then
+      offer "Repair with the last backup" "To repair the installation, run:" "$(cmd_line repair --from "$from")"
+    else
+      log_info "To repair the installation, run:"
+      log_info "  $(cmd_line repair --from /path/to/your-backup.tar.gz)"
+    fi
   else
-    log_info "To repair the installation, run:"
-    log_info "  $(cmd_line repair)"
+    offer "Repair the files" "To repair the installation, run:" "$(cmd_line repair)"
   fi
-  log_info "Then run your command again."
+  detail "Then run your command again."
   exit 1
 }
 
@@ -2320,8 +2341,10 @@ check_restored() {
   apart="$(find_apart "$@")"
   case "$apart" in
     '') ;;
-    '?') log_info "Warning: it is not known whether this restore puts back images and uploads. If your settings name other folders for them, put those back yourself." ;;
-    *) log_info "Warning: this restore does not put back $apart. Your settings keep them outside $INSTALL_DIR. Put them back yourself." ;;
+    '?') caution "Warning: it is not known whether this restore puts back images and uploads. If your settings name other folders for them, put those back yourself." \
+      "Images and uploads may not come back. If you keep them in other folders, put those back yourself." ;;
+    *) caution "Warning: this restore does not put back $apart. Your settings keep them outside $INSTALL_DIR. Put them back yourself." \
+      "Not put back: $apart. You keep them in another place, so put them back yourself." ;;
   esac
 }
 
@@ -2416,13 +2439,23 @@ check_savable() {
 
 # Names running services from the user's own override. They are never stopped here.
 confirm_extra() {
+  local line count
   refuse_foreign_runs
   query_running
   [ -n "$EXTRA" ] || return 0
-  log_info "Warning: these services come from your own override file and keep running: $EXTRA"
-  log_info "If one of them writes to LibreChat's databases or folders now, that data can be lost or the copy can be mixed."
+  caution "Warning: these services come from your own override file and keep running: $EXTRA" "Your own services keep running: $EXTRA"
+  brief "If one of them writes to LibreChat's databases or folders now, that data can be lost or the copy can be mixed." \
+    "If one of them writes to LibreChat's data now, that data can be lost or the copy can be mixed."
   [ "$YES" != "1" ] || return 0
   can_ask || die "Stop these services first, or add --yes to go on. Nothing was changed."
+  if ! is_plain; then
+    line="$UI_STEP" count="$UI_COUNT"
+    step_end
+    ui_later
+    if ui_ask "Go on?" "Go on" "Cancel"; then YES=1; else CANCELLED=1; die "Cancelled. Nothing was changed."; fi
+    step "$line" "$([ "$count" -eq 0 ] || printf count)"
+    return 0
+  fi
   ask_line 'Go on? [y/N] '
   case "$REPLY" in y|Y|yes|YES) YES=1 ;; *) die "Cancelled. Nothing was changed." ;; esac
 }
@@ -2506,7 +2539,7 @@ make_archive() {
 
   detail "Saving MongoDB..."
   compose exec -T mongodb mongodump --archive --gzip > "$payload/mongodb.archive.gz" 2> "$WORK/mongodump.log" \
-    || { tail -n 20 "$WORK/mongodump.log" >&2; die "Saving MongoDB failed."; }
+    || { tail -n 20 "$WORK/mongodump.log" >&2; cause_output; die "Saving MongoDB failed."; }
   detail "Saving pgvector..."
   # shellcheck disable=SC2016
   compose exec -T vectordb sh -c 'pg_dump -U "${POSTGRES_USER:-myuser}" -d "${POSTGRES_DB:-mydatabase}" --clean --if-exists --no-owner --no-privileges' \
@@ -2686,28 +2719,46 @@ GRANT USAGE ON SCHEMA public TO PUBLIC;
 SQL
 }
 
+# data_back [EXCEPT]
+data_back() {
+  if [ "$J_OP" = update ]; then printf 'Your data is as it was before the update'; else printf 'The data from the backup is back'; fi
+  printf '%s.' "${1:+, except $1}"
+}
+
 # The import is complete: only start and check, never import.
 start_imported() {
   local version="$J_TARGET_VERSION" pin="$J_TARGET_PIN" apart
   if [ "$J_OP" = "update" ]; then version="$J_FROM_VERSION" pin="$J_FROM_PIN"; fi
+  # In an update the step "Going back" is still open.
+  [ "$J_OP" = update ] || step "Starting ${version#v}"
   detail "Starting LibreChat $version..."
   if ! start_and_check "$pin"; then
+    step_bad "${version#v} did not start"
     show_failure_hint
     die "The data of LibreChat $version is in place, but LibreChat is not confirmed as running."
   fi
   drop_old_files
   journal_clear
+  if [ "$J_OP" = update ]; then
+    step_ok "Running ${version#v} again"
+    blank
+  else
+    step_ok "Running ${version#v}"
+    address "http://localhost:$(get_port)"
+  fi
   if started_bundled "$version" "The data from $J_BACKUP_PATH"; then
     apart="$(find_apart "$INSTALL_DIR" "$INSTALL_DIR/.env" "$INSTALL_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.pin.yml" "$(override_file)")"
     case "$apart" in
-      '') log_info "LibreChat $version is running with the data from $J_BACKUP_PATH" ;;
-      '?') log_info "LibreChat $version is running with the data from $J_BACKUP_PATH, but it is not known whether it uses the images and uploads from there" ;;
-      *) log_info "LibreChat $version is running with the data from $J_BACKUP_PATH, but without $apart: your settings keep them in another place" ;;
+      '') brief "LibreChat $version is running with the data from $J_BACKUP_PATH" "$(data_back)" ;;
+      '?') brief "LibreChat $version is running with the data from $J_BACKUP_PATH, but it is not known whether it uses the images and uploads from there" \
+        "$(data_back) It is not known whether that includes images and uploads." ;;
+      *) brief "LibreChat $version is running with the data from $J_BACKUP_PATH, but without $apart: your settings keep them in another place" \
+        "$(data_back "$apart") You keep them in another place." ;;
     esac
   fi
   if say_safety; then
-    log_info "To bring that data back, run:"
-    log_info "  $(restore_line "$J_SAFETY_BACKUP" "$([ "$J_FROM_VERSION" = "$J_TARGET_VERSION" ] || printf 1)" "$J_BACKUP_OVERRIDE")"
+    detail "To bring that data back, run:"
+    detail "  $(restore_line "$J_SAFETY_BACKUP" "$([ "$J_FROM_VERSION" = "$J_TARGET_VERSION" ] || printf 1)" "$J_BACKUP_OVERRIDE")"
   fi
 }
 
@@ -2749,7 +2800,7 @@ resume() {
   JOURNAL_LIVE=1
   case "$J_PHASE" in *start) release_compose ;; esac
   case "$caller:$J_OP:$J_PHASE" in
-    update:update:switch) back_to_old_version; exit 1 ;;
+    update:update:switch) back_to_old_version; explained; exit 1 ;;
     update:update:start|update:update:rollback_save)
       title "$J_TARGET_VERSION" "$J_FROM_VERSION"
       brief "The update to $J_TARGET_VERSION was interrupted while the new version was starting. Checking that version first..." "The last update was interrupted while ${J_TARGET_VERSION#v} was starting."
@@ -2774,12 +2825,14 @@ resume() {
       check_restored "$(override_file)"
       import_archive
       start_imported
+      explained
       exit 1
       ;;
     update:update:rollback_start)
       title "$J_TARGET_VERSION" "$J_FROM_VERSION"
       step "Going back to ${J_FROM_VERSION#v}"
       start_imported
+      explained
       exit 1
       ;;
     restore:update:start|restore:update:rollback_save) RESTORE_MODE="new" ;;
@@ -2889,17 +2942,17 @@ keep_new_version() {
   drop_old_files
   journal_clear
   log_err "Cannot go back to LibreChat $J_FROM_VERSION: the backup from before the update is missing or damaged: $J_BACKUP_PATH"
-  log_info "LibreChat $J_TARGET_VERSION stays installed with all current data. It was not ready and is stopped now."
+  brief "LibreChat $J_TARGET_VERSION stays installed with all current data. It was not ready and is stopped now." \
+    "${J_TARGET_VERSION#v} stays installed with all current data, and is stopped now."
   say_safety || true
   log_info "If you find the missing file, put it back and use: $(restore_line "$J_BACKUP_PATH" 1 "")"
   other="$(other_archive)"
   if [ -n "$other" ]; then
-    log_info "To try the installed version with the current data again, use: $(cmd_line start)"
+    offer "Try ${J_TARGET_VERSION#v} again" "To try the installed version with the current data again, use: " "$(cmd_line start)"
     log_info "Another backup was checked and is complete: LibreChat ${other%%"$NL"*}. Newer chats are only in the safety copy. To go back to it, run:"
     log_info "  $(restore_line "${other#*"$NL"}" 1 "")"
   else
-    log_info "No other complete backup was found in $INSTALL_DIR/backups. To try the installed version with the current data again, run:"
-    log_info "  $(cmd_line start)"
+    offer "Try ${J_TARGET_VERSION#v} again" "No other complete backup was found in $INSTALL_DIR/backups. To try the installed version with the current data again, run:" "$(cmd_line start)"
   fi
 }
 
@@ -2995,7 +3048,7 @@ run_start() {
     return 0
   fi
   if [ "$1" -eq 1 ] && ! is_headless; then offer "Open LibreChat" "" "@open_ready"; fi
-  LEAVE="Not now" BYE="Type $(prog_name) whenever you need it."
+  LEAVE="Not now" BYE=1
 }
 
 open_ready() { open_url "http://localhost:$(get_port)"; }
@@ -3032,6 +3085,8 @@ only_dir_option() {
 cmd_stop() {
   local services left rc=0
   only_dir_option stop "$@"
+  ui_start stop
+  step "Stopping"
   open_install
   detail "Stopping LibreChat (all data is kept)..."
   # shellcheck disable=SC2086
@@ -3041,7 +3096,9 @@ cmd_stop() {
   # shellcheck disable=SC2086
   { stop_services $services && end_jobs; } || die "Could not stop all services."
   left="$(project_ps --format '{{.Names}}')" || die "Could not ask Docker which services are running."
-  log_info "LibreChat is stopped."
+  detail "LibreChat is stopped."
+  step_ok "Stopped"
+  hint "All data is kept."
   [ -z "$left" ] || log_info "Not touched, because no Compose file of this install starts them: $(printf '%s' "$left" | tr '\n' ' ')"
   journal_read || rc=$?
   case "$rc:$J_OP:$J_PHASE" in
@@ -3242,16 +3299,20 @@ cmd_version() {
 }
 
 cmd_doctor() {
-  local problems=0 version mode key val out port self
+  local problems=0 version mode key val out port self found="" line free need
   only_dir_option doctor "$@"
   INSTALL_DIR="$(abs_dir "$INSTALL_DIR")"
-  ok() { log_info "[ok] $*"; }
-  warn() { log_info "[warn] $*"; }
-  fail() { log_info "[fail] $*"; problems=$((problems + 1)); }
+  ui_start doctor
+  ok() { detail "[ok] $*"; }
+  # A check that ran by itself can answer with more than one line. The new look shows the first one.
+  warn() { detail "[warn] $*"; found="$found${1%%"$NL"*}$NL"; }
+  fail() { detail "[fail] $*"; line="${1#Error: }"; line="${line%%"$NL"*}"; found="$found${line% Nothing was changed.}$NL"; problems=$((problems + 1)); }
 
-  log_info "LibreChat doctor"
-  log_info "OS/Arch:     $(detect_os) / $(detect_arch)"
-  log_info "Install dir: $INSTALL_DIR"
+  blank
+  step "Docker"
+  detail "LibreChat doctor"
+  detail "OS/Arch:     $(detect_os) / $(detect_arch)"
+  detail "Install dir: $INSTALL_DIR"
   [ "$(id -u)" -ne 0 ] || warn "running as root: files that this command makes belong to root"
   if out="$(check_docker_ready 2>&1)"; then
     ok "Docker is reachable, Compose $(docker compose version --short)"
@@ -3259,8 +3320,13 @@ cmd_doctor() {
     [ -z "$out" ] || warn "$out"
   else
     fail "$out"
+    # The second line is the next step.
+    found="${out#Error: }"
   fi
+  part "Docker" "$found"
 
+  found=""
+  step "Files and permissions"
   if [ -d "$INSTALL_DIR" ]; then
     mode="$(file_mode "$INSTALL_DIR")"
     if [ ! -O "$INSTALL_DIR" ]; then fail "the install folder belongs to another user (id $(file_owner "$INSTALL_DIR"))"
@@ -3281,10 +3347,15 @@ cmd_doctor() {
     new_temp
     if [ ! -f "$INSTALL_DIR/docker-compose.yml" ] && [ -f "$INSTALL_DIR/docker-compose.yml.next" ]; then
       fail "unfinished work: the files are only partly replaced, see below"
-    elif out="$(check_files "$WORK/pin.yml" 2>&1)"; then
+    elif val="$(check_files "$WORK/pin.yml" 2>&1)"; then
       ok "all files match the pin of LibreChat $(read_env_value "$INSTALL_DIR/pin.env" RELEASE_VERSION)"
     else
-      fail "$out"
+      fail "$val"
+      # The command is in the text of the check. One with a placeholder cannot be a choice.
+      val="$(printf '%s\n' "$val" | awk 'take { sub(/^ +/, ""); print; exit } /^To repair the installation, run:$/ { take = 1 }')"
+      if ! is_plain && [ -n "$val" ]; then
+        case "$val" in */path/to/your-backup.tar.gz*) log_info "To repair, run:"; log_info "  $val" ;; *) offer "Repair the files" "" "$val" ;; esac
+      fi
     fi
   else
     fail "$INSTALL_DIR is not a managed install"
@@ -3293,17 +3364,46 @@ cmd_doctor() {
   if [ -f "$INSTALL_DIR/.env" ]; then
     mode="$(file_mode "$INSTALL_DIR/.env")"
     if [ "$mode" = "600" ]; then ok ".env has mode 600"; else warn ".env has mode $mode. Run: chmod 600 $(sh_quote "$INSTALL_DIR/.env")"; fi
+    part "Files and permissions" "$found"
+    found=""
+    step "Keys and secrets"
     for key in CREDS_KEY CREDS_IV JWT_SECRET JWT_REFRESH_SECRET MEILI_MASTER_KEY ADMIN_PANEL_SESSION_SECRET; do
       val="$(read_env_value "$INSTALL_DIR/.env" "$key")"
       if [ "${#val}" -ge 32 ]; then ok "$key is set"; else fail "$key is missing or too short"; fi
     done
+    part "Keys and secrets" "$found"
+    found=""
+    step "LibreChat answers"
     if port="$(get_port)"; then
-      if is_ready; then ok "LibreChat answers on port $port"; else warn "LibreChat does not answer on port $port"; fi
+      if is_ready; then ok "LibreChat answers on port $port"
+      else
+        warn "LibreChat does not answer on port $port"
+        if ! is_plain && [ "$problems" -eq 0 ] && ! [ -e "$INSTALL_DIR/.librechat-journal" ]; then offer "Start LibreChat" "" "$(cmd_line start)"; fi
+      fi
     else
       fail "PORT in .env is not a port number"
     fi
+    if [ -z "$found" ]; then step_ok "LibreChat answers"
+    elif [ -n "$port" ]; then step_bad "LibreChat does not answer"
+    else part "LibreChat does not answer" "$found"; fi
+  else
+    part "Files and permissions" "$found"
   fi
-  log_info "[info] free disk space: $(free_disk_mb "$INSTALL_DIR") MB"
+  detail "[info] free disk space: $(free_disk_mb "$INSTALL_DIR") MB"
+  if ! is_plain; then
+    step "Disk space"
+    # What the next backup needs.
+    free="$(free_disk_mb "$INSTALL_DIR")" need="$(backup_mb)"
+    [ "$need" -ge "${LIBRECHAT_BACKUP_MIN_FREE_MB:-512}" ] || need="${LIBRECHAT_BACKUP_MIN_FREE_MB:-512}"
+    if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
+      part "Disk almost full" "$free MB free, $need MB needed for a backup"
+      for val in "$INSTALL_DIR"/backups/*.tar.gz; do
+        if [ -f "$val" ]; then offer "Show old backups" "" "@show_backups"; break; fi
+      done
+    else
+      step_ok "Disk space"
+    fi
+  fi
   if [ -f "$INSTALL_DIR/.librechat.lock" ]; then
     val="$(read_env_value "$INSTALL_DIR/.librechat.lock" PID)"
     if kill -0 "$val" 2>/dev/null; then log_info "[info] another librechat command is running (PID $val)"
@@ -3312,10 +3412,19 @@ cmd_doctor() {
   if [ -d "$INSTALL_DIR" ]; then show_journal; fi
 
   if [ "$problems" -gt 0 ]; then
-    log_info "Doctor found $problems problem(s)."
+    detail "Doctor found $problems problem(s)."
     exit 1
   fi
-  log_info "Doctor found no problems."
+  detail "Doctor found no problems."
+}
+
+# Only a list. What is not needed any more is for the user to decide and to delete.
+show_backups() {
+  local f
+  log_info "Backups in $(short_path "$INSTALL_DIR/backups"), oldest first:"
+  for f in "$INSTALL_DIR"/backups/*.tar.gz; do printf '%s %s\n' "$(file_mtime "$f")" "$f"; done | sort -n | cut -d' ' -f2- \
+    | while IFS= read -r f; do printf '  %s  %s MB\n' "${f##*/}" "$(dir_size_mb "$f")"; done >&4
+  hint "Nothing was deleted. A backup that you delete is gone for good."
 }
 
 # ---------------------------------------------------------------- home
@@ -3367,7 +3476,7 @@ home_item() { MENU[${#MENU[@]}]="$1" NOTE[${#NOTE[@]}]="$2" ACTION[${#ACTION[@]}
 
 # Returns 1 when this is no terminal with somebody in front of it, or nothing is installed here.
 cmd_home() {
-  local version port out id now next mark="" at=0 i rc ACTION
+  local version port out id="" now next mark="" at=0 i rc ACTION
   INSTALL_DIR="$(abs_dir "$INSTALL_DIR")"
   { [ -f "$INSTALL_DIR/.librechat-managed" ] && (load_project) 2>/dev/null; } || return 1
   ui_start home
@@ -3388,11 +3497,11 @@ cmd_home() {
     now="" next=""
     if ! out="$(check_docker_ready 2>&1)"; then
       home_title "$version" odd "not known"
-      log_info "${out#Error: }"
+      relay "$out"
       home_item "Look again" "" again
     elif ! out="$(find_origin 2>&1)" || { find_origin; [ -n "$COPY_OF" ]; }; then
       home_title "$version" odd "not known"
-      log_info "${out:-This folder is a copy of $(short_path "$COPY_OF"). Use the original.}"
+      relay "${out:-Error: This folder is a copy of $(short_path "$COPY_OF"). Use the original.}"
     else
       id="$(container_ids api)" || id=""
       next="$(signup_next)"
@@ -3405,6 +3514,7 @@ cmd_home() {
         now="$(signup_state "$(public_config)")"
       fi
       show_journal
+      [ "$OFFERS" -eq 0 ] || blank
       for ((i = 0; i < OFFERS; i++)); do home_item "${OFFER_LABEL[i]}" "" "!${OFFER_LINE[i]}"; done
       if [ -n "$now" ]; then
         is_headless || home_item "Open in browser" "" open
@@ -3420,7 +3530,8 @@ cmd_home() {
       home_item "Back up" "$(last_backup)" backup
       HOME_ROW="${#MENU[@]}"
       home_item "Update" "" update
-      home_news
+      # With unfinished work the installed version is not certain.
+      if [ "$OFFERS" -eq 0 ]; then home_news; else HOME_ROW=0; fi
       home_item "Logs" "" logs
     fi
     home_item "Check for problems" "" doctor
@@ -3428,8 +3539,8 @@ cmd_home() {
     step_end
     UI_WAIT=0
     # The same line stays marked.
+    at=0
     for ((i = ${#MENU[@]} - 1; i >= 0; i--)); do if [ "${ACTION[i]%% *}" = "$mark" ]; then at="$i"; fi; done
-    [ "$at" -lt "${#MENU[@]}" ] || at=0
     out=""
     [ "$HOME_ROW" -eq 0 ] || out=home_tick
     if ! ui_menu "$at" "$out"; then break; fi
@@ -3456,6 +3567,8 @@ cmd_home() {
     [ "$rc" -lt 128 ] || exit "$rc"
     id=""
   done
+  # What was offered here was seen, and the answer was no.
+  OFFERS=0
   [ -z "$HOME_JOB" ] || kill "$HOME_JOB" 2>/dev/null || true
 }
 
@@ -3475,6 +3588,8 @@ cmd_repair() {
       *) die "Unknown option for repair: $1" ;;
     esac
   done
+  ui_start repair
+  step "Checking files"
   open_install
   journal_read || rc=$?
   case "$rc:$J_PHASE" in
@@ -3486,7 +3601,9 @@ cmd_repair() {
     check_repair_source "$from"
   fi
   repair_files
-  log_info "The files of LibreChat $RELEASE_VERSION are complete. No data was changed, nothing was started or stopped."
+  step_ok "Files are complete"
+  brief "The files of LibreChat $RELEASE_VERSION are complete. No data was changed, nothing was started or stopped." \
+    "No data was changed, and nothing was started or stopped."
   show_journal
 }
 
@@ -3500,6 +3617,8 @@ cmd_backup() {
       *) dest="$(abs_file "$1")"; shift ;;
     esac
   done
+  ui_start backup
+  step_first "Checking"
   open_install
   resume backup
   check_savable
@@ -3513,14 +3632,22 @@ cmd_backup() {
   journal_reset
   J_OP="backup" J_FROM_VERSION="$version" J_BACKUP_PATH="$dest" J_ORIG_RUNNING="$RUNNING" J_YES="$YES"
   enter dump
+  step "Backing up"
   detail "Pausing LibreChat for the backup..."
   pause_writers
   make_archive "$dest"
+  step_ok "Backed up" "$(say_apart)"
+  [ -z "$RUNNING" ] || step "Starting LibreChat again"
   go_back || die "The backup is complete, but the services did not start again."
-  if list_contains "$RUNNING" api && ! { images_match && wait_for_ready; }; then
-    log_info "Warning: LibreChat was started again but does not answer yet. Check: $(cmd_line status)"
+  if ! list_contains "$RUNNING" api; then step_end
+  elif images_match && wait_for_ready; then step_ok "Running again"
+  else
+    step_end
+    caution "Warning: LibreChat was started again but does not answer yet. Check: $(cmd_line status)"
   fi
-  log_info "The archive holds your keys and all chats. Keep it private. The search index is not in it and is built again."
+  blank
+  brief "The archive holds your keys and all chats. Keep it private. The search index is not in it and is built again." \
+    "Saved in $(short_path "$dest")" "It holds your keys and all chats, so keep it private."
 }
 
 cmd_restore() {
@@ -3540,6 +3667,8 @@ cmd_restore() {
   done
   [ -n "$archive" ] || die "Usage: $(prog_name) restore <backup.tar.gz> [--yes] [--allow-version-change] [--use-backup-override]. $BACKUP_WARNING"
   archive="$(abs_file "$archive")"
+  ui_start restore
+  step_first "Checking the backup"
   open_install
   resume restore "$archive"
   live="$JOURNAL_LIVE"
@@ -3554,6 +3683,8 @@ cmd_restore() {
   sha="$ARCHIVE_SHA" version="$RELEASE_VERSION" pin="$(pin_id "$STAGE/pin.env")"
   detail "Archive is complete (LibreChat $version)."
   installed="$(read_env_value "$INSTALL_DIR/pin.env" RELEASE_VERSION)"
+  if [ "$installed" = "$version" ]; then title "$version"; else title "$version" "$installed"; fi
+  step_ok "The backup is complete"
   installed_pin="$(pin_id "$INSTALL_DIR/pin.env")"
   if [ "$RESTORE_MODE" = "import" ] && [ "$sha" = "$J_BACKUP_SHA256" ]; then
     fresh=0
@@ -3604,17 +3735,21 @@ cmd_restore() {
         log_info "  $(restore_line "$archive" "$([ "$expected" = "RESTORE" ] || printf 1)" "$override")"
         exit 1
       fi
-      ask_line "This replaces all LibreChat data in $INSTALL_DIR. Type \"$expected\" to continue: "
+      if is_plain; then f="$INSTALL_DIR"; else f="$(short_path "$INSTALL_DIR")"; step_end; log_info ""; fi
+      ask_line "This replaces all LibreChat data in $f. Type \"$expected\" to continue: "
       if [ "$REPLY" != "$expected" ]; then
         log_info "Cancelled. Nothing was changed."
+        CANCELLED=1
+        explained
         exit 1
       fi
     fi
   fi
   confirm_extra
+  step "Getting ${version#v}"
   detail "Getting the images of LibreChat $version..."
   compose_with "$STAGE/.env" "$STAGE/docker-compose.yml" "$STAGE/docker-compose.pin.yml" "" pull --quiet --policy missing \
-    || die "Could not download the images of LibreChat $version. Nothing was changed."
+    || { cause_output; die "Could not download the images of LibreChat $version. Nothing was changed."; }
 
   record_restore() {
     J_OP="restore" J_TARGET_VERSION="$version" J_TARGET_PIN="$pin" J_BACKUP_PATH="$archive" J_BACKUP_SHA256="$sha"
@@ -3640,14 +3775,18 @@ cmd_restore() {
     if [ "$empty" -eq 1 ]; then
       copy_settings
     else
+      step "Saving the data from now"
       safety_copy pre-restore
+      step_ok "Saved the data from now"
       remove_writers || die "Could not remove the LibreChat containers. No data was changed."
     fi
     J_FROM_VERSION="$installed" J_FROM_PIN="$installed_pin" J_EMPTY_TARGET="$empty"
     J_SAFETY_BACKUP="$SAFE_PATH" J_SAFETY_SHA256="$ARCHIVE_SHA"
     record_restore
   fi
+  step "Replacing the data"
   import_archive
+  step_ok "The data is in place"
   start_imported
 }
 
@@ -3720,6 +3859,8 @@ cmd_update() {
     [ -z "$pin_file" ] || set -- "$@" --pin-file "$pin_file"
     log_info "To go to the older version anyway, run:"
     log_info "  $(cmd_line update "$@")"
+    CANCELLED=1
+    explained
     exit 1
   fi
   title "$RELEASE_VERSION" "$CUR_VERSION"
