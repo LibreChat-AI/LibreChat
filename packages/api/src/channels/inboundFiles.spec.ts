@@ -500,4 +500,58 @@ describe('createChannelInboundFileService', () => {
       expect(res.file.kind).toBe('document');
     }
   });
+
+  it('enforces the 5 MB Vertex image limit for Anthropic and applies no built-in limit to named Anthropic gateways', async () => {
+    const sixMiBPng = Buffer.alloc(6 * 1024 * 1024);
+    PNG_BYTES.copy(sixMiBPng);
+    const ref = makeRef({ filename: 'big.png', mediaType: 'image/png', bytes: sixMiBPng.length });
+
+    const direct = makeDeps();
+    expect((await direct.service.ingest(makeRun(), ref, sixMiBPng)).status).toBe('ingested');
+
+    const vertex = makeDeps({
+      appConfig: {
+        endpoints: {
+          anthropic: {
+            vertexConfig: { enabled: true, region: 'global', isValid: true, errors: [] },
+          },
+        },
+      },
+    });
+    expect(await vertex.service.ingest(makeRun(), ref, sixMiBPng)).toEqual({
+      status: 'skipped',
+      skipped: { externalFileId: 'F01', filename: 'big.png', reason: 'too_large' },
+    });
+
+    const gatewayConfig = {
+      endpoints: {
+        custom: [
+          {
+            name: 'MyAnthropic',
+            apiKey: 'k',
+            baseURL: 'https://gateway.test',
+            customParams: { defaultParamsEndpoint: EModelEndpoint.anthropic },
+            models: { default: ['claude-sonnet-4-5'] },
+          },
+        ],
+      },
+    };
+    const gateway = makeDeps({
+      agent: { id: 'agent-1', provider: 'MyAnthropic', model: 'claude-sonnet-4-5' },
+      appConfig: gatewayConfig,
+    });
+    expect((await gateway.service.ingest(makeRun(), ref, sixMiBPng)).status).toBe('ingested');
+
+    const gatewayLimited = makeDeps({
+      agent: { id: 'agent-1', provider: 'MyAnthropic', model: 'claude-sonnet-4-5' },
+      appConfig: {
+        ...gatewayConfig,
+        fileConfig: { endpoints: { MyAnthropic: { fileSizeLimit: 4 } } },
+      },
+    });
+    expect(await gatewayLimited.service.ingest(makeRun(), ref, sixMiBPng)).toEqual({
+      status: 'skipped',
+      skipped: { externalFileId: 'F01', filename: 'big.png', reason: 'too_large' },
+    });
+  });
 });

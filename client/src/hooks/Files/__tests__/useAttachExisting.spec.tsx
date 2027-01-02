@@ -226,6 +226,20 @@ describe('useAttachExisting', () => {
       expect(mockAddFile).toHaveBeenCalled();
     });
 
+    it('treats fileSizeLimit 0 as no admin per-file cap', () => {
+      mockFileConfig = {
+        endpoints: {
+          [EModelEndpoint.openAI]: {
+            fileSizeLimit: 0,
+            totalSizeLimit: 0,
+            supportedMimeTypes: ['application/pdf'],
+          },
+        },
+      };
+      attach(file({ bytes: 25 * MB }));
+      expect(mockAddFile).toHaveBeenCalled();
+    });
+
     it('refuses a type the endpoint does not accept', () => {
       const zip = file({ type: 'application/zip' });
       attach(zip);

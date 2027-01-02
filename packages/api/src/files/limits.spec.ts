@@ -4,10 +4,16 @@ import { Providers } from '@librechat/agents';
 import { VisionModes } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { ServerRequest, StrategyFunctions } from '~/types';
+import {
+  validateAudio,
+  validateBedrockDocument,
+  validateImage,
+  validatePdf,
+  validateVideo,
+} from './validation';
 import { encodeAndFormatDocuments } from './encode/document';
 import { encodeAndFormatImages } from './encode/image';
 import { createValidPdf } from './encode/pdf.fixture';
-import { validateImage } from './validation';
 
 const MB = 1024 * 1024;
 
@@ -119,7 +125,11 @@ describe('provider attachment limits alongside fileConfig', () => {
     await expect(send('Gateway', configured)).rejects.toThrow('is over the 4 MB limit');
   });
 
-  it('treats zero as no admin cap while preserving provider image limits', async () => {
+  it('treats zero as no admin cap while preserving provider limits across images, PDFs, Bedrock, audio, and video', async () => {
+    const smallPdf = padded(createValidPdf(1), 2 * MB);
+    const smallMedia = Buffer.alloc(2 * MB, 1);
+    const largeMedia = Buffer.alloc(76 * MB, 1);
+
     await expect(validateImage(png, png.length, Providers.OPENAI, 0)).resolves.toMatchObject({
       isValid: true,
     });
@@ -127,6 +137,93 @@ describe('provider attachment limits alongside fileConfig', () => {
       isValid: false,
       limit: 7.5 * MB,
     });
+    await expect(
+      validateImage(png, png.length, Providers.ANTHROPIC, 0, { endpoint: 'Gateway' }),
+    ).resolves.toMatchObject({ isValid: true });
+    await expect(
+      validateAudio(smallMedia, smallMedia.length, Providers.GOOGLE, 0),
+    ).resolves.toMatchObject({ isValid: true });
+    await expect(
+      validateAudio(largeMedia, largeMedia.length, Providers.GOOGLE, 0),
+    ).resolves.toMatchObject({ isValid: false });
+    await expect(
+      validateVideo(smallMedia, smallMedia.length, Providers.GOOGLE, 0),
+    ).resolves.toMatchObject({ isValid: true });
+    await expect(
+      validateVideo(largeMedia, largeMedia.length, Providers.GOOGLE, 0),
+    ).resolves.toMatchObject({ isValid: false });
+    await expect(
+      validatePdf(smallPdf, smallPdf.length, Providers.ANTHROPIC, 0),
+    ).resolves.toMatchObject({ isValid: true });
+    await expect(validatePdf(pdf, pdf.length, Providers.OPENAI, 0)).resolves.toMatchObject({
+      isValid: false,
+    });
+    await expect(
+      validateBedrockDocument(smallPdf.length, 'application/pdf', smallPdf, 0),
+    ).resolves.toMatchObject({ isValid: true });
+  });
+
+  it('checks images against the lowest limit among image-reading handoff and parallel agents', async () => {
+    const sendWith = (
+      primary: { provider: Providers; endpoint?: string; vision?: boolean; textOnly?: boolean },
+      recipients: Array<{
+        provider: Providers;
+        endpoint?: string;
+        model?: string;
+        vision?: boolean;
+        text_only?: boolean;
+      }>,
+      content = png,
+      req = reqWith(unrelated),
+    ) =>
+      encodeAndFormatImages(
+        req,
+        [createFile('image/png', 'scan.png', content.length)],
+        { ...primary, recipients },
+        { getStrategyFunctions: strategyFor(content), httpClient: { get: jest.fn() } },
+        VisionModes.agents,
+      );
+
+    await expect(
+      sendWith({ provider: Providers.OPENAI, endpoint: 'openAI' }, [
+        { provider: Providers.ANTHROPIC, endpoint: 'anthropic' },
+      ]),
+    ).rejects.toThrow('is over the 7.5 MB limit');
+
+    await expect(
+      sendWith(
+        { provider: Providers.OPENAI, endpoint: 'openAI' },
+        [{ provider: Providers.ANTHROPIC, endpoint: 'anthropic' }],
+        png.subarray(0, 6 * MB),
+        onVertex,
+      ),
+    ).rejects.toThrow('is over the 5 MB limit');
+
+    await expect(
+      sendWith({ provider: Providers.OPENAI, endpoint: 'openAI' }, [
+        { provider: Providers.ANTHROPIC, endpoint: 'anthropic', vision: false },
+        { provider: Providers.ANTHROPIC, endpoint: 'anthropic', text_only: true },
+      ]),
+    ).resolves.toHaveProperty('image_urls.length', 1);
+
+    await expect(
+      sendWith({ provider: Providers.ANTHROPIC, endpoint: 'anthropic', vision: false }, [
+        { provider: Providers.OPENAI, endpoint: 'openAI' },
+      ]),
+    ).resolves.toHaveProperty('image_urls.length', 1);
+
+    const lowestConfig = reqWith({ endpoints: { Gateway: { fileSizeLimit: 4 } } });
+    await expect(
+      sendWith(
+        { provider: Providers.OPENAI, endpoint: 'openAI' },
+        [
+          { provider: Providers.ANTHROPIC, endpoint: 'anthropic' },
+          { provider: Providers.ANTHROPIC, endpoint: 'Gateway' },
+        ],
+        png,
+        lowestConfig,
+      ),
+    ).rejects.toThrow('is over the 4 MB limit');
   });
 
   it('holds Anthropic on Vertex AI to its smaller request', async () => {

@@ -5,12 +5,15 @@ import {
   ImageDetail,
   ContentTypes,
   EModelEndpoint,
+  paramEndpoints,
+  normalizeEndpointName,
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
 import type { AxiosInstance } from 'axios';
 import type { MissingAttachmentHandler, SentAttachmentHandler } from './utils';
 import type { RequestBody, StrategyFunctions } from '~/types';
+import type { DocumentRecipient } from './document';
 import type { TurnCaller } from '~/agents/scope';
 import {
   getFileStream,
@@ -23,8 +26,9 @@ import {
   outboundRequestBudget,
   configuredRequestBudget,
 } from '~/utils/timeouts';
+import { getImageSizeLimit, validateImage } from '~/files/validation';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
-import { validateImage } from '~/files/validation';
+import { resolveVision } from '~/endpoints/vision';
 import { sniffImageMimeType } from '~/files/mime';
 import { runGuardedEncode } from './memoryGuard';
 import { logAxiosError } from '~/utils/axios';
@@ -98,6 +102,107 @@ export class AttachmentStorageError extends Error {
   }
 }
 
+type ImageReader = Pick<
+  DocumentRecipient,
+  'provider' | 'endpoint' | 'model' | 'vision' | 'text_only' | 'model_parameters'
+>;
+
+interface ResolvedImageReader {
+  provider: string;
+  endpoint?: string;
+}
+
+function normalizeImageEndpoint(
+  endpoint?: string | null,
+  provider?: string | null,
+): string | undefined {
+  const raw = endpoint ?? provider ?? undefined;
+  return raw === EModelEndpoint.agents ? (provider ?? undefined) : raw;
+}
+
+/** Whether `agent` actually receives image blocks in its requests (text-only agents omit them). */
+function readsImages(req: TurnCaller, agent: ImageReader): boolean {
+  if (agent.vision === false || agent.text_only === true) {
+    return false;
+  }
+  if (agent.vision === true) {
+    return true;
+  }
+  const endpoint = agent.endpoint ?? agent.provider;
+  if (!endpoint) {
+    return true;
+  }
+  const isCustom = !paramEndpoints.has(endpoint);
+  const customEndpointConfig = isCustom
+    ? req.config?.endpoints?.custom?.find(
+        (item) => normalizeEndpointName(item.name ?? '') === normalizeEndpointName(endpoint),
+      )
+    : undefined;
+  return (
+    resolveVision({
+      appConfig: req.config,
+      endpoint,
+      model: agent.model_parameters?.model ?? agent.model,
+      customEndpointConfig,
+      textOnly: agent.text_only ?? undefined,
+    }) !== false
+  );
+}
+
+/** Deduplicated `(provider, endpoint)` pairs for agents that read the image history. */
+function getImageReaders(
+  req: TurnCaller,
+  primary: ImageReader,
+  recipients?: Iterable<DocumentRecipient>,
+): ResolvedImageReader[] {
+  const candidates: ImageReader[] = [primary];
+  for (const recipient of recipients ?? []) {
+    if (recipient != null && (recipient.provider != null || recipient.endpoint != null)) {
+      candidates.push(recipient);
+    }
+  }
+  const readers: ResolvedImageReader[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const endpoint = normalizeImageEndpoint(candidate.endpoint, candidate.provider);
+    const provider = candidate.provider ?? endpoint ?? '';
+    if (!readsImages(req, { ...candidate, endpoint })) {
+      continue;
+    }
+    const key = `${provider}:${endpoint ?? ''}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    readers.push({ provider, endpoint });
+  }
+  return readers;
+}
+
+/** Returns the tightest per-image byte limit across every agent reading the image history. */
+function getLowestImageSizeLimit(
+  req: TurnCaller,
+  readers: readonly ResolvedImageReader[],
+): number | undefined {
+  const anthropicOnVertex = usesVertexAI(
+    req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig,
+  );
+  let lowest: number | undefined;
+  for (const { provider, endpoint } of readers) {
+    const configuredLimit = getConfiguredFileSizeLimit(req, {
+      provider: provider as Providers,
+      endpoint,
+      explicit: true,
+    });
+    const vertex = endpoint === EModelEndpoint.anthropic && anthropicOnVertex;
+    const limit = getImageSizeLimit(provider, configuredLimit, { endpoint, vertex });
+    if (limit != null && (lowest == null || limit < lowest)) {
+      lowest = limit;
+    }
+  }
+  return lowest;
+}
+
 /** Owns source selection, guarded reads, validation and provider-specific image formatting. */
 export async function encodeAndFormatImages(
   req: ImageCaller,
@@ -106,6 +211,14 @@ export async function encodeAndFormatImages(
     provider?: string;
     endpoint?: string;
     agentEndpoint?: string | null;
+    model?: string | null;
+    modelParameters?: { model?: string | null } | null;
+    modelOptions?: { model?: string | null } | null;
+    fallbackModel?: string | null;
+    vision?: boolean;
+    textOnly?: boolean | null;
+    /** The other agents that read the same history: chain, handoff and added conversation. */
+    recipients?: Iterable<DocumentRecipient>;
     imageDetail?: Agents.ImageDetail;
     onMissingFile?: MissingAttachmentHandler;
     onSentFile?: SentAttachmentHandler;
@@ -115,7 +228,7 @@ export async function encodeAndFormatImages(
 ): Promise<ImageResult> {
   const { provider, onMissingFile, onSentFile } = params;
   const endpoint = params.agentEndpoint ?? params.endpoint;
-  const effectiveEndpoint = endpoint === EModelEndpoint.agents ? provider : (endpoint ?? provider);
+  const effectiveEndpoint = normalizeImageEndpoint(endpoint, provider);
   const promises: Array<ImageEntry | Promise<ImageEntry>> = [];
   const encodingMethods: Record<string, ImageStrategy> = {};
   const result: ImageResult = { files: [], image_urls: [] };
@@ -124,6 +237,26 @@ export async function encodeAndFormatImages(
   if (!files?.length) {
     return result;
   }
+
+  const primaryModel =
+    params.modelParameters?.model ??
+    params.model ??
+    params.modelOptions?.model ??
+    params.fallbackModel;
+  const imageReaders = getImageReaders(
+    req,
+    {
+      provider,
+      endpoint: effectiveEndpoint,
+      model: primaryModel,
+      vision: params.vision,
+      text_only: params.textOnly,
+    },
+    params.recipients,
+  );
+  const requiresBase64 =
+    (effectiveEndpoint != null && base64Only.has(effectiveEndpoint)) ||
+    imageReaders.some((reader) => reader.endpoint != null && base64Only.has(reader.endpoint));
 
   /** A later synchronous throw abandons earlier in-flight reads; keep their rejections handled. */
   const track = (entry: Promise<ImageEntry>): Promise<ImageEntry> => {
@@ -175,7 +308,7 @@ export async function encodeAndFormatImages(
       throw new Error(`Encoding function not implemented for ${source}`);
     }
 
-    if (source !== FileSources.local && effectiveEndpoint && base64Only.has(effectiveEndpoint)) {
+    if (source !== FileSources.local && requiresBase64) {
       const entry = runGuardedEncode<ImageEntry>(file.bytes ?? 0, async () => {
         const [preparedFile, imageURL] = await preparePayload(req, file);
         const fetchTimeoutMs = getOutboundTimeoutMs(req.config, 'imageFetchMs');
@@ -198,20 +331,7 @@ export async function encodeAndFormatImages(
 
   const detail = params.imageDetail ?? req.body.imageDetail ?? ImageDetail.auto;
   const formattedImages = await Promise.all(promises);
-  const configuredFileSizeLimit = getConfiguredFileSizeLimit(req, {
-    provider: provider as Providers,
-    endpoint: effectiveEndpoint,
-    explicit: true,
-  });
-
-  // A named gateway has no known provider limit. Google can route to Vertex AI.
-  const limitsProvider =
-    provider === Providers.VERTEXAI && effectiveEndpoint === EModelEndpoint.google
-      ? provider
-      : (effectiveEndpoint ?? '');
-  const vertex =
-    effectiveEndpoint === EModelEndpoint.anthropic &&
-    usesVertexAI(req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig);
+  const effectiveLimit = getLowestImageSizeLimit(req, imageReaders);
 
   for (const [file, imageContent] of formattedImages) {
     if (missingFiles.has(file)) {
@@ -241,13 +361,7 @@ export async function encodeAndFormatImages(
     if (!isURL) {
       const imageBuffer = Buffer.from(imageContent, 'base64');
       mediaType = sniffImageMimeType(imageBuffer) ?? file.type;
-      const validation = await validateImage(
-        imageBuffer,
-        imageBuffer.length,
-        limitsProvider,
-        configuredFileSizeLimit,
-        { endpoint: effectiveEndpoint, vertex },
-      );
+      const validation = await validateImage(imageBuffer, imageBuffer.length, '', effectiveLimit);
       if (validation.limit != null) {
         throw new AttachmentSizeError(file.file_id, file.filename, validation.limit);
       }
