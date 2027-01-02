@@ -238,6 +238,120 @@ describe('markdown links', () => {
       'https://example.test/api/files/u2/f9/secret.csv',
     );
   });
+
+  it('jumps to footnotes, back-references, and headings inside the own answer under a base path', () => {
+    const base = document.createElement('base');
+    base.href = 'http://localhost/sub/';
+    document.head.append(base);
+    window.history.pushState({}, '', '/sub/c/chat-1');
+    const scrollIntoView = jest.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({ matches: true }) as typeof window.matchMedia;
+
+    const first = 'First answer[^1].\n\n[^1]: First note.';
+    const second = [
+      '## Overview',
+      '',
+      'Second answer[^1], see [Overview](#overview) or [Missing](#missing) and [Docs](https://example.test/docs).',
+      '',
+      '[^1]: Second note.',
+    ].join('\n');
+
+    try {
+      const { container } = render(
+        <MessagePartsHostProvider host={createMessagePartsHost({ useUser: () => user })}>
+          <MediaContext.Provider value={{}}>
+            <CodeBlockProvider>
+              <div className="markdown" data-testid="answer-1">
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownElements}>
+                  {first}
+                </ReactMarkdown>
+              </div>
+              <div className="markdown" data-testid="answer-2">
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownElements}>
+                  {second}
+                </ReactMarkdown>
+              </div>
+            </CodeBlockProvider>
+          </MediaContext.Provider>
+        </MessagePartsHostProvider>,
+      );
+
+      const answer1 = container.querySelector('[data-testid="answer-1"]') as HTMLElement;
+      const answer2 = container.querySelector('[data-testid="answer-2"]') as HTMLElement;
+      const fnRef2 = answer2.querySelector<HTMLAnchorElement>('a[data-footnote-ref]');
+      const fnBack2 = answer2.querySelector<HTMLAnchorElement>('a[data-footnote-backref]');
+      const fnItem2 = answer2.querySelector<HTMLLIElement>('li[id="user-content-fn-1"]');
+      const fnItem1 = answer1.querySelector<HTMLLIElement>('li[id="user-content-fn-1"]');
+      const heading2 = answer2.querySelector<HTMLHeadingElement>('h2');
+      const headingLink = screen.getByRole('link', { name: 'Overview' });
+      const missingLink = screen.getByRole('link', { name: 'Missing' });
+      const externalLink = screen.getByRole('link', { name: 'Docs' });
+
+      expect(fnRef2).not.toBeNull();
+      expect(fnBack2).not.toBeNull();
+      expect(fnItem2).not.toBeNull();
+      expect(fnItem1).not.toBeNull();
+      expect(fnRef2).toHaveAttribute('id', 'user-content-fnref-1');
+      expect(fnRef2).not.toHaveAttribute('target');
+      expect(fnBack2).not.toHaveAttribute('target');
+      expect(fnRef2?.href).toBe('http://localhost/sub/c/chat-1#user-content-fn-1');
+      expect(fnBack2?.href).toBe('http://localhost/sub/c/chat-1#user-content-fnref-1');
+      expect(externalLink).toHaveAttribute('target', '_blank');
+
+      const refClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      const jumpEvents: Event[] = [];
+      answer2.addEventListener('chat:anchor-jump', (e) => jumpEvents.push(e));
+      fnRef2!.dispatchEvent(refClick);
+      expect(refClick.defaultPrevented).toBe(true);
+      expect(jumpEvents).toHaveLength(1);
+      expect(fnItem2).toHaveFocus();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.instances[0]).toBe(fnItem2);
+      expect(scrollIntoView).toHaveBeenLastCalledWith(
+        expect.objectContaining({ behavior: 'instant' }),
+      );
+
+      const backClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      fnBack2!.dispatchEvent(backClick);
+      expect(backClick.defaultPrevented).toBe(true);
+      expect(fnRef2).toHaveFocus();
+      expect(fnItem2).not.toHaveAttribute('tabindex');
+      expect(scrollIntoView.mock.instances[1]).toBe(fnRef2);
+
+      window.history.pushState({}, '', '/sub/c/chat-2');
+      fireEvent.mouseDown(fnRef2!, { button: 1 });
+      expect(fnRef2?.href).toBe('http://localhost/sub/c/chat-2#user-content-fn-1');
+
+      const ctrlClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        ctrlKey: true,
+      });
+      fnRef2!.dispatchEvent(ctrlClick);
+      expect(ctrlClick.defaultPrevented).toBe(false);
+
+      const headingClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      headingLink.dispatchEvent(headingClick);
+      expect(headingClick.defaultPrevented).toBe(true);
+      expect(heading2).toHaveFocus();
+      expect(scrollIntoView.mock.instances[2]).toBe(heading2);
+
+      scrollIntoView.mockClear();
+      const missingClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      missingLink.dispatchEvent(missingClick);
+      expect(missingClick.defaultPrevented).toBe(true);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+      window.matchMedia = originalMatchMedia;
+      window.history.pushState({}, '', '/');
+      base.remove();
+    }
+  });
 });
 
 describe('markdown images, blocks and tables', () => {

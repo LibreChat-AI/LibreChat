@@ -12,10 +12,10 @@ import {
 } from '~/components/Chat/Messages/Content/rehype';
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
 import { cn, wrapVariable, defaultTextProps, extractVariableInfo } from '~/utils';
+import { PromptVariableGfm, PromptMarkdownLink } from '../editor/Markdown';
 import { useAuthContext, useLocalize, useSubmitMessage } from '~/hooks';
 import useEnterSubmit from '~/hooks/Input/useEnterSubmit';
 import { useRecordPromptUsage } from '~/data-provider';
-import { PromptVariableGfm } from '../editor/Markdown';
 
 type FieldType = 'text' | 'select';
 
@@ -168,7 +168,7 @@ export default function VariableForm({
             /** @ts-ignore */
             rehypePlugins={toRehypePlugins(rehypeModules, PROMPT_HIGHLIGHT)}
             /** @ts-ignore */
-            components={{ code: codeNoExecution, p: PromptVariableGfm }}
+            components={{ a: PromptMarkdownLink, code: codeNoExecution, p: PromptVariableGfm }}
             className="markdown prose light my-1 max-h-[50vh] max-w-full break-words"
           >
             {previewText}

@@ -1,5 +1,6 @@
-import { useRef, useCallback, useLayoutEffect } from 'react';
+import { useRef, useEffect, useCallback, useLayoutEffect } from 'react';
 import type { ReactNode, RefObject, UIEventHandler } from 'react';
+import { ANCHOR_JUMP } from '../../core/markdown/anchor';
 
 /** Bottom proximity (px) still treated as "following". Within it, new
  *  streamed content re-pins the pane; beyond it, the user has scrolled
@@ -56,6 +57,18 @@ export default function useFollowScroll<T extends HTMLElement>(
   const onScroll = useCallback<UIEventHandler<T>>((event) => {
     const el = event.currentTarget;
     followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_THRESHOLD_PX;
+  }, []);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) {
+      return;
+    }
+    const onAnchorJump = () => {
+      followRef.current = false;
+    };
+    el.addEventListener(ANCHOR_JUMP, onAnchorJump);
+    return () => el.removeEventListener(ANCHOR_JUMP, onAnchorJump);
   }, []);
 
   useLayoutEffect(() => {

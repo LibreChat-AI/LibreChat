@@ -275,6 +275,7 @@ export { default as useDownloadCode } from './components/parts/useDownloadCode';
 export type { CodeBlockProps } from './components/parts/CodeBlock';
 export type { CodeBarProps, RunCodeProps } from './components/parts/CodeBar';
 export { markdownElements, markdownPreviewElements } from './components/markdown/elements';
+export { toFragmentHref, fragmentLinkProps } from './components/markdown/anchor';
 export { sandboxUrlTransform } from './components/markdown/url';
 export { default as MarkdownBlocks } from './components/markdown/Blocks';
 export { default as MarkdownLite } from './components/markdown/Lite';

@@ -5,6 +5,7 @@ import type { Dispatch, MouseEvent, RefObject, SetStateAction } from 'react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ThrottledFunction } from './throttle';
 import { reconcileMessageContentLayout } from './messageLayout';
+import { ANCHOR_JUMP } from '../../core/markdown/anchor';
 import { LANDED, chatHeight, isMoving } from '../travel';
 import useScrollToRef from './useScrollToRef';
 import { heldActionsAtom } from '../seats';
@@ -129,6 +130,12 @@ export default function useMessageScrolling({
   const glideInterruptedRef = useRef(false);
   /** Stops waiting for the glide in flight to land, by its event and by its time. */
   const retireGlideRef = useRef<() => void>();
+  const isJumpingRef = useRef(false);
+  const retireJumpRef = useRef<() => void>();
+  const clearJump = useCallback(() => {
+    retireJumpRef.current?.();
+    isJumpingRef.current = false;
+  }, []);
   /** Seeded below zero rather than at 0 so the first event after mount is read as
    *  "no previous sample" instead of as a jump down from the top. Every
    *  programmatic move writes the position it left the thread at, so this stands
@@ -287,6 +294,9 @@ export default function useMessageScrolling({
     if (previousTop < 0) {
       return;
     }
+    if (isJumpingRef.current) {
+      return;
+    }
 
     const movingDown = top >= previousTop;
     const distance = distanceFromEnd();
@@ -326,6 +336,7 @@ export default function useMessageScrolling({
   }, [distanceFromEnd, getIsNearBottom, isRiding, rememberResting, setAbortScroll]);
 
   const scrollCallback = () => {
+    clearJump();
     reconcileMessageContentLayout(scrollableRef.current);
     isNearBottomRef.current = true;
     isStuckRef.current = true;
@@ -359,6 +370,8 @@ export default function useMessageScrolling({
     if (!scrollEl) {
       return;
     }
+    retireJumpRef.current?.();
+    isJumpingRef.current = false;
     if (behavior === 'smooth') {
       fingerRef.current = null;
     }
@@ -690,6 +703,7 @@ export default function useMessageScrolling({
      *  to the newest word leaves the ride vetoed with nothing left to lift it.
      *  Scrolling down is never an intent to abandon the stream. */
     const onWheel = (event: WheelEvent) => {
+      clearJump();
       fingerRef.current = null;
       if (event.deltaY < 0) {
         isStuckRef.current = false;
@@ -705,6 +719,7 @@ export default function useMessageScrolling({
     };
 
     const onTouchStart = (event: TouchEvent) => {
+      clearJump();
       fingerRef.current = { y: event.touches[0].clientY, up: false };
     };
     const onTouchMove = (event: TouchEvent) => {
@@ -718,7 +733,31 @@ export default function useMessageScrolling({
     };
     /** A touch presses first, so its own `touchstart` follows this and has the last word. */
     const dropFinger = () => {
+      clearJump();
       fingerRef.current = null;
+    };
+    const onAnchorJump = () => {
+      retireGlideRef.current?.();
+      isGlidingRef.current = false;
+      glideInterruptedRef.current = true;
+      isStuckRef.current = false;
+      settlingUntilRef.current = 0;
+      fingerRef.current = null;
+      suppressNextResizeFollowRef.current = true;
+      clearJump();
+      isJumpingRef.current = true;
+      const endJump = () => {
+        clearJump();
+        rememberScrollPosition();
+        rememberResting();
+      };
+      scrollEl.addEventListener('scrollend', endJump);
+      const timer = setTimeout(endJump, glideTimeout);
+      retireJumpRef.current = () => {
+        clearTimeout(timer);
+        scrollEl.removeEventListener('scrollend', endJump);
+        retireJumpRef.current = undefined;
+      };
     };
 
     scrollEl.addEventListener('wheel', onWheel, { passive: true });
@@ -726,16 +765,25 @@ export default function useMessageScrolling({
     scrollEl.addEventListener('touchmove', onTouchMove, { passive: true });
     scrollEl.addEventListener('pointerdown', dropFinger);
     scrollEl.addEventListener('keydown', dropFinger);
+    scrollEl.addEventListener(ANCHOR_JUMP, onAnchorJump);
     return () => {
+      clearJump();
       scrollEl.removeEventListener('wheel', onWheel);
       scrollEl.removeEventListener('touchstart', onTouchStart);
       scrollEl.removeEventListener('touchmove', onTouchMove);
       scrollEl.removeEventListener('pointerdown', dropFinger);
       scrollEl.removeEventListener('keydown', dropFinger);
+      scrollEl.removeEventListener(ANCHOR_JUMP, onAnchorJump);
     };
-  }, [setAbortScroll]);
+  }, [clearJump, rememberResting, rememberScrollPosition, setAbortScroll]);
 
-  useEffect(() => () => retireGlideRef.current?.(), []);
+  useEffect(
+    () => () => {
+      retireGlideRef.current?.();
+      retireJumpRef.current?.();
+    },
+    [],
+  );
 
   useEffect(() => {
     const drawn = drawnTreeRef.current;
