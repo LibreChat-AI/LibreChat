@@ -435,6 +435,70 @@ describe('a message the server does not run', () => {
     },
   );
 
+  it.each(['Stop', 'history'])(
+    'waits for both Stop and history when %s finishes first',
+    async (first) => {
+      const abort = gate();
+      const history = gate();
+      routes['POST /api/agents/chat/openAI'] = started('saved');
+      routes['POST /api/agents/chat/abort'] = { status: 500, held: abort.held };
+      const chat = await open('saved');
+      send('Hello');
+      await waitFor(() => expect(Stream.opened).toHaveLength(1));
+      const prompt = { ...saved[0], messageId: 'q2', parentMessageId: 'a1', text: 'Hello' };
+      const reply = { ...saved[1], messageId: 'a2', parentMessageId: 'q2', text: 'Done' };
+      await write({ created: true, message: prompt, turn: { responseMessageId: 'a2' } });
+      stop();
+      await settle();
+      routes['GET /api/messages/saved'] = { body: [...saved, prompt, reply], held: history.held };
+      await write({
+        final: true,
+        terminalStatus: 'complete',
+        conversation: { conversationId: 'saved' },
+        requestMessage: prompt,
+        responseMessage: reply,
+      });
+      await act(async () => (first === 'Stop' ? abort : history).open());
+      expect(chat.getSnapshot().status).toBe('loading');
+      await act(async () => (first === 'Stop' ? history : abort).open());
+      await ready(chat);
+      send('Next');
+      await waitFor(() => expect(posts()[1]?.body?.parentMessageId).toBe('a2'));
+      expect(texts()).toContain('Next');
+    },
+  );
+
+  it.each([false, true])(
+    'sends on the visible branch after Stop retry (saved reply: %s)',
+    async (kept) => {
+      const sibling = { ...saved[1], messageId: 'other', text: 'Other branch' };
+      routes['GET /api/messages/saved'] = { body: [...saved, sibling] };
+      routes['POST /api/agents/chat/openAI'] = started('saved');
+      routes['POST /api/agents/chat/abort'] = { status: 500 };
+      const chat = await open('saved');
+      fireEvent.click(await screen.findByRole('button', { name: 'com_ui_previous_sibling' }));
+      await screen.findByText('One');
+      send('Hello');
+      await waitFor(() => expect(Stream.opened).toHaveLength(1));
+      const prompt = { ...saved[0], messageId: 'q2', text: 'Hello', parentMessageId: 'a1' };
+      const reply = { ...saved[1], messageId: 'a2', parentMessageId: 'q2', text: 'Partial' };
+      await write({ created: true, message: prompt, turn: { responseMessageId: 'a2' } });
+      stop();
+      await screen.findByText('com_ui_chat_stop_failed');
+      Stream.opened[0].status = 0;
+      await act(async () => void Stream.opened[0].dispatchEvent(new Event('error')));
+      await ready(chat);
+      routes['POST /api/agents/chat/abort'] = { body: { success: true, aborted: 'saved' } };
+      routes['GET /api/messages/saved'] = {
+        body: [...saved, ...(kept ? [prompt, reply] : []), sibling],
+      };
+      send('Next');
+      await waitFor(() => expect(posts()[1]?.body?.text).toBe('Next'));
+      expect(posts()[1].body?.parentMessageId).toBe(kept ? 'a2' : 'a1');
+      expect(texts()).toContain('Next');
+    },
+  );
+
   it('reads the saved chat when a late stream has already ended', async () => {
     const answer = gate();
     routes['POST /api/agents/chat/openAI'] = { ...started('saved'), held: answer.held };

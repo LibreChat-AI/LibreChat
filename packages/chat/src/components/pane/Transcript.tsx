@@ -29,6 +29,7 @@ import {
 } from './rerun';
 import { isStartRefusal, parseSSEErrorData, getSSEErrorText } from '../../core/resumable/errors';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
+import { buildThreadIndex, resolveThreadRows } from '../../core/thread';
 import { toStartGenerationError } from '../../core/resumable/start';
 import { siblingIdxFamily, siblingKey } from '../../react/thread';
 import { withdrawnTurnMessages } from '../../core/turns/prepare';
@@ -363,6 +364,21 @@ function createFlag<T>(initial: T): Flag<T> {
   };
 }
 
+/** Stop and history reads can overlap. Each releases only its own hold on the composer. */
+function createRefresh() {
+  const busy = createFlag(false);
+  let pending = 0;
+  return {
+    get: busy.get,
+    subscribe: busy.subscribe,
+    begin() {
+      pending++;
+      busy.set(true);
+      return () => busy.set(--pending > 0);
+    },
+  };
+}
+
 function Recovery({
   backend,
   id,
@@ -405,7 +421,7 @@ function Recovery({
   const [attachments, setAttachments] = useState<ReadonlyMap<string, TAttachment[]>>(
     () => new Map(),
   );
-  const [refreshing] = useState(() => createFlag(false));
+  const [refreshing] = useState(createRefresh);
   const [failed, setFailed] = useState(false);
   const [run] = useState(() => createFlag<StopState>('running'));
   const phase = useSyncExternalStore(run.subscribe, run.get, run.get);
@@ -493,7 +509,8 @@ function Recovery({
     async function reconcile(probingReplacement = false, targetId?: string, keepOnError = false) {
       const conversation = targetId ?? follow.conversationId;
       if (disposed || conversation === Constants.NEW_CONVO) return;
-      refreshing.set(true);
+      const release = refreshing.begin();
+      const owner = opened;
       setFailed(false);
       setUnreadError(undefined);
       try {
@@ -509,7 +526,7 @@ function Recovery({
                 (data) => ({ data, isError: false, error: undefined }),
                 (error: unknown) => ({ data: undefined, isError: true, error }),
               ));
-        if (disposed) return;
+        if (disposed || owner !== opened) return;
         if (result.isError || !result.data) {
           if (persisted.length === 0 && statusOf(result.error) === 404) {
             if (probingReplacement) return true;
@@ -549,7 +566,7 @@ function Recovery({
           setFailed(true);
         }
       } finally {
-        if (!disposed) refreshing.set(false);
+        release();
       }
     }
     /**
@@ -1009,7 +1026,7 @@ function Recovery({
       // A detached Stop publishes onFinish before stop() resolves. The waiting send
       // must own the reload so it cannot race the previous turn's saved messages.
       const settle = retrying || follow.conversationId === Constants.NEW_CONVO;
-      refreshing.set(true);
+      const release = refreshing.begin();
       const stopping = (async () => {
         try {
           const result = await follow.stop();
@@ -1041,7 +1058,7 @@ function Recovery({
         }
       })().finally(() => {
         if (halting.current === stopping) halting.current = undefined;
-        if (!disposed) refreshing.set(false);
+        release();
       });
       halting.current = stopping;
       return stopping;
@@ -1089,8 +1106,13 @@ function Recovery({
         const ready = await halt.current();
         if (!ready || !idle()) return busy();
         if (typeof parent !== 'string') {
-          parentMessageId =
-            chat.messages[chat.messages.length - 1]?.messageId ?? Constants.NO_PARENT;
+          const rows = resolveThreadRows(
+            buildThreadIndex(chat.messages),
+            siblingKey(id),
+            (key) => store.get(siblingIdxFamily(key)),
+            null,
+          );
+          parentMessageId = rows[rows.length - 1]?.message.messageId ?? Constants.NO_PARENT;
         } else if (
           parent !== Constants.NO_PARENT &&
           !chat.messages.some((row) => row.messageId === parent)
@@ -1145,7 +1167,7 @@ function Recovery({
         ),
       stop: () => void halt.current().catch(() => undefined),
     };
-  }, [chat, refreshing, run]);
+  }, [chat, id, refreshing, run, store]);
   /* The same tree before the chat is there as after: another one would mount every row twice. */
   return (
     <Live
@@ -1241,7 +1263,7 @@ function Live({
   initial: TMessage[];
   watcher?: Watcher;
   attachments: ReadonlyMap<string, TAttachment[]>;
-  refreshing: Flag;
+  refreshing: ReturnType<typeof createRefresh>;
   failed: boolean;
   stopFailed: boolean;
   unreadError?: unknown;
