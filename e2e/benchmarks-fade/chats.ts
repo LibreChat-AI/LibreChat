@@ -29,7 +29,9 @@ export const CONVOS: BenchChat[] = (process.env.FADE_PERF_CHATS ?? '')
   .filter(Boolean)
   .map((file, index) => ({ file, id: randomUUID(), title: `Fade bench ${index + 1}` }));
 
-export const chatName = (chat: BenchChat): string => chat.file.split('/').pop() ?? chat.id;
+/** The file name of an export path, whichever separator the host that wrote it used. */
+export const chatName = (chat: BenchChat): string =>
+  chat.file.split(/[\\/]/).filter(Boolean).pop() ?? chat.id;
 
 function flatten(messages: ExportedMessage[], out: ExportedMessage[] = []): ExportedMessage[] {
   for (const message of messages) {
