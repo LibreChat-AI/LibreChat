@@ -1040,7 +1040,8 @@ $Tests.refused_copy_deletes_nothing = {
     Write-Text $hook "$how`n& '$Shell' -NoProfile -ExecutionPolicy Bypass -File '$Commands/librechat-command.ps1' stop --dir '$copy' *> '$Root/during'`n"
     Invoke-Lc @('backup', "$out/x.zip") @{ STUB_DURING = '*pg_dump*'; STUB_DURING_RUN = "`"$Shell`" -NoProfile -ExecutionPolicy Bypass -File `"$hook`"" }
     Assert-Exit 0 'the backup in the original'; Assert-True (Test-Path -LiteralPath "$out/x.zip") 'its archive'
-    Assert-True (Read-Text "$Root/during").Contains("is a copy of $D") 'stop in the copy'
+    # PowerShell 5.1 breaks this text at the width of the window.
+    Assert-True ((Read-Text "$Root/during") -replace '\s').Contains("is a copy of $D" -replace '\s') "stop in the copy (it said: $(Read-Text "$Root/during"))"
 }
 $Tests.moved_folder = {
     $place = Join-Path $H 'new place'
