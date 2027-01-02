@@ -2,14 +2,16 @@ import { toolCauses } from 'librechat-data-provider';
 import type { ToolResults, ToolResultsPage, ToolResultsParams } from 'librechat-data-provider';
 import type { createUsageModel } from '~/models/usage';
 import type { CallScope } from './usageCalls';
-import { agentCalls, callName } from './usageCalls';
-import { usagePartition } from './usageScope';
+import { callFilter, callName } from './usageCalls';
 
 /** Below this many calls a share says little, so such tools come last when sorted by it. */
 const FEW = 20;
 
 export type ToolReport = CallScope &
-  Required<Pick<ToolResultsParams, 'page' | 'order'>> & { limit: number };
+  Required<Pick<ToolResultsParams, 'page' | 'order'>> & {
+    limit: number;
+    configured?: readonly string[];
+  };
 
 const counts = ['uses', ...toolCauses];
 const sums = Object.fromEntries(counts.map((field) => [field, { $sum: '$' + field }]));
@@ -18,19 +20,12 @@ const shown = Object.fromEntries(['users', ...counts].map((field) => [field, 1])
 /** The tools with calls in the period, those that most often gave no result first. */
 export async function rankTools(
   model: ReturnType<typeof createUsageModel>,
-  { tenantId, start, end, now, limit, page, order, agentId, selection }: ToolReport,
+  input: ToolReport,
 ): Promise<Omit<ToolResultsPage, 'partial'>> {
+  const { limit, page, order, agentId, selection } = input;
   const rows = await model.aggregate<ToolResults>(
     [
-      {
-        $match: {
-          tenantId: usagePartition(tenantId),
-          kind: agentId ? 'call' : 'tool',
-          ...(agentId && agentCalls(agentId)),
-          day: { $gte: start, $lt: end },
-          expiresAt: { $gt: now },
-        },
-      },
+      { $match: { ...callFilter(input), kind: agentId ? 'call' : 'tool' } },
       ...(agentId
         ? [
             {

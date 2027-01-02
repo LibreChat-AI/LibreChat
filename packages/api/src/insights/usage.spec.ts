@@ -382,6 +382,7 @@ describe('selected usage', () => {
       {
         tools: [
           'memory',
+          'execute_code',
           Constants.mcp_all + Constants.mcp_delimiter + 'My Server',
           'lookup_action_data---test',
           'get_action_old',
@@ -392,7 +393,13 @@ describe('selected usage', () => {
         skills: [String(skill), String(other)],
       },
     );
-    const saved = ['set_memory', 'lookup_action_data_test', 'find_mcp_Index', 'read_mcp_My_Server'];
+    const saved = [
+      'bash_tool',
+      'set_memory',
+      'lookup_action_data_test',
+      'find_mcp_Index',
+      'read_mcp_My_Server',
+    ];
     for (const itemId of [
       ...saved,
       'read_mcp_Price',
@@ -415,6 +422,126 @@ describe('selected usage', () => {
       { name: OTHER_TOOLS, uses: 3 },
       ...saved.sort().map((name) => ({ name, uses: 1 })),
     ]);
+  });
+
+  it('returns the displayed model, people and conversation fields for one agent', async () => {
+    const current = new Date(Date.now() - 86400000);
+    const earlier = new Date(current.getTime() - 28 * 86400000);
+    for (const [conversationId, createdAt, actor] of [
+      ['current', current, viewer],
+      ['earlier', earlier, member],
+    ] as const) {
+      const row = { tenantId, conversationId, createdAt, user: String(actor) };
+      await mongoose.models.User.collection.insertOne({
+        _id: actor,
+        tenantId,
+        name: conversationId,
+        email: conversationId + '@example.com',
+      });
+      const { insertedId } = await mongoose.models.Message.collection.insertOne({
+        ...row,
+        messageId: conversationId,
+        model: 'agent_a',
+        tokenCount: 15,
+        isCreatedByUser: actor === member,
+      });
+      await mongoose.models.Conversation.collection.insertOne({
+        ...row,
+        agent_id: 'agent_a',
+        isTemporary: false,
+        messages: [insertedId],
+      });
+    }
+    const read = async (role: string) => {
+      const client = request(usageServer({ ...user, role }));
+      const query = '?scope=agents&agentIds=agent_a&range=7d';
+      const dashboard = await client.get('/dashboard' + query).expect(200);
+      const list = await client.get('/conversations' + query).expect(200);
+      return { dashboard: dashboard.body, list: list.body };
+    };
+    const admin = await read(SystemRoles.ADMIN);
+    expect(admin.dashboard.models).toMatchObject([{ totalTokens: 15 }]);
+    expect(admin.dashboard.churnedUsers).toMatchObject([{ firstSeen: earlier.toISOString() }]);
+    expect(admin.dashboard.topAgents).toMatchObject([{ id: 'agent_a' }]);
+    expect(admin.list).toMatchObject({ total: 1, conversations: [{ agentId: 'agent_a' }] });
+
+    const { dashboard, list } = await read(SystemRoles.USER);
+    expect(dashboard.models).toEqual([{ model: 'Support helper', messages: 1, cost: null }]);
+    expect(dashboard.topAgents).toEqual([]);
+    expect(dashboard.churnedUsers).toMatchObject([
+      { name: 'earlier', lastSeen: earlier.toISOString() },
+    ]);
+    expect(dashboard.churnedUsers[0]).not.toHaveProperty('firstSeen');
+    expect(list).toEqual({
+      pages: 1,
+      conversations: [expect.objectContaining({ conversationId: 'current', totalTokens: 15 })],
+    });
+    expect(list.conversations[0]).not.toHaveProperty('agentId');
+  });
+
+  it('matches whole servers across delimiters in tool names and groups ambiguous calls', async () => {
+    const agentId = 'agent_a';
+    const db = createMethods(mongoose);
+    const select = (server: string) =>
+      mongoose.models.Agent.updateOne(
+        { tenantId, id: agentId },
+        { tools: [Constants.mcp_all + Constants.mcp_delimiter + server] },
+      );
+    const name = 'gitlab-get_mcp_server_version_mcp_gitlab';
+    const overlap = 'search_mcp_a_mcp_gitlab';
+    for (const itemId of [name, overlap]) {
+      for (let n = 0; n < 6; n++) {
+        await db.recordItemUsage({
+          tenantId,
+          agentId,
+          userId: user.id,
+          kind: 'call',
+          secret: 'test',
+          itemId,
+          at: new Date(Date.now() - (1 + (n % 3)) * 86400000),
+          cause: 'failed',
+          fault: 'auth',
+        });
+      }
+    }
+    const add = (serverName: string, tenant = tenantId) =>
+      mongoose.models.MCPServer.create({ tenantId: tenant, author: owner, config: {}, serverName });
+    await add('a mcp gitlab');
+    await add('server_version_mcp_gitlab', 'two');
+    const config = { gitlab: { url: 'https://example.com/mcp' } };
+    const read = async (view: string, configured: AppConfig['mcpConfig'] = config) =>
+      (
+        await request(usageServer(user, undefined, configured))
+          .get(url(view) + agentId)
+          .expect(200)
+      ).body.items;
+    await select('gitlab');
+    expect(await read('tools')).toMatchObject([
+      { name: OTHER_TOOLS, uses: 6 },
+      { name, uses: 6 },
+    ]);
+    expect(await read('fixes')).toEqual(
+      expect.arrayContaining([
+        { reason: 'other', count: 6, calls: 6 },
+        expect.objectContaining({
+          tool: 'gitlab-get_mcp_server_version',
+          server: 'gitlab',
+          count: 6,
+        }),
+      ]),
+    );
+    await select('a mcp gitlab');
+    expect(await read('tools')).toMatchObject([{ name: OTHER_TOOLS, uses: 12 }]);
+    expect(await read('fixes')).toEqual([{ reason: 'other', count: 12, calls: 12 }]);
+    expect(await read('tools', {})).toMatchObject([
+      { name: OTHER_TOOLS, uses: 6 },
+      { name: overlap, uses: 6 },
+    ]);
+    expect(await read('fixes', {})).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tool: 'search', server: 'a_mcp_gitlab', count: 6 }),
+      ]),
+    );
   });
 
   it('shows selected run totals and adds daily detail at five users', async () => {

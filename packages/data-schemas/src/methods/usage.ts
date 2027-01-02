@@ -20,12 +20,12 @@ import type { StoredKind } from '~/models/usage';
 import type { ToolReport } from './usageTools';
 import type { Catalog } from './usageCatalog';
 import { createUsageModel, createUsageCoverageModel } from '~/models/usage';
+import { agentCalls, callFilter, groupCalls } from './usageCalls';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createConversationModel } from '~/models/convo';
-import { agentCalls, groupCalls } from './usageCalls';
+import { endings, usageCatalog } from './usageCatalog';
 import { createAgentModel } from '~/models/agent';
 import { createSkillModel } from '~/models/skill';
-import { usageCatalog } from './usageCatalog';
 import { usagePartition } from './usageScope';
 import { agentChats } from './insightsScope';
 import { rankTools } from './usageTools';
@@ -552,12 +552,46 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     };
   };
 
+  /** Expand whole servers against the keys in this report only. With several
+   * possible boundaries, keep a name only when a single live server matches. */
+  async function resolveSelection(input: CallScope & Partial<Pick<Catalog, 'configured'>>) {
+    const { selection, agentId } = input;
+    if (!agentId || !selection?.servers.length) return { selection };
+    const rows = await model.aggregate<{ _id: string }>(
+      [{ $match: callFilter(input) }, { $group: { _id: '$itemId' } }],
+      { allowDiskUse: true },
+    );
+    const selected = new Set(selection.servers);
+    const names = new Set(selection.names);
+    const candidates = new Map<string, string[]>();
+    for (const { _id } of rows) {
+      const tool = _id.slice(agentId.length + 1);
+      const suffixes = endings(tool);
+      if (!names.has(tool) && !suffixes.some((server) => selected.has(server))) continue;
+      if (suffixes.length === 1) names.add(tool);
+      else if (suffixes.length > 1) candidates.set(tool, suffixes);
+    }
+    const known = new Set(
+      await serverNames({ ...input, configured: input.configured ?? [] }, [...candidates.keys()]),
+    );
+    const servers = new Set<string>();
+    for (const [tool, suffixes] of candidates) {
+      // splitMCPToolKey chooses the longest known suffix. A wildcard cannot
+      // settle a tie between two servers, even if one has a longer name.
+      const matches = suffixes.filter((server) => known.has(server));
+      if (matches.length === 1 && selected.has(matches[0])) names.add(tool);
+      if (names.has(tool) && matches.length) servers.add(matches[0]);
+    }
+    return { selection: { ...selection, names: [...names] }, servers: [...servers] };
+  }
+
   async function getUsageCalls(input: CallScope & Pick<Catalog, 'configured'>) {
-    const calls = await groupCalls(model, input);
+    const resolved = await resolveSelection(input);
+    const calls = await groupCalls(model, { ...input, selection: resolved.selection });
     const missed = calls.filter(({ agentId, misses }) => agentId && misses.length > 0);
     const [agents, servers] = await Promise.all([
       agentNames(input, [...new Set(missed.map(({ agentId }) => agentId))]),
-      serverNames(input, [...new Set(calls.map(({ tool }) => tool))]),
+      resolved.servers ?? serverNames(input, [...new Set(calls.map(({ tool }) => tool))]),
     ]);
     return { calls, agents, servers };
   }
@@ -572,7 +606,10 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     resolveUsageItem,
     getUsageComparison,
     getUsageSections,
-    getToolResults: (input) => rankTools(model, input),
+    getToolResults: async (input) => {
+      const { selection } = await resolveSelection(input);
+      return rankTools(model, { ...input, selection });
+    },
     getUsageCalls,
     getUsageAgentTools,
     recordItemUsage,

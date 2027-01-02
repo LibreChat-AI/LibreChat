@@ -29,7 +29,7 @@ const resources = {
 };
 
 /** The names a tool's server can have. Both halves of a tool's name may hold the delimiter. */
-function endings(tool: string): string[] {
+export function endings(tool: string): string[] {
   const parts = tool.split(Constants.mcp_delimiter);
   return parts.slice(1).map((_, i) => parts.slice(i + 1).join(Constants.mcp_delimiter));
 }

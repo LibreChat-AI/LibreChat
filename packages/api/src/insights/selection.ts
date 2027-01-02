@@ -1,4 +1,4 @@
-import { Constants, AgentCapabilities, normalizeServerName } from 'librechat-data-provider';
+import { Tools, Constants, AgentCapabilities, normalizeServerName } from 'librechat-data-provider';
 import type { UsageMethods } from '@librechat/data-schemas';
 import { SUBSCRIBE_TOOL_NAMES } from '~/agents/events/names';
 import { AGENT_BUILDER_TOOL_NAMES } from '~/agents/builder';
@@ -27,8 +27,8 @@ export function selectedTools(agent: Awaited<ReturnType<UsageMethods['getUsageAg
     toolOptions: agent.options,
     skillsAvailable: agent.skills,
     skillAuthoringAvailable: agent.authoring,
-    codeExecutionAvailable: tools.includes(AgentCapabilities.execute_code),
-    memoryAvailable: tools.includes(AgentCapabilities.memory),
+    codeExecutionAvailable: tools.includes(Tools.execute_code),
+    memoryAvailable: tools.includes(Tools.memory),
     deferredToolsAvailable: true,
     programmaticToolsAvailable: true,
     backgroundToolsAvailable: true,

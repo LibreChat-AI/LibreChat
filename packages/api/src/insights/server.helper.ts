@@ -1,11 +1,17 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import { createMethods, createModels, tenantStorage } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { InsightsAccessUser } from './access';
+import { createInsightsHandler, createInsightsConversationsHandler } from './handlers';
 import { createInsightsAccessResolver } from './access';
 import { createUsageHandler } from './usage';
 
-export function usageServer(user: InsightsAccessUser, settings = { usageStats: true }) {
+export function usageServer(
+  user: InsightsAccessUser,
+  settings = { usageStats: true },
+  mcpConfig?: AppConfig['mcpConfig'],
+) {
   const db = createMethods(mongoose);
   const isInsightsEnabled = () => true;
   const resolveAccess = createInsightsAccessResolver({
@@ -13,18 +19,23 @@ export function usageServer(user: InsightsAccessUser, settings = { usageStats: t
     isInsightsEnabled,
     getAgents: async (filter, select) => mongoose.models.Agent.find(filter, select).lean().exec(),
   });
-  const handler = createUsageHandler({ ...db, isInsightsEnabled, resolveAccess });
+  const deps = { ...db, isInsightsEnabled, resolveAccess };
   const app = express();
-  app.get('/:view', (req, res) =>
-    tenantStorage.run({ tenantId: user.tenantId }, () =>
-      handler(
-        Object.assign(req, { user, config: { interfaceConfig: settings } }) as Parameters<
-          typeof handler
-        >[0],
-        res,
+  const route = (path: string, handler: ReturnType<typeof createUsageHandler>) =>
+    app.get(path, (req, res) =>
+      tenantStorage.run({ tenantId: user.tenantId }, () =>
+        handler(
+          Object.assign(req, {
+            user,
+            config: { interfaceConfig: settings, mcpConfig },
+          }) as Parameters<typeof handler>[0],
+          res,
+        ),
       ),
-    ),
-  );
+    );
+  route('/dashboard', createInsightsHandler(deps));
+  route('/conversations', createInsightsConversationsHandler(deps));
+  route('/:view', createUsageHandler(deps));
   return app;
 }
 

@@ -16,33 +16,31 @@ export function agentCalls(agentId: string): {
   };
 }
 
+export function callFilter({
+  tenantId,
+  start,
+  end,
+  now,
+  agentId,
+}: CallScope): Record<string, unknown> {
+  return {
+    tenantId: usagePartition(tenantId),
+    kind: 'call',
+    ...(agentId && agentCalls(agentId)),
+    day: { $gte: start, $lt: end },
+    expiresAt: { $gt: now },
+  };
+}
+
 /** Use the same key before either report groups, sorts or pages the calls. */
 export function callName(
   agentId: string,
   selection?: CallScope['selection'],
 ): Record<string, object> {
   const name = { $substrBytes: ['$itemId', Buffer.byteLength(agentId + '/'), -1] };
-  if (!selection) return name;
-  const exact = { $in: [name, { $literal: selection.names }] };
-  if (!selection.servers.length) return { $cond: [exact, name, OTHER_TOOLS] };
-  // Match the entire suffix after the first delimiter. A longer server name
-  // ending in a saved name must not count as that server.
-  const delimiter = Constants.mcp_delimiter;
-  const index = { $indexOfBytes: [name, delimiter] };
-  const server = {
-    $cond: [
-      { $gt: [index, 0] },
-      { $substrBytes: [name, { $add: [index, delimiter.length] }, -1] },
-      '',
-    ],
-  };
-  return {
-    $cond: [
-      { $or: [exact, { $in: [server, { $literal: selection.servers }] }] },
-      name,
-      OTHER_TOOLS,
-    ],
-  };
+  return selection
+    ? { $cond: [{ $in: [name, { $literal: selection.names }] }, name, OTHER_TOOLS] }
+    : name;
 }
 
 export type CallScope = {
@@ -84,19 +82,12 @@ const days = Object.fromEntries(
 /** The calls of a period by agent and tool, with the days on which each kind of miss happened. */
 export async function groupCalls(
   model: ReturnType<typeof createUsageModel>,
-  { tenantId, start, end, now, agentId, selection }: CallScope,
+  scope: CallScope,
 ): Promise<CallGroup[]> {
+  const { agentId, selection } = scope;
   const rows = await model.aggregate<Sums>(
     [
-      {
-        $match: {
-          tenantId: usagePartition(tenantId),
-          kind: 'call',
-          ...(agentId && agentCalls(agentId)),
-          day: { $gte: start, $lt: end },
-          expiresAt: { $gt: now },
-        },
-      },
+      { $match: callFilter(scope) },
       {
         $group: {
           _id: agentId ? callName(agentId, selection) : '$itemId',

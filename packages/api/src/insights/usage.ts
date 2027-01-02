@@ -93,7 +93,10 @@ export function createUsageHandler(deps: Deps) {
       const admin = hasAdminInsights(user.role, insights.enabled, deps.isInsightsEnabled());
       const scope = {
         tenantId: user.tenantId,
-        configured: admin || view === 'fixes' ? Object.keys(req.config?.mcpConfig ?? {}) : [],
+        configured:
+          admin || view === 'fixes' || view === 'tools'
+            ? Object.keys(req.config?.mcpConfig ?? {})
+            : [],
       };
       const now = new Date();
       const retention = config.usageStatsRetentionDays ?? 90;
@@ -191,7 +194,7 @@ export function createUsageHandler(deps: Deps) {
         const [results, since] = await Promise.all([
           loadSelection().then((selection) =>
             deps.getToolResults({
-              tenantId,
+              ...scope,
               agentId,
               ...window,
               now,
