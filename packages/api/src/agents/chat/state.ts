@@ -38,6 +38,13 @@ export interface ChatTurnState {
   readonly project?: EventProjectFence;
   /** Where the run's code executes, as agent setup decided it. */
   readonly codeEnvironment?: ConversationCodeEnvironmentDecision;
+  /** How a chat without a saved agent searches its files (`createFileSearch`). */
+  readonly fileSearch?: {
+    /** A model that nobody chose for gets the tool. */
+    readonly offered: boolean;
+    /** The prompt gets the text of the files. */
+    readonly fullContext: boolean;
+  };
   /** Credits the turn holds against its owner's balance, which a pause records. */
   readonly heldCredits?: number;
   /** The reservation that holds them, which the turn's charges lower. */

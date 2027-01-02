@@ -1,8 +1,9 @@
 /* eslint jest/expect-expect: ["warn", { "assertFunctionNames": ["expect", "refused"] }] */
 import { renderHook } from '@testing-library/react';
-import { FileSources, EModelEndpoint, mergeFileConfig } from 'librechat-data-provider';
+import { Constants, FileSources, EModelEndpoint, mergeFileConfig } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
+import { getFileSearchChoice, setFileSearchChoice } from '~/utils/choices';
 import useAttachExisting from '../useAttachExisting';
 
 /**
@@ -121,6 +122,13 @@ describe('useAttachExisting', () => {
     expect(mockSetEphemeralAgent).toHaveBeenCalledTimes(1);
     const update = mockSetEphemeralAgent.mock.calls[0][0] as (prev: object) => object;
     expect(update({ execute_code: true })).toEqual({ execute_code: true, file_search: true });
+  });
+
+  it('keeps file search on for a file attached after it was switched off', () => {
+    setFileSearchChoice(Constants.NEW_CONVO, false);
+    attach(file({ metadata: { searchDestination: true } }));
+    expect(mockSetEphemeralAgent).toHaveBeenCalledTimes(1);
+    expect(getFileSearchChoice(Constants.NEW_CONVO)?.enabled).toBe(true);
   });
 
   it('leaves file search alone for a saved agent, a plain file or a disabled capability', () => {

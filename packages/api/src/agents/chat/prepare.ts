@@ -6,7 +6,7 @@ import {
   resolveSpecUserToggle,
   resolveSpecSkillsEnabled,
 } from 'librechat-data-provider';
-import type { Agent, TModelSpec, TEndpointOption } from 'librechat-data-provider';
+import type { Agent, TModelSpec, TConversation, TEndpointOption } from 'librechat-data-provider';
 import type { AppConfig, ConversationMethods } from '@librechat/data-schemas';
 import type {
   SkillIds,
@@ -31,6 +31,7 @@ import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { ChatSubagentRun, SubagentDeps } from './subagents';
 import type { getCustomEndpointConfig } from '~/app/config';
+import type { FileSearchDb, RagSettings } from './search';
 import type { SubagentCodeRouting } from '~/code/targets';
 import type { MCPStrictDeps } from '~/agents/remote/mcp';
 import type { SkillAccessDeps } from '~/skills/access';
@@ -65,6 +66,7 @@ import { findModelSpecByName } from '~/modelSpecs';
 import { resolveSender } from '~/agents/sender';
 import { prepareSubagents } from './subagents';
 import { readEventBinding } from './origin';
+import { createFileSearch } from './search';
 import { createChatTools } from './tools';
 
 type MCPAuthMap = Record<string, Record<string, string>>;
@@ -78,6 +80,8 @@ export interface ChatAgentContext extends ChatToolContext {
 
 /** The agent and the options the route resolved for the turn. Setup takes `agent` out. */
 export type ChatEndpointOption = Partial<TEndpointOption> & {
+  /** The second model of a comparison chat. */
+  addedConvo?: TConversation | null;
   model_parameters: { model?: string | null; modelLabel?: string | null };
 };
 
@@ -95,6 +99,8 @@ export interface ChatRun
   requestFiles: NonNullable<InitializeAgentParams['requestFiles']>;
   /** The conversation's skills badge, as the user left it. */
   skillsToggle?: boolean;
+  /** Its File Search switch, as the user left it. */
+  fileSearchToggle?: boolean;
   /** The turn is already in flight, so linked prompts are not counted again. */
   isResume?: boolean;
   /** Binds the resolved agent to a handed-off turn before anything is loaded for it. */
@@ -132,6 +138,7 @@ export type ChatRunMethods = Pick<
 > &
   Pick<ResolveChatProjectContextDeps, 'getProjectFiles'> &
   Pick<LoadSkillStatesParams, 'getUserById'> &
+  FileSearchDb &
   ProjectsAccessDeps &
   ProjectGrantDeps &
   MCPStrictDeps;
@@ -151,6 +158,7 @@ export interface ChatRunDeps
     | 'resolveLinkedInstructions'
   > {
   db: ChatRunMethods;
+  rag: RagSettings;
   /** The tool wiring's own dependencies. The run's files are also told the turn's files. */
   tools: Omit<ChatToolsDeps<ChatAgentContext>, 'createRunFiles'> & {
     createRunFiles: (
@@ -269,6 +277,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     requestFiles,
     endpointOption,
     foregroundRunId,
+    fileSearchToggle,
   } = run;
   const { db, skills } = deps;
   const { user, config: appConfig } = scope;
@@ -365,15 +374,43 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     );
 
   const selectedModelSpec = findModelSpecByName({ list: modelSpecs }, endpointOption.spec) ?? null;
+  /** Where the files of the thread are looked up from. A resumed turn starts at its own reply,
+   *  which was saved at the pause with the files the turn had made by then. */
+  const threadParentId = (isResume && foregroundRunId) || scope.body.parentMessageId;
+  const fileSearch = createFileSearch({
+    scope,
+    rag: deps.rag,
+    toggle: fileSearchToggle,
+    modelSpec: selectedModelSpec,
+    endpoint: endpointOption.endpoint,
+    compares: endpointOption.addedConvo != null,
+  });
+  const admit = () => {
+    const project = resolveProjectContext();
+    return Promise.all([
+      validatePrimaryAgent(),
+      requestConversationPromise,
+      project,
+      fileSearch.find(
+        {
+          project,
+          requestFiles,
+          conversationId,
+          parentMessageId: threadParentId,
+          conversation: requestConversationPromise,
+        },
+        db,
+      ),
+    ]);
+  };
   /** Settles where the run's code executes and which skills an unsaved agent has. */
   const settle = async (
-    [primaryAgent, requestConversation, chatProjectContext]: [
-      Agent,
-      Awaited<typeof requestConversationPromise>,
-      Awaited<ReturnType<typeof resolveProjectContext>>,
-    ],
-    { codeEnvAvailable, accessibleSkillIds, statefulSessionsAvailable }: RunAccess,
+    [primaryAgent, requestConversation, chatProjectContext, searchable]: Awaited<
+      ReturnType<typeof admit>
+    >,
+    access: RunAccess,
   ) => {
+    const { codeEnvAvailable, accessibleSkillIds, statefulSessionsAvailable } = access;
     /** Preserve the owner-scoped fallback for loaders that share this request. */
     scope.resolvedConversation = requestConversation;
     scope.chatProjectContext = chatProjectContext;
@@ -416,6 +453,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       scope.body.codeWorkspaces = codeEnvironmentDecision.codeWorkspaces;
     }
     delete endpointOption.agent;
+    fileSearch.settle(primaryAgent, searchable, access.fileSearchAvailable === true);
 
     // A key's event run is refused, rather than run without, an MCP server that does not load
     // when its key or the deployment says so.
@@ -454,9 +492,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       agent: primaryAgent,
       modelSpec: selectedModelSpec,
       requestBody: runtimeRequestBody,
-      /** Where the files of the thread are looked up from. A resumed turn starts at its own reply,
-       *  which was saved at the pause with the files the turn had made by then. */
-      parentMessageId: (isResume && foregroundRunId) || scope.body.parentMessageId,
+      parentMessageId: threadParentId,
       /**
        * Skill names the user invoked via the `$` popover for this turn. Only flows
        * to the primary agent — handoff agents are follow-up turns that don't see
@@ -503,8 +539,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       user: { id: user.id, role: user.role },
     },
     {
-      admit: () =>
-        Promise.all([validatePrimaryAgent(), requestConversationPromise, resolveProjectContext()]),
+      admit,
       settle,
       skills: {
         getUserById: db.getUserById,

@@ -150,6 +150,7 @@ const {
   getLatestEventActorSummary,
   createAgentEventActorSummary,
   normalizeAgentEventActorSummary,
+  usesFullContext,
   createChatContext,
   prepareLateChatAgents,
   createMemoryReader,
@@ -291,7 +292,6 @@ const {
   EModelEndpoint,
   PermissionTypes,
   AgentCapabilities,
-  isAgentsEndpoint,
   isEphemeralAgentId,
   removeNullishValues,
   DEFAULT_MEMORY_MAX_INPUT_TOKENS,
@@ -2426,8 +2426,7 @@ class AgentClient extends BaseClient {
     };
     logAgentMemorySnapshot('before_context_assembly', this.attachmentMemoryContext);
 
-    /** Note: Bedrock uses legacy RAG API handling */
-    if (this.message_file_map && !isAgentsEndpoint(this.options.endpoint)) {
+    if (this.message_file_map && usesFullContext(this.options.req)) {
       this.contextHandlers = createContextHandlers(
         this.options.req,
         orderedMessages[orderedMessages.length - 1].text,

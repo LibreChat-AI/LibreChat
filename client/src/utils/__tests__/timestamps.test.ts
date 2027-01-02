@@ -1,5 +1,6 @@
 import { LocalStorageKeys } from 'librechat-data-provider';
 import { setTimestamp, getTimestampedValue, cleanupTimestampedStorage } from '../timestamps';
+import { getFileSearchChoice, setFileSearchChoice } from '../choices';
 
 describe('timestamps', () => {
   beforeEach(() => {
@@ -89,6 +90,16 @@ describe('timestamps', () => {
 
       expect(localStorage.getItem(key)).toBe('false');
       expect(localStorage.getItem(`${key}_TIMESTAMP`)).toBe(recentTimestamp.toString());
+    });
+
+    it('forgets a File Search choice with its expired switch', () => {
+      const key = `${LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_}convo-321`;
+      setFileSearchChoice('convo-321', false);
+      localStorage.setItem(key, 'false');
+      localStorage.setItem(`${key}_TIMESTAMP`, String(Date.now() - 3 * 24 * 60 * 60 * 1000));
+
+      expect(getTimestampedValue(key)).toBeNull();
+      expect(getFileSearchChoice('convo-321')).toBeNull();
     });
 
     it('should not affect non-timestamped keys', () => {

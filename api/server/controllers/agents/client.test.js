@@ -8690,6 +8690,30 @@ describe('AgentClient - titleConvo', () => {
       expect(client.modelBoundCurrentFiles).toEqual([modelFile]);
     });
 
+    it.each([
+      ['not searched with the message', undefined, 0],
+      ['put in the prompt whole when the deployment asks for it', true, 1],
+    ])('has the files of a chat without a saved agent %s', async (_label, fullContext, reads) => {
+      const axios = require('axios');
+      const env = { RAG_API_URL: 'http://rag.test', JWT_SECRET: 'secret' };
+      if (fullContext) env.RAG_USE_FULL_CONTEXT = 'true';
+      const restored = jest.replaceProperty(process, 'env', { ...process.env, ...env });
+      const query = jest.spyOn(axios, 'post').mockResolvedValue({ data: [] });
+      const whole = jest.spyOn(axios, 'get').mockResolvedValue({ data: 'Whole text' });
+      client.options.endpoint = EModelEndpoint.openAI;
+      client.options.attachments = [
+        { ...makeUploadedFile('indexed', 'indexed.pdf', 'application/pdf'), embedded: true },
+      ];
+      if (fullContext) setTurn(mockReq, { fileSearch: { offered: false, fullContext } });
+      const message = { messageId: 'msg-1', parentMessageId: null, text: 'Hi' };
+      await client.buildMessages([{ ...message, isCreatedByUser: true }], 'msg-1', {});
+      expect(query).not.toHaveBeenCalled();
+      expect(whole).toHaveBeenCalledTimes(reads);
+      query.mockRestore();
+      whole.mockRestore();
+      restored.restore();
+    });
+
     it('processes only endpoint-admitted current files plus tool-only passthrough files', async () => {
       mockReq.config.fileConfig = {
         endpoints: { openAI: { fileSizeLimit: 1, supportedMimeTypes: ['^text/plain$'] } },
