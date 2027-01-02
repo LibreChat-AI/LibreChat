@@ -7,7 +7,7 @@ import type { MarkdownSplitter } from '../../core/parts/splitMarkdown';
 import { createMarkdownSplitter } from '../../core/parts/splitMarkdown';
 import { ArtifactProvider } from '../../react/parts/artifactIndex';
 import { CodeBlockProvider } from '../../react/parts/codeIndex';
-import { sandboxUrlTransform } from './url';
+import { SCHEME_OPTIONS, sandboxUrlTransform } from './url';
 import { createFadePlugin } from '../fade';
 
 type SharedProps = {
@@ -77,6 +77,7 @@ const MarkdownBlock = memo(
             rehypePlugins={blockRehypePlugins}
             components={components}
             urlTransform={sandboxUrlTransform}
+            remarkRehypeOptions={SCHEME_OPTIONS}
           >
             {content}
           </ReactMarkdown>

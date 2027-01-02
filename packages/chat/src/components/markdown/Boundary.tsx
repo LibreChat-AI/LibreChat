@@ -4,8 +4,8 @@ import type { PluggableList } from 'unified';
 import { MESSAGE_HIGHLIGHT, getLoadedRehypeModules } from '../../react/parts/rehype';
 import { markdownElements, markdownPreviewElements } from './elements';
 import { CodeBlockProvider } from '../../react/parts/codeIndex';
+import { SCHEME_OPTIONS, sandboxUrlTransform } from './url';
 import { useMessagePartsHost } from '../../react/host';
-import { sandboxUrlTransform } from './url';
 import { BASE_REMARK } from './plugins';
 
 interface BoundaryState {
@@ -67,6 +67,7 @@ class Boundary extends React.Component<BoundaryProps, BoundaryState> {
           rehypePlugins={rehypePlugins}
           components={codeExecution ? markdownElements : markdownPreviewElements}
           urlTransform={sandboxUrlTransform}
+          remarkRehypeOptions={SCHEME_OPTIONS}
         >
           {content}
         </ReactMarkdown>

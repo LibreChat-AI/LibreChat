@@ -1,5 +1,15 @@
 import { defaultUrlTransform } from 'react-markdown';
+import type { Options } from 'react-markdown';
 import { stripSandboxScheme } from '../../core/media';
+
+/**
+ * From 13.3 `mdast-util-to-hast` blanks a scheme it does not know before `urlTransform` sees
+ * it. This leaves the address to `sandboxUrlTransform`, so pass the two together. The locked
+ * version has no such option yet, hence the widened type.
+ */
+export const SCHEME_OPTIONS: NonNullable<Options['remarkRehypeOptions']> & {
+  allowDangerousProtocol: boolean;
+} = { allowDangerousProtocol: true };
 
 /**
  * react-markdown's `urlTransform` for chat messages. The default allows only
