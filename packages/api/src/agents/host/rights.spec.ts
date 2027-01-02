@@ -483,7 +483,7 @@ describe('a command without a right', () => {
   });
 });
 
-describe('with the rights from before chats were cleaned of memories', () => {
+describe('with a role that has no right to memoryerasures', () => {
   const updateRole = (privileges: ReturnType<typeof createRunPrivileges>) =>
     web.connection.getClient().db('admin').command({ updateRole: 'run', privileges });
 

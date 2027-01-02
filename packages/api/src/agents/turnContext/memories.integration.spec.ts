@@ -285,7 +285,7 @@ describe('a paused run', () => {
       canUseMemories: async () => true,
     });
 
-  it('keeps the old text no longer and reads the memories anew', async () => {
+  it('reads the memories anew when one of them changed', async () => {
     const chat = openChat();
     const { context } = await chat.turn();
     await pauseJob(chat.conversationId, context.pin);

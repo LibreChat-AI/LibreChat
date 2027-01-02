@@ -33,9 +33,8 @@ and each chat takes a little more space in the database. There is nothing to do;
 
 ## Deleted memories
 
-A deleted memory is also removed from what chats keep of it. Servers of an earlier
-version do not do this, so update all of them, and do not delete memories while old
-and new ones run side by side.
+A deleted memory is also removed from what chats keep of it. This holds once every
+server runs this version, so do not run old and new ones side by side for long.
 
 If the agent host has a MongoDB login of its own, update its role with what
 `npm run --silent agent-host:rights -- <database>` prints. Until then agents there
