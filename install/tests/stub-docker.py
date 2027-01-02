@@ -7,8 +7,10 @@ STUB_RUN: glob; a matching command line is followed by a "docker compose run" of
 STUB_DURING / STUB_DURING_RUN: glob, and a shell command to run at a matching command line.
 STUB_KILL / STUB_KILL_WHEN: glob and before|during|after; kills the librechat command that holds the
 lock. "during" is for "compose run": its container stays, as with real Docker.
+STUB_PULL_DELAY: seconds between two lines of "compose --progress json pull".
+The file "accounts" in STUB_STATE holds how many accounts there are, or something else for no answer.
 """
-import fnmatch, gzip, io, json, os, re, signal, subprocess, sys, tarfile
+import fnmatch, gzip, io, json, os, re, signal, subprocess, sys, tarfile, time
 
 STATE = os.environ["STUB_STATE"]
 ARGS = sys.argv[1:]
@@ -88,6 +90,42 @@ def database_of(files, folder):
     return found
 
 
+def signup_of(files, folder):
+    """ALLOW_REGISTRATION as LibreChat gets it: "environment" of the service api wins over .env, which it reads when
+    its container is made."""
+    found, service = None, None
+    for name in files:
+        for line in open(name, encoding="utf-8").read().splitlines():
+            if re.match(r"^  \S", line):
+                service = line.strip().rstrip(":")
+            match = re.match(r"""^      (?:- )?ALLOW_REGISTRATION[:=] *["']?([^"']*)""", line)
+            if service == "api" and match:
+                found = match.group(1)
+    own = re.findall(r"""(?m)^\s*(?:export\s+)?ALLOW_REGISTRATION\s*=\s*["']?([A-Za-z]*)""", open(os.path.join(folder, ".env"), encoding="utf-8", errors="replace").read())
+    return found, (found if found is not None else (own or [""])[-1]).lower() == "true"
+
+
+def pull(images):
+    """What Compose 2.29 and later write with --progress json: every image, then its parts, then the numbers."""
+    def say(**fields):
+        print(json.dumps(fields, separators=(",", ":")), flush=True)
+        time.sleep(float(os.environ.get("STUB_PULL_DELAY", "0")))
+    parts = [(image, "%012x" % (i * 16 + n + 1), (i + 2) * (n + 1) * 9000000) for i, image in enumerate(images) for n in range(2)]
+    for image in images:
+        say(id="Image " + image, text="Pulling")
+    for image, part, size in parts:
+        say(id=part, parent_id="Image " + image, text="Pulling fs layer")
+    for step in range(1, 9):
+        for image, part, size in parts:
+            say(id=part, parent_id="Image " + image, text="Downloading", current=size * step // 8, total=size)
+    for image, part, size in parts:
+        say(id=part, parent_id="Image " + image, text="Download complete")
+    for image, part, size in parts:
+        say(id=part, parent_id="Image " + image, text="Pull complete")
+    for image in images:
+        say(id="Image " + image, text="Pulled")
+
+
 def mounts_of(files, service, folder):
     """Target to source of the lines "- SOURCE:TARGET" of a service, later files win, folders in full."""
     found = {}
@@ -146,7 +184,7 @@ def by_id(state, ids):
 
 
 def compose(args):
-    files, project, folder = [], "", ""
+    files, project, folder, progress = [], "", "", ""
     while args and args[0].startswith("-"):
         if args[0] in ("-f", "--env-file") and not os.path.isfile(args[1]):
             fail("no such file: " + args[1])
@@ -154,6 +192,10 @@ def compose(args):
             files.append(args[1])
         if args[0] == "-p":
             project = args[1]
+        if args[0] == "--progress":
+            progress = args[1]
+            if tuple(map(int, os.environ.get("STUB_COMPOSE_VERSION", "5.8.1").split("."))) < (2, 29):
+                fail('unsupported --progress value "json"')
         if args[0] == "--project-directory":
             folder = args[1]
         args = args[2:]
@@ -170,6 +212,9 @@ def compose(args):
         print("name: x\nservices:\n  api:\n    environment:\n      HOST: 0.0.0.0")
         if found["uri"] is not None:
             print("      MONGO_URI: " + found["uri"])
+        signup = signup_of(files, folder)[0]
+        if signup is not None:
+            print('      ALLOW_REGISTRATION: "%s"' % signup)
         print("\n".join(["    extra_hosts:"] + ["      - " + h for h in found["hosts"]]))
         for service in known:
             print("  %s:\n    volumes:" % service if service != "api" else "    volumes:") if service in ("api", "librechat-folders") else None
@@ -185,10 +230,12 @@ def compose(args):
         for service in wanted:
             old = [c for c in state if c["service"] == service and c["project"] == project and not c.get("oneoff")]
             state = [c for c in state if c not in old]
-            state.append({"id": service, "service": service, "project": project, "name": NAMES.get(service, service),
+            # A container that is made again is another one.
+            new = service + "x" if old and old[0]["id"] == service and "--force-recreate" in args else service
+            state.append({"id": new, "service": service, "project": project, "name": NAMES.get(service, service),
                           "image": os.environ.get("STUB_API_IMAGE") if service == "api" and os.environ.get("STUB_API_IMAGE") else known[service],
                           "running": True, "dir": folder,
-                          **(database_of(files, folder) if service == "api" else {})})
+                          **({**database_of(files, folder), "signup": signup_of(files, folder)[1]} if service == "api" else {})})
         save(state)
     elif command == "exec":
         execute([a for a in args if a != "-T"], project)
@@ -200,8 +247,13 @@ def compose(args):
         run_script(args[-1], path("live-data"))
         save([c for c in load() if c["id"] != job["id"]])
     elif command == "logs":
-        print(os.environ.get("STUB_LOGS", "api log line"))
-    elif command != "pull":
+        print(os.environ.get("STUB_LOGS", "api log line"), flush=True)
+        while "-f" in args:
+            time.sleep(0.2)
+    elif command == "pull":
+        if progress == "json":
+            pull(sorted(set(known.values())))
+    else:
         fail("stub: unknown compose command " + command)
 
 
@@ -227,7 +279,9 @@ def execute(args, project):
     if not any(c["service"] == service and c["project"] == project and c["running"] for c in load()):
         fail("service is not running: " + service)
     store = path("live-mongo" if service == "mongodb" else "live-pg")
-    if "mongodump" in text:
+    if "countDocuments" in text:
+        print(open(path("accounts")).read().strip() if os.path.exists(path("accounts")) else "0")
+    elif "mongodump" in text:
         sys.stdout.buffer.write(gzip.compress(open(store, "rb").read()))
     elif "dropDatabase" in text:
         open(store, "w").close()
@@ -279,7 +333,7 @@ def main():
             if "MONGO_URI" in args[1]:
                 print("\n".join(["URI MONGO_URI=" + str(c.get("uri"))] + ["HOST " + h.replace("=", ":", 1) for h in c.get("hosts", [])]))
                 continue
-            values = {"{{.Config.Image}}": c["image"], "{{.Image}}": "sha256:local"}
+            values = {"{{.Config.Image}}": c["image"], "{{.Image}}": "sha256:local", "{{.State.Status}}": "running" if c["running"] else "exited"}
             print(values.get(args[1]) or "%s %s %s" % (c["id"], str(c["running"]).lower(), c.get("started", 0)))
     elif command == "volume":
         wanted = flag_values(args, "--filter")[0].split("=")[-1].rstrip("_")

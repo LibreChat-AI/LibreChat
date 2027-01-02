@@ -87,6 +87,7 @@ YES=0
 JOURNAL_LIVE=0        # 1 while this command carries out the recorded work
 COMMAND="" ARGS=()    # what the user called
 TOUCHED=0             # 1 after this command started a container or replaced data
+BYE="" PATH_LINE=""   # last lines after an install
 WHY=""                # log of a LibreChat that did not start, for the choice at the end
 
 # ---------------------------------------------------------------- drawing
@@ -115,6 +116,7 @@ UI_STEP="" UI_COUNT=0 # the open step, and whether Docker reports numbers for it
 UI_HELPER=""          # process that draws the moving sign, or with --verbose the details
 UI_SAID=0 UI_SHOWN="" # 1 after an error was shown, and all text that was shown
 UI_CAUSE=""
+UI_WAIT=0 UI_LATER="" # 1 while warnings wait for the title
 UI_LOG="" UI_HELD="" UI_SECRETS="" UI_OUTPUT=""
 UI_THEN="Unpacking"   # shown when everything is here and Docker is not finished yet
 UI_COLS=80 UI_ROWS=24 UI_CHANGED=0 UI_GUARD=""
@@ -133,6 +135,7 @@ detail() { if is_plain; then printf '%s\n' "$*"; else ui_note "$*"; fi; }
 log_err() {
   if is_plain; then printf 'Error: %s\n' "$*" >&2; return; fi
   UI_STEP="" UI_SAID=1
+  ui_later
   ui_show "$S_WARN" "" "$*"
   ui_cause
 }
@@ -148,7 +151,16 @@ brief() {
 caution() {
   if is_plain; then printf '%s\n' "$1"; return; fi
   ui_note "$1"
-  ui_show "$S_WARN" "" "${2:-${1#Warning: }}"
+  if [ "$UI_WAIT" -eq 1 ]; then UI_LATER="$UI_LATER${2:-${1#Warning: }}$NL"; else ui_show "$S_WARN" "" "${2:-${1#Warning: }}"; fi
+}
+# Warnings that come before the title wait for it, but never longer than for the next line with a result.
+ui_later() {
+  local line
+  UI_WAIT=0
+  while [ -n "$UI_LATER" ]; do
+    line="${UI_LATER%%"$NL"*}" UI_LATER="${UI_LATER#*"$NL"}"
+    ui_show "$S_WARN" "" "$line"
+  done
 }
 # cause TEXT [output]: with "output" also the last line that the failed program printed.
 cause() {
@@ -157,6 +169,8 @@ cause() {
   UI_CAUSE="$1"
   if [ "${2:-}" = output ]; then ui_save; UI_CAUSE="$1 ${UI_OUTPUT##*"$NL"}"; fi
 }
+# For an error that the caller words itself: what the failed program said last.
+cause_output() { if ! is_plain; then ui_save; UI_CAUSE="${UI_OUTPUT##*"$NL"}"; fi; }
 ui_cause() {
   [ -z "$UI_CAUSE" ] || ui_show "  " "$C_DIM" "$UI_CAUSE"
   UI_CAUSE=""
@@ -174,6 +188,7 @@ step() {
 step_ok() {
   if is_plain; then return 0; fi
   UI_STEP="" UI_CAUSE=""
+  ui_later
   ui_show "$S_OK" "" "$1" "${2:-}"
   ui_save
 }
@@ -185,13 +200,19 @@ step_bad() {
   ui_save
 }
 step_end() { if is_plain; then return 0; fi; ui_pause; UI_STEP=""; ui_go; }
+# The look before the title: nothing is known yet.
+step_first() { if is_plain; then return 0; fi; UI_WAIT=1; step "$1"; }
 
 # title VERSION [OLD_VERSION]
 title() {
   if is_plain; then return 0; fi
+  ui_pause
+  UI_STEP=""
+  ui_note "LibreChat ${2:+$2 to }$1"
   ui_raw ""
   ui_raw "${C_BOLD}LibreChat$C_END $C_DIM${2:+${2#v} $S_TO$C_END }${1#v}$C_END${3:-}"
   ui_raw ""
+  ui_later
 }
 address() { if is_plain; then return 0; fi; ui_raw ""; ui_raw "$C_LINE$1$C_END"; }
 hint() { if is_plain; then return 0; fi; ui_show "" "$C_DIM" "$1"; }
@@ -209,9 +230,17 @@ offer() {
 }
 
 # A path as people write it. Never for a command line.
-short_path() { case "$1" in "${HOME:-/}"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
+short_path() {
+  local home
+  # The home folder can be a link, and the install folder is always known by its real name.
+  for home in "${HOME:-/}" "$(abs_dir "${HOME:-/}")"; do
+    case "$1" in "$home"/*) printf '~%s' "${1#"$home"}"; return ;; esac
+  done
+  printf '%s' "$1"
+}
 
-# ui_start NAME [piped]: "piped" when stdin can be something else than the terminal (curl | bash).
+# ui_start NAME [piped|silent]: "piped" when stdin can be something else than the terminal (curl | bash), "silent"
+# when nobody must be asked.
 ui_start() {
   local file where=""
   { [ -t 1 ] && [ -t 2 ] && [ -z "${CI:-}${NO_COLOR:-}" ]; } || return 0
@@ -222,7 +251,7 @@ ui_start() {
     case "$where" in ''|*+*) where=front ;; *) return 0 ;; esac
   fi
   file="$(mktemp "${TMPDIR:-/tmp}/librechat-text.XXXXXX" 2>/dev/null)" || return 0
-  if [ "$where" = front ] && [ "$YES" != 1 ] && { [ -t 0 ] || [ "${2:-}" = piped ]; }; then
+  if [ "$where" = front ] && [ "$YES" != 1 ] && [ "${2:-}" != silent ] && { [ -t 0 ] || [ "${2:-}" = piped ]; }; then
     exec 3</dev/tty
     UI_TTY="$(stty -g <&3 2>/dev/null)" || UI_TTY=""
     [ -z "$UI_TTY" ] || UI_KEYS=1
@@ -262,6 +291,7 @@ ui_reset() {
   [ "$UI" = rich ] || return 0
   ui_pause
   UI_STEP=""
+  ui_later
   if [ -n "$UI_GUARD" ]; then { kill -9 "$UI_GUARD" && wait "$UI_GUARD"; } 2>/dev/null || true; UI_GUARD=""; fi
   ui_tty before
   printf '\033[0m\033[?25h' >&4 2>/dev/null || true
@@ -589,6 +619,9 @@ relay() {
     case "$line" in 'Error: '*) log_err "${line#Error: }" ;; *) log_info "$line" ;; esac
   done <<<"$1"
 }
+
+# Whether the open step can show how much is here. With --verbose Docker writes its own text instead.
+wants_numbers() { if is_plain; then return 1; fi; [ "$UI_COUNT" -eq 1 ] && [ "$VERBOSE" -eq 0 ]; }
 
 # ui_run COMMAND...: a command with the whole terminal for itself.
 ui_run() {
@@ -1288,6 +1321,43 @@ show_failure_hint() {
   log_info ""
 }
 
+# ---------------------------------------------------------------- accounts and sign-up
+
+# What LibreChat tells everybody about itself. Only our own running container counts: with LibreChat stopped, another
+# program can answer on this port.
+public_config() {
+  local id
+  id="$(container_ids api)" || return 1
+  { [ -n "$id" ] && [ "$(docker inspect --format '{{.State.Status}}' "$id" 2>/dev/null)" = running ]; } || return 1
+  curl -fsS --noproxy '*' --connect-timeout 2 --max-time 6 "http://127.0.0.1:$(get_port)/api/config" 2>/dev/null
+}
+
+# signup_state CONFIG: open, closed, or ? when LibreChat did not say it.
+signup_state() {
+  local re='"registrationEnabled":(true|false)'
+  if ! [[ "$1" =~ $re ]]; then printf '?'
+  elif [ "${BASH_REMATCH[1]}" = true ]; then printf open
+  else printf closed; fi
+}
+
+# Whether somebody has an account: 0, some, or ? when that is not certain. LibreChat asks the same question before it
+# makes somebody the admin. Only the bundled database can be asked, and only when it stays the one in use.
+accounts() {
+  local dir="$INSTALL_DIR" id name count re='^[A-Za-z0-9_-]+$'
+  id="$(container_ids api)" || id=""
+  if [ -z "$id" ] || ! (check_container && check_settings "$dir" "$dir/.env" "$dir/docker-compose.yml" "$dir/docker-compose.pin.yml" "$(override_file)") >/dev/null 2>&1; then
+    printf '?'
+    return 0
+  fi
+  name="$(docker inspect --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "MONGO_URI"}}URI {{println .}}{{end}}{{end}}' "$id" 2>/dev/null \
+    | sed -n 's#^URI MONGO_URI=mongodb://[^/?]*/\{0,1\}\([^?]*\).*#\1#p')"
+  # Without a name the driver uses "test".
+  name="${name:-test}"
+  [[ "$name" =~ $re ]] || { printf '?'; return 0; }
+  count="$(compose exec -T mongodb mongosh --quiet --eval "db.getSiblingDB(\"$name\").users.countDocuments({}, { limit: 1 })" 2>/dev/null | tr -d '[:space:]')" || count=""
+  case "$count" in 0) printf 0 ;; [1-9]) printf some ;; *) printf '?' ;; esac
+}
+
 # ---------------------------------------------------------------- redaction
 
 # Upper and lower case without the "I" flag, which older macOS sed does not have.
@@ -1538,9 +1608,9 @@ say_safety() {
 
 say_update_backup() {
   if archive_ok "$J_BACKUP_PATH" "$J_BACKUP_SHA256"; then
-    log_info "Backup from before the update: $J_BACKUP_PATH"
+    brief "Backup from before the update: $J_BACKUP_PATH" "Your data from before is saved in $(short_path "$(dirname "$J_BACKUP_PATH")")"
   else
-    log_info "Warning: the backup from before the update is missing or damaged: $J_BACKUP_PATH"
+    caution "Warning: the backup from before the update is missing or damaged: $J_BACKUP_PATH"
   fi
 }
 
@@ -1667,6 +1737,7 @@ on_exit() {
   if [ "$UI" = rich ]; then
     choose_next "$rc"
     rc=$?
+    say_bye
     ui_reset
   fi
   exit "$rc"
@@ -1701,6 +1772,15 @@ say_data() {
   esac
   ui_save
   [ -z "$UI_LOG" ] || hint "Details: $(short_path "$UI_LOG")"
+}
+
+# The last lines after an install.
+say_bye() {
+  [ -n "$BYE" ] || return 0
+  hint "$BYE"
+  [ -n "$PATH_LINE" ] || return 0
+  hint "To type only librechat, add its folder to your PATH:"
+  log_info "  $PATH_LINE"
 }
 
 # choose_next RC: the next step as a choice, after the lock and the work folders are gone. The chosen command is a new
@@ -1838,6 +1918,7 @@ check_place() {
   find_origin
   [ -z "$COPY_OF" ] || die "$INSTALL_DIR is a copy of $COPY_OF and would work on the containers and data of the original. Nothing was changed. Use the original: --dir $(sh_quote "$COPY_OF")"
   remove_old_work
+  open_log
   [ -n "$OLD_DIRS" ] || return 0
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
@@ -2213,8 +2294,10 @@ check_savable() {
   APART="$(find_apart "$INSTALL_DIR" "$INSTALL_DIR/.env" "$INSTALL_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.pin.yml" "$(override_file)")"
   case "$APART" in
     '') ;;
-    '?') log_info "Warning: it is not known whether images and uploads will be in the backup. If your settings name other folders for them, save those separately." ;;
-    *) log_info "Warning: $APART will not be in the backup. Your settings keep them outside $INSTALL_DIR. Save them separately." ;;
+    '?') caution "Warning: it is not known whether images and uploads will be in the backup. If your settings name other folders for them, save those separately." \
+      "Images and uploads may not be in the backup. If you keep them in other folders, save those yourself." ;;
+    *) caution "Warning: $APART will not be in the backup. Your settings keep them outside $INSTALL_DIR. Save them separately." \
+      "Not in the backup: $APART. You keep them in another place, so save them yourself." ;;
   esac
 }
 
@@ -2349,11 +2432,14 @@ make_archive() {
   STAGE="$keep_stage" WORK="$SPOOL"
   note_archive "$dest" "$ARCHIVE_SHA"
   case "$APART" in
-    '') log_info "Archive is complete: $dest" ;;
-    '?') log_info "Archive is written and checked: $dest"; log_info "It is not known whether images and uploads are in it. If your settings name other folders for them, save those separately." ;;
-    *) log_info "Archive is written and checked: $dest"; log_info "Not in it: $APART. Save them separately." ;;
+    '') detail "Archive is complete: $dest" ;;
+    '?') detail "Archive is written and checked: $dest"; detail "It is not known whether images and uploads are in it. If your settings name other folders for them, save those separately." ;;
+    *) detail "Archive is written and checked: $dest"; detail "Not in it: $APART. Save them separately." ;;
   esac
 }
+
+# The same behind the check mark of the new look.
+say_apart() { case "$APART" in '') ;; '?') printf 'perhaps without images and uploads' ;; *) printf 'without %s' "$APART" ;; esac; }
 
 # ---------------------------------------------------------------- one engine for restore and rollback
 
@@ -2552,19 +2638,24 @@ resume() {
   case "$caller:$J_OP:$J_PHASE" in
     update:update:switch) back_to_old_version; exit 1 ;;
     update:update:start|update:update:rollback_save)
-      log_info "The update to $J_TARGET_VERSION was interrupted while the new version was starting. Checking that version first..."
+      title "$J_TARGET_VERSION" "$J_FROM_VERSION"
+      brief "The update to $J_TARGET_VERSION was interrupted while the new version was starting. Checking that version first..." "The last update was interrupted while ${J_TARGET_VERSION#v} was starting."
+      step "Starting ${J_TARGET_VERSION#v}"
       if start_and_check "$J_TARGET_PIN"; then
         finish_update
         log_info "Everything written since then was kept."
         started_bundled "$J_TARGET_VERSION" "The data of this install" || true
         exit 0
       fi
+      step_bad "${J_TARGET_VERSION#v} did not start"
       show_failure_hint
       roll_back
       exit 1
       ;;
     update:update:rollback_import)
-      log_info "Going on with the return to LibreChat $J_FROM_VERSION..."
+      title "$J_TARGET_VERSION" "$J_FROM_VERSION"
+      detail "Going on with the return to LibreChat $J_FROM_VERSION..."
+      step "Going back to ${J_FROM_VERSION#v}"
       require_safety
       open_archive "$J_BACKUP_PATH" "$J_BACKUP_SHA256"
       check_restored "$(override_file)"
@@ -2572,7 +2663,12 @@ resume() {
       start_imported
       exit 1
       ;;
-    update:update:rollback_start) start_imported; exit 1 ;;
+    update:update:rollback_start)
+      title "$J_TARGET_VERSION" "$J_FROM_VERSION"
+      step "Going back to ${J_FROM_VERSION#v}"
+      start_imported
+      exit 1
+      ;;
     restore:update:start|restore:update:rollback_save) RESTORE_MODE="new" ;;
     restore:restore:import|restore:update:rollback_import) RESTORE_MODE="import" ;;
     restore:restore:start|restore:update:rollback_start)
@@ -2590,7 +2686,9 @@ resume() {
 # old set of files goes back. Each file is taken from wherever it matches the recorded old pin.
 back_to_old_version() {
   local f pin="" base=""
-  log_info "The update to $J_TARGET_VERSION was interrupted before the new version ran. Going back to $J_FROM_VERSION..."
+  title "$J_TARGET_VERSION" "$J_FROM_VERSION"
+  brief "The update to $J_TARGET_VERSION was interrupted before the new version ran. Going back to $J_FROM_VERSION..." "The last update was interrupted before ${J_TARGET_VERSION#v} ran."
+  step "Going back to ${J_FROM_VERSION#v}"
   for f in "$INSTALL_DIR/pin.env" "$INSTALL_DIR/pin.previous.env" archive; do
     if [ "$f" = "archive" ]; then old_files_from_backup pin.previous.env; f="$STAGE/pin.env"; fi
     if [ "$(pin_id "$f")" = "$J_FROM_PIN" ]; then pin="$f"; break; fi
@@ -2613,14 +2711,18 @@ back_to_old_version() {
   services_back || die "The files of LibreChat $J_FROM_VERSION are back, but its services did not start."
   if list_contains "$J_ORIG_RUNNING" api; then
     { images_match && wait_for_ready; } || die "The files of LibreChat $J_FROM_VERSION are back, but it is not confirmed as running."
-    log_info "LibreChat $J_FROM_VERSION is running again. Your data was not changed."
+    step_ok "Running ${J_FROM_VERSION#v} again"
+    blank
+    brief "LibreChat $J_FROM_VERSION is running again. Your data was not changed." "Your data was not changed."
   else
-    log_info "The files of LibreChat $J_FROM_VERSION are back. It was not running before the update and was not started."
+    step_ok "The files of ${J_FROM_VERSION#v} are back"
+    blank
+    brief "The files of LibreChat $J_FROM_VERSION are back. It was not running before the update and was not started." "Your data was not changed. LibreChat was not running before, so it was not started."
   fi
   drop_old_files
   journal_clear
   say_update_backup
-  log_info "To try the update again, run: $(cmd_line update)"
+  offer "Try the update again" "To try the update again, run: " "$(cmd_line update)"
 }
 
 old_files_from_backup() {
@@ -2635,14 +2737,17 @@ old_files_from_backup() {
 finish_update() {
   drop_old_files
   journal_clear
-  log_info "Updated LibreChat from $J_FROM_VERSION to $J_TARGET_VERSION."
+  detail "Updated LibreChat from $J_FROM_VERSION to $J_TARGET_VERSION."
+  step_ok "Running ${J_TARGET_VERSION#v}"
+  address "http://localhost:$(get_port)"
   say_update_backup
 }
 
 # The new version was started but is not ready. Its data is saved before the old data goes back.
 roll_back() {
   local source=0
-  log_info "LibreChat $J_TARGET_VERSION is not ready. Going back to $J_FROM_VERSION..."
+  detail "LibreChat $J_TARGET_VERSION is not ready. Going back to $J_FROM_VERSION..."
+  step "Going back to ${J_FROM_VERSION#v}"
   if archive_ok "$J_BACKUP_PATH" "$J_BACKUP_SHA256"; then
     source=1
     open_archive "$J_BACKUP_PATH" "$J_BACKUP_SHA256"
@@ -2752,18 +2857,35 @@ EOF
 
 # run_start OPEN GUIDE
 run_start() {
-  local url
+  local url first=0
   check_files
+  step "Starting"
   detail "Starting LibreChat $RELEASE_VERSION..."
   if ! start_and_check; then
+    step_bad "LibreChat ${RELEASE_VERSION#v} did not start"
     show_failure_hint
-    log_info "Run $(cmd_line doctor) to look for common problems."
+    detail "Run $(cmd_line doctor) to look for common problems."
     exit 1
   fi
   url="http://localhost:$(get_port)"
-  [ "$1" -eq 0 ] || open_url "$url"
-  if [ "$2" -eq 1 ]; then print_ready_guide "$url"; else log_info "LibreChat $RELEASE_VERSION is ready at $url"; fi
+  if is_plain; then
+    [ "$1" -eq 0 ] || open_url "$url"
+    if [ "$2" -eq 1 ]; then print_ready_guide "$url"; else log_info "LibreChat $RELEASE_VERSION is ready at $url"; fi
+    return 0
+  fi
+  if [ "$2" -eq 1 ] && [ "$(signup_state "$(public_config)")" = open ] && [ "$(accounts)" = 0 ]; then first=1; fi
+  step_ok "Running"
+  address "$url"
+  [ "$first" -eq 0 ] || hint "The first account you create is the admin."
+  if [ "$2" -eq 0 ]; then
+    [ "$1" -eq 0 ] || open_url "$url"
+    return 0
+  fi
+  if [ "$1" -eq 1 ] && ! is_headless; then offer "Open LibreChat" "" "@open_ready"; fi
+  LEAVE="Not now" BYE="Type $(prog_name) whenever you need it."
 }
+
+open_ready() { open_url "http://localhost:$(get_port)"; }
 
 cmd_start() {
   local browser=1
@@ -2775,8 +2897,11 @@ cmd_start() {
       *) die "Unknown option for start: $1" ;;
     esac
   done
+  ui_start start
+  step_first "Checking"
   open_install
   resume start
+  title "$(read_env_value "$INSTALL_DIR/pin.env" RELEASE_VERSION)"
   run_start "$browser" 0
 }
 
@@ -3190,13 +3315,16 @@ cmd_update() {
     return 0
   fi
 
+  ui_start update
+  step_first "Looking for an update"
   open_install
   resume update
   check_savable
   fetch_pin "$pin_file" "$WORK/pin.env"
   compare_pins "$WORK/pin.env" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    log_info "LibreChat is up to date ($CUR_VERSION)."
+    detail "LibreChat is up to date ($CUR_VERSION)."
+    step_ok "LibreChat ${CUR_VERSION#v} is up to date"
     return 0
   elif [ "$rc" -eq 2 ] && [ "$downgrade" -ne 1 ]; then
     log_info "The installed version $CUR_VERSION is newer than the reviewed one ($RELEASE_VERSION). Nothing was changed."
@@ -3206,6 +3334,8 @@ cmd_update() {
     log_info "  $(cmd_line update "$@")"
     exit 1
   fi
+  title "$RELEASE_VERSION" "$CUR_VERSION"
+  step "Downloading" count
   check_docker_ready "$MIN_COMPOSE_VERSION"
   # Room for this backup and for a safety copy if the new version has to be taken back.
   space_for "$INSTALL_DIR/backups" "$(($(backup_mb) * 2))"
@@ -3225,14 +3355,17 @@ cmd_update() {
   put_file "$WORK/pin.env" "$INSTALL_DIR/pin.env.next"
   check_images "$INSTALL_DIR/.env" "$next" "$INSTALL_DIR/docker-compose.pin.yml.next"
   detail "Downloading the images of $J_TARGET_VERSION while $J_FROM_VERSION keeps running..."
-  pull_images "$next" "$INSTALL_DIR/docker-compose.pin.yml.next" || die "Could not download the images of $J_TARGET_VERSION."
+  pull_images "$next" "$INSTALL_DIR/docker-compose.pin.yml.next" || { cause_output; die "Could not download the images of $J_TARGET_VERSION."; }
+  step_ok "Downloaded"
 
   # 2. Back up. The writers stay stopped until the new version starts.
   enter backup
+  step "Backing up"
   detail "Pausing LibreChat for the backup before the update..."
   pause_writers
   backup="$INSTALL_DIR/backups/pre-update-$J_FROM_VERSION-to-$J_TARGET_VERSION-$(timestamp).tar.gz"
   make_archive "$backup"
+  step_ok "Backed up" "$(say_apart)"
   J_BACKUP_PATH="$backup" J_BACKUP_SHA256="$ARCHIVE_SHA"
 
   # 3. Switch the files. The old ones stay until the update is finished.
@@ -3244,21 +3377,26 @@ cmd_update() {
 
   # 4. Start. From here on the new version can write data.
   enter start
+  step "Starting ${J_TARGET_VERSION#v}"
   detail "Starting LibreChat $J_TARGET_VERSION..."
   if start_and_check "$J_TARGET_PIN"; then
     finish_update
     return 0
   fi
+  step_bad "${J_TARGET_VERSION#v} did not start"
   show_failure_hint
   roll_back
   exit 1
 }
 
 pull_images() {
-  compose_with "$INSTALL_DIR/.env" "$1" "$2" "" pull && return 0
+  set -- "$INSTALL_DIR/.env" "$1" "$2" ""
+  # Compose before 2.29 cannot report numbers. Only a command that reads the files says so.
+  if wants_numbers && compose_with "$@" --progress json config -q >/dev/null 2>&1; then set -- "$@" --progress json; fi
+  compose_with "$@" pull && return 0
   detail "The download failed. Trying once more..."
   sleep "${LIBRECHAT_POLL_INTERVAL:-2}"
-  compose_with "$INSTALL_DIR/.env" "$1" "$2" "" pull
+  compose_with "$@" pull
 }
 
 # ---------------------------------------------------------------- installer
@@ -3278,6 +3416,7 @@ Options:
   --timeout <seconds>  How long to wait until LibreChat is ready (default: 180)
   --non-interactive    Never ask and do not open a browser (also: --yes)
   --no-open            Do not open the browser after the start
+  --verbose            Show every detail. They are also in librechat-command.log in the install folder
   -h, --help           Show this help
 
 Running it again renews the librechat command, repairs missing files and keeps your data.
@@ -3379,15 +3518,16 @@ install_command() {
   case ":$PATH:" in
     *":$(dirname "$CLI_INSTALLED_PATH"):"*) ;;
     *)
-      log_info "To run 'librechat' without the full path, add its folder to your PATH:"
-      log_info "  export PATH=$(sh_quote "$(dirname "$CLI_INSTALLED_PATH")"):\"\$PATH\""
+      PATH_LINE="export PATH=$(sh_quote "$(dirname "$CLI_INSTALLED_PATH")"):\"\$PATH\""
+      detail "To run 'librechat' without the full path, add its folder to your PATH:"
+      detail "  $PATH_LINE"
       ;;
   esac
 }
 
 cmd_install() {
   local bin_dir="${LIBRECHAT_BIN_DIR:-${HOME:-}/.local/bin}" pin_file="${LIBRECHAT_PIN_FILE:-}"
-  local port="" admin_port="" browser=1 managed=0 have
+  local port="" admin_port="" browser=1 managed=0 have keys=piped
   INSTALL_DIR="${LIBRECHAT_DIR:-${HOME:-}/.librechat}"
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -3397,7 +3537,7 @@ cmd_install() {
       --admin-port) require_arg "$@"; admin_port="$2"; shift 2 ;;
       --pin-file) require_arg "$@"; pin_file="$(abs_file "$2")"; shift 2 ;;
       --timeout) require_arg "$@"; set_timeout "$2"; shift 2 ;;
-      --non-interactive|--yes) browser=0; shift ;;
+      --non-interactive|--yes) browser=0 keys=silent; shift ;;
       --no-open) browser=0; shift ;;
       -h|--help) install_usage; exit 0 ;;
       *) die "Unknown option: $1. Run with --help." ;;
@@ -3406,14 +3546,16 @@ cmd_install() {
   if [ -z "${HOME:-}" ]; then
     case "$INSTALL_DIR:$bin_dir" in /.librechat:*|*:/.local/bin) die "HOME is not set. Use --dir <path> and --bin-dir <path>." ;; esac
   fi
-  [ -t 0 ] || browser=0
+  ui_start install "$keys"
+  # The new look asks before it opens a browser, and the answer comes from the terminal, not from stdin.
+  if is_plain; then [ -t 0 ] || browser=0; fi
   [ -z "$port" ] || valid_port "$port" || die "This is not a port number: $port"
   [ -z "$admin_port" ] || valid_port "$admin_port" || die "This is not a port number: $admin_port"
   case "$(detect_os)" in Linux|Darwin) ;; *) die "Unsupported OS: $(detect_os). This installer supports macOS and Linux." ;; esac
   case "$(detect_arch)" in x86_64|amd64|arm64|aarch64) ;; *) die "Unsupported CPU: $(detect_arch). LibreChat supports amd64 and arm64." ;; esac
   command -v curl >/dev/null 2>&1 || die "curl is needed. Install curl and retry."
   if [ "$(id -u)" -eq 0 ]; then
-    log_info "Warning: you run this as root. LibreChat and all its files will belong to root. A normal user in the docker group is enough."
+    caution "Warning: you run this as root. LibreChat and all its files will belong to root. A normal user in the docker group is enough."
   fi
 
   INSTALL_DIR="$(abs_dir "$INSTALL_DIR")"
@@ -3426,9 +3568,12 @@ cmd_install() {
     printf '%s\n' "$DEFAULT_PIN_ENV" > "$TEMP_WORK/pin.env"
   fi
   load_pin "$TEMP_WORK/pin.env"
+  title "$RELEASE_VERSION"
+  step "Checking Docker"
   check_docker_ready "$MIN_COMPOSE_VERSION"
   have="$(old_engine)"
-  [ -z "$have" ] || log_info "Warning: $have"
+  step_ok "Docker is ready"
+  [ -z "$have" ] || caution "Warning: $have" "Other computers in your network can reach LibreChat, because Docker Engine is older than 28. Update Docker Engine."
   check_bin_dir "$bin_dir"
   CLI_INSTALLED_PATH="$bin_dir/librechat"
   if [ -e "$CLI_INSTALLED_PATH" ] && ! grep -q 'LibreChat local stack installer and CLI' "$CLI_INSTALLED_PATH" 2>/dev/null; then
@@ -3453,6 +3598,7 @@ cmd_install() {
     LIBRECHAT_BACKUP_MIN_FREE_MB="" space_for "$INSTALL_DIR" "${LIBRECHAT_MIN_DISK_MB:-6144}"
     check_port_free "$port" --port
     check_port_free "$admin_port" --admin-port
+    step "Downloading" count
     detail "Installing LibreChat $RELEASE_VERSION into $INSTALL_DIR..."
     fetch_verified_file docker-compose.yml "$COMPOSE_SHA256" "$TEMP_WORK/docker-compose.yml"
     fetch_verified_file .env.example "$ENV_EXAMPLE_SHA256" "$TEMP_WORK/env.example"
@@ -3468,6 +3614,7 @@ cmd_install() {
     have="$(docker volume ls -q --filter "name=${PROJECT}_")" || die "Could not ask Docker for its volumes."
     [ -z "$have" ] || die "Docker volumes named ${PROJECT}_* already exist. Nothing was changed. Run the installer again."
     write_marker
+    open_log
     ensure_data_dirs
     put_file "$TEMP_WORK/pin.env" "$INSTALL_DIR/pin.env"
     put_file "$TEMP_WORK/docker-compose.yml" "$INSTALL_DIR/docker-compose.yml"
@@ -3501,6 +3648,7 @@ EOF
   install_command
 
   if [ "$managed" -eq 1 ]; then
+    step "Checking files"
     detail "Found an existing install in $INSTALL_DIR. Checking its files, your data and keys stay..."
     resume install
     repair_files
@@ -3512,11 +3660,13 @@ EOF
       || die "This install uses admin port ${have:-3000}. To change it, edit ADMIN_PANEL_PORT in $INSTALL_DIR/.env, then run $(cmd_line start)."
     ensure_data_dirs
     write_override_if_missing
+    step_ok "Files are complete"
   else
     check_files
     detail "Downloading the images of LibreChat $RELEASE_VERSION..."
     pull_images "$INSTALL_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.pin.yml" \
-      || die "Could not download the images. Run the installer again when the network is available."
+      || { cause_output; die "Could not download the images. Run the installer again when the network is available."; }
+    step_ok "Downloaded"
   fi
   run_start "$browser" 1
 }
@@ -3546,12 +3696,19 @@ Commands:
   version    Show the installed version, or say which work is unfinished
   help       Show this help
 
-All commands accept --dir <path> for another install folder.
+All commands accept --dir <path> for another install folder, and --verbose for every detail.
 EOF
 }
 
 cli_main() {
-  local cmd="${1:-help}" arg
+  local cmd arg i
+  # --verbose can stand anywhere. Plain mode shows everything anyway.
+  for ((i = $#; i > 0; i--)); do
+    arg="$1"
+    shift
+    if [ "$arg" = --verbose ]; then VERBOSE=1; else set -- "$@" "$arg"; fi
+  done
+  cmd="${1:-help}"
   for arg in "$@" "${LIBRECHAT_DIR:-}" "${LIBRECHAT_BIN_DIR:-}" "${HOME:-}" "$PWD"; do refuse_line_break "$arg"; done
   [ "$#" -eq 0 ] || shift
   COMMAND="$cmd" ARGS=("$cmd" "$@")

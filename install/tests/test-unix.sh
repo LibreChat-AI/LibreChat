@@ -35,17 +35,22 @@ mkdir -p "$BIN" "$MIRROR"
 cp "$REPO/install/tests/stub-docker.py" "$BIN/docker"
 chmod +x "$BIN/docker"
 
-# curl: the health address answers when the API container runs a version that is not in "sick".
+# curl: the health address answers when the API container runs a version that is not in "sick". The public settings are
+# the ones that this container was made with, or the content of the file "config".
 cat > "$BIN/curl" <<'EOF'
 #!/usr/bin/env bash
 for url in "$@"; do case "$url" in http://127.0.0.1:*)
-  if python3 - "$STUB_STATE" <<'PY'
+  if python3 - "$STUB_STATE" "$url" <<'PY'
 import json, sys
 sick = open(sys.argv[1] + "/sick").read().split()
 up = [c for c in json.load(open(sys.argv[1] + "/containers.json")) if c["service"] == "api" and c["running"]]
-sys.exit(0 if up and not any(s in up[0]["image"] for s in sick) else 1)
+if not up or any(s in up[0]["image"] for s in sick): sys.exit(1)
+if sys.argv[2].endswith("/api/config"):
+    try: print(open(sys.argv[1] + "/config").read())
+    except OSError: print('{"appTitle":"LibreChat","registrationEnabled":%s,"socialLoginEnabled":false}' % str(up[0].get("signup", False)).lower())
 PY
-  then printf 200; else printf 503; fi; exit 0 ;;
+  then case "$url" in */api/config) ;; *) printf 200 ;; esac
+  else case "$url" in */api/config) exit 22 ;; *) printf 503 ;; esac; fi; exit 0 ;;
 esac; done
 exec "$REAL_CURL" "$@"
 EOF
