@@ -81,6 +81,16 @@ async function pause(harness: Harness, file: Json, ...turns: Turn[]) {
 const remove = (harness: Harness, { file_id }: Json) =>
   harness.store.db.collection('files').deleteOne({ file_id });
 
+/** What the last answer ends with. */
+async function ending({ store }: Harness): Promise<unknown> {
+  const reply = await store.db
+    .collection('messages')
+    .findOne({ isCreatedByUser: false }, { sort: { createdAt: -1 } });
+  return at(reply, 'content', -1);
+}
+
+const GONE = { type: 'error', error: '{"type":"file_unavailable"}' };
+
 /** How often each request to the model held the text of the file. */
 const counts = ({ provider }: Harness, { file_id }: Json) =>
   provider.attempts.map(
@@ -104,13 +114,14 @@ test('the tool: it is offered, and what it found is there once after an approval
   assert.deepEqual(tool.search.asked, [{ file: file.file_id, query: 'paint' }]);
 });
 
-/* A run does not go on without a file of its chat, so the model is not asked again. */
+/* A run that lacks a file it paused with ends and says so. The model is not asked again. */
 test('whole files: the text of a file deleted during the pause does not come back', async () => {
   const file = await upload(whole);
   const approve = await pause(whole, file, GUARDED, DONE);
   await remove(whole, file);
   await approve();
   assert.deepEqual(counts(whole, file), [1]);
+  assert.deepEqual(await ending(whole), GONE);
   assert.equal(whole.search.asked.length, 1);
 });
 
@@ -120,5 +131,6 @@ test('the tool: nor does what it found in a file deleted during the pause', asyn
   await remove(tool, file);
   await approve();
   assert.deepEqual(counts(tool, file), [0, 1]);
+  assert.deepEqual(await ending(tool), GONE);
   assert.equal(tool.search.asked.length, 1);
 });

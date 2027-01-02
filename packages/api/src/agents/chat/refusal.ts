@@ -27,7 +27,11 @@ const UNSEARCHED = 'The files could not be searched. Tell the user so.';
 /** Markers for a citation list, which only a tool call brings along. */
 const ANCHORS = /^Anchor: \\ue202turn\d+file\d+ .*\n/gm;
 
-/** How long a model is taken at its word, so that one that learns tools gets them again. */
+/**
+ * How long a model is taken at its word, so that one that learns tools gets them again. No setting:
+ * the person gets the same search either way, a restart clears it, and an entry that falls out
+ * costs one refused request.
+ */
 const REFUSAL_MS = 60 * 60 * 1000;
 const MAX_REFUSALS = 1000;
 
