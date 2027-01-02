@@ -11,6 +11,7 @@ import { AgentEditorContext } from '~/components/Automations/useAgentEditor';
 import { usePublishEntry } from '~/components/Marketplace/Publish';
 import More, { hasItems } from '~/components/Workspace/Page/More';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import { withAgent } from '~/components/Workspace/params';
 import Served from '~/components/SidePanel/Agents/Served';
 import { isEphemeralAgent } from '~/common';
 import { useLocalize } from '~/hooks';
@@ -131,7 +132,7 @@ export default function Menu({
         agent_id={agentId}
         setCurrentAgentId={setCurrentAgentId}
         createMutation={createMutation}
-        onDeleted={() => setParams({})}
+        onDeleted={() => setParams(withAgent())}
       />
     </>
   );

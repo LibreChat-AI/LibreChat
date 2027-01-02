@@ -141,6 +141,7 @@ describe('VirtualGrid', () => {
       </VirtualGrid>,
     );
     expect(onLoadMore).toHaveBeenCalled();
+    expect(screen.getAllByRole('listitem')[0]).toHaveAttribute('aria-setsize', '-1');
   });
 
   it('does not request a page while loading, after a failure, or with nothing more', () => {

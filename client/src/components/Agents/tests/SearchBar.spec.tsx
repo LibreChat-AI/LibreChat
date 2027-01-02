@@ -59,6 +59,21 @@ describe('SearchBar', () => {
     expect(input).toHaveValue('');
   });
 
+  it('keeps the space typed between two words when the page trims the search', async () => {
+    const Page = () => {
+      const [q, setQ] = React.useState('');
+      return <SearchBar value={q} onSearch={(next) => setQ(next.trim())} />;
+    };
+    render(<Page />);
+    const input = screen.getByRole('textbox');
+    /* A pause after a word hands the word and its space over together. */
+    await user.click(input);
+    await user.paste('Invoice ');
+    expect(input).toHaveValue('Invoice ');
+    await user.type(input, 'Plus');
+    expect(input).toHaveValue('Invoice Plus');
+  });
+
   it('updates internal state when value prop changes', () => {
     const { rerender } = render(<SearchBar value="initial" onSearch={mockOnSearch} />);
 

@@ -57,6 +57,7 @@ type ButtonVariantOptions =
         | 'text-action'
         | 'hint'
         | 'row-content'
+        | 'row-title'
         | 'chip-toggle'
         | 'pill-toggle'
         | 'composer-pill'
@@ -366,6 +367,10 @@ const buttonVariantRecipe = cva(
          *  entry: it lays the row out and takes the pointer, and leaves fill and ink to the row. */
         'row-content':
           'flex cursor-pointer justify-start gap-2.5 px-2 text-start font-normal transition-none',
+        /** The row owns positioning and isolation. Stretch the title's hit area and focus ring
+         *  across the row, with the hover fill behind its other cells. */
+        'row-title':
+          'text-text-primary block max-w-full cursor-pointer truncate text-start text-sm font-medium focus-visible:outline-hidden focus-visible:ring-0 focus-visible:ring-offset-0 before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-lg before:transition-colors before:duration-theme-fast motion-reduce:before:transition-none group-hover/entry:before:bg-surface-hover group-active/entry:before:bg-surface-pressed after:absolute after:inset-0 after:rounded-lg after:ring-inset focus-visible:after:ring-2 focus-visible:after:ring-focus-control forced-colors:focus-visible:after:outline-2 forced-colors:focus-visible:after:-outline-offset-2',
         /** An outlined chip that toggles a mode, its pressed state marked with `aria-pressed`. */
         'chip-toggle':
           'min-h-theme-target shrink-0 rounded-full border border-border-medium text-xs font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-pressed:border-transparent aria-pressed:bg-surface-active-alt aria-pressed:text-text-primary aria-pressed:hover:bg-surface-active-alt',

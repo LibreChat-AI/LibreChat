@@ -25,6 +25,11 @@
   padding: 0;
 }
 
+/* A list with a column for each fact uses the whole width of the page, and its bar with it. */
+[data-workspace]:has([data-workspace-full]) :is([data-workspace-bar], [data-workspace-column]) {
+  max-width: none;
+}
+
 /* Actions in the bar share one height: a small button's. A section's icon action is drawn
    for its side panel, where it is smaller, so the bar gives every icon-only action the
    square of that height and they line up with the labeled buttons beside them. An icon-only
@@ -72,6 +77,7 @@
     [data-workspace-panes],
     [data-workspace-editor],
     [data-workspace-wide],
+    [data-workspace-full],
     [data-workspace='insights'],
     [data-workspace='marketplace']
   )

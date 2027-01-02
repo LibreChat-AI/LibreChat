@@ -275,10 +275,7 @@ describe('Accessibility Improvements', () => {
       const searchInput = screen.getByRole('textbox');
       expect(searchInput).toHaveAttribute('id', 'agent-search');
       expect(searchInput).toHaveAttribute('aria-label', 'Search agents');
-      expect(searchInput).toHaveAttribute(
-        'aria-describedby',
-        'search-instructions search-results-count',
-      );
+      expect(searchInput).toHaveAttribute('aria-describedby', 'search-instructions');
 
       // Check hidden label exists
       const hiddenLabel = screen.getByLabelText('Search agents');

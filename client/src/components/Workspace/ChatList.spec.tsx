@@ -100,13 +100,27 @@ describe('workspace chat list', () => {
   });
 
   it('numbers each chat within the whole list', () => {
-    renderList({ conversations: [convo('a', 'Alpha'), convo('b', 'Beta')] });
+    const { rerender } = renderList({
+      conversations: [convo('a', 'Alpha'), convo('b', 'Beta')],
+      hasNextPage: false,
+    });
     const chats = screen
       .getAllByRole('listitem')
       .filter((item) => item.hasAttribute('aria-posinset'));
     expect(chats).toHaveLength(2);
     expect(chats[1]).toHaveAttribute('aria-posinset', '2');
     expect(chats[1]).toHaveAttribute('aria-setsize', '2');
+
+    rerender(
+      <ChatList
+        {...props({ conversations: [convo('a', 'Alpha'), convo('b', 'Beta')], hasNextPage: true })}
+      />,
+    );
+    const paged = screen
+      .getAllByRole('listitem')
+      .filter((item) => item.hasAttribute('aria-posinset'));
+    expect(paged[1]).toHaveAttribute('aria-posinset', '2');
+    expect(paged[1]).toHaveAttribute('aria-setsize', '-1');
   });
 
   it('lists a chat once when a later page returns it again', () => {

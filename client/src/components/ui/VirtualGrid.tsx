@@ -303,10 +303,11 @@ export default function VirtualGrid({
   const reachedEnd = rowCount === 0 || lastRow >= rowCount - tailRows - 1 - PAGE_AHEAD_ROWS;
 
   useEffect(() => {
-    if (canLoad && reachedEnd) {
+    // Wait for the scroll parent before paging from the estimated initial viewport.
+    if (canLoad && reachedEnd && scroller === measured.current.scroller) {
       onLoadMore?.();
     }
-  }, [canLoad, reachedEnd, onLoadMore, rowCount]);
+  }, [canLoad, reachedEnd, onLoadMore, rowCount, scroller]);
 
   return (
     <>
@@ -367,7 +368,7 @@ export default function VirtualGrid({
                     key={item.key ?? row.first + offset}
                     role="listitem"
                     aria-posinset={row.first + offset + 1}
-                    aria-setsize={itemCount}
+                    aria-setsize={hasMore ? -1 : itemCount}
                     className="contents"
                   >
                     {item}
