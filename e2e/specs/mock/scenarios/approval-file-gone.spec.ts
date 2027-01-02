@@ -54,7 +54,7 @@ async function deleteInLibrary(page: Page, name: string) {
     page.waitForResponse(
       (candidate) =>
         candidate.request().method() === 'POST' &&
-        new URL(candidate.url()).pathname.startsWith('/api/files/trash/'),
+        new URL(candidate.url()).pathname === '/api/files/trash',
     ),
     page
       .getByRole('alertdialog')
