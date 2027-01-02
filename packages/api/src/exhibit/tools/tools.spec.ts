@@ -2164,6 +2164,30 @@ describe('an agent that has the marker', () => {
     expect(await names(offered.toolRegistry)).toEqual(NAMES);
   });
 
+  it('offers shared records only on creation and keeps the guide in step with the offer', async () => {
+    const user = member();
+    const without = await offer(user);
+    const names = ({ toolDefinitions }: { toolDefinitions: LCTool[] }) =>
+      toolDefinitions
+        .filter(({ parameters }) => parameters?.properties?.records)
+        .map(({ name }) => name);
+    expect(names(without)).toEqual([]);
+    settings = { ...settings, records: { enabled: true } };
+    const enabled = await offer(user);
+    expect(names(enabled)).toEqual(['create_artifact']);
+    const [plain] = await load(without.toolRegistry, user, ['artifact_guide']);
+    const [guide] = await load(enabled.toolRegistry, user, ['artifact_guide']);
+    expect(await plain?.invoke({ topic: 'html' })).not.toContain('add_record');
+    expect(await guide?.invoke({ topic: 'html' })).toContain('add_record');
+    expect(await guide?.invoke({ topic: 'document' })).not.toContain('add_record');
+    const args = { ...page('<h1>Shipments</h1>'), records: true };
+    const created = await answerOf(user, { id: 'new', name: 'create_artifact', args });
+    expect(created).toMatchObject({ version: 1, records: true });
+    const result = await read(as(user.id), { artifact_id: created.artifact_id });
+    expect(result).toMatchObject({ records: true });
+    expect(result).not.toHaveProperty('live');
+  });
+
   it('is told of artifacts inside others only where they are on, also with everything else', async () => {
     const user = member();
     const report: LCTool = { name: 'run_report_mcp_warehouse', description: 'Runs a report' };
@@ -2281,6 +2305,32 @@ describe('an agent that has the marker', () => {
         executionProfile: 'stateful',
         files: [{ id: 'f', name: 'data.js', storage_session_id: 's' }],
       });
+    });
+
+    it('keeps shared records with sandbox files and refuses copied HTML with inline scripts', async () => {
+      settings = { ...settings, records: { enabled: true } };
+      const user = member();
+      const created = await copy(user, { codeExecutionContext: code }, undefined, {
+        ...page('<h1>Shipments</h1><script src="data.js"></script>'),
+        records: true,
+        from_workspace: [{ path: 'data.js' }],
+      });
+      expect(created).toMatchObject({ version: 1, records: true, copied: ['data.js'] });
+      const { artifact_id } = created;
+      const file = await read(as(user.id), { artifact_id, path: 'data.js' });
+      expect(file).toMatchObject({ records: true, text: 'const rows = [1];\n' });
+
+      importer.readAttachments.mockResolvedValueOnce({
+        ok: true,
+        files: [{ path: 'index.html', content: PAGE }],
+      });
+      const changed = await update(as(user.id), {
+        artifact_id,
+        base_version: 1,
+        from_attachments: [{ file: 'index.html' }],
+      });
+      expect(changed).toMatchObject({ saved: false, error: { code: 'live_script' } });
+      expect(await versions()).toBe(1);
     });
 
     it('cannot copy where its code may not run, or runs on a computer of a person', async () => {

@@ -55,6 +55,7 @@ import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from './outcome'
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
 import type { GrantPermission } from '~/agents/host/own';
 import type { ArtifactBuilder } from './builder';
+import type { ArtifactRecords } from './records';
 import type { ArtifactNotes } from './notes';
 import type { ArtifactStore } from './store';
 import type { ChatArtifacts } from './chat';
@@ -70,6 +71,7 @@ import { reportSettingsOf, withoutWords } from './report';
 import { readCalls, writeCalls } from './live/declare';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createEmbedReview } from './embed/review';
+import { createArtifactRecords } from './records';
 import { grantOwner } from '~/agents/host/own';
 import { createArtifactNotes } from './notes';
 import { buildSettingsOf } from './builder';
@@ -143,6 +145,8 @@ export interface ArtifactServiceDeps {
     | 'saveArtifactReport'
     | 'saveArtifactMarkup'
     | 'getArtifactMarkup'
+    | 'getArtifactRecords'
+    | 'changeArtifactRecord'
     | 'nameArtifactNotes'
     | 'keepArtifactNotes'
     | 'listArtifactNotes'
@@ -235,6 +239,7 @@ export interface ArtifactService {
     markupId: string,
   ) => Promise<LeanArtifactMarkup | null>;
   notes: ArtifactNotes;
+  records: ArtifactRecords;
   /** What was reported to this person about a version that the caller has just opened or saved. */
   findReport: (
     caller: ArtifactCaller,
@@ -302,7 +307,7 @@ export const exhibitCapabilities = (
   config?: AppConfig,
 ): Pick<
   TStartupConfig,
-  'exhibitsLive' | 'exhibitsMarkup' | 'exhibitsNotes' | 'exhibitsFileSizeLimit'
+  'exhibitsRecords' | 'exhibitsLive' | 'exhibitsMarkup' | 'exhibitsNotes' | 'exhibitsFileSizeLimit'
 > & {
   exhibitsEnabled: boolean;
 } => {
@@ -318,6 +323,9 @@ export const exhibitCapabilities = (
   return {
     exhibitsEnabled: true,
     exhibitsFileSizeLimit: Math.floor(limit * MB),
+    ...(settings.records?.enabled && {
+      exhibitsRecords: { refreshSeconds: settings.records.refreshSeconds },
+    }),
     ...(live.enabled && { exhibitsLive: { cacheSeconds, minRefreshSeconds } }),
     ...(markup.enabled && { exhibitsMarkup: true as const }),
     ...(markup.enabled && markup.keep && { exhibitsNotes: true as const }),
@@ -585,6 +593,14 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const { live, embeds: shown = {}, ...rest } = input;
     const { title, description, files, kind } = rest;
     const embeds = writeEmbeds(shown);
+    if (rest.records) {
+      if (!settingsOf(caller).records?.enabled) {
+        return fail('records_disabled');
+      }
+      if ((kind !== 'html' && kind !== 'react') || live || embeds.length > 0) {
+        return fail('invalid_request');
+      }
+    }
     const isLive = live !== undefined || hasLiveEmbed(embeds);
     const refusal = isLive && refuseLive(caller, kind);
     if (refusal) {
@@ -607,6 +623,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       ...rest,
       ...(embeds.length > 0 && { embeds }),
       ...(isLive && { live: { calls: calls ?? NO_ARTIFACT_CALLS, links: findLinks(files) } }),
+      ...(rest.records && { live: { calls: NO_ARTIFACT_CALLS, links: [] } }),
     };
     return (await hasRoom(caller, call?.key)) ? make(caller, made, call) : fail('artifact_limit');
   }
@@ -724,7 +741,11 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (!version) {
       return fail('version_not_found');
     }
-    const admitted = version.live && (await admit?.(readCalls(version.live.calls)));
+    if (artifact.records && !settingsOf(caller).records?.enabled) {
+      return fail('records_disabled');
+    }
+    const admitted =
+      !artifact.records && version.live && (await admit?.(readCalls(version.live.calls)));
     if (admitted && !admitted.ok) {
       return admitted;
     }
@@ -761,6 +782,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
           /** Its files are the same, and so are the links in them. */
           ...(live && { live }),
           ...(embeds && { embeds }),
+          ...(artifact.records && { records: true as const }),
           copiedFrom: { artifactId: id, number },
           screen: () => assertArtifactSourcesAllowed(config.filters, stored),
         },
@@ -913,6 +935,9 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const { title, label: newLabel, files } = rest;
     const { artifact, permissions } = opened.value;
     const embeds = shown && writeEmbeds(shown);
+    if (artifact.records && (live || embeds?.length)) {
+      return fail('invalid_request');
+    }
     const kept = embeds
       ? (await db.getArtifactVersion(artifact, input.from ?? input.baseVersion))?.embeds
       : undefined;
@@ -1192,6 +1217,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     markup,
     findMarkup,
     notes: createArtifactNotes({ db, check }),
+    records: createArtifactRecords({ db, authorize }),
     findReport,
     exposure,
     archive,

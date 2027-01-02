@@ -164,6 +164,7 @@ export enum QueryKeys {
   artifactView = 'artifactView',
   artifactLink = 'artifactLink',
   artifactNotes = 'artifactNotes',
+  artifactRecords = 'artifactRecords',
   artifactLive = 'artifactLive',
   publicArtifact = 'publicArtifact',
   artifactCheck = 'artifactCheck',
@@ -356,6 +357,7 @@ export enum MutationKeys {
   /* Artifact library */
   createArtifact = 'createArtifact',
   publishArtifact = 'publishArtifact',
+  changeArtifactRecord = 'changeArtifactRecord',
   updateArtifact = 'updateArtifact',
   getArtifactExposure = 'getArtifactExposure',
   archiveArtifact = 'archiveArtifact',

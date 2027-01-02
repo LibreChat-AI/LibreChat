@@ -3,6 +3,7 @@ import path from 'node:path';
 import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
+import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { promises as fs, createReadStream } from 'node:fs';
 import {
@@ -187,6 +188,8 @@ beforeAll(async () => {
   router.post('/:id/versions/:number/report', on(handlers.report));
   router.post('/:id/versions/:number/markup', on(handlers.markup));
   router.post('/:id/versions/:number/notes', on(handlers.keepNotes));
+  router.get('/:id/versions/:number/records', on(handlers.listRecords));
+  router.post('/:id/versions/:number/records', on(handlers.changeRecord));
   router.get('/:id/notes', on(handlers.listNotes));
   router.put('/:id/note-names', on(handlers.nameNotes));
   router.delete('/:id/notes/:noteId', on(handlers.removeNote));
@@ -217,6 +220,9 @@ type Method = 'get' | 'post' | 'patch' | 'delete' | 'put';
 const newUser = () => new mongoose.Types.ObjectId().toString();
 const call = (user: string, method: Method, url = '', body?: object, tenant?: string) => {
   const sent = request(app)[method](`/a${url}`).set('x-user', user);
+  if (url.includes('/records')) {
+    sent.query({ viewer: user });
+  }
   if (tenant) {
     sent.set('x-tenant', tenant);
   }
@@ -237,6 +243,26 @@ async function create(user: string, body: object = page(), tenant?: string) {
 }
 
 describe('what a signed-in client is told', () => {
+  it('advertises the refresh period only when both records and the library are enabled', () => {
+    const told = (exhibits: object) =>
+      exhibitCapabilities({ ...config, exhibits: exhibitsConfigSchema.parse(exhibits) })
+        .exhibitsRecords;
+    expect(told({ enabled: true })).toBeUndefined();
+    expect(told({ enabled: false, records: { enabled: true } })).toBeUndefined();
+    expect(told({ enabled: true, records: { enabled: true } })).toEqual({ refreshSeconds: 5 });
+    expect(told({ enabled: true, records: { enabled: true, refreshSeconds: 10 } })).toEqual({
+      refreshSeconds: 10,
+    });
+    for (const records of [
+      { maxRows: 1001 },
+      { maxRowBytes: 8193 },
+      { maxPerMinute: 0 },
+      { refreshSeconds: 0 },
+    ]) {
+      expect(exhibitsConfigSchema.safeParse({ records }).success).toBe(false);
+    }
+  });
+
   it('hears of drawing only where that is on', () => {
     const told = (exhibits: object) =>
       exhibitCapabilities({ ...config, exhibits: exhibitsConfigSchema.parse(exhibits) })
@@ -299,6 +325,188 @@ describe('what a signed-in client is told', () => {
     expect(exhibitCapabilities(on({ enabled: false, fileSizeLimit: 5 }))).toEqual({
       exhibitsEnabled: false,
     });
+  });
+});
+
+describe('shared records', () => {
+  const owner = newUser();
+  const dashboard = { ...page(), records: true };
+  const add = (shipment: string) => ({
+    action: 'add',
+    id: randomUUID(),
+    values: { shipment, sent: true, quantity: 2 },
+  });
+
+  beforeEach(() => {
+    settings.records = { enabled: true };
+  });
+
+  it('requires both the deployment setting and a new page that requests records', async () => {
+    const { url } = await create(owner);
+    expect((await call(owner, 'get', `${url}/versions/1/records`)).status).toBe(404);
+    const made = await create(owner, dashboard);
+    expect(made.artifact).toMatchObject({ isLive: true, records: true });
+    expect(made.version.live).toEqual({ calls: {} });
+    settings.records = {};
+    expect((await call(owner, 'post', '', dashboard)).status).toBe(403);
+    const path = `${made.url}/versions/1/records`;
+    expect((await call(owner, 'get', path)).status).toBe(403);
+    expect((await call(owner, 'post', path, add('A'))).status).toBe(403);
+  });
+
+  it('lets contributors append, keeps design separate and rechecks every reader', async () => {
+    const { url, artifact } = await create(owner, dashboard);
+    const path = `${url}/versions/1/records`;
+    const [viewer, contributor, editor, manager] = [newUser(), newUser(), newUser(), newUser()];
+    managers.add(manager);
+    await request(app).get(`/a${path}`).set('x-user', owner).query({ viewer: editor }).expect(403);
+    await grant(viewer, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    await grant(contributor, artifact._id, AccessRoleIds.ARTIFACT_CONTRIBUTOR);
+    await grant(editor, artifact._id, AccessRoleIds.ARTIFACT_EDITOR);
+    expect((await call(manager, 'get', path)).status).toBe(404);
+    expect((await call(viewer, 'post', path, add('A'))).status).toBe(403);
+    expect(
+      (await call(contributor, 'post', `${url}/versions`, { baseVersion: 1, ...page() })).status,
+    ).toBe(403);
+    const change = add('Shipment #42');
+    expect((await call(contributor, 'post', path, change)).status).toBe(200);
+    expect((await call(contributor, 'post', path, change)).status).toBe(200);
+    const seen = await call(viewer, 'get', path);
+    expect(seen.headers['cache-control']).toBe('no-store');
+    expect(seen.body).toMatchObject({
+      canAdd: false,
+      canEdit: false,
+      rows: [{ id: change.id, values: change.values }],
+    });
+    const same = `${path}?since=${seen.body.revision}`;
+    expect((await call(contributor, 'get', same)).body).toEqual({
+      revision: seen.body.revision,
+      canAdd: true,
+      canEdit: false,
+    });
+    const row = seen.body.rows[0];
+    const remove = { action: 'remove', id: row.id, revision: row.revision };
+    expect((await call(contributor, 'post', path, remove)).status).toBe(403);
+    expect((await call(contributor, 'post', path, { action: 'replace', ...row })).status).toBe(403);
+    expect((await call(editor, 'post', path, remove)).status).toBe(200);
+    expect((await call(viewer, 'get', same)).body.rows).toEqual([]);
+    const revoked = await db.revokePermission({
+      principalType: PrincipalType.USER,
+      principalId: viewer,
+      resourceId: artifact._id,
+      resourceType: ResourceType.ARTIFACT,
+    });
+    expect(revoked).toBe(1);
+    expect((await call(viewer, 'get', same)).status).toBe(404);
+  });
+
+  it('keeps external calls, embeds and outbound links out of the records page', async () => {
+    settings.live = { enabled: true };
+    settings.embeds = { enabled: true };
+    const live = { calls: { sales: { server: 'warehouse', tool: 'sales' } } };
+    const embeds = { other: { artifact: 'artifact_other', version: 1 } };
+    const files = [text('index.html', '<a href="https://example.com/shop">Shop</a>')];
+    const { url, artifact } = await create(owner, { ...dashboard, files });
+    for (const extra of [{ live }, { embeds }]) {
+      await call(owner, 'post', '', { ...dashboard, ...extra }).expect(400, {
+        error: { code: 'invalid_request' },
+      });
+      await call(owner, 'post', `${url}/versions`, { baseVersion: 1, ...extra }).expect(400, {
+        error: { code: 'invalid_request' },
+      });
+    }
+    const served = await db.getServedArtifact({ artifactId: artifact.artifactId, version: 1 });
+    expect(served?.live?.links).toEqual([]);
+  });
+
+  it('applies file content rules to shared data before saving it', async () => {
+    const { url } = await create(owner, dashboard);
+    const path = `${url}/versions/1/records`;
+    filters = { files: rule };
+    const blocked = await call(owner, 'post', path, add(secret));
+    expect(blocked.status).toBe(400);
+    expect(blocked.body).toMatchObject({
+      error: 'content_filter_block',
+      source: 'file',
+      field: 'content',
+    });
+    expect(blocked.text).not.toContain(secret);
+    expect((await call(owner, 'get', path)).body.rows).toEqual([]);
+  });
+
+  it('distinguishes failed reads and writes from empty data without disclosing entries', async () => {
+    const { url } = await create(owner, dashboard);
+    const path = `${url}/versions/1/records`;
+    const failure = new Error('PRIVATE shipment');
+    const response = { error: { code: 'server_error' } };
+    jest.spyOn(db, 'getArtifactRecords').mockRejectedValueOnce(failure);
+    await call(owner, 'get', path).expect(500, response);
+    jest.spyOn(mongoose.models.Artifact, 'updateOne').mockRejectedValueOnce(failure);
+    await call(owner, 'post', path, add('PRIVATE shipment')).expect(500, response);
+    expect(errors).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('PRIVATE');
+    expect((await call(owner, 'get', path)).body.rows).toEqual([]);
+  });
+
+  it('accepts independent submissions and refuses stale edits to the same row', async () => {
+    const { url } = await create(owner, dashboard);
+    const path = `${url}/versions/1/records`;
+    const saves = await Promise.all(['A', 'B'].map((id) => call(owner, 'post', path, add(id))));
+    expect(saves.map(({ status }) => status)).toEqual([200, 200]);
+    const { rows } = (await call(owner, 'get', path)).body;
+    expect(rows).toHaveLength(2);
+    const edits = await Promise.all(
+      ['Arrived', 'Delayed'].map((status) =>
+        call(owner, 'post', path, { action: 'replace', ...rows[0], values: { status } }),
+      ),
+    );
+    expect(edits.map(({ status }) => status).sort()).toEqual([200, 409]);
+    const old = { action: 'remove', id: rows[0].id, revision: rows[0].revision };
+    expect((await call(owner, 'post', path, old)).body.error.code).toBe('record_conflict');
+    expect((await call(owner, 'get', path)).body.rows).toHaveLength(2);
+  });
+
+  it('retains rows on edits and restores, never on copies or in the source or metadata', async () => {
+    const { url, artifact } = await create(owner, dashboard);
+    const path = `${url}/versions/1/records`;
+    const change = add('Shipment #73');
+    await call(owner, 'post', path, change).expect(200);
+    expect((await db.getArtifact(artifact.artifactId))?.rows).toBeUndefined();
+    expect((await call(owner, 'get', url)).text).not.toContain('Shipment #73');
+    const copy = await call(owner, 'post', `${url}/copy`, { version: 1 });
+    expect(
+      (await call(owner, 'get', `/${copy.body.artifact.artifactId}/versions/1/records`)).body.rows,
+    ).toEqual([]);
+    const files = [text('index.html', '<h1>New layout</h1>')];
+    const next = await call(owner, 'post', `${url}/versions`, { baseVersion: 1, files });
+    expect(next.body.version.live).toEqual({ calls: {} });
+    expect((await call(owner, 'get', path)).status).toBe(404);
+    expect((await call(owner, 'post', path, add('stale'))).status).toBe(404);
+    await call(owner, 'post', `${url}/versions`, { baseVersion: 2, from: 1 }).expect(201);
+    const restored = `${url}/versions/3/records`;
+    expect((await call(owner, 'get', restored)).body.rows).toMatchObject([
+      { values: change.values },
+    ]);
+    await call(owner, 'post', `${url}/archive`).expect(200);
+    expect((await call(owner, 'get', restored)).status).toBe(404);
+    await call(owner, 'delete', url).expect(204);
+    expect(
+      (await mongoose.models.Artifact.findById(artifact._id).select('+rows'))?.rows,
+    ).toBeUndefined();
+  });
+
+  it('enforces field and byte limits, the row quota even under contention and tenant scope', async () => {
+    settings.records = { enabled: true, maxRows: 1, maxRowBytes: 100 };
+    const { url } = await create(owner, dashboard, 'warehouse');
+    const path = `${url}/versions/1/records`;
+    const save = (data: object) => call(owner, 'post', path, data, 'warehouse');
+    expect((await call(owner, 'get', path, undefined, 'other')).status).toBe(404);
+    expect((await call(owner, 'post', path, add('wrong'), 'other')).status).toBe(404);
+    expect((await save({ ...add('A'), values: { shipment: { nested: true } } })).status).toBe(400);
+    expect((await save(add('あ'.repeat(60)))).status).toBe(413);
+    const saves = await Promise.all([save(add('A')), save(add('B'))]);
+    expect(saves.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(saves.find(({ status }) => status === 409)?.body.error.code).toBe('records_full');
   });
 });
 

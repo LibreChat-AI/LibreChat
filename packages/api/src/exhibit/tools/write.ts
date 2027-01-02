@@ -95,7 +95,7 @@ async function formatWritten(
 ): Promise<string> {
   const { artifact, version, replayed } = change;
   /** An artifact keeps its calls while live data is off. Nobody is told of them then. */
-  const live = isLiveOn(run.caller.config) ? version.live : undefined;
+  const live = !artifact.records && isLiveOn(run.caller.config) ? version.live : undefined;
   const calls = live ? listCalls(live) : [];
   const [found, unused] = await Promise.all([
     awaitChange(deps, run, change),
@@ -112,6 +112,7 @@ async function formatWritten(
     ...(problems !== undefined && { problems }),
     /** On the card as well, so that the person sees what they publish. */
     ...(calls.length > 0 && { live: calls }),
+    ...(artifact.records && { records: true }),
     ...(url && { url }),
     entry: version.entry,
     ...listFiles(describeFiles(version)),
@@ -311,6 +312,7 @@ export const createArtifact = (
     entry,
     files: written,
     copy_of: source,
+    records,
     live: given,
     embeds: shown,
     ...copies
@@ -320,6 +322,12 @@ export const createArtifact = (
   const { caller, signal } = run;
   const call = { ...run.call, signal };
   return answer({ logger, signal }, true, async () => {
+    if (records && (source || given || shown || (kind !== 'html' && kind !== 'react'))) {
+      return formatFailure({
+        code: 'invalid_request',
+        message: 'Use records only for a new HTML or React page without live calls or embeds.',
+      });
+    }
     if (source && (given || shown)) {
       const message = given
         ? 'A copy has the calls of its source. Copy it first, then change live with update_artifact.'
@@ -386,7 +394,7 @@ export const createArtifact = (
       edits: [],
       sources: new Map(),
       isBuilt: kind === 'react',
-      isLive: live !== undefined || showsLive(embeds),
+      isLive: records === true || live !== undefined || showsLive(embeds),
     };
     const draft = await check(checker, job, { startMs, signal });
     if (!draft.ok) {
@@ -405,7 +413,7 @@ export const createArtifact = (
     if (!checked.ok) {
       return formatFailure(checked.error);
     }
-    const input = { title, kind, description, entry, files: all, live, embeds };
+    const input = { title, kind, description, entry, files: all, live, embeds, records };
     const created = await service.create(caller, input, call);
     if (!created.ok) {
       return formatFailure(describe(created.error));
@@ -514,7 +522,7 @@ export const updateArtifact = (
     const live = declared.value;
     const embeds = places.value;
     const hasCalls = live === undefined ? hasSome(base.live?.calls) : live !== null;
-    const isLive = hasCalls || showsLive(embeds ?? base.embeds);
+    const isLive = artifact.records === true || hasCalls || showsLive(embeds ?? base.embeds);
     const replaced = new Set([...edited, ...files.map(({ path }) => path), ...remove]);
     /** Pages that were saved before the artifact had calls, under looser rules. */
     const oldPages =

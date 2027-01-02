@@ -46,6 +46,8 @@ import {
   UPDATE_EMBEDS_DESCRIPTION,
   EMBEDS_GUIDE_DESCRIPTION,
   WORKSPACE_DESCRIPTION,
+  RECORDS_DESCRIPTION,
+  RECORDS_GUIDE_DESCRIPTION,
   withExtras,
   INSPECT_ARTIFACT_DESCRIPTION,
   LIST_ARTIFACTS_DESCRIPTION,
@@ -153,9 +155,19 @@ interface Offer extends PageExtras {
 }
 
 function specsOf(offer: Offer): ArtifactToolSpecs {
-  const { build, live, embeds, markup, workspace } = offer;
-  const describe = (first: string, forLive: string, forEmbeds: string): string =>
-    join(first, ...(live ? [forLive] : []), ...(embeds ? [forEmbeds] : []));
+  const { build, live, embeds, markup, workspace, records } = offer;
+  const describe = (
+    first: string,
+    forLive: string,
+    forEmbeds: string,
+    forRecords?: string,
+  ): string =>
+    join(
+      first,
+      ...(live ? [forLive] : []),
+      ...(embeds ? [forEmbeds] : []),
+      ...(records && forRecords ? [forRecords] : []),
+    );
   const describeWriter = (...parts: Parameters<typeof describe>): string =>
     join(describe(...parts), ...(workspace ? [WORKSPACE_DESCRIPTION] : []));
   return setOf(
@@ -166,8 +178,14 @@ function specsOf(offer: Offer): ArtifactToolSpecs {
             CREATE_BUILT_ARTIFACT_DESCRIPTION,
             BUILT_LIVE_DESCRIPTION,
             BUILT_EMBEDS_DESCRIPTION,
+            RECORDS_DESCRIPTION,
           )
-        : describeWriter(CREATE_ARTIFACT_DESCRIPTION, LIVE_DESCRIPTION, EMBEDS_DESCRIPTION),
+        : describeWriter(
+            CREATE_ARTIFACT_DESCRIPTION,
+            LIVE_DESCRIPTION,
+            EMBEDS_DESCRIPTION,
+            RECORDS_DESCRIPTION,
+          ),
       schema: build
         ? withExtras(createBuiltArtifactSchema, offer)
         : withExtras(createArtifactSchema, offer),
@@ -201,6 +219,7 @@ function specsOf(offer: Offer): ArtifactToolSpecs {
         ARTIFACT_GUIDE_DESCRIPTION,
         LIVE_GUIDE_DESCRIPTION,
         EMBEDS_GUIDE_DESCRIPTION,
+        RECORDS_GUIDE_DESCRIPTION,
       ),
       schema: build ? builtArtifactGuideSchema : artifactGuideSchema,
       run: (_deps, _run, args) => artifactGuide(args, offer),
@@ -209,15 +228,17 @@ function specsOf(offer: Offer): ArtifactToolSpecs {
 }
 
 const EITHER = [true, false];
-const keyOf = ({ build, live, embeds, markup, workspace }: Offer): string =>
-  [build, live, embeds, markup, workspace].join();
+const keyOf = ({ build, live, embeds, markup, workspace, records }: Offer): string =>
+  [build, live, embeds, markup, workspace, records].join();
 /** Made once, because a run finds the tool that its model was offered by comparing them. */
 const SPECS: ReadonlyMap<string, ArtifactToolSpecs> = new Map(
   EITHER.flatMap((build) =>
     EITHER.flatMap((live) =>
       EITHER.flatMap((embeds) =>
         EITHER.flatMap((markup) =>
-          EITHER.map((workspace): Offer => ({ build, live, embeds, markup, workspace })),
+          EITHER.flatMap((workspace) =>
+            EITHER.map((records): Offer => ({ build, live, embeds, markup, workspace, records })),
+          ),
         ),
       ),
     ),
@@ -238,6 +259,7 @@ const specsFor = (
       build: buildSettingsOf(config).enabled,
       live: isLiveOn(config) && names.some(isServerTool),
       embeds: areEmbedsOn(config),
+      records: config?.[EXHIBITS_CONFIG_KEY]?.records?.enabled === true,
       markup: markupSettingsOf(config).enabled,
       workspace: hasWorkspace,
     }),

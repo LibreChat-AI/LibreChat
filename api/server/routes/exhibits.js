@@ -5,6 +5,7 @@ const {
   generateCheckAccess,
   createArtifactReportLimiter,
   createArtifactMarkupLimiter,
+  createArtifactRecordLimiter,
   createLinkLimiters,
   createLiveLimiter,
   createSlotLimiter,
@@ -26,6 +27,7 @@ const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
 const limitWrites = [fileUploadIpLimiter, fileUploadUserLimiter];
 const limitReports = createArtifactReportLimiter({ limiterCache, removePorts });
 const limitMarkup = createArtifactMarkupLimiter({ limiterCache, removePorts });
+const limitRecords = createArtifactRecordLimiter({ limiterCache, removePorts });
 const { changes: limitLinks } = createLinkLimiters({ limiterCache, removePorts });
 const limitLive = createLiveLimiter({ limiterCache, removePorts });
 const limitSlots = createSlotLimiter({ limiterCache, removePorts });
@@ -71,6 +73,8 @@ router.get('/:id/versions/:number/view', handlers.view);
 router.get('/:id/versions/:number/embeds', linkHandlers.hidden);
 router.post('/:id/versions/:number/report', limitReports, handlers.report);
 router.post('/:id/versions/:number/markup', limitMarkup, handlers.markup);
+router.get('/:id/versions/:number/records', handlers.listRecords);
+router.post('/:id/versions/:number/records', limitRecords, handlers.changeRecord);
 router.post('/:id/versions/:number/notes', limitMarkup, handlers.keepNotes);
 router.post('/:id/versions/:number/calls', limitLive, liveHandlers.run);
 router.get('/:id/versions/:number/consent', limitLive, liveHandlers.ask);

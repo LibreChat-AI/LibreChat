@@ -152,6 +152,16 @@ describe('AccessRole Model Tests', () => {
       ]);
     });
 
+    test('only the artifact contributor adds records without editing files', async () => {
+      const roles = Object.values(await methods.seedDefaultRoles());
+      const contributors = roles.filter(
+        ({ permBits }) => (permBits & PermissionBits.CONTRIBUTE) !== 0,
+      );
+      expect(contributors.map(({ accessRoleId, permBits }) => [accessRoleId, permBits])).toEqual([
+        [AccessRoleIds.ARTIFACT_CONTRIBUTOR, PermissionBits.VIEW | PermissionBits.CONTRIBUTE],
+      ]);
+    });
+
     test('should seed default roles', async () => {
       const result = await methods.seedDefaultRoles();
 
@@ -165,6 +175,7 @@ describe('AccessRole Model Tests', () => {
           AccessRoleIds.CODE_ENVIRONMENT_OWNER,
           AccessRoleIds.CODE_ENVIRONMENT_VIEWER,
           AccessRoleIds.ARTIFACT_COMMENTER,
+          AccessRoleIds.ARTIFACT_CONTRIBUTOR,
           AccessRoleIds.ARTIFACT_EDITOR,
           AccessRoleIds.ARTIFACT_OWNER,
           AccessRoleIds.ARTIFACT_VIEWER,

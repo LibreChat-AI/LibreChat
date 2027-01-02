@@ -16,11 +16,11 @@ const SKIPPED = new Set(['node_modules', 'dist', 'coverage', '__tests__', '__moc
 const TEST_FILE = /\.(spec|test)\.[cm]?[jt]sx?$/;
 const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
 
-const BIT = 'PermissionBits\\.(?:VIEW|EDIT|DELETE|SHARE|VIEW_INSIGHTS|COMMENT)';
+const BIT = 'PermissionBits\\.(?:VIEW|EDIT|DELETE|SHARE|VIEW_INSIGHTS|COMMENT|CONTRIBUTE)';
 const SINGLE = new RegExp(`^${BIT}$`);
 const TERNARY = new RegExp(`^[\\w.!]+ \\? ${BIT} : ${BIT}$`);
 const TYPE_ANNOTATION = /^(?:number|PermissionBits)$/;
-const DOC_EXAMPLE = /^(?:1|2|4|8|16|32)$/;
+const DOC_EXAMPLE = /^(?:1|2|4|8|16|32|64)$/;
 /** A property value ends at the next separator; an assignment runs to the end of the statement. */
 const ASSIGNMENT = /\brequiredPermissions?\??\s*(?::\s*([^,;)}\n]+)|=(?!=)\s*([^;\n]+))/g;
 
@@ -130,6 +130,7 @@ describe('production permission checks require a single permission bit', () => {
     ).toEqual(['PermissionBits.VIEW + PermissionBits.SHARE']);
     expect(flagged('check({ requiredPermission: PermissionBits.SHARE })')).toEqual([]);
     expect(flagged('requiredPermission = PermissionBits.VIEW_INSIGHTS;')).toEqual([]);
+    expect(flagged('requiredPermission = PermissionBits.CONTRIBUTE;')).toEqual([]);
     expect(flagged('if (requiredPermission === PermissionBits.EDIT) {}')).toEqual([]);
   });
 });

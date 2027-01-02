@@ -31,7 +31,7 @@ export const visibleArtifact: QueryFilter<IArtifact> = {
 /** Starts a deletion. What the row says about its content goes at once, the content later. */
 export const asTombstone = (): UpdateQuery<IArtifact> => ({
   $set: { deletingAt: new Date(), title: '' },
-  $unset: { description: 1, checkAt: 1 },
+  $unset: { description: 1, checkAt: 1, rows: 1, recordRevision: 1 },
 });
 
 /**

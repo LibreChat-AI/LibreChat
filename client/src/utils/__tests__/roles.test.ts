@@ -21,12 +21,14 @@ describe('getRoleLocalizationKeys', () => {
     const roles = [
       AccessRoleIds.ARTIFACT_VIEWER,
       AccessRoleIds.ARTIFACT_COMMENTER,
+      AccessRoleIds.ARTIFACT_CONTRIBUTOR,
       AccessRoleIds.ARTIFACT_EDITOR,
       AccessRoleIds.ARTIFACT_OWNER,
     ].map(getRoleLocalizationKeys);
     expect(roles.map(({ name }) => english[name])).toEqual([
       'Viewer',
       'Commenter',
+      'Contributor',
       'Editor',
       'Owner',
     ]);
