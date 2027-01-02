@@ -92,10 +92,6 @@ class Terminal:
                 return
 
     def press(self, *keys, slow=False):
-        # Nobody answers in the moment in which a question appears, and such a key does not count.
-        end = time.time() + 0.3
-        while time.time() < end:
-            self.read(0.05)
         for key in keys:
             for part in (key if slow else [key]):
                 os.write(self.master, part.encode())
@@ -171,7 +167,7 @@ def case_home(command):
     t.press(ENTER)
     t.see("❯ Keep it as it is")
     check("no account yet" in t.text(), "does not say why closing is a bad idea", t)
-    t.press(UP, ENTER)
+    t.press(UP + ENTER)
     t.see(r"✓ Sign-up is closed[\s\S]*❯ Sign-up +closed")
     t.press(UP, ENTER)
     t.see("❯ Keep it running")
@@ -229,6 +225,7 @@ def case_outside(command):
         t.end(code)
         check("\x1b]" not in t.raw and "\x07" not in t.raw and "\x1b[2J" not in t.raw, "%s lets codes through" % args, t)
         check("plainlogsecret" not in t.raw, "%s shows a secret" % args, t)
+        check("--verbose" not in args or "⠋" not in t.raw, "a moving sign with --verbose", t)
 
 
 def case_outside_home(command):
@@ -237,6 +234,14 @@ def case_outside_home(command):
     t.press("q")
     t.end(0)
     check("\x1b]" not in t.raw and "\x07" not in t.raw, "home lets codes through", t)
+
+
+def case_outside_doctor(command):
+    """A problem that stands on the line of its area."""
+    t = Terminal(command, cols=240)
+    t.end(1)
+    check("! Files and permissions  this folder is a copy of" in t.text(), "does not show the problem on one line", t)
+    check("\x1b]" not in t.raw and "\x07" not in t.raw, "doctor lets codes through", t)
 
 
 def case_early(command):

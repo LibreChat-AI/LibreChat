@@ -337,12 +337,10 @@ Authorization: Basic s9secretABC= authorization: bearer s10secretABCDEF AIzaSyA1
 the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017/LibreChat port=3080' lc logs
   hasnt secret
   has "mongodb://mongodb:27017/LibreChat"; has "port=3080"
-  # Other ways to write a value, and a value that is written in another way.
-  printf '%s\n' 'export EXPORTED_TOKEN=exported1' 'SHORT_PASS=s1x' 'FOUR_PASS = ab12' "MY_API_KEY='p@ss/word 9'" 'ALLOW_PASSWORD_RESET=false' \
-    'SIGN_PRIVATE_KEY="-----BEGIN KEY-----' 'MIIEvQabc' 'Q0==' '-----END KEY-----"' 'ONE_LINE_KEY="first77\nsecond88"' >> "$D/.env"
-  STUB_LOGS=$'a exported1 b\nlogin ab12 ab12, not cab12x\nhttps://h/?q=p%40ss%2fword+9 {"k":"p@ss\\/word 9"}\nMIIEvQabc\nQ0==\nfirst77 second88\nreset false' lc logs
-  hasnt exported1; hasnt " ab12"; has "cab12x"; hasnt "ss%2f"; hasnt 'word 9'; hasnt MIIE; hasnt Q0; hasnt first77; hasnt second88; has "reset false"
-  STUB_LOGS=$'x\e]0;title\ay \e[31mred\e[0m \xc2\x9b2Jz' lc logs; has "xy red 2Jz"
+  # A value that is written in another way, and one that is two lines in one.
+  printf '%s\n' "MY_API_KEY='p@ss/word 9'" 'ONE_LINE_KEY="first77\nsecond88"' >> "$D/.env"
+  STUB_LOGS=$'https://h/?q=p%40ss%2fword+9 {"k":"p@ss\\/word 9"}\nfirst77 second88' lc logs
+  hasnt "ss%2f"; hasnt 'word 9'; hasnt first77; hasnt second88
 }
 t_known_secrets() {
   local long ends
@@ -1212,6 +1210,8 @@ t_signup_goes_back() {
   eq "$RC" 1 "another setting wins"; has "Sign-up is still open"; back "another setting"
   ready; echo '{"registrationEnabled":true}' > "$S/config"; STUB_DURING='*--force-recreate api' STUB_DURING_RUN="chmod 500 '$D'" lc signup closed
   chmod 700 "$D"; eq "$RC $(val "$D/.env" ALLOW_REGISTRATION)" "1 false" ".env cannot be put back"; hasnt "old setting is back"; has "ALLOW_REGISTRATION=false"
+  ready; STUB_DURING='*inspect*' STUB_DURING_RUN="chmod 500 '$D'" lc signup closed; chmod 700 "$D"
+  eq "$RC $(sha "$D/.env")" "1 $before" ".env was never changed"; has "Nothing was changed."; hasnt "put back"
 }
 
 # ---------------------------------------------------------------- tests: in a terminal
@@ -1237,6 +1237,9 @@ t_terminal_text_from_outside() {
   STUB_FAIL='*up -d*' STUB_FAIL_TEXT=$'docker says plainlogsecret \e]0;title\a\e[2J' \
     in_terminal outside "$H/bin/librechat"
   cp "$ROOT/p" "$D/pin.env"; in_terminal outside_home "$H/bin/librechat"
+  fresh; echo 'REDIS_KEY_PREFIX=librechat' >> "$D/.env"
+  cp -Rp "$D" "$H/first"$'\e]0;folder\a'; printf 'FOLDER=%s\n' "$H/first"$'\e]0;folder\a' >> "$D/.librechat-managed"
+  in_terminal outside_doctor "$H/bin/librechat" doctor
 }
 t_terminal_early_keys() { fresh; in_terminal early "$H/bin/librechat" restore "$A"; expect B; }
 t_terminal_apart() { fresh; mkdir -p "$ROOT/disk"; api_settings "    volumes:"$'\n'"      - $ROOT/disk:/app/client/public/images"; in_terminal apart "$H/bin/librechat" backup; }

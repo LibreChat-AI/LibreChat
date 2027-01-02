@@ -91,6 +91,30 @@ BYE="" PATH_LINE=""   # last lines after an install
 CANCELLED=0           # 1 when the user said no, which is no failure
 WHY=""                # log of a LibreChat that did not start, for the choice at the end
 
+# ---------------------------------------------------------------- messages
+#
+# Names, labels, logs and files can come from outside and hold codes that a terminal takes as a command. So every
+# message goes through safe(), and the output of other programs through plain_text() or scrub_secrets().
+
+CODES=($'s;\033\\[[0-?]*[ -/]*[@-~];;g' $'s;\033[]P^_X][^\007\033]*(\007|\033\\\\)?;;g'
+  $'s;\302[\200-\237];;g' $'s;(^|[^\200-\377])[\200-\237]+;\\1;g' $'s;[^\011\040-\176\200-\377];;g')
+plain_text() { LC_ALL=C sed -E "$(printf '%s\n' "${CODES[@]}")"; }
+
+# safe TEXT: sets SAFE to TEXT without such codes.
+safe() {
+  SAFE="$1"
+  case "$1" in *[![:print:]]*) SAFE="$(printf '%s\n' "$1" | plain_text)" || SAFE="${1//[[:cntrl:]]/ }" ;; esac
+}
+
+# What was typed before a question was there is no answer to it. Only for a terminal on stdin.
+forget_keys() {
+  local was
+  was="$(stty -g 2>/dev/null)" || return 0
+  stty -icanon -echo min 0 time 0 2>/dev/null || true
+  while [ -n "$(dd bs=1024 count=1 2>/dev/null | LC_ALL=C tr '\n' .)" ]; do :; done
+  stty "$was" 2>/dev/null || true
+}
+
 # ---------------------------------------------------------------- drawing
 #
 # Everything that knows about the screen is in this block, and nothing here decides what happens. The rest of the
@@ -105,7 +129,7 @@ WHY=""                # log of a LibreChat that did not start, for the choice at
 # Plain mode is for everything that is no terminal, for CI, NO_COLOR and TERM=dumb, for a window without room for a
 # menu, and for every command that does not call ui_start. In the new look stream 4 is the screen and 3 the keys. 1 and
 # 2 go to a private file that has no name any more, so no other program can write into the drawing and a kill leaves
-# nothing. Only ui_save reads it, from 6, and only what clean() leaves of it goes to the log file and the screen.
+# nothing. Only ui_save reads it, from 6, and only what scrub_secrets() leaves of it goes to the log file and the screen.
 
 UI=plain              # or "rich"
 VERBOSE=0
@@ -119,8 +143,8 @@ UI_CAUSE=""
 UI_LOG="" UI_HELD="" UI_OUTPUT=""
 UI_SECRETS=""         # secret values of every .env that was in use
 UI_COLS=80 UI_ROWS=24 UI_CHANGED=0
-MENU=() NOTE=() CHOICE=0 REPLY="" SAFE=""
-UI_MARK=$'\035'       # begins a line of the private file that is our own
+MENU=() NOTE=() CHOICE=0
+UI_MARK="own $RANDOM$RANDOM " # begins a line of the private file that is our own. Nobody else knows it
 LOG_HEAD="Details of the librechat commands. Secrets are removed as far as they are known, so check before sharing."
 LEAVE="Leave it"
 OFFERS=0 OFFER_LABEL=() OFFER_INTRO=() OFFER_LINE=() OFFER_ASK=()
@@ -130,11 +154,6 @@ S_OK="" S_WARN="" S_HERE="" S_TO="" S_FULL="" S_REST="" S_HINT="" S_DOT="" S_RIN
 # A subshell can be there only to catch the text, so it always gets the plain one.
 is_plain() { [ "$UI" = plain ] || [ "$BASH_SUBSHELL" -gt 0 ]; }
 
-# safe TEXT: sets SAFE to one of our own sentences without the codes that a name from outside can bring into it.
-safe() {
-  SAFE="$1"
-  case "$1" in *[![:print:]]*) SAFE="$(printf '%s\n' "$1" | clean codes)" || SAFE="${1//[[:cntrl:]]/ }" ;; esac
-}
 say_plain() { safe "$1"; printf '%s\n' "$SAFE"; }
 
 log_info() { if is_plain; then say_plain "$*"; else ui_show "" "" "$*"; fi; }
@@ -178,7 +197,8 @@ ui_cause() {
 step() {
   if is_plain; then return 0; fi
   ui_pause
-  UI_STEP="$1"
+  safe "$1"
+  UI_STEP="$SAFE"
   ui_note "== $1"
   ui_go
 }
@@ -232,9 +252,12 @@ home_title() {
   safe "${1#v}${1:+  } "
   ui_size
   ui_cut "$3" $((UI_COLS - 13 - ${#SAFE}))
-  ui_raw "$NL${C_BOLD}LibreChat$C_END $C_DIM$SAFE$C_END$sign$C_END $CUT${4:+$NL$C_LINE$4$C_END}$NL"
+  ui_raw "$NL${C_BOLD}LibreChat$C_END $C_DIM$SAFE$C_END$sign$C_END $CUT"
+  [ -z "${4:-}" ] || address "$4" ""
+  ui_raw ""
 }
-address() { if is_plain; then return 0; fi; ui_raw "$NL$C_LINE$1$C_END"; }
+# address URL [GAP]: on a line of its own, with an empty one before it.
+address() { if is_plain; then return 0; fi; safe "$1"; ui_raw "${2-$NL}$C_LINE$SAFE$C_END"; }
 hint() { if is_plain; then return 0; fi; ui_show "" "$C_DIM" "$1"; }
 blank() { hint ""; }
 
@@ -370,8 +393,10 @@ ui_lines() {
 
 # ui_show SIGN STYLE TEXT [NOTE]: breaks the line between words. A command line (it begins with two spaces) stays whole.
 ui_show() {
-  local sign="$1" style="$2" text note="${4:-}" line="" word width
-  printf '%s%s\n' "$UI_MARK" "$3${note:+ ($note)}" 2>/dev/null || true
+  local sign="$1" style="$2" text note line="" word width
+  printf '%s%s\n' "$UI_MARK" "$3${4:+ ($4)}" 2>/dev/null || true
+  safe "${4:-}"
+  note="$SAFE"
   safe "$3"
   text="$SAFE"
   # The install folder as people write it. Behind a quote, and in a command line, a path stays as it is.
@@ -415,7 +440,7 @@ ui_pause() {
   UI_HELPER=""
 }
 ui_go() {
-  if [ -n "$UI_HELPER" ] || [ -z "$UI_STEP" ]; then return 0; fi
+  if [ -n "$UI_HELPER" ] || [ -z "$UI_STEP" ] || [ "$VERBOSE" -eq 1 ]; then return 0; fi
   ui_move &
   UI_HELPER=$!
 }
@@ -461,11 +486,11 @@ ui_save() {
   text="$(LC_ALL=C tr -d '\000' <&6)" || true
   [ -n "$text" ] || return 0
   # .env can be replaced while a command runs, so the values from before stay known.
-  if ! { UI_SECRETS="$(secret_values)" && text="$(printf '%s\n' "$text" | clean)"; }; then text="(left out, because it could not be searched for secrets)"; fi
+  if ! { UI_SECRETS="$(secret_values "$INSTALL_DIR/.env" ${STAGE:+"$STAGE/env"})" && text="$(scrub_secrets <<<"$text")"; }; then text="(left out, because it could not be searched for secrets)"; fi
   other="$(printf '%s\n' "$text" | awk -v mark="$UI_MARK" 'NF && index($0, mark) != 1')" || true
   if [ "$VERBOSE" -eq 1 ] && [ -n "$other" ]; then ui_lines <<<"$other"; fi
   UI_OUTPUT="$(tail -n 20 <<<"$other")"
-  UI_HELD="$UI_HELD$(printf '%s' "$text" | LC_ALL=C tr -d "$UI_MARK")$NL"
+  UI_HELD="$UI_HELD$(LC_ALL=C awk -v mark="$UI_MARK" '{ print index($0, mark) == 1 ? substr($0, length(mark) + 1) : $0 }' <<<"$text")$NL"
   ui_write
 }
 
@@ -483,17 +508,12 @@ open_log() {
   if [ -L "$UI_LOG" ] || { [ -e "$UI_LOG" ] && { [ ! -f "$UI_LOG" ] || [ ! -O "$UI_LOG" ]; }; }; then UI_LOG=""; fi
 }
 
-# What was typed before a question was there is no answer to it. For the terminal on stdin, after the question is shown.
-forget_keys() {
-  local was
-  was="$(stty -g 2>/dev/null)" || return 0
-  stty -icanon -echo min 0 time 0 2>/dev/null || true
-  while [ -n "$(dd bs=1024 count=1 2>/dev/null | LC_ALL=C tr '\n' .)" ]; do :; done
-  stty "$was" 2>/dev/null || true
-}
+# Key by key from here on, without those from before. Comes before the question, so an answer to it always counts.
+ui_keys() { if [ "$UI_KEYS" -eq 1 ]; then ui_tty keys; forget_keys <&3; fi; }
 
-# ui_menu [FIRST] [TICK]: asks for one line of MENU, with the small text of NOTE behind it. Sets CHOICE. False for q,
-# and when nobody can answer. The function TICK runs while nothing is pressed; when it is true the menu is drawn again.
+# ui_menu [FIRST] [TICK] [asked]: asks for one line of MENU, with the small text of NOTE behind it. Sets CHOICE. False for q,
+# and when nobody can answer. The function TICK runs while nothing is pressed; when it is true the menu is drawn again. With
+# "asked" the question is there already, and ui_keys was called before it.
 ui_menu() {
   local at="${1:-0}" tick="${2:-}" top=0 shown=0 first=1 chunk typed="" move pasted="" last="$SECONDS" quick=0 rc=0
   local key=$'^\033[[O][0-9;]*([A-Za-z~])(.*)$' part=$'^\033([[O][0-9;]*)?$'
@@ -502,9 +522,8 @@ ui_menu() {
   # A terminal that knows this mode puts a mark before and after pasted text.
   printf '\033[?2004h' >&4 || true
   trap 'UI_CHANGED=1' WINCH
+  [ "${3:-}" = asked ] || ui_keys
   ui_menu_draw
-  forget_keys <&3
-  ui_tty keys
   while :; do
     [ "$UI_CHANGED" -eq 0 ] || ui_menu_draw
     # Everything that is there, or nothing after half a second. The point behind it is only there to keep a line end.
@@ -533,6 +552,7 @@ ui_menu() {
       typed="${BASH_REMATCH[2]}"
       case "${BASH_REMATCH[1]}" in A) move=$((move - 1)) ;; B) move=$((move + 1)) ;; esac
     done
+    if [ "$move" -ne 0 ]; then at=$((((at + move) % ${#MENU[@]} + ${#MENU[@]}) % ${#MENU[@]})) UI_CHANGED=1; fi
     # The bytes of an arrow key can come one by one, so there is no time limit between them.
     if ! [[ "$typed" =~ $part ]]; then
       case "$typed" in
@@ -544,7 +564,6 @@ ui_menu() {
       esac
       typed=""
     fi
-    if [ "$move" -ne 0 ]; then at=$((((at + move) % ${#MENU[@]} + ${#MENU[@]}) % ${#MENU[@]})) UI_CHANGED=1; fi
   done
   trap - WINCH
   printf '\r\033[%dA\033[J\033[?2004l\033[?25h' "$((shown + 1))" >&4 || true
@@ -591,11 +610,12 @@ ui_menu_draw() {
 
 # ui_ask QUESTION YES NO: true only when YES is chosen. NO is marked at the start.
 ui_ask() {
+  ui_keys
   ui_raw ""
   ui_show "" "$C_BOLD" "$1"
   ui_raw ""
   MENU=("$2" "$3") NOTE=()
-  ui_menu 1 && [ "$CHOICE" -eq 0 ]
+  ui_menu 1 "" asked && [ "$CHOICE" -eq 0 ]
 }
 
 # Whether a question can be answered, and the answer to one that needs typing (sets REPLY).
@@ -603,15 +623,16 @@ can_ask() { if is_plain; then [ -t 0 ]; else [ "$UI_KEYS" -eq 1 ]; fi; }
 ask_line() {
   REPLY=""
   if is_plain; then
-    printf '%s' "$1"
+    safe "$1"
     forget_keys
+    printf '%s' "$SAFE"
     IFS= read -r REPLY || true
     return
   fi
-  ui_show "" "" "$1"
-  printf '> ' >&4
   forget_keys <&3
   ui_tty before
+  ui_show "" "" "$1"
+  printf '> ' >&4
   IFS= read -r REPLY <&3 || true
   ui_tty work
 }
@@ -1085,7 +1106,7 @@ compose_with() {
     cd "$INSTALL_DIR" || exit 1
     case "$verb" in
       "pull --quiet") docker "$@" ;;
-      pull*|logs*) command docker "$@" ;;
+      pull*|logs*|--progress*) command docker "$@" ;;
       up*) command docker "$@" 2>&1 | scrub_secrets >&2 ;;
       *) docker "$@" ;;
     esac
@@ -1312,14 +1333,14 @@ start_and_check() {
 
 show_failure_hint() {
   if ! is_plain; then
-    WHY="$(compose logs --no-color --tail 40 api 2>&1 | clean)" || true
+    WHY="$(compose logs --no-color --tail 40 api 2>&1 | scrub_secrets)" || true
     detail "Recent LibreChat API logs:"
     printf '%s\n' "$WHY" 2>/dev/null || true
     return 0
   fi
   log_info ""
-  log_info "Recent LibreChat API logs (common secrets removed, check before sharing):"
-  compose logs --no-color --tail 40 api 2>&1 | clean || true
+  log_info "Recent LibreChat API logs (known secrets removed, check before sharing):"
+  compose logs --no-color --tail 40 api 2>&1 | scrub_secrets || true
   log_info ""
 }
 
@@ -1425,51 +1446,88 @@ any_case() {
     print out }'
 }
 
-# Every secret value of the .env files that this command has seen, the longest first. A value over several lines
-# gives one for each line. From 4 characters on when the name says what it is. An address counts only when it carries
-# a user or password.
+# The one rule for a secret, the same as in install.ps1: the name of the setting ends in one of these words. A number,
+# or a word that says which copy it is, can follow. Passwords in addresses count too, whatever the name is.
+SECRET_NAME='(KEY|SECRET|TOKEN|PASS|PASSWORD|PASSWD|PASSPHRASE|_PWD|CREDS|CREDS_IV|CREDENTIAL|AUTH|AUTHORIZATION|AUTH_HEADER|HEADERS|PRIVATE|JWK|ACCESS_KEY_ID|_STRING)S?(_?[0-9]+|_(PREVIOUS|OLD|NEW|BASE64|JSON|DEV|TEST|PROD))?$'
+
+# secret_values FILE...: every secret value of these .env files, the longest first. A value over several lines also
+# gives one for each line. From 8 characters on, or from 4 when the name says that it is a secret.
 secret_values() {
-  local -x LC_ALL=C
   local file
-  {
-    printf '%s\n' "$UI_SECRETS"
-    for file in "$INSTALL_DIR/.env" "$STAGE/env"; do
-      [ ! -f "$file" ] || awk '
-        function take(text,   key, named, count, part, n) {
-          key = text
-          if (!sub(/^[^=]*=[ \t]*/, "", text) || key ~ /^[ \t]*#/) return
-          sub(/[ \t]*=.*/, "", key); key = toupper(key)
-          if (match(text, /^("(\\.|[^"\\])*"|\047(\\.|[^\047\\])*\047|`[^`]*`)/)) { text = substr(text, 2, RLENGTH - 2); gsub(/\\"/, "\"", text) }
-          else { sub(/^["\047`]/, "", text); sub(/[ \t]#.*/, "", text); sub(/[ \t]+$/, "", text) }
-          named = key ~ /KEY|SECRET|TOKEN|PASS|CREDS|CREDENTIAL|AUTH|PRIVATE/
-          if (!named && key !~ /_STRING$/ && (key !~ /_UR[IL]$/ || text !~ /@/) || text ~ /:\/\// && text !~ /@/) return
-          if (tolower(text) ~ /^(true|false|null|none|user_provided)$/) return
-          count = split(text, part, /\\n|\n/)
-          for (n = 1; n <= count; n++) if (length(part[n]) >= (named ? 4 : 8) && part[n] !~ /^-----/) {
-            # BSD sed takes only short lines.
-            for (; length(part[n]) > 100; part[n] = substr(part[n], 101)) print substr(part[n], 1, 100)
-            print part[n]
-          }
-        }
-        BEGIN { ends["\""] = "^(\\\\.|[^\"\\\\])*\""; ends["\047"] = "^(\\\\.|[^\047\\\\])*\047"; ends["`"] = "`" }
-        # A value in quotes can have several lines. When its end is missing every line counts for itself.
-        { sub(/\r$/, ""); rest = $0; all = mark == "" ? $0 : all "\n" $0 }
-        mark == "" && sub(/^[ \t]*[A-Za-z_][A-Za-z0-9_. \t]*=[ \t]*/, "", rest) && substr(rest, 1, 1) in ends {
-          mark = substr(rest, 1, 1); rest = substr(rest, 2)
-        }
-        mark == "" || rest ~ ends[mark] { take(all); mark = "" }
-        END { if (mark != "") { total = split(all, line, "\n"); for (i = 1; i <= total; i++) take(line[i]) } }
-        ' "$file" || return 1
-    done
-  } | awk 'length($0) > 3 && !seen[$0]++ { print length($0), $0 }' | sort -rn | cut -d' ' -f2-
+  for file in "$@"; do
+    if [ -f "$file" ]; then plain_text < "$file" || return 1; printf '\n'; fi
+  done | LC_ALL=C awk -v secret="$SECRET_NAME" '
+    # BSD sed takes only short lines, so a long value is cut. All parts stay long: none can be a word of its own.
+    function cut(text, least,   size) {
+      gsub(/^[ \t]+|[ \t]+$/, "", text)
+      if (length(text) < least || text ~ /^-----[A-Z0-9 ]+-----$/) return
+      for (; length(text) > 100; text = substr(text, size + 1)) {
+        size = length(text) < 200 ? int(length(text) / 2) : 100
+        print substr(text, 1, size)
+      }
+      print text
+    }
+    function show(text, least,   part, count, n) {
+      if (text !~ /\n/) cut(text, least)
+      count = split(text, part, /\\n|\n/)
+      if (count > 1) for (n = 1; n <= count; n++) cut(part[n], least)
+    }
+    function unescape(text,   out, at, c) {
+      while ((at = index(text, "\\")) > 0) {
+        c = substr(text, at + 1, 1)
+        out = out substr(text, 1, at - 1) (c ~ /[nr]/ ? "\n" : c)
+        text = substr(text, at + 2)
+      }
+      return out text
+    }
+    function decode(text,   out, at, c) {
+      while ((at = match(text, /%[0-9A-Fa-f][0-9A-Fa-f]/)) > 0) {
+        c = substr(text, at, 3)
+        out = out substr(text, 1, at - 1) (tolower(c) in byte ? byte[tolower(c)] : c)
+        text = substr(text, at + 3)
+      }
+      return out text
+    }
+    # take LINE: one setting. Only double quotes know a backslash as an escape.
+    function take(text,   name, quote, least, part, count, n) {
+      if (!match(text, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=[ \t]*/)) return
+      name = toupper(substr(text, 1, RLENGTH)); text = substr(text, RLENGTH + 1)
+      sub(/[ \t]*=[ \t]*$/, "", name)
+      quote = substr(text, 1, 1)
+      if (!(quote in closed)) sub(/(^|[ \t]+)#.*/, "", text)
+      else if (match(text, closed[quote])) text = substr(text, 2, RLENGTH - 2)
+      else { text = substr(text, 2); sub(quote "[^" quote "]*$", "", text); quote = "" }
+      if (tolower(text) ~ /^[ \t]*(true|false|null|none|user_provided)?[ \t]*$/) return
+      least = name ~ secret && name !~ /MAX_TOKENS$/ ? 4 : 8
+      if (least == 8 && text !~ /:\/\/.*@/) return
+      show(text, least)
+      if (quote == "\"" && text ~ /\\/) { text = unescape(text); show(text, least) }
+      count = split(text, part, "://")
+      for (n = 2; n <= count; n++) if (match(part[n], /^[^:\/]*:[^\/]*@/)) {
+        text = substr(part[n], 1, RLENGTH - 1); sub(/^[^:]*:/, "", text)
+        show(text, 8); show(decode(text), 8)
+      }
+    }
+    BEGIN {
+      closed["\""] = "^\"(\\\\.|[^\"\\\\])*\""; closed["\047"] = "^\047[^\047]*\047"; closed["`"] = "^`[^`]*`"
+      for (n = 32; n < 256; n++) byte["%" sprintf("%02x", n)] = sprintf("%c", n)
+    }
+    # Every line counts for itself. A value in quotes that is still open at the end of its line goes on to the closing one.
+    {
+      take($0)
+      if (mark != "") all = all "\n" $0
+      else if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=[ \t]*["\047`]/)) { head = RLENGTH; mark = substr($0, head, 1); all = $0 }
+      if (mark != "" && match(substr(all, head), closed[mark])) { if (all ~ /\n/) take(all); mark = "" }
+    }' | { [ -z "$UI_SECRETS" ] || printf '%s\n' "$UI_SECRETS"; cat; } | LC_ALL=C awk 'length($0) > 3 && !seen[$0]++ { print length($0), $0 }' | LC_ALL=C sort -rn | cut -d' ' -f2-
 }
 
 # secret_rules: values on stdin, a sed command for each on stdout, so that no value is an argument of a program. It
-# finds the value also in an address (%40) and behind a backslash. A short one counts only as a whole word.
+# finds the value also in an address (%40) and behind a backslash. A short one counts only as a whole word, and the \n
+# of a text in one line is no part of a word.
 secret_rules() {
-  awk '
+  LC_ALL=C awk '
     function hex(n) { return n < 10 ? n : "[" substr("AaBbCcDdEeFf", n * 2 - 19, 2) "]" }
-    BEGIN { for (i = 32; i < 256; i++) code[sprintf("%c", i)] = i; end = sprintf("%c", 1) }
+    BEGIN { for (i = 32; i < 256; i++) code[sprintf("%c", i)] = i; end = sprintf("%c", 1); print "# secrets" }
     {
       out = ""; groups = 2
       for (i = 1; i <= length($0); i++) {
@@ -1479,32 +1537,33 @@ secret_rules() {
         out = out "(" (c == " " ? "[ +]" : "\\\\?" (index("][\\.^$*+?(){}|", c) ? "\\" : "") c) "|%" hex(int(code[c] / 16)) hex(code[c] % 16) ")"
       }
       if (length($0) >= 8) { print "s" end out end "[REDACTED]" end "g"; next }
-      out = "s" end "(^|[^A-Za-z0-9_])" out "($|[^A-Za-z0-9_])" end "\\1[REDACTED]\\" groups end "g"
+      out = "s" end "(^|[^A-Za-z0-9_]|\\\\[nrt])" out "($|[^A-Za-z0-9_])" end "\\1[REDACTED]\\" groups end "g"
       # Twice, because two words can share the character between them.
       print out; print out
     }'
 }
 
-# clean [codes]: the one way for text of other programs to the screen and into the log file. Takes out everything that
-# a terminal takes as a command, and every secret that is known. Only the first with "codes". The line ends, tabs and
-# UI_MARK stay. When the secrets cannot be read there is no text at all.
-clean() {
-  local -x LC_ALL=C
-  local words values quote='["'\'']' codes
-  codes=(-e $'s;\033\\[[0-?]*[ -/]*[@-~];;g' -e $'s;\033[]P^_X][^\007\033]*(\007|\033\\\\)?;;g'
-    -e $'s;\302[\200-\237];;g' -e $'s;(^|[^\200-\377])[\200-\237]+;\\1;g' -e $'s;[^\011\035\040-\176\200-\377];;g')
-  if [ "${1:-}" = codes ]; then sed -E "${codes[@]}"; return; fi
-  values="$(secret_values)" || return 1
+# Takes the control codes and the known secrets out of text of other programs. Known are those of the installed .env
+# and of an unpacked backup, and those from before in UI_SECRETS. Never for our own sentences: they begin with UI_MARK.
+scrub_secrets() {
+  local values words quote='["'\'']'
+  values="$(secret_values "$INSTALL_DIR/.env" ${STAGE:+"$STAGE/env"})" || return 1
   words="$(any_case '(api[_-]?key|access[_-]?key|master[_-]?key|private[_-]?key|creds[_-]?(key|iv)|secret([_-]?key)?|token|password|passwd|passphrase|credentials?)')"
-  sed -E "${codes[@]}" -f <([ -z "$values" ] || printf '%s\n' "$values" | secret_rules) \
-    -e "s#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]/\"'<>]*@#\\1[REDACTED]@#g" \
-    -e "s/($(any_case authorization)\\\\?${quote}?[[:space:]]*[:=][[:space:]]*\\\\?${quote}?)([A-Za-z]+[[:space:]]+)?[^[:space:]\"',;\\\\]+/\\1[REDACTED]/g" \
-    -e "s/(($(any_case '(bearer|basic)'))[[:space:]]+)[A-Za-z0-9._~+\\/-]{8,}=*/\\1[REDACTED]/g" \
-    -e "s/([A-Za-z0-9_-]*${words}\\\\?${quote}?[[:space:]]*[:=][[:space:]]*)(\\\\?\"[^\"]*\"|'[^']*'|[^[:space:]\"',;\\&}]+)/\\1[REDACTED]/g" \
-    -e 's/(sk|pk|rk|gsk|xai|ghp|gho|ghs|github_pat|xox[abprs]|glpat|hf|r8)[_-][A-Za-z0-9_-]{12,}/[REDACTED]/g' \
-    -e 's/AIza[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
-    -e 's/(AKIA|ASIA)[A-Z0-9]{16}/[REDACTED]/g' \
-    -e 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/[REDACTED]/g'
+  # One script in the order of its lines: the sed of busybox runs every "-e" before a "-f".
+  LC_ALL=C sed -E -f <(
+    printf '%s\n' "${CODES[@]}" "/^$UI_MARK/b"
+    printf '%s' "${values:+$values$NL}" | secret_rules
+    printf '%s\n' \
+      "s#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]/\"'<>]*@#\\1[REDACTED]@#g" \
+      "s/($(any_case authorization)\\\\?${quote}?[[:space:]]*[:=][[:space:]]*\\\\?${quote}?)([A-Za-z]+[[:space:]]+)?[^[:space:]\"',;\\\\]+/\\1[REDACTED]/g" \
+      "s/(($(any_case '(bearer|basic)'))[[:space:]]+)[A-Za-z0-9._~+\\/-]{8,}=*/\\1[REDACTED]/g" \
+      "s/([A-Za-z0-9_-]*${words}\\\\?${quote}?[[:space:]]*[:=][[:space:]]*)(\\\\?\"[^\"]*\"|'[^']*'|[^[:space:]\"',;\\&}]+)/\\1[REDACTED]/g" \
+      's/(sk|pk|rk|gsk|xai|ghp|gho|ghs|github_pat|xox[abprs]|glpat|hf|r8)[_-][A-Za-z0-9_-]{12,}/[REDACTED]/g' \
+      's/AIza[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
+      's/(AKIA|ASIA)[A-Z0-9]{16}/[REDACTED]/g' \
+      's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/[REDACTED]/g' \
+      's/(\[REDACTED\]){2,}/[REDACTED]/g'
+  )
 }
 
 # ---------------------------------------------------------------- journal
@@ -3113,7 +3172,7 @@ cmd_signup() {
 
   flush_path "$WORK/env.next"
   SIGNUP_OLD="$WORK/env.old" SIGNUP_ID="$id"
-  mv -f "$WORK/env.next" "$file"
+  mv -f "$WORK/env.next" "$file" || { SIGNUP_OLD=""; die "Could not write the new .env. Nothing was changed."; }
   flush_path "$INSTALL_DIR"
   # Asked with the new file in its place, because an env_file can be this .env too.
   if ! fixed="$(signup_fixed)"; then refusal="Docker Compose cannot read the settings. Nothing was changed."
@@ -3216,7 +3275,7 @@ cmd_status() {
   log_info "Running:     $running"
   [ -z "$image" ] || [ "$image" = "$(read_env_value "$INSTALL_DIR/pin.env" IMAGE_API)" ] \
     || log_info "Warning:     the running LibreChat image is not the installed one: $image"
-  project_ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' | clean codes || die "Could not ask Docker for the containers."
+  project_ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' | plain_text || die "Could not ask Docker for the containers."
   show_journal
 }
 
@@ -3234,7 +3293,7 @@ cmd_logs() {
   require_install_dir
   check_docker_ready
   # shellcheck disable=SC2086
-  compose logs --no-color --tail "$tail_n" $follow $service 2>&1 | clean
+  compose logs --no-color --tail "$tail_n" $follow $service 2>&1 | scrub_secrets
 }
 
 cmd_version() {
@@ -3372,7 +3431,7 @@ show_backups() {
   local f
   log_info "Backups in $(short_path "$INSTALL_DIR/backups"), oldest first:"
   for f in "$INSTALL_DIR"/backups/*.tar.gz; do printf '%s %s\n' "$(file_mtime "$f")" "$f"; done | sort -n | cut -d' ' -f2- \
-    | while IFS= read -r f; do printf '  %s  %s MB\n' "${f##*/}" "$(dir_size_mb "$f")"; done | clean codes | ui_lines
+    | while IFS= read -r f; do printf '  %s  %s MB\n' "${f##*/}" "$(dir_size_mb "$f")"; done | plain_text | ui_lines
   hint "Nothing was deleted. A backup that you delete is gone for good."
 }
 
