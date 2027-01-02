@@ -905,39 +905,57 @@ describe('createImportHandler', () => {
 
   it.each([
     {
-      name: 'reports 422 skill_import_incomplete when durable cleanup is deferred by default config',
+      name: 'reports 422 skill_import_incomplete and leaves stored files intact when durable cleanup is deferred',
       finalizationEnabled: false,
+      claimSucceeds: true,
       blobDeleteFails: false,
       expectedStatus: 422,
       expectedError: 'skill_import_incomplete',
       expectSkillId: false,
+      expectStrategyDelete: false,
     },
     {
       name: 'reports 500 skill_import_cleanup_incomplete when the skill is hidden but blob cleanup fails',
       finalizationEnabled: true,
+      claimSucceeds: true,
       blobDeleteFails: true,
       expectedStatus: 500,
       expectedError: 'skill_import_cleanup_incomplete',
       expectSkillId: false,
+      expectStrategyDelete: true,
+    },
+    {
+      name: 'reports 500 skill_import_cleanup_incomplete when another server holds the deletion claim',
+      finalizationEnabled: true,
+      claimSucceeds: false,
+      blobDeleteFails: false,
+      expectedStatus: 500,
+      expectedError: 'skill_import_cleanup_incomplete',
+      expectSkillId: false,
+      expectStrategyDelete: false,
     },
     {
       name: 'reports 500 skill_import_rollback_failed when the skill could not be marked deleted',
       finalizationEnabled: false,
+      claimSucceeds: true,
       beginFails: true,
       blobDeleteFails: false,
       expectedStatus: 500,
       expectedError: 'skill_import_rollback_failed',
       expectSkillId: true,
+      expectStrategyDelete: false,
     },
   ])(
     '$name',
     async ({
       finalizationEnabled,
+      claimSucceeds,
       beginFails,
       blobDeleteFails,
       expectedStatus,
       expectedError,
       expectSkillId,
+      expectStrategyDelete,
     }) => {
       const deps = mockImportDeps();
       const persistedFile = {
@@ -946,6 +964,9 @@ describe('createImportHandler', () => {
         file_id: 'f1',
         filepath: '/tmp/imported-file',
       };
+      const strategyDeleteFile = jest.fn(async () => {
+        if (blobDeleteFails) throw new Error('storage down');
+      });
       const service = createSkillDeletionService({
         persistence: {
           beginSkillDeletion: jest.fn(async (id: string) => {
@@ -953,7 +974,7 @@ describe('createImportHandler', () => {
             return { skillId: id };
           }),
           getSkillDeletion: jest.fn(async () => null),
-          claimSkillDeletion: jest.fn(async () => true),
+          claimSkillDeletion: jest.fn(async () => claimSucceeds),
           refreshSkillDeletionClaim: jest.fn(async () => true),
           noteSkillDeletionAttempt: jest.fn(async () => undefined),
           releaseSkillDeletionClaim: jest.fn(async () => undefined),
@@ -977,11 +998,7 @@ describe('createImportHandler', () => {
         } as unknown as Parameters<typeof createSkillDeletionService>[0]['persistence'],
         loadConfig: async () =>
           ({ skillDeletion: { finalizationEnabled } }) as unknown as AppConfig,
-        getStrategyFunctions: () => ({
-          deleteFile: jest.fn(async () => {
-            if (blobDeleteFails) throw new Error('storage down');
-          }),
-        }),
+        getStrategyFunctions: () => ({ deleteFile: strategyDeleteFile }),
         runAsSystem: (fn) => fn(),
         logger: { error: jest.fn(), warn: jest.fn() },
       });
@@ -1004,6 +1021,10 @@ describe('createImportHandler', () => {
         { path: 'scripts/bad name?.exe', reason: 'invalid_path' },
       ]);
       expect(failure.skillId != null).toBe(expectSkillId);
+      expect(deps.deleteFile).not.toHaveBeenCalled();
+      if (!expectStrategyDelete) {
+        expect(strategyDeleteFile).not.toHaveBeenCalled();
+      }
     },
   );
 

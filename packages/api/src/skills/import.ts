@@ -878,16 +878,11 @@ async function cleanupArchiveBlobs(
 /**
  * Undo an archive import that could not persist every bundled file.
  *
- * `deleteSkill` cascades to the SkillFile rows, the agent allowlists and the
- * ACL grant, so only the storage blobs written by `persistArchiveFile` need
- * explicit cleanup.
- *
- * Order matters: the blobs are deleted only once the cascade has confirmed the
- * skill is gone. If the delete throws or finds nothing, the SkillFile rows may
- * still reference those blobs, and deleting them anyway would leave a visible,
- * shareable skill whose files 404 — a worse version of the bug this rollback
- * exists to prevent. Unreferenced storage is reclaimable; a broken skill is
- * not, so the blobs stay and the caller reports the rollback as incomplete.
+ * Hidden counts as removed (`skillHidden` or `skillAbsent`). Blobs already
+ * linked to a `SkillFile` row are left to the deletion service when it manages
+ * blob cleanup or when removal or file cleanup is incomplete, so a visible or
+ * pending skill is never left with dangling file references; only unpersisted
+ * blobs are deleted directly.
  */
 async function rollbackArchiveImport(
   req: ServerRequest,
