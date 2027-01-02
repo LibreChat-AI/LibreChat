@@ -7,7 +7,6 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { GitHubSkillChoices, GitHubSkillSource } from 'librechat-data-provider';
 import GitHubSkillDialog from '../GitHubSkillDialog';
-import { clickDropdown } from 'test/dropdown';
 
 const mockImport = jest.fn();
 jest.mock('librechat-data-provider', () => {
@@ -79,10 +78,8 @@ it('shows a root skill, warns about a failed rollback and opens the selected ski
       { name: 'writer', path: 'skills/writer' },
     ],
   });
-  const picker = await screen.findByRole('combobox');
-  expect(picker).toHaveTextContent('root');
-  await clickDropdown(picker);
-  await user.click(await screen.findByRole('option', { name: /writer/ }));
+  expect(await screen.findByRole('radio', { name: 'root' })).toBeChecked();
+  await user.click(screen.getByRole('radio', { name: 'writer' }));
   await user.click(install);
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_skill_github_limited');
   await user.click(install);
@@ -90,4 +87,36 @@ it('shows a root skill, warns about a failed rollback and opens the selected ski
   await user.click(install);
   expect(await screen.findByText('?skill=saved')).toBeInTheDocument();
   expect(client.getQueryData([QueryKeys.skill, 'saved'])).toMatchObject({ name: 'writer' });
+});
+
+it('drops the selected folder and commit when the address changes', async () => {
+  const user = userEvent.setup();
+  mockImport
+    .mockResolvedValueOnce({
+      commit: 'a'.repeat(40),
+      choices: [
+        { name: 'root', path: '' },
+        { name: 'writer', path: 'skills/writer' },
+      ],
+    })
+    .mockResolvedValueOnce({ _id: 'other', name: 'other' });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <ToastProvider>
+          <Host />
+        </ToastProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const source = screen.getByLabelText('com_ui_skill_github_source');
+  const install = screen.getByRole('button', { name: 'com_ui_skill_github_install' });
+  await user.type(source, 'owner/repo');
+  await user.click(install);
+  await user.click(await screen.findByRole('radio', { name: 'writer' }));
+  await user.clear(source);
+  await user.type(source, 'owner/other');
+  await user.click(install);
+  expect(await screen.findByText('?skill=other')).toBeVisible();
+  expect(mockImport).toHaveBeenLastCalledWith({ source: 'owner/other', selection: undefined });
 });

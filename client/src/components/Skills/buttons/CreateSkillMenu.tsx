@@ -63,6 +63,7 @@ export default function CreateSkillMenu() {
         gutter={2}
         placement="bottom-end"
         menuId="create-skill-menu"
+        className={githubOpen ? 'invisible' : undefined}
         isOpen={isOpen}
         setIsOpen={setIsOpen}
         unmountOnHide={true}
@@ -75,7 +76,16 @@ export default function CreateSkillMenu() {
         items={items}
       />
       {enabled && githubOpen && (
-        <GitHubSkillDialog triggerRef={githubRef} onOpenChange={setGithubOpen} />
+        <GitHubSkillDialog
+          triggerRef={githubRef}
+          onOpenChange={(open) => {
+            setGithubOpen(open);
+            if (!open) {
+              setIsOpen(false);
+              requestAnimationFrame(() => createRef.current?.focus());
+            }
+          }}
+        />
       )}
       <UploadSkillDialog triggerRef={createRef} isOpen={uploadOpen} setIsOpen={setUploadOpen} />
     </>

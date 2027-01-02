@@ -1,12 +1,17 @@
-import { useId, useState } from 'react';
+import { useId, useState, useEffect, useRef } from 'react';
 import { isAxiosError } from 'axios';
+import { ScrollText, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Button,
   Input,
-  Dropdown,
+  ChoiceCards,
+  Label,
+  OGDialogContent,
+  OGDialogHeader,
+  OGDialogTitle,
+  OGDialogClose,
   OGDialog,
-  OGDialogTemplate,
   Spinner,
   useToastContext,
 } from '@librechat/client';
@@ -14,6 +19,8 @@ import type { GitHubSkillChoices } from 'librechat-data-provider';
 import { getImportFailure, failureMessageKey } from './importFailure';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useImportGitHubSkillMutation } from '~/data-provider';
+import { ProviderIcon } from '~/components/Events/Provider';
+import { Body } from '~/components/Channels/Frame';
 import { skillHref } from '../utils/links';
 import { useLocalize } from '~/hooks';
 
@@ -70,6 +77,10 @@ export default function GitHubSkillDialog({
   const [source, setSource] = useState('');
   const [result, setResult] = useState<GitHubSkillChoices>();
   const [path, setPath] = useState('');
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (result) form.current?.querySelector<HTMLInputElement>('input[type=radio]:checked')?.focus();
+  }, [result]);
   const mutation = useImportGitHubSkillMutation();
   const failure = getImportFailure(mutation.error);
 
@@ -97,49 +108,77 @@ export default function GitHubSkillDialog({
 
   return (
     <OGDialog open triggerRef={triggerRef} onOpenChange={onOpenChange}>
-      <OGDialogTemplate
-        title={localize('com_ui_skill_github')}
-        className="w-11/12 max-w-lg"
-        main={
-          <form id={id} onSubmit={submit} className="flex flex-col gap-3">
-            <label htmlFor={`${id}-source`} className="text-sm font-medium">
-              {localize('com_ui_skill_github_source')}
-            </label>
-            <Input
-              id={`${id}-source`}
-              placeholder={localize('com_ui_skill_github_example')}
-              value={source}
-              autoComplete="off"
-              maxLength={2048}
-              disabled={mutation.isLoading}
-              onChange={(event) => {
-                setSource(event.target.value);
-                setResult(undefined);
-                mutation.reset();
-              }}
-            />
+      <OGDialogContent
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          form.current?.querySelector('input')?.focus();
+        }}
+        className="flex max-h-[90dvh] w-11/12 max-w-xl flex-col gap-6"
+        showCloseButton={false}
+      >
+        <OGDialogHeader className="flex-row items-center gap-3 space-y-0 text-start">
+          <span
+            className="border-border-light bg-surface-secondary flex size-10 shrink-0 items-center justify-center rounded-lg border"
+            aria-hidden
+          >
+            <ProviderIcon provider="github" className="size-5" />
+          </span>
+          <OGDialogTitle className="min-w-0 break-words">
+            {localize('com_ui_skill_github')}
+          </OGDialogTitle>
+          <OGDialogClose asChild>
+            <Button
+              className="ms-auto"
+              variant="quiet"
+              size="icon-xs"
+              aria-label={localize('com_ui_close')}
+            >
+              <X className="size-5" aria-hidden />
+            </Button>
+          </OGDialogClose>
+        </OGDialogHeader>
+        <Body stable={false}>
+          <form ref={form} id={id} onSubmit={submit} className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${id}-source`} variant="field">
+                {localize('com_ui_skill_github_source')}
+              </Label>
+              <Input
+                id={`${id}-source`}
+                placeholder={localize('com_ui_skill_github_example')}
+                value={source}
+                autoComplete="off"
+                aria-describedby={`${id}-trust`}
+                maxLength={2048}
+                disabled={mutation.isLoading}
+                onChange={(event) => {
+                  setSource(event.target.value);
+                  setResult(undefined);
+                  mutation.reset();
+                }}
+              />
+              <p id={`${id}-trust`} className="text-text-secondary text-xs">
+                {localize('com_ui_skill_github_trust')}
+              </p>
+            </div>
             {result && (
-              <>
-                <span id={`${id}-choice`} className="text-sm font-medium">
-                  {localize('com_ui_skill_github_choose')}
-                </span>
-                <Dropdown
-                  variant="field"
-                  aria-labelledby={`${id}-choice`}
-                  value={path || '.'}
-                  options={result.choices.map((choice) => ({
-                    label: choice.path ? `${choice.name} (${choice.path})` : choice.name,
-                    value: choice.path || '.',
-                  }))}
-                  disabled={mutation.isLoading}
-                  onChange={(value) => {
-                    setPath(value === '.' ? '' : value);
-                    mutation.reset();
-                  }}
-                />
-              </>
+              <ChoiceCards
+                aria-label={localize('com_ui_skill_github_choose')}
+                className="wrap-anywhere sm:grid-flow-row sm:grid-cols-3"
+                options={result.choices.map((choice, index) => ({
+                  value: String(index),
+                  label: choice.name,
+                  description: choice.path,
+                  icon: <ScrollText className="size-4" aria-hidden />,
+                }))}
+                value={String(result.choices.findIndex((choice) => choice.path === path))}
+                disabled={mutation.isLoading}
+                onChange={(value) => {
+                  setPath(result.choices[Number(value)].path);
+                  mutation.reset();
+                }}
+              />
             )}
-            <p className="text-text-secondary text-sm">{localize('com_ui_skill_github_trust')}</p>
             {mutation.isError && (
               <p role="alert" className="text-text-destructive text-sm">
                 {failure
@@ -148,8 +187,13 @@ export default function GitHubSkillDialog({
               </p>
             )}
           </form>
-        }
-        selection={
+        </Body>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <OGDialogClose asChild>
+            <Button type="button" variant="outline">
+              {localize('com_ui_cancel')}
+            </Button>
+          </OGDialogClose>
           <Button
             type="submit"
             variant="submit"
@@ -161,8 +205,8 @@ export default function GitHubSkillDialog({
             )}
             {localize('com_ui_skill_github_install')}
           </Button>
-        }
-      />
+        </div>
+      </OGDialogContent>
     </OGDialog>
   );
 }
