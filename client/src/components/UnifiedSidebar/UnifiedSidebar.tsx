@@ -32,6 +32,7 @@ import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { createResizeMeasure, resizeTarget } from './resize';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import useSidebarSlide from '~/hooks/Nav/useSidebarSlide';
+import { useEdgeFade } from '~/components/ui/EdgeFades';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { UpdateLine } from '~/components/Update';
@@ -125,6 +126,7 @@ function UnifiedSidebar({
 
   /** A closed drawer stays mounted. Its chats are asked for once it has been opened. */
   const [drawerOpened, setDrawerOpened] = useState(false);
+  const edgeFade = useEdgeFade<HTMLDivElement>();
   if (isSmallScreen && expanded && !drawerOpened) {
     setDrawerOpened(true);
   }
@@ -491,20 +493,25 @@ function UnifiedSidebar({
             onLeaveInsights={handleLeaveInsights}
             currentPage={currentPage}
             routeActiveId={routeActiveId}
+            pages={presentation === 'workspace'}
           />
           {/* Above the panel rather than inside it: the marketplace is a
               destination like the panels themselves, not a row of whichever
               list happens to be showing, so it stays put while they change and
               does not scroll away with the chats. */}
-          <div data-icon-motion-scope="sidebar" className="shrink-0 px-3 pt-2 empty:hidden">
-            <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
-          </div>
+          {presentation !== 'workspace' && (
+            <div data-icon-motion-scope="sidebar" className="shrink-0 px-3 pt-2 empty:hidden">
+              <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
+            </div>
+          )}
           <nav id="chat-history-nav" className="bg-surface-sidebar min-h-0 flex-1 overflow-hidden">
             {presentation === 'workspace' ? (
               <div
                 data-icon-motion-scope="sidebar"
-                className="flex h-full flex-col gap-1 overflow-y-auto p-3"
+                className="flex h-full scroll-pt-7 scroll-pb-9 flex-col gap-1 overflow-y-auto px-3 pt-3 pb-8"
+                {...edgeFade}
               >
+                <AgentMarketplaceButton layout="entry" onNavigate={handleCollapse} />
                 {links.map((link) => {
                   const isActive = link.id === currentPage;
                   return (
@@ -536,7 +543,7 @@ function UnifiedSidebar({
             routeActiveId={routeActiveId}
           />
           <UpdateLine className="mx-3 my-2" />
-          <MobileBottomBar links={links} />
+          <MobileBottomBar links={links} pages={presentation === 'workspace'} />
         </ActivePanelProvider>
       </SidebarChatProvider>
     </div>

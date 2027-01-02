@@ -19,9 +19,10 @@ interface AgentMarketplaceButtonProps {
    * entry carrying its own label, for the mobile drawer: an icon in a header
    * strip is the easiest thing there to miss, and the list it now heads is
    * where someone already looks for somewhere to go.
-   * `labels` uses the compact text row for desktop navigation.
+   * `labels` uses the compact text row for desktop navigation, and `entry` the same row in a
+   * list of pages that is always labelled.
    */
-  layout?: 'icon' | 'row' | 'labels';
+  layout?: 'icon' | 'row' | 'labels' | 'entry';
 }
 
 /** Marketplace entry in the sidebar. Self-gated on marketplace
@@ -58,9 +59,11 @@ export default function AgentMarketplaceButton({
   const content = (
     <>
       <SidebarIcon icon={SectionIcons.marketplace} className="h-5 w-5 shrink-0" />
-      {layout === 'row' ? (
+      {layout === 'entry' && <span>{label}</span>}
+      {layout === 'row' && (
         <span className="text-text-primary min-w-0 truncate text-sm font-medium">{label}</span>
-      ) : (
+      )}
+      {(layout === 'icon' || layout === 'labels') && (
         <span data-sidebar-navigation-label="" aria-hidden={layout === 'icon'}>
           {label}
         </span>
@@ -69,7 +72,7 @@ export default function AgentMarketplaceButton({
   );
   const shared = {
     variant: 'nav',
-    size: layout === 'labels' ? 'nav-row' : layout,
+    size: layout === 'labels' || layout === 'entry' ? 'nav-row' : layout,
     className: cn('shrink-0', isRow ? 'w-full justify-start' : 'h-9 w-9'),
   } as const;
 
@@ -100,7 +103,7 @@ export default function AgentMarketplaceButton({
     </Button>
   );
 
-  if (layout === 'row') {
+  if (layout === 'row' || layout === 'entry') {
     return button;
   }
 
