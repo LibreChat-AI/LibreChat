@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { FileSources, DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY } from 'librechat-data-provider';
 import type {
   AppConfig,
-  DeleteSkillResult,
   SkillDeletionRecord,
   SkillDeletionFileRecord,
   SkillLifecycleMethods,
@@ -10,6 +9,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { SkillDeletionDeps, SkillDeletionProgress } from './deletion';
 import type { ServerRequest, StrategyFunctions } from '~/types';
+import type { LegacySkillDeletionResult } from './cleanup';
 import { runSkillDeletion, SkillDeletionClaimLostError } from './deletion';
 import { parseS3Key, resolveStoredS3Key } from '~/storage/s3/crud';
 import { createConcurrencyLimiter } from '~/utils/promise';
@@ -68,9 +68,7 @@ export interface SkillDeletionSweepOptions {
 
 export interface SkillDeletionService {
   deleteSkillById: (skillId: string) => Promise<SkillDeletionProgress>;
-  deleteSkillForLegacy: (
-    skillId: string,
-  ) => Promise<DeleteSkillResult & { blobCleanupManaged: boolean }>;
+  deleteSkillForLegacy: (skillId: string) => Promise<LegacySkillDeletionResult>;
   startSkillDeletionSweep: (options?: Partial<SkillDeletionSweepOptions>) => {
     stop: () => Promise<void>;
     runOnce: () => Promise<void>;
@@ -296,12 +294,14 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
     return deleteWithClaim(skillId, config?.skillDeletion?.claimLeaseMs ?? 120_000, config);
   }
 
-  async function deleteSkillForLegacy(skillId: string) {
+  async function deleteSkillForLegacy(skillId: string): Promise<LegacySkillDeletionResult> {
     const progress = await deleteSkillById(skillId);
     return {
       deleted: progress.deleted,
       skillAbsent: progress.skillAbsent,
+      skillHidden: progress.found || progress.skillAbsent,
       cleanupComplete: progress.cleanupComplete,
+      ...(progress.cleanupDeferred && { cleanupDeferred: true }),
       failedCleanupSteps: progress.failedSteps,
       blobCleanupManaged: true,
     };

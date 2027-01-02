@@ -1,11 +1,12 @@
 import JSZip from 'jszip';
 import { Types } from 'mongoose';
 import { FileSources } from 'librechat-data-provider';
-import type { ISkill, ISkillFile, CreateSkillResult } from '@librechat/data-schemas';
+import type { AppConfig, ISkill, ISkillFile, CreateSkillResult } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ImportSkillDeps } from '../import';
 import { createImportHandler, parseFrontmatter } from '../import';
+import { createSkillDeletionService } from '../deletionService';
 import { parseGitHubSkillSource } from '../githubImport';
 
 type ImportRequest = Parameters<ReturnType<typeof createImportHandler>>[0];
@@ -901,6 +902,110 @@ describe('createImportHandler', () => {
     expect(deps.deleteSkill).toHaveBeenCalledTimes(1);
     expect(deps.deleteFile).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    {
+      name: 'reports 422 skill_import_incomplete when durable cleanup is deferred by default config',
+      finalizationEnabled: false,
+      blobDeleteFails: false,
+      expectedStatus: 422,
+      expectedError: 'skill_import_incomplete',
+      expectSkillId: false,
+    },
+    {
+      name: 'reports 500 skill_import_cleanup_incomplete when the skill is hidden but blob cleanup fails',
+      finalizationEnabled: true,
+      blobDeleteFails: true,
+      expectedStatus: 500,
+      expectedError: 'skill_import_cleanup_incomplete',
+      expectSkillId: false,
+    },
+    {
+      name: 'reports 500 skill_import_rollback_failed when the skill could not be marked deleted',
+      finalizationEnabled: false,
+      beginFails: true,
+      blobDeleteFails: false,
+      expectedStatus: 500,
+      expectedError: 'skill_import_rollback_failed',
+      expectSkillId: true,
+    },
+  ])(
+    '$name',
+    async ({
+      finalizationEnabled,
+      beginFails,
+      blobDeleteFails,
+      expectedStatus,
+      expectedError,
+      expectSkillId,
+    }) => {
+      const deps = mockImportDeps();
+      const persistedFile = {
+        author: new Types.ObjectId().toString(),
+        source: FileSources.local,
+        file_id: 'f1',
+        filepath: '/tmp/imported-file',
+      };
+      const service = createSkillDeletionService({
+        persistence: {
+          beginSkillDeletion: jest.fn(async (id: string) => {
+            if (beginFails) throw new Error('db down');
+            return { skillId: id };
+          }),
+          getSkillDeletion: jest.fn(async () => null),
+          claimSkillDeletion: jest.fn(async () => true),
+          refreshSkillDeletionClaim: jest.fn(async () => true),
+          noteSkillDeletionAttempt: jest.fn(async () => undefined),
+          releaseSkillDeletionClaim: jest.fn(async () => undefined),
+          scheduleSkillDeletionRecheck: jest.fn(async () => true),
+          hasInFlightSkillUploads: jest.fn(async () => false),
+          iterateSkillCleanupFiles: async function* () {
+            yield [persistedFile];
+          },
+          iterateSkillCleanupIntents: async function* () {},
+          listExistingSkillFileIds: jest.fn(async () => []),
+          deleteSkillFileAfterBlob: jest.fn(async () => true),
+          markSkillUploadIntentCleaned: jest.fn(async () => undefined),
+          finalizeSkillDeletion: jest.fn(async () => ({
+            deleted: true,
+            skillAbsent: true,
+            cleanupComplete: true,
+            failedCleanupSteps: [],
+          })),
+          completeSkillDeletion: jest.fn(async () => true),
+          reopenSkillDeletion: jest.fn(async () => undefined),
+        } as unknown as Parameters<typeof createSkillDeletionService>[0]['persistence'],
+        loadConfig: async () =>
+          ({ skillDeletion: { finalizationEnabled } }) as unknown as AppConfig,
+        getStrategyFunctions: () => ({
+          deleteFile: jest.fn(async () => {
+            if (blobDeleteFails) throw new Error('storage down');
+          }),
+        }),
+        runAsSystem: (fn) => fn(),
+        logger: { error: jest.fn(), warn: jest.fn() },
+      });
+      deps.deleteSkill = service.deleteSkillForLegacy;
+      deps.deleteFile = jest.fn(async () => undefined);
+
+      const zip = new JSZip();
+      zip.file('SKILL.md', '---\nname: zip-rollback\ndescription: Rollback test.\n---\n# Body');
+      zip.file('queries.sql', 'select 1;');
+      zip.file('scripts/bad name?.exe', 'nope');
+      const buffer = await zip.generateAsync({ type: 'nodebuffer' });
+      const res = mockResponse();
+
+      await createImportHandler(deps)(mockZipRequest(buffer), res);
+
+      expect(res.status).toHaveBeenCalledWith(expectedStatus);
+      const failure = importFailure(res.body);
+      expect(failure.error).toBe(expectedError);
+      expect(failure.failedFiles).toEqual([
+        { path: 'scripts/bad name?.exe', reason: 'invalid_path' },
+      ]);
+      expect(failure.skillId != null).toBe(expectSkillId);
+    },
+  );
 
   describe.each([false, true])('persisted path validation with preflight=%s', (preflight) => {
     const config = preflight

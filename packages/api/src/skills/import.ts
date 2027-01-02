@@ -17,7 +17,6 @@ import type {
   ISkillFile,
   CreateSkillInput,
   CreateSkillResult,
-  DeleteSkillResult,
   UpsertSkillFileInput,
 } from '@librechat/data-schemas';
 import type { SkillImportFailureReason, TSkillImportFailedResponse } from 'librechat-data-provider';
@@ -28,6 +27,7 @@ import type {
   TextContentFragment,
   SkillContentInput,
 } from '~/protection';
+import type { LegacySkillDeletionResult } from './cleanup';
 import type { SkillBlobReservation } from './reservation';
 import type { SkillRepoDownload } from './githubImport';
 import type { SkillUploadIntentDeps } from './intent';
@@ -161,7 +161,7 @@ export interface ImportSkillDeps extends SkillUploadIntentDeps {
   limits?: Partial<ImportLimits> | ((req: ServerRequest) => Partial<ImportLimits> | undefined);
   createSkill: (data: CreateSkillInput) => Promise<CreateSkillResult>;
   getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
-  deleteSkill: (id: string) => Promise<DeleteSkillResult & { blobCleanupManaged?: boolean }>;
+  deleteSkill: (id: string) => Promise<LegacySkillDeletionResult>;
   upsertSkillFile: (row: UpsertSkillFileInput) => Promise<ISkillFile & { _id: Types.ObjectId }>;
   getSkillFileByPath: (skillId: string, relativePath: string) => Promise<ISkillFile | null>;
   reserveBlob: (
@@ -429,9 +429,9 @@ async function grantOwnership(
     logger.error(`[importSkill] Failed to grant SKILL_OWNER for ${skillId}, rolling back:`, error);
     try {
       const deletion = await deleteSkillWithRetry(deps.deleteSkill, skillId.toString());
-      if (!deletion.cleanupComplete) {
+      if (!deletion.cleanupComplete && !deletion.cleanupDeferred) {
         logger.error(
-          `[importSkill] Compensating delete incomplete for ${skillId}: ${deletion.failedCleanupSteps.join(', ')}`,
+          `[importSkill] Compensating delete incomplete for ${skillId}: ${deletion.failedCleanupSteps.join(', ') || 'pending'}`,
         );
       }
     } catch (rollbackError) {
@@ -895,7 +895,7 @@ async function rollbackArchiveImport(
   context: ArchivePersistenceContext,
 ): Promise<{ skillRemoved: boolean; cleanupComplete: boolean }> {
   const skillId = context.skillId.toString();
-  let deletion: DeleteSkillResult & { blobCleanupManaged?: boolean };
+  let deletion: LegacySkillDeletionResult;
   try {
     deletion = await deps.deleteSkill(skillId);
   } catch (error) {
@@ -912,19 +912,37 @@ async function rollbackArchiveImport(
     return { skillRemoved: false, cleanupComplete: false };
   }
 
-  if (deletion.skillAbsent && !deletion.cleanupComplete) {
+  const isRemoved = (result: LegacySkillDeletionResult) =>
+    result.skillAbsent || result.skillHidden === true;
+
+  if (isRemoved(deletion) && !deletion.cleanupComplete && !deletion.cleanupDeferred) {
     try {
       const retried = await deps.deleteSkill(skillId);
-      deletion = {
-        ...mergeDeleteSkillResults(deletion, retried),
-        blobCleanupManaged: deletion.blobCleanupManaged || retried.blobCleanupManaged,
-      };
+      if (deletion.skillAbsent || retried.skillAbsent) {
+        deletion = {
+          ...mergeDeleteSkillResults(deletion, retried),
+          skillHidden: deletion.skillHidden || retried.skillHidden,
+          ...(retried.cleanupDeferred && { cleanupDeferred: true }),
+          blobCleanupManaged: deletion.blobCleanupManaged || retried.blobCleanupManaged,
+        };
+      } else {
+        deletion = {
+          ...retried,
+          deleted: deletion.deleted || retried.deleted,
+          skillHidden: deletion.skillHidden || retried.skillHidden,
+          failedCleanupSteps:
+            retried.failedCleanupSteps.length > 0
+              ? retried.failedCleanupSteps
+              : deletion.failedCleanupSteps,
+          blobCleanupManaged: deletion.blobCleanupManaged || retried.blobCleanupManaged,
+        };
+      }
     } catch (error) {
       logger.error(`[importSkill] Rollback cleanup retry failed for skill ${skillId}:`, error);
     }
   }
 
-  if (!deletion.skillAbsent) {
+  if (!isRemoved(deletion)) {
     logger.error(`[importSkill] Rollback could not confirm removal of skill ${skillId}`);
     await cleanupArchiveBlobs(
       req,
@@ -934,10 +952,10 @@ async function rollbackArchiveImport(
     );
     return { skillRemoved: false, cleanupComplete: false };
   }
-  const databaseCleanupComplete = deletion.cleanupComplete;
-  if (!deletion.cleanupComplete) {
+  const databaseCleanupComplete = deletion.cleanupComplete || deletion.cleanupDeferred === true;
+  if (!databaseCleanupComplete) {
     logger.error(
-      `[importSkill] Rollback database cleanup incomplete for skill ${skillId}: ${deletion.failedCleanupSteps.join(', ')}`,
+      `[importSkill] Rollback database cleanup incomplete for skill ${skillId}: ${deletion.failedCleanupSteps.join(', ') || 'pending'}`,
     );
     /** If SkillFile cleanup failed, those rows can still reference the stored
      * blobs, so retain them for the idempotent database retry. When only an

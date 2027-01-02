@@ -38,11 +38,7 @@ import type {
   CodeWorkspaceOperation,
   SkillLearningHoldReason,
 } from 'librechat-data-provider';
-import type {
-  BackgroundToolResultClaim,
-  DeleteSkillResult,
-  ValidationIssue,
-} from '@librechat/data-schemas';
+import type { BackgroundToolResultClaim, ValidationIssue } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { CodeEnvFile, CodeSessionContext } from '@librechat/agents';
 import type { ToolCause } from 'librechat-data-provider';
@@ -69,6 +65,7 @@ import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { MCPQuestionAccess, MCPQuestionReply } from '~/mcp/questions';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
+import type { LegacySkillDeletionResult } from '~/skills/cleanup';
 import type { CallTrack, CausedResult } from '~/insights/tools';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
@@ -664,7 +661,7 @@ interface ToolOptions {
     skillId: Types.ObjectId | string;
   }) => Promise<void>;
   /** Deletes a freshly-created skill if owner-permission setup fails. */
-  deleteSkill?: (id: string) => Promise<DeleteSkillResult>;
+  deleteSkill?: (id: string) => Promise<LegacySkillDeletionResult>;
   /** Saves or replaces a bundled skill file in configured storage and metadata. */
   saveSkillFileContent?: (params: {
     req: ServerRequest;
@@ -3853,7 +3850,7 @@ async function writeSkillMd({
       if (options.deleteSkill) {
         await deleteSkillWithRetry(options.deleteSkill, result.skill._id.toString())
           .then((deletion) => {
-            if (!deletion.cleanupComplete) {
+            if (!deletion.cleanupComplete && !deletion.cleanupDeferred) {
               logger.error('[create_file] Skill rollback left dependent cleanup incomplete', {
                 skillId: result.skill._id.toString(),
                 failedCleanupSteps: deletion.failedCleanupSteps,
