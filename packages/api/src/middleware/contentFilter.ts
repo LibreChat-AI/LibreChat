@@ -26,6 +26,7 @@ import {
   isContentTraversalLimitError,
 } from '../protection/adapters/nested';
 import { createConfiguredContentInspector } from '../protection/runtime';
+import { aggregateAuditFindingsSync } from '../protection/audit';
 import { extractFileContent } from '../protection/adapters/submissions';
 import { foundRule, withArticle } from '../protection/label';
 
@@ -200,14 +201,16 @@ export function createContentFilter(options: CreateContentFilterOptions): Reques
       for (const file of hydratedFiles) {
         fragments.push(...extractFileContent(file));
       }
-      finding = inspector.inspect(fragments);
+      finding = aggregateAuditFindingsSync(() => inspector.inspect(fragments));
     } catch (error) {
       if (isContentTraversalLimitError(error)) {
         const partialFragments = [...getContentTraversalFragments(error)];
         for (const file of hydratedFiles) {
           partialFragments.push(...extractFileContent(file));
         }
-        const partialFinding = inspector.inspect(partialFragments);
+        const partialFinding = aggregateAuditFindingsSync(() =>
+          inspector.inspect(partialFragments),
+        );
         if (partialFinding != null) {
           res.status(400).json(blockResponse(partialFinding));
           return;
