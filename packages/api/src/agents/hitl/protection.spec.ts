@@ -593,6 +593,17 @@ describe('assertResumeRuntimeContentAllowed', () => {
     else await expect(result).resolves.toMatchObject({ checkpointFiles: [] });
   });
 
+  it('refuses a file it had that the chat leaves out since', async () => {
+    const dependencies = createDependencies();
+    dependencies.getFiles.mockResolvedValue([{ file_id: 'kept' }, { file_id: 'left-out' }]);
+    const input = { ...createInput({}), excludedFiles: ['left-out'] };
+    const check = (pausedFileIds?: string[]) =>
+      assertResumeRuntimeContentAllowed({ ...input, pausedFileIds }, dependencies);
+    await expect(check(['kept', 'left-out'])).rejects.toMatchObject({ fileId: 'left-out' });
+    await expect(check(['kept'])).resolves.toBeDefined();
+    await expect(check()).resolves.toBeDefined();
+  });
+
   it('checks initialized agent content without loading checkpoint history', async () => {
     const dependencies = createDependencies();
     const input = {

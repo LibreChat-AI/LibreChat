@@ -829,8 +829,14 @@ export async function runRemoteResponse(
         ownerText && unlockResponseReasoning(ownerText, previousMessages, request.input),
       ]);
       hasVideo = prompt.hasVideo;
-      await responseRuntime.holdFiles(prompt.fileIds, (ids) =>
-        deps.db.getOwnedFiles(ids, principal),
+      /** A file the chat leaves out counts as gone. A resumed first turn did not read its chat. */
+      const excluded =
+        isResume && !request.previous_response_id
+          ? await deps.initializerDb.getConvoExcludedFiles?.(conversationId, principal.userId)
+          : primaryConfig.excludedFiles;
+      const isKept = (id: string) => !excluded?.includes(id);
+      await responseRuntime.holdFiles(prompt.fileIds.filter(isKept), (ids) =>
+        deps.db.getOwnedFiles(ids.filter(isKept), principal),
       );
 
       const {

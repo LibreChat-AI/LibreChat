@@ -4,11 +4,11 @@ import type { TurnContextMessage } from './anchor';
 import type { TurnPlan } from './ledger';
 import { assembleSystemPrompt, contributeContext, ContextPartKeys } from '../systemParts';
 import { generateArtifactsPrompt, generateVisualsPrompt, visualsPrompt } from '~/prompts';
+import { findGone, renderAnchorText, storeOwned } from './registry';
 import { formatContextUpdate } from '../contextUpdates';
 import { formatMemoryContext } from '../memory';
 import { applyTurnContext } from './anchor';
 import { planTurnContext } from './ledger';
-import { storeOwned } from './registry';
 
 const START = '2026-03-09T20:00:00.000Z';
 const minutes = (n: number) => new Date(Date.parse(START) + n * 60_000).toISOString();
@@ -587,6 +587,35 @@ describe('planTurnContext', () => {
       expect(turn4.texts[4]).toBe(last(turn3.texts));
       expect(turn4.plan.block).toBe(turn2.plan.block);
     });
+  });
+});
+
+describe('a stored text with what it comes from', () => {
+  const live = new Map([['project', storeOwned('New', ['p1'])]]);
+  const read = (value: string) => ({
+    text: renderAnchorText('project', value, {}),
+    gone: findGone([{ key: 'project', value }], live).has('project'),
+  });
+
+  it('is read as it was written', () => {
+    expect(read(storeOwned('Old', ['p1']))).toEqual({ text: 'Old', gone: false });
+    expect(read(storeOwned('Old', ['p2']))).toEqual({ text: 'Old', gone: true });
+    expect(read(storeOwned('Old'))).toEqual({ text: 'Old', gone: true });
+  });
+
+  it.each([
+    '{"policy":"Be kind."}',
+    '{"owners":null,"text":"Be kind."}',
+    '{"owners":[1],"text":"Be kind."}',
+    '{"owners":["p1"],"text":1}',
+    '{"owners":["p1"]}',
+    '{"owners":["p1"],"text":"Be kind.","policy":"x"}',
+    '["Be kind."]',
+    '42',
+    'null',
+    '"Be kind."',
+  ])('is the text itself where an earlier version stored %s', (value) => {
+    expect(read(value)).toEqual({ text: value, gone: true });
   });
 });
 

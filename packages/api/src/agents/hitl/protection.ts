@@ -241,6 +241,8 @@ export interface AssertResumeRuntimeContentAllowedInput
   readonly files: NonNullable<ModelBoundContentInput['files']>;
   /** What the run had when it paused; without it, every file its messages name has to be there. */
   readonly pausedFileIds?: readonly string[];
+  /** What the chat leaves out now: as good as gone for a run that had it when it paused. */
+  readonly excludedFiles?: readonly string[];
 }
 
 export type ResumeRuntimeContentProtectionDependencies = Pick<
@@ -1198,7 +1200,9 @@ export async function assertResumeRuntimeContentAllowed(
     .map((fileId) => resolvedFilesById.get(fileId))
     .filter((file): file is NonNullable<typeof file> => file != null);
   const unresolvedFileId = [...(input.pausedFileIds ?? checkpointFileIds)].find(
-    (fileId) => !resolvedFilesById.has(fileId),
+    (fileId) =>
+      !resolvedFilesById.has(fileId) ||
+      (input.pausedFileIds != null && input.excludedFiles?.includes(fileId)),
   );
   if (unresolvedFileId != null) throw new AttachmentObjectNotFoundError(unresolvedFileId);
   return { resolvedFiles, checkpointFiles: applyCheckpointDelivery(checkpointFiles) };

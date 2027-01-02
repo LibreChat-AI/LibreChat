@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createHash } from 'crypto';
 import { Tools } from 'librechat-data-provider';
 import { isMemoryAgentEnabled } from '@librechat/data-schemas';
@@ -248,10 +249,15 @@ const VISUALS_ON = 'on';
 export const storeOwned = (text: string, owners?: readonly string[]): string =>
   JSON.stringify({ owners, text });
 
-/** Without known owners only the same text counts as the same. */
+const ownedSchema = z.object({ owners: z.array(z.string()).optional(), text: z.string() }).strict();
+
+/**
+ * Without known owners only the same text counts as the same. An earlier version stored the bare
+ * text, which can be JSON of its own.
+ */
 export function readOwned(value: string): { owners: readonly string[]; text: string } {
   try {
-    return { owners: [value], ...(JSON.parse(value) as { owners?: string[]; text: string }) };
+    return { owners: [value], ...ownedSchema.parse(JSON.parse(value)) };
   } catch {
     return { owners: [value], text: value };
   }

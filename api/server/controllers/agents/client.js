@@ -4935,6 +4935,7 @@ class AgentClient extends BaseClient {
           agents,
           files: [...modelBoundAgentFiles, ...dynamicToolContexts],
           pausedFileIds,
+          excludedFiles: this.options.excludedFiles,
         },
         {
           getAgentCheckpointer,

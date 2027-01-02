@@ -397,6 +397,14 @@ const GONE: Record<string, (file: Json) => Promise<unknown>> = {
     }),
   'no longer theirs': ({ file_id }) =>
     harness.store.db.collection('files').updateOne({ file_id }, { $set: { user: new ObjectId() } }),
+  'left out of the chat': async ({ file_id }) => {
+    const chats = harness.store.db.collection('conversations');
+    const chat = await chats.findOne({}, { sort: { createdAt: -1 } });
+    await harness.client.expect(`/api/convos/${text(chat, 'conversationId')}/files/exclusion`, {
+      token: harness.owner.token,
+      body: { fileIds: [file_id], excluded: true },
+    });
+  },
 };
 
 const UNAVAILABLE = '{"type":"file_unavailable"}';

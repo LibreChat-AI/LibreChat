@@ -541,6 +541,49 @@ describe('prompt prefix of a chat with Claude', () => {
     expect(findRewrites().map(({ request }) => request)).toEqual([4]);
   });
 
+  const trash = ({ file_id }) => api('POST', `/api/files/trash/${file_id}`);
+  const leaveOut = ({ file_id }, { id }) =>
+    api('POST', `/api/convos/${id}/files/exclusion`, { fileIds: [file_id], excluded: true });
+  it.each([
+    ['in Trash', trash],
+    ['left out', leaveOut],
+  ])(
+    'ends a run whose file is %s while it waits, and the next message goes on',
+    async (_, lose) => {
+      const reader = { name: 'Waiter', provider: 'Claude', model: 'claude-opus-5-6' };
+      const tools = ['file_search', 'schedule'];
+      const made = await api('POST', '/api/agents', { ...reader, tools });
+      const chat = { agent: made.id };
+      const readStart = async () => {
+        const query = { conversationId: chat.id };
+        return (await db.db().collection('conversations').findOne(query)).contextAnchor;
+      };
+      const plan = await upload('plan.txt', { tool_resource: 'file_search' });
+      await send(chat, 'First', [{ text: 'One' }], { files: [plan] });
+      const start = await readStart();
+      expect(JSON.stringify(start)).toContain('plan.txt');
+      const digest = JSON.stringify({ name: 'Digest', prompt: 'Sum up', in_minutes: 120 });
+      await send(chat, 'Second', [
+        { call: ['tool_search', { query: 'create_schedule' }] },
+        { call: ['call_tool', { name: 'create_schedule', arguments: digest }] },
+      ]);
+      const [{ tool_call_id }] = chat.action.payload.action_requests;
+      await lose(plan, chat);
+
+      await decide(chat, [], { decisions: [{ tool_call_id, decision: 'approve' }] });
+      const ended = (await api('GET', `/api/messages/${chat.id}`)).at(-1);
+      expect(ended.content.at(-1)).toMatchObject({ error: '{"type":"file_unavailable"}' });
+      expect(requests).toHaveLength(3);
+      expect(await readStart()).toEqual(start);
+
+      await send(chat, 'Third', [{ text: 'Three' }]);
+      await send(chat, 'Fourth', [{ text: 'Four' }]);
+      const listed = requests.map((request) => JSON.stringify(request).includes('\\t- plan.txt'));
+      expect(listed).toEqual([true, true, true, false, false]);
+      expect(findRewrites().map(({ request }) => request)).toEqual([3]);
+    },
+  );
+
   it('keeps the passages found for each message, and sends none of a file that was left out', async () => {
     const chat = { model: 'claude-opus-5-6' };
     const passage = 'Either party may terminate';
