@@ -17,7 +17,12 @@ import {
   replayMessageAttachments,
   encodeAndFormatDocuments,
 } from '~/files/encode';
-import { isModelBoundAttachmentFile, assertAgentAttachmentLimits } from '../attachments';
+import {
+  collectFileIds,
+  isModelBoundAttachmentFile,
+  assertAgentAttachmentLimits,
+  assertAgentAttachmentTopology,
+} from '../attachments';
 import { describeToolFiles, extractFileContext } from '~/files/context';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { applyTurnDelivery } from '../files/delivery';
@@ -56,7 +61,7 @@ function hasExtras({ files, quotes, trigger, pluginContext }: WebMessageExtras):
  */
 async function readFiles(
   messages: readonly WebMessageExtras[],
-  { req, principal, primaryConfig: agent, getOwnedFileContents }: WebHistoryHost,
+  { req, principal, primaryConfig: agent, recipients, getOwnedFileContents }: WebHistoryHost,
   others: readonly AdmittedFileSize[],
 ): Promise<{ files: IMongoFile[][]; toolFiles: (string | undefined)[] }> {
   const none = { files: [], toolFiles: [] };
@@ -82,15 +87,39 @@ async function readFiles(
     skipTotalSizeLimit: true,
     preserveTextSources: true,
   });
-  /** The files of API callers share the turn's size limit. How many a request may send was checked
-   *  with them, and earlier files don't count for that. */
+  /** Every agent reading the history must accept the replayed files, and the files of API callers
+   *  share the turn's size limit without earlier files consuming the count allowance. */
   if (files.length) {
-    assertAgentAttachmentLimits({
+    const readers = [
+      agent,
+      ...recipients.filter(
+        (recipient) =>
+          recipient !== agent && (recipient.provider != null || recipient.endpoint != null),
+      ),
+    ];
+    const endpointsByAgentId = new Map(
+      readers.map((recipient, index) => [
+        String(index),
+        { endpoint: recipient.endpoint ?? recipient.provider },
+      ]),
+    );
+    assertAgentAttachmentTopology({
       req,
       endpoint,
-      attachments: [...files, ...others],
-      enforceAttachmentCount: false,
+      endpointsByAgentId,
+      sharedAttachments: files,
+      historicalFileIds: collectFileIds(files),
     });
+    if (others.length) {
+      for (const { endpoint: recipientEndpoint } of endpointsByAgentId.values()) {
+        assertAgentAttachmentLimits({
+          req,
+          endpoint: recipientEndpoint,
+          attachments: [...files, ...others],
+          enforceAttachmentCount: false,
+        });
+      }
+    }
   }
   const byId = new Map(files.map((file) => [file.file_id, file]));
   const storedById = new Map(stored.map((file) => [file.file_id, file]));

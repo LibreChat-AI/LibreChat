@@ -956,7 +956,33 @@ describe('Responses owned input_image.file_id inputs', () => {
     );
     await expect(
       resolveRemoteInputFiles('responses', bigInput, vertexAnthropicDeps),
-    ).rejects.toThrow(/invalid for the configured provider/i);
+    ).rejects.toMatchObject({
+      status: 413,
+      message: expect.stringMatching(/5 MB limit/i),
+    });
+
+    // Multi-agent handoff: OpenAI primary with an Anthropic-on-Vertex handoff reports the lowest 5 MB limit without downloading.
+    const openAIPrimary = { endpoint: 'openAI', provider: Providers.OPENAI, model_parameters: {} };
+    const vertexHandoff = {
+      endpoint: 'anthropic',
+      provider: Providers.ANTHROPIC,
+      model_parameters: {},
+    };
+    const handoffStream = jest.fn(async () => Readable.from([sixMiBPng]));
+    const handoffVertexDeps = {
+      ...makeBigImageHost(openAIPrimary, {
+        endpoints: { anthropic: { vertexConfig: { enabled: true, region: 'global' } } },
+      } as unknown as ServerRequest['config']),
+      recipients: [openAIPrimary, vertexHandoff],
+    } satisfies FileInputHost;
+    handoffVertexDeps.getStrategyFunctions.mockReturnValue({ getDownloadStream: handoffStream });
+    await expect(
+      resolveRemoteInputFiles('responses', bigInput, handoffVertexDeps),
+    ).rejects.toMatchObject({
+      status: 413,
+      message: expect.stringMatching(/5 MB limit/i),
+    });
+    expect(handoffStream).not.toHaveBeenCalled();
 
     const customAnthropic = {
       endpoint: 'MyAnthropic',

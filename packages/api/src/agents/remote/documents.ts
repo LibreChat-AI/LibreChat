@@ -42,6 +42,7 @@ import {
 } from '~/middleware/modelBoundContent';
 import { assertAgentAttachmentLimits, isAgentAttachmentLimitError } from '../attachments';
 import { DocumentPageLimitError, limitRequestPages } from '~/files/encode/pages';
+import { getImageSizeLimit, validateImage } from '~/files/validation';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { runGuardedEncode } from '~/files/encode/memoryGuard';
 import { convertInputToMessages } from '../responses/service';
@@ -50,7 +51,6 @@ import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveVision } from '~/endpoints/vision';
-import { validateImage } from '~/files/validation';
 import { sniffImageMimeType } from '~/files/mime';
 
 /** What a file adds to the size limit of a turn. One sent several times counts each time. */
@@ -150,6 +150,14 @@ type Admitted = {
   detail?: 'auto' | 'low' | 'high';
 };
 
+function imageLimitError(limit: number): FileInputError {
+  const megabytes = Number((limit / (1024 * 1024)).toFixed(1));
+  return new FileInputError(
+    `Image input exceeds the ${megabytes} MB limit for the configured provider.`,
+    413,
+  );
+}
+
 async function encodeStoredInputImage(
   file: OwnedFileRecord,
   detail: 'auto' | 'low' | 'high',
@@ -166,11 +174,39 @@ async function encodeStoredInputImage(
     endpoint: effectiveEndpoint,
     endpointType: paramEndpoints.has(effectiveEndpoint) ? undefined : EModelEndpoint.custom,
   });
+  const anthropicOnVertex = usesVertexAI(
+    req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig,
+  );
+  let lowestLimit: number | undefined;
+  for (const recipient of recipients) {
+    const rawEndpoint = recipient.endpoint ?? recipient.provider ?? effectiveEndpoint;
+    const recipientEndpoint =
+      rawEndpoint === EModelEndpoint.agents
+        ? (recipient.provider ?? effectiveEndpoint)
+        : rawEndpoint;
+    const recipientProvider = recipient.provider ?? recipientEndpoint;
+    const explicitLimit = getConfiguredFileSizeLimit(req, {
+      provider: recipientProvider as Providers,
+      endpoint: recipientEndpoint,
+      explicit: true,
+    });
+    const limit = getImageSizeLimit(recipientProvider, explicitLimit, {
+      endpoint: recipientEndpoint,
+      vertex: recipientEndpoint === EModelEndpoint.anthropic && anthropicOnVertex,
+    });
+    if (limit != null && (lowestLimit == null || limit < lowestLimit)) {
+      lowestLimit = limit;
+    }
+  }
+  if (lowestLimit != null && file.bytes > lowestLimit) {
+    throw imageLimitError(lowestLimit);
+  }
   const maxBytes = Math.min(
     file.bytes,
     MAX_REMOTE_DOCUMENT_BYTES,
     mergedConfig.serverFileSizeLimit || Infinity,
     endpointConfig.fileSizeLimit || Infinity,
+    lowestLimit ?? Infinity,
   );
   let processed;
   try {
@@ -188,7 +224,9 @@ async function encodeStoredInputImage(
     if (host.signal?.aborted) throw new FileInputError('Document request cancelled.');
     if (isAttachmentObjectNotFoundError(error)) throw new FileInputError('File not found.', 404);
     if (error instanceof AttachmentSizeError) {
-      throw new FileInputError('Image input exceeds the configured size limit.', 413);
+      throw lowestLimit != null && maxBytes === lowestLimit
+        ? imageLimitError(lowestLimit)
+        : new FileInputError('Image input exceeds the configured size limit.', 413);
     }
     throw new FileInputError(
       'Document storage could not be read.',
@@ -218,34 +256,25 @@ async function encodeStoredInputImage(
       );
     }
   }
-  const anthropicOnVertex = usesVertexAI(
-    req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig,
+  const primaryEndpoint =
+    effectiveEndpoint === EModelEndpoint.agents
+      ? (primaryConfig.provider ?? '')
+      : effectiveEndpoint;
+  const validation = await validateImage(
+    buffer,
+    buffer.length,
+    primaryConfig.provider ?? primaryEndpoint,
+    lowestLimit,
+    {
+      endpoint: primaryEndpoint,
+      vertex: primaryEndpoint === EModelEndpoint.anthropic && anthropicOnVertex,
+    },
   );
-  for (const recipient of recipients) {
-    const rawEndpoint = recipient.endpoint ?? recipient.provider ?? effectiveEndpoint;
-    const recipientEndpoint =
-      rawEndpoint === EModelEndpoint.agents
-        ? (recipient.provider ?? effectiveEndpoint)
-        : rawEndpoint;
-    const recipientProvider = recipient.provider ?? recipientEndpoint;
-    const explicitLimit = getConfiguredFileSizeLimit(req, {
-      provider: recipientProvider as Providers,
-      endpoint: recipientEndpoint,
-      explicit: true,
-    });
-    const validation = await validateImage(
-      buffer,
-      buffer.length,
-      recipientProvider,
-      explicitLimit,
-      {
-        endpoint: recipientEndpoint,
-        vertex: recipientEndpoint === EModelEndpoint.anthropic && anthropicOnVertex,
-      },
-    );
-    if (!validation.isValid) {
-      throw new FileInputError('The image content or size is invalid for the configured provider.');
+  if (!validation.isValid) {
+    if (validation.limit != null) {
+      throw imageLimitError(validation.limit);
     }
+    throw new FileInputError('The image content or size is invalid for the configured provider.');
   }
   return {
     type: 'image_url',
