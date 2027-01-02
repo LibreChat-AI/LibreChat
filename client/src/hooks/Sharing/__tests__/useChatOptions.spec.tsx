@@ -41,7 +41,9 @@ const mockCloseMenu = jest.fn();
 const mockPin = jest.fn();
 const mockArchive = jest.fn();
 const mockRestore = jest.fn();
-const mockAssign = jest.fn();
+const mockAssign = jest.fn((_input: { conversationId: string; projectId: string | null }) =>
+  Promise.resolve(),
+);
 const mockDuplicate = jest.fn();
 const mockNavigate = jest.fn();
 const mockNewConversation = jest.fn();
@@ -99,7 +101,7 @@ jest.mock('~/data-provider', () => ({
   useActiveJobs: () => ({ data: { activeJobIds: mockState.activeJobs } }),
   usePinConversationMutation: () => ({ mutate: mockPin }),
   useAssignConversationToProjectMutation: () => ({
-    mutate: mockAssign,
+    mutateAsync: mockAssign,
     isLoading: mockState.assigning != null,
     variables: mockState.assigning,
   }),
@@ -375,13 +377,18 @@ describe('useChatOptions', () => {
     expect(find(subItems, 'Beta').ariaRole).toBe('menuitemradio');
   });
 
-  it('assigns the picked project and mirrors it into the open chat', () => {
+  it('assigns the picked project and mirrors it into the open chat', async () => {
+    let land: () => void = () => undefined;
+    mockAssign.mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
     mockState.projects = [{ _id: 'project-1', name: 'Alpha' }];
     const { result } = setup(false, true);
     const subItems = find(result.current.items, 'Change project').subItems ?? [];
 
     act(() => find(subItems, 'Alpha').onClick?.({} as never));
-    act(() => mockAssign.mock.calls[0][1].onSuccess());
+    expect(mockSetConversation).not.toHaveBeenCalled();
+    await act(async () => {
+      land();
+    });
 
     expect(mockAssign.mock.calls[0][0]).toEqual({
       conversationId: 'convo-1',
@@ -649,13 +656,18 @@ describe('useChatOptions', () => {
     expect(updater(other)).toBe(other);
   });
 
-  it('mirrors a landed project removal into the open chat', () => {
+  it('mirrors a landed project removal into the open chat', async () => {
+    let land: () => void = () => undefined;
+    mockAssign.mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
     mockState.cached = { conversationId: 'convo-1', chatProjectId: 'project-1' };
     const { result } = setup(false, true);
 
     const subItems = find(result.current.items, 'Change project').subItems ?? [];
     act(() => find(subItems, 'Remove from project').onClick?.({} as never));
-    act(() => mockAssign.mock.calls[0][1].onSuccess());
+    expect(mockSetConversation).not.toHaveBeenCalled();
+    await act(async () => {
+      land();
+    });
 
     expect(mockAssign.mock.calls[0][0]).toEqual({ conversationId: 'convo-1', projectId: null });
     const [updater] = mockSetConversation.mock.calls[0];

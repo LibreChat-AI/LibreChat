@@ -166,10 +166,18 @@ test.describe('conversation management', () => {
       await expect(menu).toBeFocused();
       await page.keyboard.press('ArrowDown');
       await expect(menu.getByRole('menuitem').first()).toBeFocused();
-      const expectedOptions = ['Pin'];
       /** A chat that is not the one on screen can be marked unread, and opened beside it. */
-      if (background) expectedOptions.push('Mark as unread', 'Open beside chat');
-      expectedOptions.push('Rename', 'Archive', 'Delete');
+      const expectedOptions = [
+        'Pin',
+        ...(background ? ['Mark as unread'] : []),
+        'Rename',
+        'Change project',
+        'Open in new tab',
+        ...(background ? ['Open beside chat'] : []),
+        'Copy link',
+        'Archive',
+        'Delete',
+      ];
       await expect(menu.getByRole('menuitem')).toHaveText(expectedOptions);
       await test.info().attach('running-chat-menu', {
         body: await page.screenshot(),

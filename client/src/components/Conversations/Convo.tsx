@@ -340,6 +340,7 @@ function Conversation({
     isActiveConvo,
     isUnseen,
     conversationId,
+    chatProjectId: conversation.chatProjectId ?? null,
     isPopoverActive,
     isGenerating,
     contextMenuPosition,

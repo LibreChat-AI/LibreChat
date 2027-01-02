@@ -3,9 +3,21 @@ import { useAtomValue } from 'jotai';
 import * as Ariakit from '@ariakit/react';
 import { DropdownPopup, Spinner } from '@librechat/client';
 import { sideChatAvailableAtom } from '@librechat/chat/react';
-import { Ellipsis, Archive, ArchiveRestore, Mail, PanelRight, Pen, Pin, Trash } from 'lucide-react';
+import {
+  Pen,
+  Pin,
+  Link,
+  Mail,
+  Trash,
+  Archive,
+  Ellipsis,
+  PanelRight,
+  ExternalLink,
+  ArchiveRestore,
+} from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { ConvoMenuHandlers, ConvoMenuLoading } from './Controller';
+import type { MenuItemProps } from '~/common';
 import { cn, rowActionClasses } from '~/utils';
 import ConvoMenuController from './Controller';
 import DeleteButton from './DeleteButton';
@@ -13,8 +25,10 @@ import { useLocalize } from '~/hooks';
 
 const IDLE: ConvoMenuLoading = { pin: false, archive: false, delete: false };
 
-/** The overflow menu and the shift-held quick action show the same archive control in two
- *  sizes, and must never disagree about which direction it moves the conversation. */
+const menuIconClass = 'size-4 text-text-secondary';
+
+/** The overflow menu and the shift-held quick action show the same archive control, and must
+ *  never disagree about which direction it moves the conversation. */
 function renderArchiveIcon(isLoading: boolean, isArchived: boolean, className: string) {
   if (isLoading) {
     return <Spinner className="size-4" />;
@@ -27,6 +41,7 @@ function renderArchiveIcon(isLoading: boolean, isArchived: boolean, className: s
 
 function ConvoOptions({
   conversationId,
+  chatProjectId = null,
   title,
   isPinned = false,
   isArchived = false,
@@ -43,6 +58,8 @@ function ConvoOptions({
   contextMenuPosition,
 }: {
   conversationId: string | null;
+  /** The project the chat is filed in, marked in the menu's project list. */
+  chatProjectId?: string | null;
   title: string | null;
   isPinned?: boolean;
   /** This row's own archive state, which the sidebar filter does not stand in for. */
@@ -82,6 +99,7 @@ function ConvoOptions({
   }
   const handlersRef = useRef<ConvoMenuHandlers | null>(null);
   const [loading, setLoading] = useState<ConvoMenuLoading>(IDLE);
+  const [projectItem, setProjectItem] = useState<MenuItemProps | null>(null);
 
   const isArchiveLoading = loading.archive;
   const isPinLoading = loading.pin;
@@ -94,23 +112,28 @@ function ConvoOptions({
   );
   const handleArchiveClick = useCallback((e?: MouseEvent) => handlersRef.current?.archive(e), []);
   const handlePinClick = useCallback(() => handlersRef.current?.pin(), []);
+  const handleOpenTabClick = useCallback(() => handlersRef.current?.openTab(), []);
+  const handleCopyLinkClick = useCallback(() => handlersRef.current?.copyLink(), []);
   const handleOpenBesideClick = useCallback(() => handlersRef.current?.openBeside(), []);
   const canOpenBeside = useAtomValue(sideChatAvailableAtom);
   const handleMarkUnreadClick = useCallback(() => handlersRef.current?.markUnread(), []);
   const controller = armed ? (
     <ConvoMenuController
       conversationId={conversationId}
+      chatProjectId={chatProjectId}
       isPinned={isPinned}
       isArchived={isArchived}
+      isMenuOpen={isPopoverActive}
       retainView={retainView}
       toggleNav={toggleNav}
       setIsPopoverActive={setIsPopoverActive}
       handlersRef={handlersRef}
       onLoadingChange={setLoading}
+      onProjectItem={setProjectItem}
     />
   ) : null;
 
-  const dropdownItems = useMemo(
+  const dropdownItems = useMemo<MenuItemProps[]>(
     () => [
       {
         label: localize(isPinned ? 'com_ui_unpin' : 'com_ui_pin'),
@@ -120,7 +143,7 @@ function ConvoOptions({
         icon: isPinLoading ? (
           <Spinner className="size-4" />
         ) : (
-          <Pin className="icon-sm text-text-primary me-2" aria-hidden="true" />
+          <Pin className={menuIconClass} aria-hidden="true" />
         ),
       },
       {
@@ -129,32 +152,47 @@ function ConvoOptions({
         /* The conversation on screen is definitionally read: its own seen triggers would
            clear the flag the moment it is set. */
         show: !isActiveConvo && !isUnseen,
-        icon: <Mail className="icon-sm text-text-primary me-2" aria-hidden="true" />,
+        icon: <Mail className={menuIconClass} aria-hidden="true" />,
+      },
+      {
+        label: localize('com_ui_rename'),
+        onClick: renameHandler,
+        disabled: !canRename,
+        icon: <Pen className={menuIconClass} aria-hidden="true" />,
+      },
+      { ...projectItem, show: projectItem != null },
+      { separate: true, show: !!conversationId },
+      {
+        label: localize('com_ui_open_new_tab'),
+        onClick: handleOpenTabClick,
+        show: !!conversationId,
+        icon: <ExternalLink className={menuIconClass} aria-hidden="true" />,
       },
       {
         label: localize('com_ui_side_chat_open_beside'),
         onClick: handleOpenBesideClick,
         /* Beside the chat on screen, so not that chat itself, and only where there is one. */
         show: canOpenBeside && !isActiveConvo && !isArchived,
-        icon: <PanelRight className="icon-sm text-text-primary me-2" aria-hidden="true" />,
+        icon: <PanelRight className={menuIconClass} aria-hidden="true" />,
       },
       {
-        label: localize('com_ui_rename'),
-        onClick: renameHandler,
-        disabled: !canRename,
-        icon: <Pen className="icon-sm text-text-primary me-2" aria-hidden="true" />,
+        label: localize('com_ui_copy_link'),
+        onClick: handleCopyLinkClick,
+        show: !!conversationId,
+        icon: <Link className={menuIconClass} aria-hidden="true" />,
       },
+      { separate: true },
       {
         label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
         onClick: handleArchiveClick,
         pending: isArchiveLoading,
         hideOnClick: false,
-        icon: renderArchiveIcon(isArchiveLoading, isArchived, 'icon-sm me-2 text-text-primary'),
+        icon: renderArchiveIcon(isArchiveLoading, isArchived, menuIconClass),
       },
       {
         label: localize('com_ui_delete'),
         onClick: deleteHandler,
-        icon: <Trash className="icon-sm text-text-primary me-2" aria-hidden="true" />,
+        icon: <Trash className={menuIconClass} aria-hidden="true" />,
         ariaHasPopup: 'dialog' as const,
         ariaControls: 'delete-conversation-dialog',
         /** NOTE: THE FOLLOWING PROPS ARE REQUIRED FOR MENU ITEMS THAT OPEN DIALOGS */
@@ -165,18 +203,22 @@ function ConvoOptions({
     ],
     [
       localize,
+      conversationId,
       isPinned,
       isUnseen,
       isActiveConvo,
       isPinLoading,
       renameHandler,
       canRename,
+      projectItem,
       deleteHandler,
       isArchiveLoading,
       isArchived,
       handlePinClick,
       handleMarkUnreadClick,
       handleArchiveClick,
+      handleOpenTabClick,
+      handleCopyLinkClick,
       handleOpenBesideClick,
       canOpenBeside,
     ],
@@ -206,7 +248,7 @@ function ConvoOptions({
             onClick={handleArchiveClick}
             disabled={isArchiveLoading}
           >
-            {renderArchiveIcon(isArchiveLoading, isArchived, 'size-4 text-text-secondary')}
+            {renderArchiveIcon(isArchiveLoading, isArchived, menuIconClass)}
           </button>
           <button
             aria-label={localize('com_ui_delete')}
@@ -253,7 +295,8 @@ function ConvoOptions({
         trigger={
           <Ariakit.MenuButton
             ref={menuButtonRef}
-            id={`conversation-menu-${conversationId}`}
+            /** Not by the chat's id: the menu and the Chats page can list the same chat at once. */
+            id={`conversation-menu-${menuId}`}
             aria-label={localize('com_nav_convo_menu_options')}
             aria-expanded={isPopoverActive}
             /** Shared with the shift-held variant so both obey the same reveal rules. */
@@ -296,6 +339,7 @@ function ConvoOptions({
 export default memo(ConvoOptions, (prevProps, nextProps) => {
   return (
     prevProps.conversationId === nextProps.conversationId &&
+    prevProps.chatProjectId === nextProps.chatProjectId &&
     prevProps.title === nextProps.title &&
     prevProps.canRename === nextProps.canRename &&
     prevProps.isPinned === nextProps.isPinned &&
