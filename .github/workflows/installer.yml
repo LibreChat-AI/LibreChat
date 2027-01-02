@@ -50,13 +50,17 @@ jobs:
         run: bash install/tests/test-unix.sh '${{ matrix.part }}'
 
   windows-stub:
-    name: Windows installer and CLI (${{ matrix.shell }})
+    name: Windows installer and CLI (${{ matrix.shell }}, ${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         shell: [powershell, pwsh]
+        part: ['1/2', '2/2']
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -84,7 +88,6 @@ jobs:
         shell: bash
         run: git fetch --no-tags --depth=1 origin $(sed -nE 's/^(RELEASE|PREVIOUS)_COMMIT=//p' install/pin.env)
       - name: Run Windows behavioral tests (stub docker)
-        shell: ${{ matrix.shell }}
         run: |
           $PSVersionTable.PSVersion
-          & .\install\tests\test-windows.ps1
+          & .\install\tests\test-windows.ps1 '${{ matrix.part }}'
