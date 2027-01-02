@@ -230,6 +230,11 @@ export function listRelatedTests(options: {
   if (listed.error || listed.status !== 0) {
     throw listed.error ?? new Error(`Jest test selection failed: ${listed.stderr}`);
   }
+  if (!listed.stdout.trim()) {
+    throw new Error(
+      `Jest test selection produced empty output${listed.stderr ? `: ${listed.stderr}` : ''}`,
+    );
+  }
   const tests: unknown = JSON.parse(listed.stdout);
   if (!Array.isArray(tests) || tests.some((test) => typeof test !== 'string')) {
     throw new Error('Invalid Jest test selection');

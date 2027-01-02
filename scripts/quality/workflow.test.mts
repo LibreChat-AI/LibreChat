@@ -586,10 +586,11 @@ for (const olderHead of [true, false]) {
       'node_modules/jest/index.js',
       `${record} module.exports = require(${JSON.stringify(require.resolve('jest'))});`,
     );
+    const jestRequire = createRequire(require.resolve('jest'));
     write(
       source,
       'node_modules/jest/bin/jest.js',
-      `${record} require(${JSON.stringify(require.resolve('jest/bin/jest'))});`,
+      `${record} if (process.env.NODE_ENV == null) process.env.NODE_ENV = 'test'; require(${JSON.stringify(jestRequire.resolve('jest-cli/bin/jest'))});`,
     );
     write(source, 'node_modules/head-only/index.js', 'module.exports = 2;');
     for (const dependency of [
@@ -599,7 +600,7 @@ for (const olderHead of [true, false]) {
       'istanbul-lib-coverage',
     ]) {
       symlinkSync(
-        dirname(createRequire(require.resolve('jest')).resolve(`${dependency}/package.json`)),
+        dirname(jestRequire.resolve(`${dependency}/package.json`)),
         join(source, 'node_modules', dependency),
         'junction',
       );
