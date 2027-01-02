@@ -111,7 +111,7 @@ async function fenceCommittedMCPMutation({ userId, serverName }) {
  * use; this snapshot keeps every replica authoritative in the meantime.
  */
 async function restoreRetainedServerCatalog({ userId, serverName, serverConfig, serverTools }) {
-  if (serverTools == null || !serverConfig) {
+  if (serverTools == null) {
     return;
   }
   try {
@@ -493,9 +493,7 @@ const updateMCPServerController = async (req, res) => {
       'DB',
       userId,
     );
-    const retainedTools = existingConfig
-      ? await getMCPServerTools(userId, serverName, existingConfig)
-      : null;
+    const retainedTools = await getMCPServerTools(userId, serverName, existingConfig);
     await invalidateCachedTools({ userId, serverName });
     let settled;
     try {
@@ -576,9 +574,7 @@ const deleteMCPServerController = async (req, res, uninstallOAuthMCP) => {
         getAclEntries,
         getViewerUserIds: db.findMCPServerViewerUserIds,
       }),
-      existingConfig
-        ? getMCPServerTools(userId, serverName, existingConfig)
-        : Promise.resolve(null),
+      getMCPServerTools(userId, serverName, existingConfig),
     ]);
     await invalidateCachedTools({ userId, serverName });
     let settled;
