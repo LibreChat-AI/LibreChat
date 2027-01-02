@@ -1371,6 +1371,25 @@ function Resolve-Link {
     return $full
 }
 
+# Reads a path as Compose writes it. '?' when that is not possible.
+function ConvertFrom-ComposePath {
+    param([string]$Text)
+    if ($Text -match "^'") { $Text = $Text.Substring(1, $Text.Length - 2).Replace("''", "'") }
+    elseif ($Text -match '^"') {
+        $escape = '\\(U[0-9A-Fa-f]{8}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|["\\t])'
+        $Text = $Text.Substring(1, $Text.Length - 2)
+        if (($Text -creplace $escape) -match '\\') { return '?' }
+        $Text = [regex]::Replace($Text, $escape, {
+                param($Escape)
+                $code = $Escape.Groups[1].Value
+                if ($code.Length -gt 1) { return [char]::ConvertFromUtf32([Convert]::ToInt32($code.Substring(1), 16)) }
+                if ($code -ceq 't') { return "`t" }
+                return $code
+            })
+    }
+    return $Text.Replace('$$', '$')
+}
+
 # Returns which of images and uploads LibreChat does not keep in this install, as Compose resolves these files in
 # this folder, or '?' when that is not known. A service of our own shows how Compose writes the right folders.
 # The output holds every key, so it stays in memory.
@@ -1389,9 +1408,13 @@ function Find-Apart {
         if ($top -cne 'services:' -or $key -cne '    volumes:') { continue }
         if ($line -match '^      - ') { $source = ''; $line = $line -replace '^      - ', '        ' }
         if ($line -cmatch '^        source: (.*)$') { $source = $Matches[1] }
-        elseif ($line -cmatch '^        target: (.*?)/*$') {
-            if ($service -ceq '  librechat-folders:') { $right[$Matches[1]] = $source }
-            elseif ($service -ceq '  api:') { $mounts += , @($Matches[1], $source) }
+        elseif ($line -cmatch '^        target: (.*)$') {
+            $target = ConvertFrom-ComposePath $Matches[1]
+            if ($service -ceq '  librechat-folders:') { $right[$target] = $source }
+            elseif ($service -ceq '  api:') {
+                if ($target -notmatch '^/') { return '?' }
+                $mounts += , @($target.TrimEnd('/'), $source)
+            }
         }
     }
     $found = @()
@@ -1404,18 +1427,8 @@ function Find-Apart {
             $rest = $mount[0].Substring($path.Length)
             if (-not $rest -and $mount[1] -ceq $right[$path]) { continue }
             # The same folder can be written in another way, or reached through a link.
-            $place = $mount[1]
-            if ($place -match "^'") { $place = $place.Substring(1, $place.Length - 2).Replace("''", "'") }
-            elseif ($place -match '^"') {
-                $place = [regex]::Replace($place.Substring(1, $place.Length - 2), '\\(U[0-9A-Fa-f]{8}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|.)', {
-                        param($Escape)
-                        $code = $Escape.Groups[1].Value
-                        if ($code.Length -gt 1) { return [char]::ConvertFromUtf32([Convert]::ToInt32($code.Substring(1), 16)) }
-                        if ($code -ceq 't') { return "`t" }
-                        return $code
-                    })
-            }
-            $place = $place.Replace('$$', '$')
+            $place = ConvertFrom-ComposePath $mount[1]
+            if ($place -ceq '?') { return '?' }
             $same = @("$(Join-Path $Folder $name)$rest", "$(InFolder $name)$rest") | ForEach-Object { Resolve-Link $_ }
             # PowerShell 5.1 throws on paths it cannot read. Those are never one of our own folders.
             try { $own = [System.IO.Path]::IsPathRooted($place) -and (Resolve-Link $place) -in $same } catch { $own = $false }

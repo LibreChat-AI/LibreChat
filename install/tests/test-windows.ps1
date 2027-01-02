@@ -591,6 +591,12 @@ $Tests.folders_in_another_place = {
     # Killed when only the end is missing.
     Invoke-KilledAt 'Start-Imported' 'Remove-OldFile' 'before' @('restore', $apart, '--yes')
     Invoke-Lc @('restore', $apart, '--yes'); Assert-Exit 0 'go on'; Assert-Said 'but without uploads'
+    # A folder below, with a name that Compose puts in quotes.
+    foreach ($name in @('sub #1', [char]::ConvertFromUtf32(0x1F600))) {
+        Use-Fresh
+        Set-ApiSetting "    volumes:`n      - $Root/disk:/app/uploads/$name"
+        Invoke-Lc 'backup'; Assert-Exit 0 'backup'; Assert-Said 'Not in it: uploads.'; Assert-NotSaid 'Archive is complete'
+    }
     # Nobody can tell.
     Use-Fresh
     Invoke-Lc 'backup' @{ STUB_FAIL = '*folders.yml*' }; Assert-Exit 0 'not known'; Assert-Said 'It is not known'; Assert-NotSaid 'Archive is complete'
