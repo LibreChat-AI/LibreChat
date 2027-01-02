@@ -105,4 +105,26 @@ describe('speech settings a stored document gives a variable', () => {
     expect(status).toHaveBeenCalledWith(500);
     expect(requests).toEqual([]);
   });
+
+  it('sends OpenAI STT and TTS requests without an Authorization header when apiKey is omitted', async () => {
+    const url = `http://${host}/v1/audio`;
+    const allowed = { allowedAddresses: [host] };
+    const config = {
+      config: {
+        speech: {
+          stt: { ...allowed, openai: { url, model: 'whisper-1' } },
+          tts: { ...allowed, openai: { url, model: 'tts-1', voices: ['alloy'] } },
+        },
+      },
+      speech: {
+        stt: { ...allowed, openai: { url, model: 'whisper-1' } },
+        tts: { ...allowed, openai: { url, model: 'tts-1', voices: ['alloy'] } },
+      },
+    };
+
+    await expect(transcribe(config)).resolves.toBe('hello');
+    await speak(config);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(requests).toEqual([undefined, undefined]);
+  });
 });

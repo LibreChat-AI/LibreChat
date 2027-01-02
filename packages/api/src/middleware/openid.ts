@@ -42,6 +42,7 @@ import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
 import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
 import { isRetryableOboExchangeError } from '~/mcp/oauth/obo';
 import { MCPAuthenticationRefreshError } from '~/mcp/errors';
+import { normalizeSpeechApiKey } from '~/files/speech';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
@@ -489,7 +490,7 @@ function speechSchemaNeedsOpenIDAccessToken(
   if (schema?.headers == null) {
     return false;
   }
-  const apiKey = schema.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
+  const apiKey = normalizeSpeechApiKey(resolveConfigSecret(schema.apiKey));
   const providerHeaders: Record<string, string> = {
     'Content-Type': contentType,
     ...(apiKey && { Authorization: `Bearer ${apiKey}` }),

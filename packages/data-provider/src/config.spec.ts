@@ -4951,6 +4951,143 @@ describe('speech.stt.openai schema', () => {
     }
   });
 
+  it('refuses omitted apiKey when url is omitted or blank on speech.stt.openai and speech.tts.openai', () => {
+    for (const url of [undefined, '', '   ']) {
+      const sttResult = configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          stt: {
+            openai: {
+              ...(url !== undefined && { url }),
+              model: 'whisper-1',
+            },
+          },
+        },
+      });
+      expect(sttResult.success).toBe(false);
+      expect(sttResult.error?.issues[0]).toMatchObject({
+        path: ['speech', 'stt', 'openai', 'apiKey'],
+        message: expect.stringContaining('speech.stt.openai.apiKey'),
+      });
+      expect(sttResult.error?.issues[0]?.message).toContain('url');
+
+      const ttsResult = configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          tts: {
+            openai: {
+              ...(url !== undefined && { url }),
+              model: 'tts-1',
+              voices: ['alloy'],
+            },
+          },
+        },
+      });
+      expect(ttsResult.success).toBe(false);
+      expect(ttsResult.error?.issues[0]).toMatchObject({
+        path: ['speech', 'tts', 'openai', 'apiKey'],
+        message: expect.stringContaining('speech.tts.openai.apiKey'),
+      });
+      expect(ttsResult.error?.issues[0]?.message).toContain('url');
+    }
+  });
+
+  it('accepts empty-string apiKey without url on speech.stt.openai and speech.tts.openai', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        stt: {
+          openai: {
+            apiKey: '',
+            model: 'whisper-1',
+          },
+        },
+        tts: {
+          openai: {
+            apiKey: '',
+            model: 'tts-1',
+            voices: ['alloy'],
+          },
+        },
+      },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('accepts omitted apiKey on speech.stt.openai, speech.tts.openai, and speech.tts.localai while keeping Azure and ElevenLabs required', () => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          stt: {
+            openai: {
+              url: 'http://localhost:8000/v1/audio/transcriptions',
+              model: 'whisper-1',
+            },
+          },
+          tts: {
+            openai: {
+              url: 'http://localhost:8020/v1/audio/speech',
+              model: 'tts-1',
+              voices: ['alloy'],
+            },
+            localai: {
+              url: 'http://localhost:8080/tts',
+              voices: ['en'],
+              backend: 'piper',
+            },
+          },
+        },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          stt: {
+            azureOpenAI: {
+              instanceName: 'inst',
+              deploymentName: 'dep',
+              apiVersion: '2024-02-01',
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          tts: {
+            azureOpenAI: {
+              instanceName: 'inst',
+              deploymentName: 'dep',
+              apiVersion: '2024-02-01',
+              model: 'tts-1',
+              voices: ['alloy'],
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: {
+          tts: {
+            elevenlabs: {
+              model: 'eleven_monolingual_v1',
+              voices: ['Rachel'],
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
   it('works without optional language and extraParams fields', () => {
     const result = parseOpenAI();
     expect(result.success).toBe(true);

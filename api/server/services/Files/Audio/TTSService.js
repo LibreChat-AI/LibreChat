@@ -1,9 +1,10 @@
 const axios = require('axios');
 const {
-  genAzureEndpoint,
   logAxiosError,
-  resolveConfigSecret,
   prepareOpenAITTSRequest,
+  prepareAzureOpenAITTSRequest,
+  prepareElevenLabsTTSRequest,
+  prepareLocalAITTSRequest,
   selectTTSVoice,
   getSpeechTransport,
   applySpeechTransport,
@@ -15,11 +16,7 @@ const {
   createSpeechBudget,
   handleTTSServiceError,
 } = require('@librechat/api');
-const {
-  TTSProviders,
-  extractEnvVariable,
-  listConfiguredSpeechProviders,
-} = require('librechat-data-provider');
+const { TTSProviders, listConfiguredSpeechProviders } = require('librechat-data-provider');
 const { getRandomVoiceId, createChunkProcessor, splitTextIntoChunks } = require('./streamAudio');
 const { getAppConfig } = require('~/server/services/Config');
 
@@ -128,32 +125,7 @@ class TTSService {
    * @throws {Error} If the selected voice is not available.
    */
   azureOpenAIProvider(ttsSchema, input, voice) {
-    const url = `${genAzureEndpoint({
-      azureOpenAIApiInstanceName: extractEnvVariable(ttsSchema?.instanceName),
-      azureOpenAIApiDeploymentName: extractEnvVariable(ttsSchema?.deploymentName),
-    })}/audio/speech?api-version=${extractEnvVariable(ttsSchema?.apiVersion)}`;
-
-    if (
-      ttsSchema?.voices &&
-      ttsSchema.voices.length > 0 &&
-      !ttsSchema.voices.includes(voice) &&
-      !ttsSchema.voices.includes('ALL')
-    ) {
-      throw new Error(`Voice ${voice} is not available.`);
-    }
-
-    const data = {
-      model: extractEnvVariable(ttsSchema?.model),
-      input,
-      voice: ttsSchema?.voices && ttsSchema.voices.length > 0 ? voice : undefined,
-    };
-
-    const headers = {
-      'Content-Type': 'application/json',
-      'api-key': ttsSchema.apiKey ? resolveConfigSecret(ttsSchema.apiKey) || '' : '',
-    };
-
-    return [url, data, headers];
+    return prepareAzureOpenAITTSRequest(ttsSchema, input, voice);
   }
 
   /**
@@ -166,34 +138,7 @@ class TTSService {
    * @throws {Error} If the selected voice is not available.
    */
   elevenLabsProvider(ttsSchema, input, voice, stream) {
-    let url =
-      extractEnvVariable(ttsSchema?.url || '') ||
-      `https://api.elevenlabs.io/v1/text-to-speech/${voice}${stream ? '/stream' : ''}`;
-
-    if (!ttsSchema?.voices.includes(voice) && !ttsSchema?.voices.includes('ALL')) {
-      throw new Error(`Voice ${voice} is not available.`);
-    }
-
-    const data = {
-      model_id: ttsSchema?.model,
-      text: input,
-      voice_settings: {
-        similarity_boost: ttsSchema?.voice_settings?.similarity_boost,
-        stability: ttsSchema?.voice_settings?.stability,
-        style: ttsSchema?.voice_settings?.style,
-        use_speaker_boost: ttsSchema?.voice_settings?.use_speaker_boost,
-      },
-      pronunciation_dictionary_locators: ttsSchema?.pronunciation_dictionary_locators,
-    };
-
-    const apiKey = resolveConfigSecret(ttsSchema?.apiKey) || '';
-    const headers = {
-      'Content-Type': 'application/json',
-      ...(apiKey && { 'xi-api-key': apiKey }),
-      Accept: 'audio/mpeg',
-    };
-
-    return [url, data, headers];
+    return prepareElevenLabsTTSRequest(ttsSchema, input, voice, stream);
   }
 
   /**
@@ -205,30 +150,7 @@ class TTSService {
    * @throws {Error} If the selected voice is not available.
    */
   localAIProvider(ttsSchema, input, voice) {
-    const url = extractEnvVariable(ttsSchema?.url);
-
-    if (
-      ttsSchema?.voices &&
-      ttsSchema.voices.length > 0 &&
-      !ttsSchema.voices.includes(voice) &&
-      !ttsSchema.voices.includes('ALL')
-    ) {
-      throw new Error(`Voice ${voice} is not available.`);
-    }
-
-    const data = {
-      input,
-      model: ttsSchema?.voices && ttsSchema.voices.length > 0 ? voice : undefined,
-      backend: ttsSchema?.backend,
-    };
-
-    const apiKey = resolveConfigSecret(ttsSchema?.apiKey) || '';
-    const headers = {
-      'Content-Type': 'application/json',
-      ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
-    };
-
-    return [url, data, headers];
+    return prepareLocalAITTSRequest(ttsSchema, input, voice);
   }
 
   /**
