@@ -255,6 +255,24 @@ it.each([
   },
 );
 
+it('reads and deletes a historical local image when imageOutput is outside publicPath', async () => {
+  const { deleteOpenAIFile, getOpenAIFileStream, deps, stream } = setup();
+  const request = {
+    ...req,
+    config: { ...config, paths: { ...config.paths, imageOutput: '/fixture/served' } },
+  } as typeof req;
+  const adapter = deps.adapters[FileSources.local];
+
+  await expect(getOpenAIFileStream(request, image)).resolves.toBe(stream);
+  expect(adapter.getDownloadStream).toHaveBeenCalledWith(request, image.filepath);
+
+  await deleteOpenAIFile(request, image);
+  expect(adapter.deleteFile).toHaveBeenCalledWith(
+    request,
+    expect.objectContaining({ source: FileSources.local, filepath: image.filepath }),
+  );
+});
+
 it('initializes configured CloudFront only for a validated archive copy', async () => {
   const { getOpenAIFileStream, deps, stream } = setup();
   deps.getCloudFrontConfig.mockReturnValue(null);
