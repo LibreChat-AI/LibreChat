@@ -10,6 +10,7 @@ import {
   setChatFilterStatusAtom,
 } from '~/components/Conversations/chatFilters';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
+import { useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import useConversationTitles from '~/hooks/Conversations/useTitles';
 import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
@@ -25,6 +26,8 @@ export default function Chats() {
   const { isAuthenticated } = useAuthContext();
   useConversationTitles(isAuthenticated);
   useFreshLocalDay();
+  /** The server searches chats, and only where the deployment has set that up. */
+  const canSearch = useSearchEnabledStatus() !== 'disabled';
   const searchId = useId();
   const [search, setSearch] = useState('');
   const query = useDebounce(search.trim(), 250);
@@ -102,19 +105,23 @@ export default function Chats() {
     <section className="flex h-full min-h-0 flex-col" aria-label={localize('com_ui_chats')}>
       <WorkspaceSearch>
         <div role="search" className="flex min-w-0 flex-1 items-center gap-2">
-          <ChatFilterMenu field status={false} />
-          <div className="min-w-0 flex-1">
-            <FilterInput
-              inputId={searchId}
-              label={localize('com_ui_search_chats')}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              resultCount={
-                suspended || listing.isLoading || listing.isError ? undefined : conversations.length
-              }
-              hasMoreResults={listing.hasNextPage === true}
-            />
-          </div>
+          <ChatFilterMenu surface="page" />
+          {canSearch && (
+            <div className="min-w-0 flex-1">
+              <FilterInput
+                inputId={searchId}
+                label={localize('com_ui_search_chats')}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                resultCount={
+                  suspended || listing.isLoading || listing.isError
+                    ? undefined
+                    : conversations.length
+                }
+                hasMoreResults={listing.hasNextPage === true}
+              />
+            </div>
+          )}
         </div>
       </WorkspaceSearch>
       <WorkspaceActions>
