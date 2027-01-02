@@ -149,8 +149,9 @@ def case_failed(command):
         check(text in t.text(), "does not show: " + text, t)
     check(t.raw.isascii(), "signs that this terminal may not have", t)
     t.press(ENTER)
-    t.see(r"and the last words[\s\S]*> Try again")
-    t.press(UP, ENTER)
+    # The next Enter of somebody in a hurry must not start the update again.
+    t.see(r"and the last words[\s\S]*> Leave it")
+    t.press(ENTER)
     t.end(1)
     text = open(INSTALL + "/librechat-command.log").read()
     check("and the last words" in text, "the log file has no words of LibreChat")
@@ -281,6 +282,35 @@ def case_narrow(command):
     check("Checking sign-up" not in t.raw and "❯ Sign-up" in t.text(), "pasted text chose something", t)
     t.press("q")
     t.end(0)
+
+
+def case_database(command):
+    """After a rollback that may use another database, nothing is claimed about the data."""
+    t = Terminal(command)
+    t.see("❯ See what went wrong")
+    t.press(UP, ENTER)
+    t.end(1)
+    check("may use another database" in t.text(), "does not warn", t)
+    check("data was deleted" not in t.text() and "data is as it was" not in t.text(), "claims something about the data", t)
+
+
+def case_safety(command):
+    """Bringing back the safety copy is never the marked line, and it needs a second yes."""
+    t = Terminal(command)
+    t.see("Bring back the safety copy")
+    t.press("q")
+    t.end(0)
+    check("❯ Bring back" not in t.raw, "home marks it", t)
+    for keys, code in (([ENTER], 1), ([UP, UP, ENTER], 1), ([UP, UP, ENTER, UP, ENTER], 0)):
+        t = Terminal(command + ["start", "--no-open"])
+        t.see("Bring back the safety copy")
+        t.see("❯")
+        t.press(*keys[:3])
+        if len(keys) > 1:
+            t.see(r"replaces all LibreChat data in ~/chat[\s\S]*❯ Leave it")
+            t.press(*keys[3:] or [ENTER])
+        t.end(code)
+        check(("The data is in place" in t.text()) == (code == 0), "%s: wrong choice" % keys, t)
 
 
 globals()["case_" + sys.argv[1]](sys.argv[2:])

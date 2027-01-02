@@ -123,7 +123,7 @@ MENU=() NOTE=() CHOICE=0 REPLY="" SAFE=""
 UI_MARK=$'\035'       # begins a line of the private file that is our own
 LOG_HEAD="Details of the librechat commands. Secrets are removed as far as they are known, so check before sharing."
 LEAVE="Leave it"
-OFFERS=0 OFFER_LABEL=() OFFER_INTRO=() OFFER_LINE=()
+OFFERS=0 OFFER_LABEL=() OFFER_INTRO=() OFFER_LINE=() OFFER_ASK=()
 C_BOLD="" C_DIM="" C_GOOD="" C_WARN="" C_LINE="" C_END=""
 S_OK="" S_WARN="" S_HERE="" S_TO="" S_FULL="" S_REST="" S_HINT="" S_DOT="" S_RING="" S_CUT="" S_MOVE=()
 
@@ -238,15 +238,22 @@ address() { if is_plain; then return 0; fi; ui_raw "$NL$C_LINE$1$C_END"; }
 hint() { if is_plain; then return 0; fi; ui_show "" "$C_DIM" "$1"; }
 blank() { hint ""; }
 
-# offer LABEL INTRO LINE: in plain mode LINE is on a line of its own, or behind an INTRO that ends with a space.
+# offer LABEL INTRO LINE [REPLACES]: in plain mode LINE is on a line of its own, or behind an INTRO that ends with a
+# space. REPLACES says what LINE replaces, for the question that the new look asks first. It is "-" when LINE asks itself.
 offer() {
   if is_plain; then
-    case "$2" in '') ;; *' ') printf '%s%s\n' "$2" "$3" ;; *) printf '%s\n  %s\n' "$2" "$3" ;; esac
+    case "$2" in '') ;; *' ') say_plain "$2$3" ;; *) say_plain "$2"; say_plain "  $3" ;; esac
     return
   fi
-  OFFER_LABEL[OFFERS]="$1" OFFER_INTRO[OFFERS]="$2" OFFER_LINE[OFFERS]="$3"
+  OFFER_LABEL[OFFERS]="$1" OFFER_INTRO[OFFERS]="$2" OFFER_LINE[OFFERS]="$3" OFFER_ASK[OFFERS]="${4:-}"
   OFFERS=$((OFFERS + 1))
   [ -z "$2" ] || ui_note "$2 $3"
+}
+# agreed N: whether the command of this offer may run.
+agreed() {
+  case "${OFFER_ASK[$1]}" in ''|-) return 0 ;; esac
+  log_info "${OFFER_ASK[$1]}"
+  ui_ask "Go on?" "${OFFER_LABEL[$1]}" "$LEAVE"
 }
 
 # A path as people write it. Never for a command line.
@@ -1629,7 +1636,7 @@ say_update_backup() {
 
 # Says what is unfinished, where the safety copy is and which command goes on.
 explain_journal() {
-  local next change=0 label="Continue the $J_OP"
+  local next change=0 label="Continue the $J_OP" ask="" all="This replaces all LibreChat data in $INSTALL_DIR with"
   [ "$COMMAND" = home ] || log_info ""
   case "$J_OP:$J_PHASE" in
     backup:dump|restore:save|update:pull|update:backup)
@@ -1637,11 +1644,18 @@ explain_journal() {
       next="$(cmd_line start)" label="Start LibreChat"
       ;;
     update:switch)
-      log_info "Unfinished update from $J_FROM_VERSION to $J_TARGET_VERSION: the new version never ran and your data was not changed." ;;
+      log_info "Unfinished update from $J_FROM_VERSION to $J_TARGET_VERSION: the new version never ran and your data was not changed."
+      ask="This puts the files of $J_FROM_VERSION back in the place of those of $J_TARGET_VERSION. Your data is not changed."
+      ;;
     update:start|update:rollback_save)
-      log_info "Unfinished update from $J_FROM_VERSION to $J_TARGET_VERSION: the new version may already have run, and none of your data was replaced." ;;
+      log_info "Unfinished update from $J_FROM_VERSION to $J_TARGET_VERSION: the new version may already have run, and none of your data was replaced."
+      ask="This tries $J_TARGET_VERSION once more. If it does not start, the backup from before the update ($J_FROM_VERSION) replaces all LibreChat data in $INSTALL_DIR. The data from now is saved first."
+      ;;
     *import)
-      log_info "Unfinished $J_OP: the data is only partly replaced, so LibreChat stays stopped until this is finished." ;;
+      log_info "Unfinished $J_OP: the data is only partly replaced, so LibreChat stays stopped until this is finished."
+      if [ "$J_OP" = update ]; then ask="$all the backup from before the update (LibreChat $J_FROM_VERSION)."
+      else ask="$all the backup ${J_BACKUP_PATH##*/} (LibreChat $J_TARGET_VERSION)."; fi
+      ;;
     *start)
       log_info "Unfinished $J_OP: all data is in place. Only the check that LibreChat runs is missing." ;;
   esac
@@ -1656,7 +1670,7 @@ explain_journal() {
         :
       elif safety_ok; then
         log_info "The archive $J_BACKUP_PATH is gone or was changed. The safety copy is complete and brings back LibreChat $(safety_version)."
-        label="Bring back the safety copy"
+        label="Bring back the safety copy" ask="$all the safety copy ${J_SAFETY_BACKUP##*/} (LibreChat $(safety_version))."
         next="$(restore_line "$J_SAFETY_BACKUP" 1 "$J_BACKUP_OVERRIDE" "$@")"
       else
         log_info "The archive is gone or was changed. Put the original back first: $J_BACKUP_PATH"
@@ -1669,7 +1683,7 @@ explain_journal() {
   elif [ -z "${next:-}" ]; then
     next="$(restore_line "$J_BACKUP_PATH" "$change" "$J_BACKUP_OVERRIDE" "$@")"
   fi
-  offer "$label" "To continue, run:" "$next"
+  offer "$label" "To continue, run:" "$next" "$ask"
 }
 
 # Unfinished work that leaves no doubt about the installed version, or none at all.
@@ -1752,6 +1766,7 @@ on_exit() {
   local rc=$? dir now
   trap - EXIT INT TERM HUP
   set +e
+  [ -z "$HOME_JOB" ] || kill -- "-$HOME_JOB" 2>/dev/null
   if [ "$UI" = rich ]; then
     # Somebody can press Ctrl+C once more while the services start again.
     trap 'ui_reset; exit 129' HUP
@@ -1810,7 +1825,8 @@ say_end() {
 }
 
 # The new look: every failure says what it means for the data, and where the details are. Only what is certain: a
-# command that started nothing and replaced nothing did not change data. Unfinished work has its own text.
+# command that started nothing and replaced nothing did not change data. After data was replaced only the command itself
+# can say what is there now. Unfinished work has its own text.
 say_data() {
   local rc=0
   # These two write no log file.
@@ -1822,7 +1838,7 @@ say_data() {
     1:*)
       if [ ! -e "$INSTALL_DIR/.librechat-managed" ]; then [ -n "$UPDATE_LOCK_HELD" ] || log_info "Nothing was changed."
       elif [ "$TOUCHED" -eq 0 ]; then log_info "Your data was not changed."
-      else log_info "No data was deleted."; fi
+      elif [ "$TOUCHED" -eq 1 ]; then log_info "This command did not delete or replace any data."; fi
       ;;
   esac
   ui_save
@@ -1845,30 +1861,37 @@ say_bye() {
 # choose_next RC: the next step as a choice, after the lock and the work folders are gone. The chosen command is a new
 # one, and its exit code counts. Without an answer the commands stay there as text.
 choose_next() {
-  local rc="$1" i line arg again keep="$OFFERS" action
-  if [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] && [ "$COMMAND" != home ] && [ "$CANCELLED" -eq 0 ]; then
-    if [ "$OFFERS" -eq 0 ] && [ "$COMMAND" != doctor ]; then
+  local rc="$1" i arg again keep="$OFFERS" at why
+  if [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] && [ "$COMMAND" != home ] && [ "$CANCELLED" -eq 0 ] && [ "$COMMAND" != doctor ]; then
+    if [ "$OFFERS" -eq 0 ]; then
       again="$(sh_quote "$BASH") $(sh_quote "$0")"
       for arg in "${ARGS[@]}"; do again="$again $(sh_quote "$arg")"; done
-      offer "Try again" "" "$again"
+      offer "Try again" "" "$again" "$([ "$COMMAND" != restore ] || printf -- -)"
     fi
-    if [ "$COMMAND" != doctor ] && [ -z "$WHY" ] && [ -e "$INSTALL_DIR/.librechat-managed" ]; then offer "Check for problems" "" "$(cmd_line doctor)"; fi
+    if [ -z "$WHY" ] && [ -e "$INSTALL_DIR/.librechat-managed" ]; then offer "Check for problems" "" "$(cmd_line doctor)"; fi
   fi
+  # Nothing that replaces data is marked at the start.
+  at=0
+  [ -n "$WHY" ] || [ -z "${OFFER_ASK[0]:-}" ] || at="$OFFERS"
   while [ "$OFFERS" -gt 0 ] && [ "$rc" -lt 128 ] && [ "$UI_KEYS" -eq 1 ]; do
-    MENU=() NOTE=() action=()
-    [ -z "$WHY" ] || { MENU[0]="See what went wrong" action[0]=why; }
-    for ((i = 0; i < OFFERS; i++)); do MENU[${#MENU[@]}]="${OFFER_LABEL[i]}" action[${#action[@]}]="${OFFER_LINE[i]}"; done
-    MENU[${#MENU[@]}]="$LEAVE" action[${#action[@]}]=""
+    MENU=() NOTE=() why=0
+    [ -z "$WHY" ] || { MENU[0]="See what went wrong"; why=1; }
+    for ((i = 0; i < OFFERS; i++)); do MENU[${#MENU[@]}]="${OFFER_LABEL[i]}"; done
+    MENU[${#MENU[@]}]="$LEAVE"
     log_info ""
-    ui_menu || break
-    line="${action[CHOICE]}"
-    case "$line" in
-      '') break ;;
-      why) printf '%s\n' "$WHY" | tail -n 20 >&4; WHY="" ;;
-      '@'*) "${line#@}"; return "$rc" ;;
-      # In an exit handler a "return" without a number means the code from before.
-      *) ui_run "$BASH" -c "$line"; return $? ;;
-    esac
+    ui_menu "$at" || break
+    i=$((CHOICE - why)) at="$OFFERS"
+    if [ "$i" -lt 0 ]; then
+      ui_lines <<<"$(tail -n 20 <<<"$WHY")"
+      WHY=""
+      continue
+    fi
+    [ "$i" -lt "$OFFERS" ] || break
+    case "${OFFER_LINE[i]}" in '@'*) "${OFFER_LINE[i]#@}"; return "$rc" ;; esac
+    agreed "$i" || break
+    # In an exit handler a "return" without a number means the code from before.
+    ui_run "$BASH" -c "${OFFER_LINE[i]}"
+    return $?
   done
   for ((i = 0; i < keep; i++)); do
     [ -z "${OFFER_INTRO[i]}" ] || { hint "${OFFER_INTRO[i]}"; log_info "  ${OFFER_LINE[i]}"; }
@@ -2546,7 +2569,7 @@ copy_settings() {
 import_archive() {
   local phase="import" base="$INSTALL_DIR/docker-compose.yml" ids d
   [ "$J_OP" != "update" ] || phase="rollback_import"
-  TOUCHED=1
+  TOUCHED=2
   refuse_foreign_runs
   enter "$phase" config
   [ ! -f "$base" ] || mv -f "$base" "$base.next" || die "Could not move $base."
@@ -3359,39 +3382,36 @@ show_backups() {
 
 HOME_JOB="" HOME_ROW=0
 
-# Looks for a newer release in the background. The answer comes as a small text behind "Update".
+# Looks for a newer release in the background. The answer comes as a small text behind "Update". In a process group of
+# its own, so that the download ends with it.
 home_look() {
   rm -f "$SPOOL/news"
-  (
-    rc=0 text=""
-    fetch_pin "" "$SPOOL/news.pin"
-    compare_pins "$SPOOL/news.pin" || rc=$?
-    case "$rc" in 0) text="up to date" ;; 1) text="${RELEASE_VERSION#v} is ready" ;; 3) text="new files are ready" ;; esac
-    printf '%s\n' "$text" > "$SPOOL/news.new"
+  set -m
+  {
+    (
+      rc=0
+      fetch_pin "" "$SPOOL/news.pin" >/dev/null
+      compare_pins "$SPOOL/news.pin" || rc=$?
+      case "$rc" in 0) printf 'up to date' ;; 1) printf '%s is ready' "${RELEASE_VERSION#v}" ;; 3) printf 'new files are ready' ;; esac
+    ) > "$SPOOL/news.new" || : > "$SPOOL/news.new"
     mv -f "$SPOOL/news.new" "$SPOOL/news"
-  ) >/dev/null 2>&1 3<&- 4>&- 6<&- 7<&- &
+  } </dev/null 2>/dev/null 3<&- 4>&- 6<&- &
   HOME_JOB=$!
+  set +m
 }
+# True when the answer came just now.
 home_news() {
-  local text=""
-  if [ -f "$SPOOL/news" ]; then text="$(cat "$SPOOL/news")"; HOME_JOB=""
-  elif [ -n "$HOME_JOB" ] && kill -0 "$HOME_JOB" 2>/dev/null; then text="looking"
-  else HOME_JOB=""; fi
-  NOTE[HOME_ROW]="$text"
+  [ "${NOTE[HOME_ROW]}" = looking ] && [ -f "$SPOOL/news" ] && NOTE[HOME_ROW]="$(cat "$SPOOL/news")"
 }
-home_tick() { [ -n "$HOME_JOB" ] || return 1; home_news; [ -z "$HOME_JOB" ]; }
 
 # When the newest archive in the backup folder was made. A copy of a version that did not start is no backup.
 last_backup() {
-  local f time new=0 age
+  local f new="" age
   for f in "$INSTALL_DIR"/backups/*.tar.gz; do
-    case "$f" in */failed-update-*) continue ;; esac
-    [ -f "$f" ] || continue
-    time="$(file_mtime "$f")"
-    [ "$time" -le "$new" ] || new="$time"
+    case "$f" in */failed-update-*) ;; *) if [ -f "$f" ] && { [ -z "$new" ] || [ "$f" -nt "$new" ]; }; then new="$f"; fi ;; esac
   done
-  [ "$new" -gt 0 ] || { printf 'none yet'; return; }
-  age=$((($(date +%s) - new) / 60))
+  [ -n "$new" ] || { printf 'none yet'; return; }
+  age=$((($(date +%s) - $(file_mtime "$new")) / 60))
   if [ "$age" -lt 2 ]; then printf 'just now'
   elif [ "$age" -lt 120 ]; then printf '%s minutes ago' "$age"
   elif [ "$age" -lt 2880 ]; then printf '%s hours ago' $((age / 60))
@@ -3441,39 +3461,42 @@ cmd_home() {
       fi
       show_journal
       [ "$OFFERS" -eq 0 ] || blank
-      for ((i = 0; i < OFFERS; i++)); do home_item "${OFFER_LABEL[i]}" "" "!${OFFER_LINE[i]}"; done
+      for ((i = 0; i < OFFERS; i++)); do home_item "${OFFER_LABEL[i]}" "" "!$i"; done
       if [ -n "$now" ]; then
         is_headless || home_item "Open in browser" "" open
       elif [ "$OFFERS" -eq 0 ]; then home_item "Start" "" start; fi
       case "$now" in
-        '') home_item "Sign-up" "$next from the next start" "signup $(other_word "$next")" ;;
-        '?') home_item "Sign-up" "not known" "signup $(other_word "$next")" ;;
-        *)
-          [ "$now" = "$next" ] && out="a change restarts LibreChat" || out="the settings say $next"
-          home_item "Sign-up" "$now ($out)" "signup $(other_word "$now")"
-          ;;
+        '') out="$next from the next start" ;;
+        '?') out="not known" ;;
+        "$next") out="$now (a change restarts LibreChat)" ;;
+        *) out="$now (the settings say $next)" ;;
       esac
+      case "$now" in ''|'?') now="$next" ;; esac
+      home_item "Sign-up" "$out" "signup $([ "$now" = open ] && printf closed || printf open)"
       home_item "Back up" "$(last_backup)" backup
       HOME_ROW="${#MENU[@]}"
-      home_item "Update" "" update
+      home_item "Update" looking update
       # With unfinished work the installed version is not certain.
-      if [ "$OFFERS" -eq 0 ]; then home_news; else HOME_ROW=0; fi
+      if [ "$OFFERS" -eq 0 ]; then home_news || true; else NOTE[HOME_ROW]="" HOME_ROW=0; fi
       home_item "Logs" "" logs
     fi
     home_item "Check for problems" "" doctor
     [ -z "$id" ] || home_item "Stop" "" stop
     step_end
-    # The same line stays marked.
-    at=0
+    # The same line stays marked. At the start it is the first one that replaces no data.
+    for ((at = 0; at < OFFERS; at++)); do [ -n "${OFFER_ASK[at]}" ] || break; done
     for ((i = ${#MENU[@]} - 1; i >= 0; i--)); do if [ "${ACTION[i]%% *}" = "$mark" ]; then at="$i"; fi; done
     out=""
-    [ "$HOME_ROW" -eq 0 ] || out=home_tick
+    [ "$HOME_ROW" -eq 0 ] || out=home_news
     if ! ui_menu "$at" "$out"; then break; fi
     at="$CHOICE" mark="${ACTION[CHOICE]%% *}" rc=0
     case "${ACTION[CHOICE]}" in
       again) ;;
       open) open_url "http://localhost:$port" ;;
-      '!'*) ui_run "$BASH" -c "${ACTION[CHOICE]#!}" || rc=$? ;;
+      '!'*)
+        i="${mark#!}" mark=""
+        ! agreed "$i" || ui_run "$BASH" -c "${OFFER_LINE[i]}" || rc=$?
+        ;;
       logs)
         hint "Live log. Ctrl+C ends it."
         # Ctrl+C goes to both, and only the log has to end.
@@ -3494,7 +3517,6 @@ cmd_home() {
   done
   # What was offered here was seen, and the answer was no.
   OFFERS=0
-  [ -z "$HOME_JOB" ] || kill "$HOME_JOB" 2>/dev/null || true
 }
 
 home_run() {
@@ -3502,7 +3524,6 @@ home_run() {
   [ "$VERBOSE" -eq 0 ] || set -- "$@" --verbose
   ui_run "$BASH" "$(self_path)" "$@"
 }
-other_word() { if [ "$1" = open ]; then printf closed; else printf open; fi; }
 
 cmd_repair() {
   local from="" rc=0
@@ -3661,8 +3682,9 @@ cmd_restore() {
         log_info "  $(restore_line "$archive" "$([ "$expected" = "RESTORE" ] || printf 1)" "$override")"
         exit 1
       fi
-      if is_plain; then f="$INSTALL_DIR"; else f="$(short_path "$INSTALL_DIR")"; step_end; log_info ""; fi
-      ask_line "This replaces all LibreChat data in $f. Type \"$expected\" to continue: "
+      step_end
+      blank
+      ask_line "This replaces all LibreChat data in $INSTALL_DIR. Type \"$expected\" to continue: "
       if [ "$REPLY" != "$expected" ]; then
         log_info "Cancelled. Nothing was changed."
         CANCELLED=1

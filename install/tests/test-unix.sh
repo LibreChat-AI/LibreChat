@@ -1241,6 +1241,15 @@ t_terminal_text_from_outside() {
 t_terminal_early_keys() { fresh; in_terminal early "$H/bin/librechat" restore "$A"; expect B; }
 t_terminal_apart() { fresh; mkdir -p "$ROOT/disk"; api_settings "    volumes:"$'\n'"      - $ROOT/disk:/app/client/public/images"; in_terminal apart "$H/bin/librechat" backup; }
 t_terminal_narrow() { fresh; in_terminal narrow "$H/bin/librechat" --dir "$D"; }
+t_terminal_another_database() {
+  fresh; echo "$NEW" > "$S/sick"
+  STUB_DURING='*psql*' STUB_DURING_RUN="printf 'services:\n  api:\n%s\n' '$EXTERNAL' > '$D/docker-compose.override.yml'" in_terminal database "$H/bin/librechat" update --timeout 1
+}
+t_terminal_safety_copy() {
+  fresh; cp "$A" "$H/a.tar.gz"
+  killed '*dropDatabase*' before restore "$H/a.tar.gz" --yes; rm "$H/a.tar.gz"
+  in_terminal safety "$H/bin/librechat"; expect B; no_journal
+}
 t_terminal_home() { fresh; echo 0 > "$S/accounts"; in_terminal home "$H/bin/librechat"; eq "$(signup_in) $(running)" "False $ALL" "only sign-up was changed"; }
 t_terminal_stop_keys() { fresh; in_terminal stop_keys "$H/bin/librechat"; }
 t_terminal_plain() { fresh; in_terminal plain "$H/bin/librechat"; }
