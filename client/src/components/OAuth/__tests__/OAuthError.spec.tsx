@@ -1,6 +1,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import OAuthError from '../OAuthError';
 
 const mockAnnounce = jest.fn();
@@ -24,12 +25,16 @@ jest.mock('~/hooks', () => ({
     vars ? `${key}:${Object.values(vars).join(',')}` : key,
 }));
 
-const renderAt = (path: string) =>
-  render(
-    <MemoryRouter initialEntries={[path]}>
-      <OAuthError />
-    </MemoryRouter>,
+const renderAt = (path: string) => {
+  const client = new QueryClient();
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <OAuthError />
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
+};
 
 describe('OAuthError', () => {
   beforeEach(() => {
@@ -37,7 +42,7 @@ describe('OAuthError', () => {
     mockMismatch.mockReset();
   });
 
-  it('names an account mismatch without closing, and falls back when unverified', async () => {
+  it('names an account mismatch without closing, keeps it on focus, and falls back when unverified', async () => {
     const close = jest.spyOn(window, 'close').mockImplementation(() => {});
     try {
       mockMismatch.mockResolvedValueOnce({ expected: 'octo-dev' }).mockResolvedValueOnce({});
@@ -46,6 +51,8 @@ describe('OAuthError', () => {
         await screen.findByText('com_ui_oauth_error_account_mismatch_named:octo-dev'),
       ).toBeVisible();
       expect(close).not.toHaveBeenCalled();
+      fireEvent(window, new Event('focus'));
+      expect(screen.getByText('com_ui_oauth_error_account_mismatch_named:octo-dev')).toBeVisible();
       first.unmount();
       renderAt('/oauth/error?error=account_mismatch&flow=flow-a');
       expect(await screen.findByText('com_ui_oauth_error_account_mismatch')).toBeVisible();

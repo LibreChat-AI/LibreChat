@@ -49,6 +49,31 @@ export function useIntegrationsQuery(enabled = true) {
   );
 }
 
+/**
+ * Expected GitHub account login for a bound reconnect mismatch, keyed by flow id.
+ * The server's mismatch cookie expires after two minutes, so the result is kept once read
+ * without retries or background refetches that would clear the name from the screen.
+ */
+export function useIntegrationMismatchQuery(flowId: string | undefined, enabled: boolean) {
+  return useQuery<string | null>(
+    [QueryKeys.integrationMismatch, flowId],
+    async () => {
+      if (!flowId) return null;
+      const res = await dataService.getIntegrationMismatch(flowId);
+      return res?.expected?.trim() || null;
+    },
+    {
+      enabled: enabled && Boolean(flowId),
+      retry: false,
+      retryOnMount: false,
+      staleTime: Infinity,
+      refetchOnMount: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+  );
+}
+
 export type ConnectRequest = {
   features: readonly IntegrationFeature[];
   account?: string;

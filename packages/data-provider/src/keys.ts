@@ -215,6 +215,7 @@ export enum QueryKeys {
   conversationPullRequest = 'conversationPullRequest',
   pullRequestConnection = 'pullRequestConnection',
   integrations = 'integrations',
+  integrationMismatch = 'integrationMismatch',
   backgroundSignIn = 'backgroundSignIn',
   codeEnvironments = 'codeEnvironments',
   codeSetupAttempt = 'codeSetupAttempt',
