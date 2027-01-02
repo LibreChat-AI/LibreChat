@@ -282,6 +282,7 @@ const BACKGROUND_TOOL_NAME = 'slow_echo_mcp_e2e-memory';
 const DEFERRED_HITL_TOOL_NAME = BACKGROUND_TOOL_NAME;
 const DEFERRED_HITL_CONTROL_TOOL_NAME = 'recall_fact_mcp_e2e-memory';
 const TOOL_SEARCH_NAME = 'tool_search';
+const CALL_TOOL_NAME = 'call_tool';
 const DEFERRED_OAUTH_TOOL_NAME = 'echo_mcp_e2e-oauth-deferred';
 const SIGN_IN_TOOL_NAME = 'sign_in_mcp_e2e-oauth-deferred';
 const ASK_USER_QUESTION_NAME = 'ask_user_question';
@@ -449,19 +450,6 @@ function collectToolDefinitions(agents) {
   return definitions;
 }
 
-/** Text a provider bills for one advertised tool: its name, description and JSON schema.
- *  A zod schema (on a LangChain tool) is skipped, since serializing it reports the
- *  validator's internals rather than the schema the provider receives. */
-function toolDefinitionText(name, definition) {
-  const schema = definition?.parameters ?? definition?.input_schema ?? definition?.schema;
-  const plainSchema =
-    schema != null && typeof schema === 'object' && typeof schema.safeParse !== 'function'
-      ? JSON.stringify(schema)
-      : '';
-  const description = typeof definition?.description === 'string' ? definition.description : '';
-  return `${name}${description}${plainSchema}`;
-}
-
 function collectToolNames(agents) {
   return new Set(collectToolDefinitions(agents).keys());
 }
@@ -504,6 +492,8 @@ async function getStreamAgentView({ graph, messages, options, runManager }) {
     messages: promptMessages,
     toolDefinitions,
     toolNames: new Set(toolDefinitions.keys()),
+    /** What the sent definitions cost, `call_tool` included and deferred ones not. */
+    toolTokens: agentContext?.toolSchemaTokens ?? 0,
   };
 }
 
@@ -1440,7 +1430,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
       outputChars += typeof chunk.text === 'string' ? chunk.text.length : 0;
       yield chunk;
     }
-    const { messages: promptMessages, toolDefinitions } = await getStreamAgentView({
+    const { messages: promptMessages, toolTokens } = await getStreamAgentView({
       graph: this.graph,
       messages: messages ?? [],
       options,
@@ -1449,15 +1439,11 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     /** A provider bills the advertised tool definitions too. The context snapshot counts
      *  them inside its instruction share and reconciles against this total, so leaving
      *  them out would leave too little for the messages and the tool results they hold. */
-    let toolChars = 0;
-    for (const [name, definition] of toolDefinitions) {
-      toolChars += toolDefinitionText(name, definition).length;
-    }
     const inputChars = promptMessages.reduce(
       (sum, message) => sum + getContentText(message?.content).length,
-      toolChars,
+      0,
     );
-    const input_tokens = Math.max(1, Math.ceil(inputChars / 4));
+    const input_tokens = Math.max(1, toolTokens + Math.ceil(inputChars / 4));
     const output_tokens = Math.max(1, Math.ceil(outputChars / 4));
     yield new ChatGenerationChunk({
       text: '',
@@ -3857,70 +3843,34 @@ function deferredHitlCallId(label, phase) {
   return `call_e2e_deferred_hitl_${phase}_${label}`;
 }
 
-function validateDeferredHitlSchema(agentContext, { expectBound }) {
+/** The tools offered stay the same for the whole chat: a deferred one is not added when found. */
+function validateDeferredHitlTools(agentContext) {
   const tools = getGraphTools(agentContext);
-  const tool = tools.get(DEFERRED_HITL_TOOL_NAME);
-  const failures = [];
-  if (tools.has(DEFERRED_HITL_CONTROL_TOOL_NAME)) {
-    failures.push(
-      `${DEFERRED_HITL_CONTROL_TOOL_NAME} negative control was provider-bound without discovery`,
-    );
-  }
-  if (!expectBound) {
-    if (tool != null) {
-      failures.push(`${DEFERRED_HITL_TOOL_NAME} was bound before tool_search discovered it`);
-    }
-    return failures;
-  }
-  if (!tool) {
-    failures.push(`${DEFERRED_HITL_TOOL_NAME} was not provider-bound`);
-    return failures;
-  }
+  const missing = [TOOL_SEARCH_NAME, CALL_TOOL_NAME, ASK_USER_QUESTION_NAME]
+    .filter((name) => !tools.has(name))
+    .map((name) => `${name} was not provider-bound`);
+  const added = [DEFERRED_HITL_TOOL_NAME, DEFERRED_HITL_CONTROL_TOOL_NAME]
+    .filter((name) => tools.has(name))
+    .map((name) => `${name} was provider-bound`);
+  return [...missing, ...added];
+}
 
-  const schema = tool.schema;
-  if (schema?.type !== 'object') {
-    failures.push(`${DEFERRED_HITL_TOOL_NAME} schema was not typed as object`);
-  }
-  const properties =
-    schema &&
-    typeof schema === 'object' &&
-    !Array.isArray(schema) &&
-    schema.properties &&
-    typeof schema.properties === 'object' &&
-    !Array.isArray(schema.properties)
-      ? schema.properties
-      : null;
-  if (!properties) {
-    failures.push(`${DEFERRED_HITL_TOOL_NAME} did not expose an object properties schema`);
-    return failures;
-  }
-
-  const propertyNames = Object.keys(properties).sort();
-  if (JSON.stringify(propertyNames) !== JSON.stringify(['delay_ms', 'text'])) {
-    failures.push(
-      `${DEFERRED_HITL_TOOL_NAME} properties differed from delay_ms,text (${propertyNames.join(',')})`,
-    );
-  }
-  if (properties.text?.type !== 'string') {
-    failures.push(`${DEFERRED_HITL_TOOL_NAME}.text was not typed as string`);
-  }
-  if (properties.delay_ms?.type !== 'number') {
-    failures.push(`${DEFERRED_HITL_TOOL_NAME}.delay_ms was not typed as number`);
-  }
-  const required = Array.isArray(schema.required) ? [...schema.required].sort() : null;
-  if (JSON.stringify(required) !== JSON.stringify(['text'])) {
-    failures.push(
-      `${DEFERRED_HITL_TOOL_NAME} required fields differed from text (${required?.join(',') ?? 'invalid'})`,
-    );
-  }
-  return failures;
+/** What the search tells of the found tool is all that the model knows of its parameters. */
+function validateFoundHitlTool(output) {
+  const { tools } = JSON.parse(output);
+  const schema = tools.find(({ name }) => name === DEFERRED_HITL_TOOL_NAME)?.parameters;
+  const { text, delay_ms, ...rest } = schema?.properties ?? {};
+  const typed = text?.type === 'string' && delay_ms?.type === 'number';
+  const complete = Object.keys(rest).length === 0 && String(schema?.required) === 'text';
+  return typed && complete
+    ? []
+    : [`${TOOL_SEARCH_NAME} gave other parameters for ${DEFERRED_HITL_TOOL_NAME}`];
 }
 
 /**
  * Public-flow deferred-tool/HITL tracer. Every phase is inferred from message
  * history because `/resume` rebuilds both the graph and this fake-model hook.
- * Inspecting `getToolsForBinding()` mirrors the schemas a real provider sees;
- * the registry alone would give a false positive for still-deferred tools.
+ * Inspecting `getToolsForBinding()` mirrors the tools a real provider sees.
  */
 function deferredHitlInvocationResponse({ graph, messages, options, runManager }) {
   const label = getMarkerValue(getLatestUserText(messages), DEFERRED_HITL_MARKER);
@@ -3951,11 +3901,7 @@ function deferredHitlInvocationResponse({ graph, messages, options, runManager }
   }
 
   if (askResult) {
-    const failures = validateDeferredHitlSchema(agentContext, { expectBound: true });
-    const catalog = getGraphTools(agentContext).get(TOOL_SEARCH_NAME)?.description ?? '';
-    if (!catalog.includes('recall_fact') || catalog.includes('slow_echo')) {
-      failures.push('The resumed catalog should list only the undiscovered tool');
-    }
+    const failures = validateDeferredHitlTools(agentContext);
     const expectedAnswer = `continue-${label}`;
     const answer = getContentText(askResult.content);
     if (!answer.includes(expectedAnswer)) {
@@ -3971,8 +3917,11 @@ function deferredHitlInvocationResponse({ graph, messages, options, runManager }
       toolCalls: [
         {
           id: probeCallId,
-          name: DEFERRED_HITL_TOOL_NAME,
-          args: { text: `resume-${label}` },
+          name: CALL_TOOL_NAME,
+          args: {
+            name: DEFERRED_HITL_TOOL_NAME,
+            arguments: JSON.stringify({ text: `resume-${label}` }),
+          },
           type: 'tool_call',
         },
       ],
@@ -3980,11 +3929,10 @@ function deferredHitlInvocationResponse({ graph, messages, options, runManager }
   }
 
   if (searchResult) {
-    const failures = validateDeferredHitlSchema(agentContext, { expectBound: true });
-    const searchOutput = getContentText(searchResult.content);
-    if (!searchOutput.includes(DEFERRED_HITL_TOOL_NAME)) {
-      failures.push(`${TOOL_SEARCH_NAME} output did not include ${DEFERRED_HITL_TOOL_NAME}`);
-    }
+    const failures = [
+      ...validateDeferredHitlTools(agentContext),
+      ...validateFoundHitlTool(getContentText(searchResult.content)),
+    ];
     if (failures.length > 0) {
       return { response: `E2E deferred HITL failed ${label}: ${failures.join('; ')}` };
     }
@@ -4009,19 +3957,7 @@ function deferredHitlInvocationResponse({ graph, messages, options, runManager }
     };
   }
 
-  const failures = validateDeferredHitlSchema(agentContext, { expectBound: false });
-  const boundTools = getGraphTools(agentContext);
-  if (!boundTools.has(TOOL_SEARCH_NAME)) {
-    failures.push(`${TOOL_SEARCH_NAME} was not provider-bound`);
-  } else {
-    const catalog = boundTools.get(TOOL_SEARCH_NAME).description;
-    if (!catalog.includes('slow_echo(…)') || !catalog.includes('recall_fact')) {
-      failures.push('The initial catalog should list both deferred tools');
-    }
-  }
-  if (!boundTools.has(ASK_USER_QUESTION_NAME)) {
-    failures.push(`${ASK_USER_QUESTION_NAME} was not provider-bound`);
-  }
+  const failures = validateDeferredHitlTools(agentContext);
   if (failures.length > 0) {
     return { response: `E2E deferred HITL failed ${label}: ${failures.join('; ')}` };
   }
@@ -4102,7 +4038,13 @@ function deferredCallInvocationResponse(messages) {
   const { name, args } = JSON.parse(text.slice(start + DEFERRED_CALL_MARKER.length));
   const turn = messages.slice(messages.findLastIndex((message) => message.getType() === 'human'));
   const results = turn.filter((message) => message.getType() === 'tool');
-  const answer = results.find((message) => message.name === name);
+  /** Its own call, sent directly or through `call_tool`, whose result has the name sent. */
+  const sent = turn
+    .flatMap((message) => message.tool_calls ?? [])
+    .find(
+      (call) => call.name === name || (call.name === CALL_TOOL_NAME && call.args.name === name),
+    );
+  const answer = sent && results.find((message) => message.tool_call_id === sent.id);
   if (answer) {
     return { response: `E2E ${name}: ${getContentText(answer.content)}` };
   }

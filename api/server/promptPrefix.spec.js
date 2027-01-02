@@ -51,7 +51,7 @@ mcpServers:
 endpoints:
   allowedAddresses: ['127.0.0.1:${provider}']
   agents:
-    capabilities: [deferred_tools, ask_user_question, tools, artifacts, file_search]
+    capabilities: [deferred_tools, ask_user_question, tools, artifacts, file_search, schedule]
     events: { enabled: true }
   custom:
     - name: Claude
@@ -63,10 +63,11 @@ endpoints:
 interface:
   agentEvents: { use: true, create: true }
   remoteAgents: { use: true, create: true }
+  schedules: { use: true, minIntervalMinutes: 1 }
 `;
 
 /** One model answer as Anthropic streams it: a signed thought, then a text or a tool call. */
-function answer(id, { text, call }) {
+function answer(id, { text, call }, input_tokens = 1) {
   const blocks = [
     [
       { type: 'thinking', thinking: '', signature: '' },
@@ -83,7 +84,7 @@ function answer(id, { text, call }) {
           { type: 'text_delta', text },
         ],
   ];
-  const usage = { input_tokens: 1, output_tokens: 1 };
+  const usage = { input_tokens, output_tokens: 1 };
   const message = { id: `msg_${id}`, type: 'message', role: 'assistant', content: [], usage };
   return [
     { type: 'message_start', message },
@@ -125,12 +126,14 @@ describe('prompt prefix of a chat with Claude', () => {
   let diary;
   let script = [];
   let requests = [];
+  let tokens = () => 1;
 
   const provider = createServer(async (req, res) => {
     const chunks = await req.toArray();
-    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+    const body = Buffer.concat(chunks).toString();
+    requests.push(JSON.parse(body));
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.end(answer(requests.length, script.shift() ?? { text: 'Unexpected call' }));
+    res.end(answer(requests.length, script.shift() ?? { text: 'Unexpected call' }, tokens(body)));
   });
 
   const headers = {
@@ -189,14 +192,14 @@ describe('prompt prefix of a chat with Claude', () => {
     chat.id = conversationId;
     await settle(chat);
   };
-  const decide = async (chat, answers) => {
+  const decide = async (chat, answers, choice = { answers: { go: 'yes' } }) => {
     script = answers;
     await api('POST', '/api/agents/chat/resume', {
       endpoint: 'agents',
       agent_id: agent,
       conversationId: chat.id,
       actionId: chat.action.actionId,
-      answers: { go: 'yes' },
+      ...choice,
     });
     await settle(chat);
   };
@@ -371,6 +374,52 @@ describe('prompt prefix of a chat with Claude', () => {
     await send(chat, 'And now?', [{ text: 'Still noted' }]);
     expect(requests).toHaveLength(5);
     expect(findRewrites()).toEqual([]);
+  });
+
+  it.each([['approve'], ['reject']])(
+    'sends the model its call and the result, and nothing behind, after the person says %s',
+    async (decision) => {
+      const planner = { name: 'Planner', provider: 'Claude', model: 'claude-opus-5-6' };
+      const made = await api('POST', '/api/agents', { ...planner, tools: ['schedule'] });
+      const chat = { agent: made.id };
+      const plan = { name: 'Digest', prompt: 'Sum up', in_minutes: 120 };
+      const call = ['call_tool', { name: 'create_schedule', arguments: JSON.stringify(plan) }];
+      await send(chat, 'Plan it', [
+        { call: ['tool_search', { query: 'create_schedule' }] },
+        { call },
+      ]);
+      const [{ tool_call_id }] = chat.action.payload.action_requests;
+      await decide(chat, [{ text: 'Done' }], { decisions: [{ tool_call_id, decision }] });
+      expect(chat.action).toBeFalsy();
+      const [asked, result] = requests.at(-1).messages.slice(-2);
+      expect(asked.content.at(-1)).toMatchObject({
+        id: tool_call_id,
+        name: call[0],
+        input: call[1],
+      });
+      expect(result.content).toMatchObject([{ type: 'tool_result', tool_use_id: tool_call_id }]);
+      const { schedules } = await api('GET', '/api/schedules');
+      const own = schedules.filter(({ agent_id }) => agent_id === made.id);
+      expect(own).toHaveLength(decision === 'approve' ? 1 : 0);
+      expect(findRewrites()).toEqual([]);
+    },
+  );
+
+  it('shows what tool calls take of the context, also through call_tool', async () => {
+    /** As a provider counts: all that was sent, its tools included. */
+    tokens = (body) => Math.ceil(body.length / 2);
+    const chat = {};
+    const call = ['call_tool', { name: remember, arguments: JSON.stringify({ fact: 'Wet' }) }];
+    await send(chat, 'Note it', [{ call: [recall, {}] }, { call }, { text: 'Noted' }]);
+    const sent = tokens(JSON.stringify(requests.at(-1)));
+    tokens = () => 1;
+    const { metadata } = (await api('GET', `/api/messages/${chat.id}`)).at(-1);
+    const { instructionTokens, messageTokens, toolMessageTokens, toolTokenCounts } =
+      metadata.contextUsage.breakdown;
+    expect(instructionTokens + messageTokens).toBe(sent);
+    expect(toolTokenCounts.call_tool).toBeGreaterThan(0);
+    expect(toolMessageTokens).toBeGreaterThan(0);
+    expect(toolMessageTokens).toBeLessThanOrEqual(messageTokens);
   });
 
   const quote = 'Quote prices in EUR.';

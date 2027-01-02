@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
-import { resolveSubagents } from 'librechat-data-provider';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import { ensureHandler } from '@langchain/core/callbacks/manager';
+import { resolveSubagents, resolveDisplayToolCall } from 'librechat-data-provider';
 import {
   Run,
   Providers,
@@ -496,8 +496,9 @@ export function extractInvokedSkillsFromPayload(
       ) {
         continue;
       }
-      const toolCall = (part as { tool_call?: { id?: string; name?: string; args?: unknown } })
+      const stored = (part as { tool_call?: { id?: string; name?: string; args?: unknown } })
         .tool_call;
+      const toolCall = stored && resolveDisplayToolCall(stored);
       if (toolCall?.name !== Constants.SKILL_TOOL) {
         continue;
       }
