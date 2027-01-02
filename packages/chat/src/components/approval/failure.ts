@@ -14,10 +14,18 @@ export function useSubmitFailure(
   status: AskAnswerStatus,
   error: TranslationKeys,
   refused: TranslationKeys = 'com_ui_tool_input_refused',
-): string | undefined {
+): { kind: 'refused' | 'expired' | 'retry'; text: string; call?: string } | undefined {
   const localize = useLocalize();
-  const finding = useFinding(useAnswerRefusal(actionId));
-  const key = getSubmitFailure(status, finding ? refused : error);
+  const refusal = useAnswerRefusal(actionId);
+  const finding = useFinding(
+    refusal?.data,
+    refusal?.group ? 'com_ui_approval_group_refused' : undefined,
+  );
+  const key = getSubmitFailure(status, refusal ? refused : error);
   if (!key) return undefined;
-  return finding && status === 'error' ? `${localize(key)} ${finding}` : localize(key);
+  if (status === 'error' && refusal) {
+    const text = finding ? `${localize(key)} ${finding}` : localize(key);
+    return { kind: 'refused', text, call: refusal.call };
+  }
+  return { kind: status === 'expired' ? 'expired' : 'retry', text: localize(key) };
 }

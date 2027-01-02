@@ -1,4 +1,4 @@
-import { alternateName, EModelEndpoint } from 'librechat-data-provider';
+import { ErrorTypes, alternateName, EModelEndpoint } from 'librechat-data-provider';
 
 /** A value as `JSON.parse` produces it. */
 export type JsonValue = string | number | boolean | null | JsonValue[] | ErrorPayload;
@@ -19,6 +19,15 @@ export const ProviderErrorCodes = {
 export function readString(json: ErrorPayload | undefined, key: string): string | undefined {
   const value = json?.[key];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** Both versions of the content filter reject the answer before the pause is consumed. */
+export function readAnswerRefusal(error: unknown): ErrorPayload | undefined {
+  const data = (error as { response?: { data?: ErrorPayload } } | undefined)?.response?.data;
+  const code = readString(data, 'error');
+  return code === ErrorTypes.CONTENT_FILTER_BLOCK || code === 'message_filter_pii_block'
+    ? data
+    : undefined;
 }
 
 export function readNumber(json: ErrorPayload | undefined, key: string): number | undefined {

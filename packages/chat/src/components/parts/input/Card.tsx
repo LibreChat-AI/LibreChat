@@ -62,7 +62,7 @@ function Question({
   const [draft, update] = useQuestionDraft(actionId, toolCallId, question.key);
   const { canAnswerTools, submitToolInputs } = useResumeSubmit(resumeHost);
   const status = useAskSubmitStatus().getAskStatus(actionId);
-  const failure = useSubmitFailure(actionId, status, 'com_ui_tool_input_error');
+  const failure = useSubmitFailure(actionId, status, 'com_ui_tool_input_error')?.text;
   const sending = status === 'submitting' || status === 'submitted';
   const { reply } = draft;
   const page = question.kind === 'link' ? describePage(question.url).host : '';

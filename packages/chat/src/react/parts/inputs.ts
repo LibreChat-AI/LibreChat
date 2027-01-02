@@ -1,5 +1,4 @@
 import { useCallback, useMemo } from 'react';
-import { ErrorTypes } from 'librechat-data-provider';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import type { Agents, ToolInputAnswer, ToolInputReply } from 'librechat-data-provider';
 import type { PrimitiveAtom, useStore } from 'jotai';
@@ -7,7 +6,7 @@ import type { FieldDraft } from '../../core/parts/inputs';
 import type { IsAnswered } from '../../core/steer/pause';
 import type { ErrorPayload } from '../../core/errors';
 import { own, readAnswer } from '../../core/parts/inputs';
-import { readString } from '../../core/errors';
+import { readAnswerRefusal } from '../../core/errors';
 
 /** One question of a tool while the reader works on it. */
 export interface QuestionDraft {
@@ -129,27 +128,32 @@ export function useSentToolInputs(
   );
 }
 
-/** Why the server did not take an answer or a decision, by action: what its content protection found. */
-const refusedAnswersAtom: PrimitiveAtom<Record<string, ErrorPayload | undefined>> = atom<
-  Record<string, ErrorPayload | undefined>
->({});
+interface Refusal {
+  data: ErrorPayload;
+  /** Only the submitted decisions can identify the row. Undo can change them afterwards. */
+  call?: string;
+  group: boolean;
+}
 
-/** Keeps the refusal in a failed response, if it is one. Without an error it forgets the last. */
+const refusedAnswersAtom = atom<Record<string, Refusal | undefined>>({});
+
+/** Keeps a finding with the sole reply or edit, otherwise with the batch. */
 export function keepAnswerRefusal(
   store: ReturnType<typeof useStore>,
   actionId: string,
   error?: unknown,
-): void {
-  const data = (error as { response?: { data?: ErrorPayload } } | undefined)?.response?.data;
-  const code = readString(data, 'error');
-  const refused =
-    code === ErrorTypes.CONTENT_FILTER_BLOCK || code === 'message_filter_pii_block'
-      ? data
-      : undefined;
-  store.set(refusedAnswersAtom, (all) => ({ ...all, [actionId]: refused }));
+  decisions?: Agents.ToolApprovalResolution[],
+): boolean {
+  const data = readAnswerRefusal(error);
+  const words =
+    data && decisions?.filter(({ decision }) => decision === 'respond' || decision === 'edit');
+  const call = words?.length === 1 ? words[0].tool_call_id : undefined;
+  const group = (words?.length ?? 0) > 1;
+  store.set(refusedAnswersAtom, (all) => ({ ...all, [actionId]: data && { data, call, group } }));
+  return data != null;
 }
 
-export function useAnswerRefusal(actionId: string): ErrorPayload | undefined {
+export function useAnswerRefusal(actionId: string): Refusal | undefined {
   return own(useAtomValue(refusedAnswersAtom), actionId);
 }
 

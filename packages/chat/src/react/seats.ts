@@ -1,6 +1,6 @@
 import { createContext } from 'react';
 import { atom } from 'jotai';
-import type { PrimitiveAtom } from 'jotai';
+import type { PrimitiveAtom, WritableAtom } from 'jotai';
 import type { Context } from 'react';
 
 /**
@@ -15,12 +15,29 @@ export const seatsAtom: PrimitiveAtom<ReadonlyMap<string, HTMLElement | null>> =
 /** The entry of a question whose call is not drawn. Its place is in the message then. */
 export const askSpot = (id: string): string => `question:${id}`;
 
-/** The calls whose request was moved from the message field into the call. A new request is not
- *  among them, so it always arrives at the field. */
+/** Providers can reuse a call id. Only the same pause can inherit a move or fold. */
+export const seatKey = (actionId: string, call: string): string =>
+  `${JSON.stringify(actionId)}:${call}`;
+
+/** Requests moved into the chat, keyed by action and call. */
 export const seatedCallsAtom: PrimitiveAtom<readonly string[]> = atom<readonly string[]>([]);
 
-/** The calls whose reader folded the request away inside them, with the arrow of the call's row. */
+/** Requests folded inside the call, keyed by action and call. */
 export const foldedSeatsAtom: PrimitiveAtom<readonly string[]> = atom<readonly string[]>([]);
+
+/** Leaving the chat is temporary. Only ending the pause releases its positions. */
+export const releaseSeatsAtom: WritableAtom<null, [string], void> = atom(
+  null,
+  (get, set, actionId: string) => {
+    const prefix = seatKey(actionId, '');
+    for (const positions of [seatedCallsAtom, foldedSeatsAtom]) {
+      const current = get(positions);
+      if (!current.length) continue;
+      const next = current.filter((key) => !key.startsWith(prefix));
+      if (next.length !== current.length) set(positions, next);
+    }
+  },
+);
 
 /** The paused actions whose requests a composer draws, at the field or in their calls. The chat
  *  draws no card of its own for them. */

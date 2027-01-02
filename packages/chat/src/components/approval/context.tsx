@@ -22,10 +22,10 @@ import {
 } from '../../react/parts/inputs';
 import { approvalTextAtom, fieldAnswerAtom, takePauseCardText } from '../../react/parts/unsent';
 import { pendingApprovalActionFamily, useApprovalResumeHost } from '../../react/approval';
+import { heldActionsAtom, shownAsksAtom, releaseSeatsAtom } from '../../react/seats';
 import { dropStop, failStop, isCurrent, keepStop, keptStopsAtom } from './kept';
 import { resolveAskUserQuestionPart } from '../../core/parts/questions';
 import { isServerNotReadyError } from '../../core/resumable/start';
-import { heldActionsAtom, shownAsksAtom } from '../../react/seats';
 import { askSubmitStatusAtom } from '../../react/parts/ask';
 import { markApproval } from '../../core/pending';
 import { own } from '../../core/parts/inputs';
@@ -446,9 +446,13 @@ function ApprovalStateProvider({
     [statusByAction],
   );
 
-  const setStatus = useCallback((actionId: string, status: AskAnswerStatus) => {
-    setStatusByAction((prev) => ({ ...prev, [actionId]: status }));
-  }, []);
+  const setStatus = useCallback(
+    (actionId: string, status: AskAnswerStatus) => {
+      if (status === 'expired' || status === 'submitted') store.set(releaseSeatsAtom, actionId);
+      setStatusByAction((prev) => ({ ...prev, [actionId]: status }));
+    },
+    [store],
+  );
 
   const beginToolSubmission = useCallback(
     (actionId: string): boolean => {
@@ -613,7 +617,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
         onError: (error: unknown) => {
           const failed = getFailedStatus(error);
           if (failed !== 'expired') endToolSubmission(actionId);
-          keepAnswerRefusal(jotaiStore, actionId, error);
+          keepAnswerRefusal(jotaiStore, actionId, error, decisions);
           setStatus(actionId, failed);
           if (!failStop(jotaiStore, actionId, failed) || !fields) return;
           if (jotaiStore.get(heldActionsAtom).includes(actionId)) return;
@@ -679,9 +683,9 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
           opts?.onSuccess?.();
         },
         onError: (error: unknown) => {
-          keepAnswerRefusal(jotaiStore, actionId, error);
+          const refused = keepAnswerRefusal(jotaiStore, actionId, error);
           const failed = getFailedStatus(error);
-          setAskStatus(actionId, transport?.reportsFailure ? 'idle' : failed);
+          setAskStatus(actionId, transport?.reportsFailure && !refused ? 'idle' : failed);
           if (fields && wasShown && !isShown() && failed !== 'expired')
             resumeHost?.onUnsent?.(fields.conversationId);
         },

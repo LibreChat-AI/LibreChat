@@ -1,65 +1,80 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { memo, useContext, useMemo, useEffect, useRef } from 'react';
+import { useAtom } from 'jotai';
 import { Button, MorphIcon, TooltipAnchor } from '@librechat/client';
 import { ChevronDown, ShieldQuestion, TriangleAlert } from 'lucide-react';
 import { ChevronDown as ChevronDownNode, ChevronUp as ChevronUpNode } from 'lucide';
 import type { RefObject, ReactNode, ReactElement, MemoExoticComponent } from 'react';
-import type { Agents } from 'librechat-data-provider';
-import type { ApprovalPreview } from '../../core/parts/approval';
+import type { PendingApproval, ApprovalRequestRenderProps } from './reviews';
 import type { MessagePartsHost } from '../../react/host';
+import type { AnsweredInField } from './Requests';
 import type { ApprovalReviewCopy } from './Card';
-import {
-  asksForTools,
-  approvalPanelOpenFamily,
-  pendingApprovalActionFamily,
-} from '../../react/approval';
-import { buildApprovalPreviews } from '../../core/parts/approval';
-import { useApprovalContext, useResumeSubmit } from './context';
+import { asksForTools, hasToolChoice, approvalPanelOpenFamily } from '../../react/approval';
+import { isAnswerable, requestProps, usePendingToolApproval, useReviews } from './reviews';
+import { ResumeSubmitContext, useApprovalContext, useResumeSubmit } from './context';
 import { useComposerOverlay } from '../../react/overlay';
 import { isCancelKey } from '../../core/shortcuts';
 import { useSubmitFailure } from './failure';
 import { classes } from '../parts/classes';
 import ApprovalCard from './Card';
+import Requests from './Requests';
 
-export type { ApprovalReviewCopy };
+export type { ApprovalReviewCopy, ApprovalRequestRenderProps };
 
-/** One paused call, drawn by the host's tool-approval card. */
-export type ApprovalRequestRenderProps = {
-  approval: NonNullable<Agents.ToolCall['approval']>;
-  toolCallId: string;
-  args: Agents.ToolApprovalRequest['arguments'];
-  /** What a call asks for that starts later turns, and the agent that asks. */
-  subscribe?: ApprovalPreview['subscribe'];
-  schedule?: ApprovalPreview['schedule'];
-  agent?: string;
-  renderFollowChoice?: MessagePartsHost['renderFollowChoice'];
-};
-
-function usePendingToolApproval(conversationId: string) {
-  const pendingAction = useAtomValue(pendingApprovalActionFamily(conversationId));
-  return pendingAction?.payload.type === 'tool_approval'
-    ? (pendingAction as Agents.PendingAction & {
-        payload: Agents.ToolApprovalInterruptPayload;
-      })
-    : null;
+/** Opt-in direct decisions for a review page. A missing page transport must never fall
+ * through to the surrounding conversation's resume handler. A batch that asks for tool access
+ * gets `unavailable` too, because these cards cannot offer that choice. */
+export function ToolApprovalRequests({
+  actionId,
+  payload,
+  localize,
+  unavailable,
+}: PendingApproval & {
+  localize: ApprovalReviewCopy;
+  unavailable: ReactNode;
+}): ReactElement {
+  const transport = useContext(ResumeSubmitContext);
+  const pendingAction = useMemo(() => ({ actionId, payload }), [actionId, payload]);
+  const reviews = useReviews(pendingAction, true);
+  const ids = new Set(reviews.map(({ request }) => request.tool_call_id));
+  if (
+    !transport ||
+    !actionId ||
+    hasToolChoice(pendingAction) ||
+    !ids.size ||
+    ids.has('') ||
+    ids.size !== reviews.length ||
+    ids.size !== payload.review_configs.length ||
+    reviews.some(({ config }) => !isAnswerable(config))
+  ) {
+    return <>{unavailable}</>;
+  }
+  return (
+    <Requests key={actionId} pendingAction={pendingAction} reviews={reviews} localize={localize} />
+  );
 }
 
 const MAX_PROGRESS_DOTS = 10;
 
-export type PendingToolApprovalPanelProps = {
+export type PendingToolApprovalPanelProps = AnsweredInField & {
   conversationId: string;
   /** The composer toggle that reopens the panel; collapsing returns focus to it. */
   triggerRef?: RefObject<HTMLButtonElement>;
   localize: ApprovalReviewCopy;
   /** The host's decision controls for one paused call. The panel draws the call's title,
-   *  description and preview above them. */
+   *  description and preview above them. With `oneClick` only for a stop that asks for tools. */
   renderRequest: (props: ApprovalRequestRenderProps) => ReactNode;
   /** Passed on to the controls. The card then leaves out what the question already says. */
   renderFollowChoice?: MessagePartsHost['renderFollowChoice'];
   /** Host-drawn collapse control. Omitted, the package draws a quiet icon button. */
   renderCollapse?: (props: { onClick: () => void; label: string }) => ReactElement;
+  /** One press on Approve or Reject decides and sends, with the package's own controls in place of
+   *  `renderRequest`. The panel then takes room in the column above the message field, where the
+   *  host has to put it, and does not float over the thread. */
+  oneClick?: boolean;
 };
 
+/** @deprecated For independent reviews use ToolApprovalRequests. The composer can opt in with
+ * oneClick during the compatibility release. */
 export const PendingToolApprovalPanel: MemoExoticComponent<
   (props: PendingToolApprovalPanelProps) => ReactNode
 > = memo(function PendingToolApprovalPanel({
@@ -69,12 +84,15 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
   renderRequest,
   renderFollowChoice,
   renderCollapse,
+  oneClick = false,
+  ...field
 }: PendingToolApprovalPanelProps) {
   const pendingAction = usePendingToolApproval(conversationId);
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
   const { getDecision, getDecisions, getStatus, isReady } = useApprovalContext();
   const { submitToolApproval } = useResumeSubmit();
   const actionId = pendingAction?.actionId;
+  const direct = oneClick && !hasToolChoice(pendingAction);
 
   useEffect(() => {
     if (actionId != null) {
@@ -82,20 +100,9 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
     }
   }, [actionId, setOpen]);
 
-  useComposerOverlay(conversationId, open && pendingAction != null);
+  useComposerOverlay(conversationId, open && !direct && pendingAction != null);
 
-  const reviews = useMemo(() => {
-    if (pendingAction == null) return [];
-    const configById = new Map(
-      pendingAction.payload.review_configs.map((config) => [config.tool_call_id, config]),
-    );
-    const previews = buildApprovalPreviews(pendingAction.payload.action_requests);
-    return pendingAction.payload.action_requests.map((request, index) => ({
-      request,
-      config: configById.get(request.tool_call_id),
-      preview: previews[index],
-    }));
-  }, [pendingAction]);
+  const reviews = useReviews(pendingAction, direct);
 
   const regionRef = useRef<HTMLDivElement>(null);
   const collapseRef = useRef<() => void>(() => undefined);
@@ -109,7 +116,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
 
   useEffect(() => {
     const region = regionRef.current;
-    if (!open || pendingAction == null || region == null) {
+    if (!open || direct || pendingAction == null || region == null) {
       return undefined;
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -122,7 +129,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
     };
     region.addEventListener('keydown', onKeyDown);
     return () => region.removeEventListener('keydown', onKeyDown);
-  }, [open, pendingAction]);
+  }, [open, direct, pendingAction]);
 
   const status = getStatus(actionId ?? '');
   const failure = useSubmitFailure(
@@ -130,7 +137,22 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
     status,
     'com_ui_approval_error',
     'com_ui_approval_refused',
-  );
+  )?.text;
+
+  /** These have a place in the chat to go to, so they are never folded away. Nothing of one stop may
+   *  be left in the next. */
+  if (direct && pendingAction != null) {
+    if (reviews.length === 0) return null;
+    return (
+      <Requests
+        key={actionId}
+        pendingAction={pendingAction}
+        reviews={reviews}
+        localize={localize}
+        {...field}
+      />
+    );
+  }
 
   if (!open || pendingAction == null) {
     return null;
@@ -211,19 +233,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
             >
               {config != null ? (
                 renderRequest({
-                  approval: {
-                    actionId: pendingAction.actionId,
-                    allowed_decisions: config.allowed_decisions,
-                    remember_scope: config.remember_scope,
-                    remember_unavailable: config.remember_unavailable,
-                    description: preview.description,
-                    allow_always: config.allow_always === true,
-                  },
-                  toolCallId: request.tool_call_id,
-                  args: request.arguments,
-                  subscribe: preview.subscribe,
-                  schedule: preview.schedule,
-                  agent: preview.agent,
+                  ...requestProps(pendingAction.actionId, { request, config, preview }, config),
                   renderFollowChoice,
                 })
               ) : (
@@ -287,6 +297,9 @@ export type PendingToolApprovalButtonProps = {
   conversationId: string;
   triggerRef?: RefObject<HTMLButtonElement>;
   localize: ApprovalReviewCopy;
+  /** When the panel uses direct cards for ordinary calls, keep the toggle only for stops that fall
+   *  back to today's collapsible panel. */
+  oneClick?: boolean;
   /** Host-drawn composer toggle. Omitted, the package draws the composer's own popover trigger,
    *  which stays lit while the panel is open. */
   renderToggle?: (props: {
@@ -297,18 +310,20 @@ export type PendingToolApprovalButtonProps = {
   }) => ReactNode;
 };
 
+/** @deprecated The direct panel stays visible without a toggle. Kept for one release. */
 export const PendingToolApprovalButton: MemoExoticComponent<
   (props: PendingToolApprovalButtonProps) => ReactNode
 > = memo(function PendingToolApprovalButton({
   conversationId,
   triggerRef,
   localize,
+  oneClick = false,
   renderToggle,
 }: PendingToolApprovalButtonProps) {
   const pendingAction = usePendingToolApproval(conversationId);
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
 
-  if (pendingAction == null) {
+  if (pendingAction == null || (oneClick && !hasToolChoice(pendingAction))) {
     return null;
   }
 

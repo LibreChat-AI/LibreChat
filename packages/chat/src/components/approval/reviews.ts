@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import type { Agents } from 'librechat-data-provider';
+import type { ApprovalPreview } from '../../core/parts/approval';
+import type { MessagePartsHost } from '../../react/host';
 import { pendingApprovalActionFamily } from '../../react/approval';
 import { buildApprovalPreviews } from '../../core/parts/approval';
 
@@ -55,6 +57,11 @@ export type ApprovalRequestRenderProps = {
   approval: NonNullable<Agents.ToolCall['approval']>;
   toolCallId: string;
   args: Agents.ToolApprovalRequest['arguments'];
+  /** What a call asks for that starts later turns, and the agent that asks. */
+  subscribe?: ApprovalPreview['subscribe'];
+  schedule?: ApprovalPreview['schedule'];
+  agent?: string;
+  renderFollowChoice?: MessagePartsHost['renderFollowChoice'];
 };
 
 export const requestProps = (
@@ -72,4 +79,7 @@ export const requestProps = (
   },
   toolCallId: request.tool_call_id,
   args: request.arguments,
+  subscribe: preview.subscribe,
+  schedule: preview.schedule,
+  agent: preview.agent,
 });
