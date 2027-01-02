@@ -69,6 +69,7 @@ export interface InstallStatus {
 /** The database methods the install service calls; the data-schemas methods object satisfies it. */
 export interface InstallDb {
   getInstall: (userId: string, listingId: string) => Promise<InstallRow | null>;
+  getSkillStates: (userId: string) => Promise<Record<string, boolean>>;
   getListing: (
     id: string,
     options?: { primary?: boolean },

@@ -155,6 +155,8 @@ export interface ListingInstallMethods {
   ) => Promise<boolean>;
   /** Drops one skill override, so a removed copy no longer counts toward the limit. */
   unsetSkillState: (userId: Id, skillId: Id) => Promise<void>;
+  /** The user's explicit skill active-state overrides, read from the primary. */
+  getSkillStates: (userId: Id) => Promise<Record<string, boolean>>;
   /** Installs of a listing by `_id`, after `after`. */
   listInstallsAfter: (params: {
     listingId: Id;
@@ -622,6 +624,17 @@ export function createListingInstallMethods(
     await User.updateOne({ _id: userId }, { $unset: { [`skillStates.${skillId}`]: '' } });
   }
 
+  async function getSkillStates(userId: Id): Promise<Record<string, boolean>> {
+    const User = mongoose.models.User as Model<IUser>;
+    const user = await User.findById(userId, { skillStates: 1 })
+      .read('primary')
+      .lean<{ skillStates?: Map<string, boolean> | Record<string, boolean> }>();
+    if (user?.skillStates instanceof Map) {
+      return Object.fromEntries(user.skillStates);
+    }
+    return user?.skillStates ?? {};
+  }
+
   async function listInstallsAfter(params: {
     listingId: Id;
     after?: string;
@@ -853,6 +866,7 @@ export function createListingInstallMethods(
       recountDirtyInstalls(mongoose, limit, before, attempts),
     setSkillState,
     unsetSkillState,
+    getSkillStates,
     listInstallsAfter,
     disableListingCopies,
     setInstallsDisabled,
