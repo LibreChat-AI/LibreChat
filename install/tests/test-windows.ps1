@@ -547,6 +547,38 @@ $Tests.bundled_database = {
         Invoke-Lc $cmd; Assert-Exit 0 $cmd[0]; Assert-NoJournal
     }
 }
+$Tests.folders_in_another_place = {
+    $pics = '/app/client/public/images'
+    [void][System.IO.Directory]::CreateDirectory("$Root/disk")
+    # Another folder, and a named volume.
+    foreach ($case in @(@("$Root/disk:$pics", 'images'), @('files:/app/uploads', 'uploads'))) {
+        $text = $case[1]
+        Use-Fresh
+        Set-ApiSetting "    volumes:`n      - $($case[0])"
+        Invoke-Lc 'backup'; Assert-Exit 0 'backup'; Assert-Said "Not in it: $text."; Assert-NotSaid 'Archive is complete'
+        Invoke-Lc 'update'; Assert-Exit 0 'update'; Assert-Said "Warning: $text will not be in the backup"; Assert-NotSaid 'Archive is complete'
+        Invoke-Lc @('restore', $A, '--yes', '--allow-version-change'); Assert-Exit 0 'restore'
+        Assert-Said "Warning: this restore does not put back $text."; Assert-Said "with the data from $A, but without $text"; Assert-NoJournal
+    }
+    # With the override file of the backup only what is used after the restore counts.
+    $apart = Join-Path $H 'apart.zip'
+    Invoke-Lc @('backup', $apart); Write-Text "$D/docker-compose.override.yml" "services: {}`n"
+    Invoke-Lc @('restore', $apart, '--yes', '--use-backup-override'); Assert-Exit 0 'restore'; Assert-Said 'but without uploads'; Assert-Said 'Archive is complete: '
+    # Killed when only the end is missing.
+    Invoke-KilledAt 'Start-Imported' 'Remove-OldFile' 'before' @('restore', $apart, '--yes')
+    Invoke-Lc @('restore', $apart, '--yes'); Assert-Exit 0 'go on'; Assert-Said 'but without uploads'
+    # Nobody can tell.
+    Use-Fresh
+    Invoke-Lc 'backup' @{ STUB_FAIL = '*folders.yml*' }; Assert-Exit 0 'not known'; Assert-Said 'It is not known'; Assert-NotSaid 'Archive is complete'
+    # The normal setup, and the same folders written in another way.
+    [void](New-Item -ItemType $(if ($OnWindows) { 'Junction' } else { 'SymbolicLink' }) -Path "$Root/link" -Value (Join-Path $D 'uploads'))
+    foreach ($text in @('', "    volumes:`n      - $D/images:$pics`n      - $Root/link:/app/uploads")) {
+        Use-Fresh
+        Set-ApiSetting $text
+        Invoke-Lc 'backup'; Assert-Said 'Archive is complete'; Assert-NotSaid 'Warning'; Assert-NotSaid 'Not in it'
+        Invoke-Lc @('restore', $A, '--yes'); Assert-Exit 0 'restore'; Assert-NotSaid 'Warning: this'; Assert-NotSaid 'but without'
+    }
+}
 $Tests.own_services = {
     Use-Fresh
     Add-Container '"id": "bot", "service": "bot"'

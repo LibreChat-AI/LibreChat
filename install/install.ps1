@@ -106,7 +106,7 @@ $J = @{}
 $Lc = @{
     Dir = ''; Project = ''; Command = ''; Timeout = 180; Yes = $false; WithoutSafety = $false; ExitCode = 0
     Lock = $null; WorkDirs = @(); Spool = @{}; JournalLive = $false; Running = @(); Extra = @(); RestoreMode = 'new'
-    OldDirs = @(); CopyOf = ''; OldLock = ''; Paused = ''
+    OldDirs = @(); CopyOf = ''; OldLock = ''; Paused = ''; Apart = ''
 }
 
 function Write-Info { param([string]$Message) [Console]::Out.WriteLine($Message) }
@@ -1326,8 +1326,88 @@ function Assert-NextSetting {
 function Assert-Restored {
     param([string]$Stage, [string]$Override)
     $folder = if (Test-File (InFolder '.env')) { $Lc.Dir } else { $Stage }
-    Assert-NextSetting $folder @((Join-Path $Stage '.env'), (Join-Path $Stage 'docker-compose.yml'), (Join-Path $Stage 'docker-compose.pin.yml'), $Override)
+    $files = @((Join-Path $Stage '.env'), (Join-Path $Stage 'docker-compose.yml'), (Join-Path $Stage 'docker-compose.pin.yml'), $Override)
+    Assert-NextSetting $folder $files
+    $apart = Find-Apart $folder @files
+    if ($apart -eq '?') { Write-Info 'Warning: it is not known whether this restore puts back images and uploads. If your settings name other folders for them, put those back yourself.' }
+    elseif ($apart) { Write-Info "Warning: this restore does not put back $apart. Your settings keep them outside $($Lc.Dir). Put them back yourself." }
 }
+
+# Follows links in every part of a path, also the junctions of Windows.
+function Resolve-Link {
+    param([string]$Path, [int]$Depth = 0)
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $part = $full; $rest = ''
+    while ($part -and $Depth -lt 20) {
+        $item = Get-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+        $parent = Split-Path -Parent $part
+        if ($item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $item.Target) {
+            $target = [System.IO.Path]::Combine($parent, @($item.Target)[0])
+            return Resolve-Link $(if ($rest) { Join-Path $target $rest } else { $target }) ($Depth + 1)
+        }
+        $leaf = Split-Path -Leaf $part
+        $rest = if ($rest) { Join-Path $leaf $rest } else { $leaf }
+        $part = $parent
+    }
+    return $full
+}
+
+# Returns which of images and uploads LibreChat does not keep in this install, as Compose resolves these files in
+# this folder, or '?' when that is not known. A service of our own shows how Compose writes the right folders.
+# The output holds every key, so it stays in memory.
+function Find-Apart {
+    param([string]$Folder, [string]$EnvFile, [string]$Base, [string]$PinFile, [string]$Override)
+    $paths = [ordered]@{ images = '/app/client/public/images'; uploads = '/app/uploads' }
+    $file = Join-Path (New-WorkFolder) 'folders.yml'
+    Write-File $file "services:`n  librechat-folders:`n    image: none`n    volumes:`n      - ./images:$($paths.images)`n      - ./uploads:$($paths.uploads)`n"
+    $seen = Invoke-Docker (Get-ComposeArgument @('-f', $file, '--project-directory', $Folder, 'config') $EnvFile $Base $PinFile $Override)
+    if ($seen.ExitCode -ne 0) { return '?' }
+    $right = @{}; $mounts = @(); $top = ''; $service = ''; $key = ''; $source = ''
+    foreach ($line in ($seen.Text -split '\r?\n')) {
+        if ($line -match '^[^ ]') { $top = $line; continue }
+        if ($line -match '^  [^ ]') { $service = $line; continue }
+        if ($line -match '^    [^ -]') { $key = $line; continue }
+        if ($top -cne 'services:' -or $key -cne '    volumes:') { continue }
+        if ($line -match '^      - ') { $source = ''; $line = $line -replace '^      - ', '        ' }
+        if ($line -cmatch '^        source: (.*)$') { $source = $Matches[1] }
+        elseif ($line -cmatch '^        target: (.*?)/*$') {
+            if ($service -ceq '  librechat-folders:') { $right[$Matches[1]] = $source }
+            elseif ($service -ceq '  api:') { $mounts += , @($Matches[1], $source) }
+        }
+    }
+    $found = @()
+    foreach ($name in $paths.Keys) {
+        $path = $paths[$name]
+        if (-not $right[$path]) { return '?' }
+        $here = @($mounts | Where-Object { "$($_[0])/".StartsWith("$path/", [System.StringComparison]::Ordinal) })
+        $apart = @($here | Where-Object { $_[0] -ceq $path }).Count -eq 0
+        foreach ($mount in $here) {
+            $rest = $mount[0].Substring($path.Length)
+            if (-not $rest -and $mount[1] -ceq $right[$path]) { continue }
+            # The same folder can be written in another way, or reached through a link.
+            $place = $mount[1]
+            if ($place -match "^'") { $place = $place.Substring(1, $place.Length - 2).Replace("''", "'") }
+            elseif ($place -match '^"') {
+                $place = [regex]::Replace($place.Substring(1, $place.Length - 2), '\\(U[0-9A-Fa-f]{8}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|.)', {
+                        param($Escape)
+                        $code = $Escape.Groups[1].Value
+                        if ($code.Length -gt 1) { return [char]::ConvertFromUtf32([Convert]::ToInt32($code.Substring(1), 16)) }
+                        if ($code -ceq 't') { return "`t" }
+                        return $code
+                    })
+            }
+            $place = $place.Replace('$$', '$')
+            $same = @("$(Join-Path $Folder $name)$rest", "$(InFolder $name)$rest") | ForEach-Object { Resolve-Link $_ }
+            # PowerShell 5.1 throws on paths it cannot read. Those are never one of our own folders.
+            try { $own = [System.IO.Path]::IsPathRooted($place) -and (Resolve-Link $place) -in $same } catch { $own = $false }
+            if (-not $own) { $apart = $true }
+        }
+        if ($apart) { $found += $name }
+    }
+    return ($found -join ' and ')
+}
+
+function Find-InstalledApart { return (Find-Apart $Lc.Dir (InFolder '.env') (InFolder 'docker-compose.yml') (InFolder 'docker-compose.pin.yml') (Get-OverrideFile)) }
 
 function Assert-Space {
     param([string]$Path, [int64]$NeedMb, [string]$Minimum = $env:LIBRECHAT_BACKUP_MIN_FREE_MB)
@@ -1349,6 +1429,9 @@ function Assert-Savable {
         $odd = Get-ChildItem -LiteralPath (InFolder $dir) -Recurse -Force | Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint } | Select-Object -First 1
         if ($odd) { throw "Links cannot be backed up. Nothing was changed. Replace this one with a plain file: $($odd.FullName)" }
     }
+    $Lc.Apart = Find-InstalledApart
+    if ($Lc.Apart -eq '?') { Write-Info 'Warning: it is not known whether images and uploads will be in the backup. If your settings name other folders for them, save those separately.' }
+    elseif ($Lc.Apart) { Write-Info "Warning: $($Lc.Apart) will not be in the backup. Your settings keep them outside $($Lc.Dir). Save them separately." }
     return $pin
 }
 
@@ -1500,7 +1583,11 @@ function New-Archive {
     [System.IO.File]::Move($zip, $Path)
     Remove-WorkFolder $work
     Save-ArchiveNote $Path $sum
-    Write-Info "Archive is complete: $Path"
+    if (-not $Lc.Apart) { Write-Info "Archive is complete: $Path" } else {
+        Write-Info "Archive is written and checked: $Path"
+        if ($Lc.Apart -eq '?') { Write-Info 'It is not known whether images and uploads are in it. If your settings name other folders for them, save those separately.' }
+        else { Write-Info "Not in it: $($Lc.Apart). Save them separately." }
+    }
     return $sum
 }
 
@@ -1634,7 +1721,13 @@ function Start-Imported {
     }
     Remove-OldFile
     Clear-Journal
-    if (Test-StartedBundled $version "The data from $($J.BACKUP_PATH)") { Write-Info "LibreChat $version is running with the data from $($J.BACKUP_PATH)" }
+    if (Test-StartedBundled $version "The data from $($J.BACKUP_PATH)") {
+        $text = "LibreChat $version is running with the data from $($J.BACKUP_PATH)"
+        $apart = Find-InstalledApart
+        if ($apart -eq '?') { $text += ', but it is not known whether it uses the images and uploads from there' }
+        elseif ($apart) { $text += ", but without ${apart}: your settings keep them in another place" }
+        Write-Info $text
+    }
     Show-Safety
     if (Test-Safety) { Write-Info (Format-Run 'To bring that data back' (Format-RestoreLine $J.SAFETY_BACKUP ($J.FROM_VERSION -ne $J.TARGET_VERSION) ($J.BACKUP_OVERRIDE -eq '1'))) }
 }
