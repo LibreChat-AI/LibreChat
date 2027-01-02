@@ -1,4 +1,4 @@
-import type { ConfirmRunGrant, RunGrantView } from './types/runGrant';
+import type { ConfirmRunGrant, FollowAccess, KeepRunGrant, RunGrantView } from './types/runGrant';
 import { Constants, AgentCapabilities, splitMCPToolKey, buildServerNameAliases } from './config';
 import { MAX_RUN_GRANT_ITEM_LENGTH } from './types/runGrant';
 import { isActionTool, Tools } from './types/tools';
@@ -133,6 +133,21 @@ export function offeredItems(
   const resolve = (tool: string): string[] =>
     (SHARED[tool] ?? [tool]).map(find).find((items) => items.length > 0) ?? [tool];
   return [...new Set(asked.flatMap(resolve))];
+}
+
+/** Whether a follow decision keeps the trigger's stored grant, with or without a revision. */
+export function isKeepAccess(access: FollowAccess | undefined): access is 'keep' | KeepRunGrant {
+  return access === 'keep' || (typeof access === 'object' && access != null && 'keep' in access);
+}
+
+/** The grant revision a keep decision was made against, or `undefined` when omitted. */
+export function keepRevision(access: FollowAccess | undefined): string | undefined {
+  return typeof access === 'object' && access != null && 'keep' in access ? access.keep : undefined;
+}
+
+/** The grant confirmation carried by a decision, or `undefined` for `none` or keep. */
+export function grantChoice(access: FollowAccess | undefined): ConfirmRunGrant | undefined {
+  return typeof access === 'object' && access != null && !('keep' in access) ? access : undefined;
 }
 
 /** Everything a choice allows, as one list: also the tools it holds by their declared server. */

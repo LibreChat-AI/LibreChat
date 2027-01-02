@@ -139,6 +139,8 @@ export interface FollowChoiceProps extends AutomationRequest {
   allowed: readonly Agents.ToolApprovalDecisionType[];
   disabled: boolean;
   onDecide: (decision: Agents.ToolApprovalDecisionType | null, access?: FollowAccess) => void;
+  /** Whether the access view has been read, so "Always allow" waits for it. */
+  onReady?: (ready: boolean) => void;
 }
 
 /** Fields the ordinary chat resume sends so the server can rebuild the paused agent. */
