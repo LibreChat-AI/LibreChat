@@ -160,7 +160,6 @@ export const leavesIndexes = (): boolean => checksOnly;
 
 const NAMESPACE_NOT_FOUND = 26;
 const PERMANENT_INDEX_CODES = new Set([13, 67, 85, 86, 303]);
-const UNSUPPORTED_LIST_OPTION_CODES = new Set([2, 9, 59, 303, 40415]);
 const TRANSIENT_TOPOLOGY_CODES = new Set([
   6, 7, 89, 91, 189, 9001, 10107, 11600, 11602, 13435, 13436,
 ]);
@@ -168,6 +167,11 @@ const TRANSIENT_NETWORK_NAMES = new Set([
   'MongoNetworkError',
   'MongoNetworkTimeoutError',
   'MongoServerSelectionError',
+]);
+const CLOSED_CLIENT_NAMES = new Set([
+  'MongoClientClosedError',
+  'MongoNotConnectedError',
+  'MongoTopologyClosedError',
 ]);
 const warnedTtlDiffs = new Set<string>();
 
@@ -298,9 +302,16 @@ async function readCompletedIndexes(
         }
       } catch (error) {
         const code = (error as { code?: unknown } | null)?.code;
+        const errName = (error as { name?: unknown } | null)?.name;
         if (code === NAMESPACE_NOT_FOUND) return [];
-        if (typeof code === 'number' && UNSUPPORTED_LIST_OPTION_CODES.has(code)) continue;
-        throw error;
+        if (
+          isUnauthorizedIndexError(error) ||
+          isTransientTopologyError(error) ||
+          (typeof errName === 'string' && CLOSED_CLIENT_NAMES.has(errName))
+        ) {
+          throw error;
+        }
+        continue;
       }
     }
   }

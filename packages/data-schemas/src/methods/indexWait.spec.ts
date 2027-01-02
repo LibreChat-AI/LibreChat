@@ -1,14 +1,15 @@
+import net from 'node:net';
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createIndexGate, createOptionalIndexGate, createStartupIndexGate } from '~/utils/gate';
 import { eraseChannelPersistenceForUser, resolveChannelErasureConfig } from './channelErasure';
+import { createMongoCheckpointRepository, listCheckpointIndexes } from '~/checkpoints/mongo';
 import { createMCPAuthorizationFenceRetryStorage } from './mcpAuthorizationFenceRetry';
 import { collectionIndex, findMissingIndexes, settleIndexes } from '~/utils/retry';
 import { createOpenIDRefreshFlightMethods } from './openidRefreshFlight';
-import { createIndexGate, createOptionalIndexGate } from '~/utils/gate';
 import { createRefreshTokenBridgeMethods } from './refreshTokenBridge';
 import { createAgentTriggerDeliveryMethods } from './triggerDelivery';
-import { createMongoCheckpointRepository } from '~/checkpoints/mongo';
 import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { createGenerationFenceStorage } from './generationFence';
 import { createRestoreAdmissionStore } from './restoreAdmission';
@@ -806,23 +807,21 @@ describe('index build wait', () => {
   it('waits past 30s for a healthy startup build, recovers stuck init(), and retries deferred run storage', async () => {
     const Schedule = mongoose.models.Schedule;
     const origSchedule = Schedule.createIndexes.bind(Schedule);
-    let delayed = false;
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const wait75s = new Promise<void>((r) => setTimeout(r, 75_000));
     jest.spyOn(Schedule, 'createIndexes').mockImplementation(async () => {
-      if (!delayed) {
-        delayed = true;
-        await new Promise((r) => setTimeout(r, 45_000));
-      }
+      await wait75s;
       return origSchedule();
     });
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     await Promise.all([
       createScheduleMethods(mongoose).ensureScheduleIndexes(),
       (async () => {
-        for (let i = 0; i < 6; i++) await jest.advanceTimersByTimeAsync(10_000);
+        for (let i = 0; i < 9; i++) await jest.advanceTimersByTimeAsync(10_000);
         jest.useRealTimers();
       })(),
     ]);
     expect((await Schedule.diffIndexes()).toCreate).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/Still waiting.*last error:/));
 
     const stuck = new Promise<never>(() => undefined);
     for (const [name, run] of [
@@ -837,16 +836,12 @@ describe('index build wait', () => {
     ] as const) {
       const init = jest.spyOn(mongoose.models[name], 'init').mockReturnValue(stuck);
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      await Promise.all([
-        run(),
-        expireWait(init)
-          .then(() => jest.advanceTimersByTimeAsync(250))
-          .then(() => jest.useRealTimers()),
-      ]);
+      await Promise.all([run(), expireWait(init).then(() => jest.useRealTimers())]);
       expect((await mongoose.models[name].diffIndexes()).toCreate).toEqual([]);
       init.mockRestore();
     }
 
+    (logger.error as jest.Mock).mockClear();
     const conflict = new mongoose.mongo.MongoServerError({
       code: 40333,
       errmsg: 'index build in progress',
@@ -865,18 +860,48 @@ describe('index build wait', () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     expect(await run.findMissingRunStorage()).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('refuses an in-progress unique index in share creation and code 13 checks, then recovers on commit', async () => {
+  it('caps in-flight createIndexes at 2 on a held build, filters unfinished share/checkpoint indexes, and falls back on code 238', async () => {
     const replset = await MongoMemoryReplSet.create({
       replSet: { count: 1, args: ['--setParameter', 'enableTestCommands=1'] },
     });
     const rs = new mongoose.Mongoose();
-    await rs.connect(replset.getUri(), { autoIndex: false, autoCreate: false });
+    await rs.connect(replset.getUri(), {
+      autoIndex: false,
+      autoCreate: false,
+      monitorCommands: true,
+    });
     createModels(rs);
-    const admin = rs.connection.db!.admin();
+    const client = rs.connection.getClient();
+    const db = rs.connection.db!;
+    const admin = db.admin();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const onStart = (ev: { commandName: string }) => {
+      if (ev.commandName === 'createIndexes') {
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+      }
+    };
+    const onEnd = (ev: { commandName: string }) => {
+      if (ev.commandName === 'createIndexes') inFlight = Math.max(0, inFlight - 1);
+    };
+    client.on('commandStarted', onStart);
+    client.on('commandSucceeded', onEnd);
+    client.on('commandFailed', onEnd);
     let bgBuild: Promise<unknown> | undefined;
+    let cpBuild: Promise<unknown> | undefined;
     try {
+      await rs.models.Schedule.collection.insertOne({ scheduleId: 'seed' });
+      await admin.command({ configureFailPoint: 'hangAfterStartingIndexBuild', mode: 'alwaysOn' });
+      const ensureSchedule = createStartupIndexGate(() => rs.models.Schedule)({ buildWaitMs: 100 });
+      await new Promise((r) => setTimeout(r, 2_200));
+      await admin.command({ configureFailPoint: 'hangAfterStartingIndexBuild', mode: 'off' });
+      await ensureSchedule;
+      expect(maxInFlight).toBe(2);
+
       await rs.models.Conversation.create({
         conversationId: 'share-conv',
         title: 'S',
@@ -892,14 +917,23 @@ describe('index build wait', () => {
       });
       const SharedLink = rs.models.SharedLink;
       await SharedLink.collection.insertOne({ user: userId, claim: 'seed' });
+      await db
+        .collection('cp_inprog')
+        .insertOne({ thread_id: 't1', checkpoint_ns: 'ns', checkpoint_id: '1' });
 
       await admin.command({ configureFailPoint: 'hangAfterStartingIndexBuild', mode: 'alwaysOn' });
       bgBuild = SharedLink.collection.createIndex(CLAIM_INDEX, CLAIM_INDEX_OPTIONS);
+      const [cpIdx] = listCheckpointIndexes(db, {
+        checkpointCollectionName: 'cp_inprog',
+        checkpointWritesCollectionName: 'cp_inprog_writes',
+      });
+      cpBuild = cpIdx.createIndexes();
       await new Promise((r) => setTimeout(r, 300));
 
       const shares = createShareMethods(rs);
       await expect(shares.createSharedLink(userId, 'share-conv')).rejects.toThrow();
       expect(await SharedLink.countDocuments({ conversationId: 'share-conv' })).toBe(0);
+      expect(await findMissingIndexes(cpIdx)).toHaveLength(1);
 
       const claimModel = collectionIndex(
         'sharedlinks.user_1_claim_1',
@@ -915,19 +949,102 @@ describe('index build wait', () => {
       await expect(settleIndexes(claimModel)).rejects.toMatchObject({ code: 13 });
 
       await admin.command({ configureFailPoint: 'hangAfterStartingIndexBuild', mode: 'off' });
-      await bgBuild;
+      await Promise.all([bgBuild, cpBuild]);
       await expect(settleIndexes(claimModel)).resolves.toBeUndefined();
+      expect(await findMissingIndexes(cpIdx)).toEqual([]);
       spy13.mockRestore();
       await expect(shares.createSharedLink(userId, 'share-conv')).resolves.toMatchObject({
         conversationId: 'share-conv',
       });
+
+      const cmdSpy = jest
+        .spyOn(db, 'command')
+        .mockRejectedValue(
+          new mongoose.mongo.MongoServerError({ code: 238, errmsg: 'not implemented' }),
+        );
+      expect(await findMissingIndexes(cpIdx)).toEqual([]);
+      cmdSpy.mockRestore();
     } finally {
+      client.off('commandStarted', onStart);
+      client.off('commandSucceeded', onEnd);
+      client.off('commandFailed', onEnd);
       await admin
         .command({ configureFailPoint: 'hangAfterStartingIndexBuild', mode: 'off' })
         .catch(() => undefined);
-      await bgBuild?.catch(() => undefined);
+      await Promise.allSettled([bgBuild, cpBuild]);
       await rs.disconnect();
       await replset.stop();
+    }
+  }, 30_000);
+
+  it('continues deferred runStorage retries after a temporary disconnect and reconnect', async () => {
+    const target = new URL(mongoServer.getUri());
+    const sockets = new Set<net.Socket>();
+    let allow = true;
+    const proxy = net.createServer((sock) => {
+      if (!allow) {
+        sock.destroy();
+        return;
+      }
+      const upstream = net.connect(Number(target.port), target.hostname);
+      sockets.add(sock);
+      sockets.add(upstream);
+      sock.pipe(upstream);
+      upstream.pipe(sock);
+      const clean = () => {
+        sockets.delete(sock);
+        sockets.delete(upstream);
+        sock.destroy();
+        upstream.destroy();
+      };
+      sock.on('error', clean);
+      upstream.on('error', clean);
+      sock.on('close', clean);
+      upstream.on('close', clean);
+    });
+    await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+    const port = (proxy.address() as net.AddressInfo).port;
+    const m = new mongoose.Mongoose();
+    await m.connect(
+      `mongodb://127.0.0.1:${port}/proxy_reconnect?directConnection=true&serverSelectionTimeoutMS=2000&heartbeatFrequencyMS=500`,
+      { autoIndex: false, autoCreate: false },
+    );
+    createModels(m);
+    try {
+      const conflict = new mongoose.mongo.MongoServerError({
+        code: 40333,
+        errmsg: 'index build in progress',
+      });
+      const orig = m.models.ResourceLock.createIndexes.bind(m.models.ResourceLock);
+      let fail = true;
+      jest
+        .spyOn(m.models.ResourceLock, 'createIndexes')
+        .mockImplementation(async () => (fail ? Promise.reject(conflict) : orig()));
+      const run = createRunStorageMethods(m);
+      await run.buildRunStorage();
+
+      const disconnected = new Promise<void>((r) => m.connection.once('disconnected', r));
+      allow = false;
+      for (const s of sockets) s.destroy();
+      await disconnected;
+      expect(m.connection.readyState).toBe(0);
+
+      await new Promise((r) => setTimeout(r, 250));
+      fail = false;
+      allow = true;
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        if (m.connection.readyState === 1 && (await run.findMissingRunStorage()).length === 0) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(await run.findMissingRunStorage()).toEqual([]);
+    } finally {
+      allow = true;
+      for (const s of sockets) s.destroy();
+      await m.disconnect().catch(() => undefined);
+      await new Promise<void>((r) => proxy.close(() => r()));
     }
   }, 30_000);
 

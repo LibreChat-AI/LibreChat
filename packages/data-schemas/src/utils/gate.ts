@@ -87,11 +87,18 @@ export function createIndexGate(
     if (replaced) {
       replacements += 1;
     }
-    const stuckMs = Math.min((buildWaitMs ?? waitMs) * 2 ** replacements, MAX_STUCK_BUILD_MS);
+    const stuckMs =
+      buildWaitMs === Infinity
+        ? Infinity
+        : Math.min((buildWaitMs ?? waitMs) * 2 ** replacements, MAX_STUCK_BUILD_MS);
     stuckAt = Date.now() + stuckMs;
     currentStuckMs = stuckMs;
     /** A replaced build must stop polling for a peer's build, or the loops would pile up. */
-    const settings = { peerBuildDeadlineMs: buildWaitMs ?? stuckMs, ...options };
+    const fallbackDeadline = Number.isFinite(stuckMs) ? stuckMs : 0;
+    const settings = {
+      peerBuildDeadlineMs: Number.isFinite(buildWaitMs) ? buildWaitMs : fallbackDeadline,
+      ...options,
+    };
     let running: Promise<void>;
     /** Mongoose memoizes `init()`, so once a build has stalled, waiting for it would hang again. */
     if (replacements === 0) {
@@ -159,38 +166,62 @@ export function createIndexGate(
   };
 }
 
-/** Waits until indexes exist or fail permanently, replacing hung attempts and backing off transient faults. */
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** Waits until indexes exist or fail permanently: replaces once past a stuck init(), then awaits that attempt. */
 export async function waitForIndexGate(
   gate: (wait?: IndexWait) => Promise<void>,
   getLabel: () => string,
   {
     buildWaitMs = INDEX_WAIT_MS,
+    alreadyStalled = false,
     shouldStop,
+    beforeRetry,
     unrefTimers = false,
-  }: { buildWaitMs?: number; shouldStop?: () => boolean; unrefTimers?: boolean } = {},
+  }: {
+    buildWaitMs?: number;
+    alreadyStalled?: boolean;
+    shouldStop?: () => boolean;
+    beforeRetry?: () => Promise<void>;
+    unrefTimers?: boolean;
+  } = {},
 ): Promise<void> {
   const startedAt = Date.now();
   let lastLogAt = startedAt;
-  let stalls = 0;
+  let replaced = alreadyStalled;
   let transientAttempts = 0;
 
   while (!shouldStop?.()) {
+    if (beforeRetry) await beforeRetry();
+    if (shouldStop?.()) return;
+    const waitMs = replaced ? Math.min(buildWaitMs * 6, STARTUP_LOG_INTERVAL_MS) : buildWaitMs;
     try {
-      await gate({ waitMs: Math.min(buildWaitMs * 2 ** stalls, MAX_STUCK_BUILD_MS), buildWaitMs });
+      await gate({ waitMs, buildWaitMs: replaced ? Infinity : buildWaitMs });
       return;
     } catch (error) {
-      if (!isRetryableIndexFailure(error)) throw error;
+      if (!isRetryableIndexFailure(error)) {
+        if (!shouldStop?.()) {
+          logger.error(
+            `[indexGate] Indexes for ${getLabel()} failed permanently: ${errorText(error)}`,
+          );
+        }
+        throw error;
+      }
       if (shouldStop?.()) return;
       const now = Date.now();
       if (now - lastLogAt >= STARTUP_LOG_INTERVAL_MS) {
         lastLogAt = now;
         logger.warn(
-          `[indexGate] Still waiting for indexes of ${getLabel()} (${Math.round((now - startedAt) / 1000)}s elapsed)`,
+          `[indexGate] Still waiting for indexes of ${getLabel()} (${Math.round((now - startedAt) / 1000)}s elapsed; last error: ${errorText(error)})`,
         );
       }
-      const attempt = error instanceof IndexesNotReadyError ? ++stalls : ++transientAttempts;
+      if (error instanceof IndexesNotReadyError) {
+        replaced = true;
+        continue;
+      }
       const delayMs = Math.min(
-        STARTUP_BACKOFF_BASE_MS * 2 ** (attempt - 1),
+        STARTUP_BACKOFF_BASE_MS * 2 ** transientAttempts++,
         STARTUP_BACKOFF_MAX_MS,
       );
       await new Promise<void>((resolve) => {
@@ -206,7 +237,11 @@ export function createStartupIndexGate(
   models: () => Indexed | Indexed[],
   options: IndexBuildOptions = {},
 ): (wait?: { buildWaitMs?: number }) => Promise<void> {
-  const gate = createIndexGate(models, { peerBuildDeadlineMs: 0, ...options });
+  const gate = createIndexGate(models, {
+    peerBuildDeadlineMs: 0,
+    logPermanentFailure: false,
+    ...options,
+  });
   const getLabel = () =>
     [models()]
       .flat()
