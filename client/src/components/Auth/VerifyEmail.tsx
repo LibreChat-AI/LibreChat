@@ -10,7 +10,7 @@ import {
   useResendVerificationEmail,
   useConfirmEmailChangeMutation,
 } from '~/data-provider';
-import { getResponseErrorCode } from '~/utils';
+import { getResponseErrorCode, manualLoginPath } from '~/utils';
 import { useLocalize } from '~/hooks';
 import AuthStatus from './Status';
 import AuthShell from './Shell';
@@ -39,19 +39,22 @@ function VerifyEmail() {
   const userId = useMemo(() => params.get('userId') || '', [params]);
   const isEmailChange = useMemo(() => params.get('type') === 'email-change', [params]);
 
-  const countdownRedirect = useCallback(() => {
-    setCountdown(3);
-    const timer = setInterval(() => {
-      setCountdown((prevCountdown) => {
-        if (prevCountdown <= 1) {
-          clearInterval(timer);
-          navigate('/c/new', { replace: true });
-          return 0;
-        }
-        return prevCountdown - 1;
-      });
-    }, 1000);
-  }, [navigate]);
+  const countdownRedirect = useCallback(
+    (target = '/c/new') => {
+      setCountdown(3);
+      const timer = setInterval(() => {
+        setCountdown((prevCountdown) => {
+          if (prevCountdown <= 1) {
+            clearInterval(timer);
+            navigate(target, { replace: true });
+            return 0;
+          }
+          return prevCountdown - 1;
+        });
+      }, 1000);
+    },
+    [navigate],
+  );
 
   const verifyEmailMutation = useVerifyEmailMutation({
     onSuccess: () => {
@@ -105,7 +108,7 @@ function VerifyEmail() {
   const resendEmailMutation = useResendVerificationEmail({
     onSuccess: () => {
       setOutcome({ icon: Mail, title: 'com_auth_email_resent_success' });
-      countdownRedirect();
+      countdownRedirect(manualLoginPath());
     },
     onError: () => {
       setOutcome({ icon: MailX, title: 'com_auth_email_resent_failed' });
@@ -208,7 +211,7 @@ function VerifyEmail() {
       >
         {retryable && actionButton('com_auth_try_again', retryVerification)}
         {verifyEmailMutation.isSuccess &&
-          actionButton('com_auth_continue', () => navigate('/c/new', { replace: true }))}
+          actionButton('com_auth_continue', () => navigate(manualLoginPath(), { replace: true }))}
         {canResend &&
           !redirecting &&
           actionButton(

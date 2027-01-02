@@ -325,7 +325,7 @@ async function writeStorageState(env, storagePath) {
     });
 
     await page.goto(baseURL, { timeout });
-    await register(page, user, conversationURL, timeout);
+    await register(page, user, loginURL, timeout);
     /** Registering opens no session, so the state to save comes from signing in. */
     await page.goto(loginURL, { timeout });
     await login(page, user);

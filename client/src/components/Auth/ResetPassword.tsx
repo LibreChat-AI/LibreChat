@@ -8,12 +8,12 @@ import { useResetPasswordMutation } from 'librechat-data-provider/react-query';
 import {
   CREDENTIAL_RETIREMENT_INCOMPLETE_CODE,
   INVALID_RESET_TOKEN_CODE,
-  loginPage,
 } from 'librechat-data-provider';
 import type { TResetPassword } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
-import AuthStatus, { AuthLink } from './Status';
+import AuthStatus, { SignInLink } from './Status';
 import { ErrorMessage } from './ErrorMessage';
+import { manualLoginPath } from '~/utils';
 import { useLocalize } from '~/hooks';
 import AuthField from './AuthField';
 
@@ -70,7 +70,7 @@ function ResetPassword() {
           </Alert>
         )}
         <Button
-          onClick={() => navigate('/login')}
+          onClick={() => navigate(manualLoginPath())}
           variant="submit"
           size="auth"
           shape="soft"
@@ -100,7 +100,7 @@ function ResetPassword() {
           {localize('com_auth_send_new_link')}
         </Button>
         <div className="mt-3">
-          <AuthLink href={loginPage()}>{localize('com_auth_back_to_sign_in')}</AuthLink>
+          <SignInLink>{localize('com_auth_back_to_sign_in')}</SignInLink>
         </div>
       </AuthStatus>
     );

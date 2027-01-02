@@ -458,7 +458,7 @@ describe('AuthContextProvider: login onError redirect handling', () => {
       mockCapturedLoginOptions.onError({ message: 'Invalid credentials' });
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fabc123', {
+    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect=false&redirect_to=%2Fc%2Fabc123', {
       replace: true,
     });
   });
@@ -472,7 +472,7 @@ describe('AuthContextProvider: login onError redirect handling', () => {
       mockCapturedLoginOptions.onError({ message: 'Invalid credentials' });
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/login', { replace: true });
+    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect=false', { replace: true });
   });
 
   it('drops redirect_to when it points to /login (recursive redirect prevention)', () => {
@@ -484,17 +484,17 @@ describe('AuthContextProvider: login onError redirect handling', () => {
       mockCapturedLoginOptions.onError({ message: 'Invalid credentials' });
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/login', { replace: true });
+    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect=false', { replace: true });
   });
 
-  it('navigates to plain /login when no redirect_to param exists', () => {
+  it('navigates to manual /login when no redirect_to param exists', () => {
     renderProvider();
 
     act(() => {
       mockCapturedLoginOptions.onError({ message: 'Server error' });
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/login', { replace: true });
+    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect=false', { replace: true });
   });
 
   it.each(['auth_cross_origin', 'TWO_FACTOR_FEDERATED_LOGIN_BLOCKED'])(
@@ -849,6 +849,20 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
   it('keeps a required setup route mounted when refresh fails after reload', () => {
     window.history.replaceState({}, '', '/login/2fa/setup');
     persistTwoFactorSetupToken('setup-token');
+    renderProviderLive();
+    const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onError: (error: Error) => void },
+    ];
+
+    act(() => refreshOptions.onError(new Error('No refresh session')));
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/login/2fa/setup');
+  });
+
+  it('keeps the expired required setup screen mounted when refresh fails without a setup token', () => {
+    window.history.replaceState({}, '', '/login/2fa/setup');
     renderProviderLive();
     const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
       unknown,

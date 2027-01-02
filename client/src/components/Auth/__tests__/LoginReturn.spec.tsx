@@ -2,15 +2,22 @@
  * @jest-environment @happy-dom/jest-environment
  */
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import axios from 'axios';
 import { interfaceSchema } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TStartupConfig } from 'librechat-data-provider';
+import { requireManualSignIn, resumeAutoSignIn } from '~/utils/logout';
+import TwoFactorSetupScreen from '../TwoFactorSetupScreen';
+import RequestPasswordReset from '../RequestPasswordReset';
 import { SESSION_KEY } from '~/utils/redirect';
+import ResetPassword from '../ResetPassword';
+import Registration from '../Registration';
 import SocialButton from '../SocialButton';
 import Login from '../Login';
 
-let mockConfig: Partial<TStartupConfig>;
+let mockConfig: Partial<TStartupConfig> | undefined;
 const mockSetError = jest.fn();
 
 jest.mock('react-router-dom', () => ({
@@ -21,9 +28,22 @@ jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: jest.fn() }),
 }));
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  useAuthContext: () => ({
+    error: undefined,
+    setError: mockSetError,
+    login: jest.fn(),
+    completeAuthentication: jest.fn(),
+  }),
+}));
 jest.mock('~/hooks/AuthContext', () => ({
-  useAuthContext: () => ({ error: undefined, setError: mockSetError, login: jest.fn() }),
+  useAuthContext: () => ({
+    error: undefined,
+    setError: mockSetError,
+    login: jest.fn(),
+    completeAuthentication: jest.fn(),
+  }),
 }));
 jest.mock('../LoginForm', () => () => null);
 jest.mock('~/components/Brand/Logo', () => () => null);
@@ -52,7 +72,7 @@ it('persists the setup destination before an OAuth provider navigation', async (
       <SocialButton
         id="google"
         enabled
-        serverDomain={mockConfig.serverDomain}
+        serverDomain={mockConfig?.serverDomain}
         oauthPath="google"
         label="Google"
         Icon={() => null}
@@ -287,5 +307,148 @@ it('stays on login while a provider sign-out is pending', () => {
     expect(window.location.pathname).toBe('/librechat/login');
   } finally {
     localStorage.removeItem('logoutPending');
+  }
+});
+
+it('waits on login when another tab signs out before startup config arrives, and stays manual once cleared', () => {
+  mockConfig = undefined;
+  try {
+    const { rerender } = render(
+      <MemoryRouter initialEntries={[entry]}>
+        <Login />
+      </MemoryRouter>,
+    );
+    requireManualSignIn();
+    mockConfig = {
+      serverDomain: 'http://localhost:3080/librechat',
+      emailLoginEnabled: true,
+      openidLoginEnabled: true,
+      openidAutoRedirect: true,
+      openidLabel: 'OpenID',
+    };
+    rerender(
+      <MemoryRouter initialEntries={[entry]}>
+        <Login />
+      </MemoryRouter>,
+    );
+    expect(window.location.pathname).toBe('/librechat/login');
+    expect(screen.getByRole('link', { name: 'OpenID' })).toBeInTheDocument();
+
+    resumeAutoSignIn(true);
+    mockConfig = { ...mockConfig };
+    rerender(
+      <MemoryRouter initialEntries={[entry]}>
+        <Login />
+      </MemoryRouter>,
+    );
+    expect(window.location.pathname).toBe('/librechat/login');
+  } finally {
+    resumeAutoSignIn(true);
+  }
+});
+
+it('returns to the waiting sign-in page from password reset, registration, and required two-factor setup', async () => {
+  const originalAdapter = axios.defaults.adapter;
+  axios.defaults.adapter = async (config) => ({
+    data: { message: 'ok' },
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config,
+  });
+  const autoConfig: Partial<TStartupConfig> = {
+    serverDomain: 'http://localhost:3080/librechat',
+    emailLoginEnabled: true,
+    emailEnabled: true,
+    registrationEnabled: true,
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    openidLabel: 'OpenID',
+  };
+  const openRouter = (initial: string, element: React.ReactElement) => {
+    window.history.replaceState({}, '', '/librechat/start');
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    return render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[initial]}>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/forgot-password" element={element} />
+            <Route path="/register" element={element} />
+            <Route path="/reset-password" element={element} />
+            <Route path="/login/2fa/setup" element={element} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+  const expectWaitingLogin = () => {
+    expect(window.location.pathname).not.toBe('/librechat/oauth/openid');
+    expect(screen.queryByRole('link', { name: 'com_auth_other_ways' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'OpenID' })).toBeInTheDocument();
+  };
+  const followLink = (href: string | null) => {
+    expect(href).toBeTruthy();
+    const url = new URL(href!, 'http://localhost:3080');
+    window.history.replaceState({}, '', '/librechat/login');
+    const view = render(
+      <MemoryRouter initialEntries={[`${url.pathname}${url.search}`]}>
+        <Login />
+      </MemoryRouter>,
+    );
+    expectWaitingLogin();
+    view.unmount();
+  };
+
+  try {
+    mockConfig = autoConfig;
+
+    // 1. Forgot password link back to sign in
+    const forgot = openRouter('/forgot-password', <RequestPasswordReset />);
+    const forgotHref = screen
+      .getByRole('link', { name: 'com_auth_back_to_sign_in' })
+      .getAttribute('href');
+    forgot.unmount();
+    followLink(forgotHref);
+
+    // 2. Registration sign-in link
+    const reg = openRouter('/register', <Registration />);
+    const regHref = screen.getByRole('link', { name: 'com_auth_sign_in' }).getAttribute('href');
+    reg.unmount();
+    followLink(regHref);
+
+    // 3. Registration closed button back to sign in
+    mockConfig = { ...autoConfig, registrationEnabled: false };
+    const closed = openRouter('/register', <Registration />);
+    fireEvent.click(screen.getByRole('button', { name: 'com_auth_back_to_sign_in' }));
+    expectWaitingLogin();
+    closed.unmount();
+
+    // 4. After password reset button to sign in
+    mockConfig = autoConfig;
+    const reset = openRouter('/reset-password?token=t&userId=u', <ResetPassword />);
+    fireEvent.change(screen.getByLabelText('com_auth_password_new'), {
+      target: { value: 'NewPassword123!' },
+    });
+    fireEvent.change(screen.getByLabelText('com_auth_password_confirm'), {
+      target: { value: 'NewPassword123!' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_auth_submit_registration' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_auth_sign_in' }));
+    expectWaitingLogin();
+    reset.unmount();
+
+    // 5. Required 2FA setup (expired / missing token) back to sign in, keeping safe redirect_to
+    sessionStorage.clear();
+    const setup = openRouter(
+      `/login/2fa/setup?redirect_to=${encodeURIComponent(destination)}`,
+      <TwoFactorSetupScreen />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_auth_back_to_sign_in' }));
+    await waitFor(() => expectWaitingLogin());
+    expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
+    setup.unmount();
+  } finally {
+    axios.defaults.adapter = originalAdapter;
   }
 });

@@ -81,7 +81,7 @@ async function authenticate(config: FullConfig, user: User) {
     console.log('🤖: ✔️  localStorage: set Nav as Visible', storageState);
 
     await page.goto(baseURL, { timeout });
-    await register(page, user, conversationURL);
+    await register(page, user, loginURL);
     console.log('🤖: ✔️  user successfully registered');
 
     await page.goto(loginURL, { timeout });

@@ -2,13 +2,12 @@ import { useState } from 'react';
 import { Mail } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { useOutletContext } from 'react-router-dom';
-import { loginPage } from 'librechat-data-provider';
 import { FieldMessage, Spinner, Button, Alert } from '@librechat/client';
 import { useRequestPasswordResetMutation } from 'librechat-data-provider/react-query';
 import type { TRequestPasswordReset } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import { AUTH_EMAIL_MAX_LENGTH } from '~/utils/email';
-import AuthStatus, { AuthLink } from './Status';
+import AuthStatus, { SignInLink } from './Status';
 import { useLocalize } from '~/hooks';
 import AuthField from './AuthField';
 
@@ -38,7 +37,7 @@ function RequestPasswordReset() {
     return null;
   }
 
-  const back = <AuthLink href={loginPage()}>{localize('com_auth_back_to_sign_in')}</AuthLink>;
+  const back = <SignInLink>{localize('com_auth_back_to_sign_in')}</SignInLink>;
 
   if (!startupConfig.emailEnabled) {
     return (

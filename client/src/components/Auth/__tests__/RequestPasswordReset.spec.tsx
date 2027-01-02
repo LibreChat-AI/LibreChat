@@ -54,7 +54,10 @@ describe('RequestPasswordReset', () => {
     );
     expect(screen.queryByRole('form')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/login');
+    expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute(
+      'href',
+      '/login?redirect=false',
+    );
     expect(screen.queryByText(/reset link is on its way/)).not.toBeInTheDocument();
     expect(mockMutate).not.toHaveBeenCalled();
     expect(mockSetHeaderText).not.toHaveBeenCalled();
@@ -89,7 +92,7 @@ describe('RequestPasswordReset', () => {
       expect(screen.getAllByRole('link')).toHaveLength(1);
       expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute(
         'href',
-        '/login',
+        '/login?redirect=false',
       );
     },
   );
