@@ -196,8 +196,8 @@ export function createConfig(
         ...(shown && { maxPerUser: 1_000_000 }),
       },
     }),
-    /* And more in a minute than a person may. */
-    ...(shown && { rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } } }),
+    /* A test file uploads more, all for one person, than a person may. */
+    rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } },
     ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
     ...(bounded && {
       memory: {
@@ -411,7 +411,7 @@ export function createConfig(
         sessionSend: true,
         /* With approvals on, the results of a batch are passed on together. */
         toolApproval: {
-          enabled: !exhibits,
+          enabled: !exhibits || code,
           mode: 'bypass',
           ask: [
             'mcp:plain:guarded',

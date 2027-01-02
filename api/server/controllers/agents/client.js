@@ -109,6 +109,8 @@ const {
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
   stampPausedCalls,
+  settleAttachmentError,
+  listRunFiles,
   locateToolInputs,
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
@@ -3685,6 +3687,7 @@ class AgentClient extends BaseClient {
     if (resumeModelParameters) {
       resumeContext.model_parameters = resumeModelParameters;
     }
+    resumeContext.fileIds = listRunFiles(this);
     stampPausedCalls(this, interrupt.payload);
     const reachableAgents = collectReachableAgents([
       this.options.agent,
@@ -4750,6 +4753,7 @@ class AgentClient extends BaseClient {
    * @param {Array<{callId: string, agentId: string, position?: number}>} [params.pendingQuestions]
    * @param {string} [params.questionAgentId] - the owner saved with the question
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
+   * @param {string[]} [params.pausedFileIds] - the files the run had when it paused
    * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
    * @param {import('@librechat/data-schemas').ICompactionSemanticIndexProjection} [params.compactionSemanticIndex]
@@ -4773,6 +4777,7 @@ class AgentClient extends BaseClient {
     discoveredToolNames,
     authoredSkills,
     invokedSkills,
+    pausedFileIds,
     turnContextPin,
     activityPhaseSnapshot,
     compactionSemanticIndex,
@@ -4784,6 +4789,7 @@ class AgentClient extends BaseClient {
     );
     /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
     this.invokedSkillNames = invokedSkills;
+    this.pausedFileIds = pausedFileIds;
     this.turnContextPin = turnContextPin;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
@@ -4928,6 +4934,7 @@ class AgentClient extends BaseClient {
           checkpointNamespace: this.checkpointNamespace,
           agents,
           files: [...modelBoundAgentFiles, ...dynamicToolContexts],
+          pausedFileIds,
         },
         {
           getAgentCheckpointer,
@@ -4941,6 +4948,7 @@ class AgentClient extends BaseClient {
         ...resumeContentProjection.resolvedFiles,
       ];
       const checkpointFileIds = collectFileIds(resumeContentProjection.checkpointFiles);
+      this.checkpointFileIds = checkpointFileIds;
       const modelBoundRequestFiles = AgentClient.prototype.getModelBoundAttachmentsForEndpoint.call(
         this,
         requestFiles,
@@ -5310,16 +5318,7 @@ class AgentClient extends BaseClient {
       });
       settleA2AAnswer(this.run, this.contentParts);
     } catch (err) {
-      if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
-        logger.warn(
-          '[api/server/controllers/agents/client.js #resumeCompletion] Attachment rejected',
-          {
-            conversationId: this.conversationId,
-            ...getSafeErrorMetadata(err),
-          },
-        );
-        throw err;
-      }
+      if (settleAttachmentError(err, this.contentParts, this.conversationId)) return;
       if (isContentFilterError(err)) {
         logger.warn(
           '[api/server/controllers/agents/client.js #resumeCompletion] Blocked by content policy',

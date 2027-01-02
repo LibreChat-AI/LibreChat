@@ -548,8 +548,15 @@ describe('assertResumeRuntimeContentAllowed', () => {
     );
   });
 
-  it('rejects a checkpoint file reference that can no longer be hydrated', async () => {
+  it.each([
+    ['is gone', []],
+    [
+      'is being deleted',
+      [{ file_id: 'deleted-file', storageOperations: { deletionPending: true } }],
+    ],
+  ])('rejects a checkpoint file reference whose file %s', async (_name, files) => {
     const dependencies = createDependencies();
+    dependencies.getFiles.mockResolvedValue(files);
     dependencies.getAgentCheckpointer.mockResolvedValue({
       getTuple: jest.fn().mockResolvedValue({
         checkpoint: {
@@ -566,6 +573,24 @@ describe('assertResumeRuntimeContentAllowed', () => {
       name: 'AttachmentObjectNotFoundError',
       fileId: 'deleted-file',
     });
+  });
+
+  it.each([
+    ['goes on without a file that was gone before the run paused', [], undefined],
+    ['refuses a file it had, though no message names it any more', ['trashed'], 'trashed'],
+  ])('with the list of a pause, %s', async (_name, pausedFileIds, fileId) => {
+    const dependencies = createDependencies();
+    dependencies.getAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: {
+          channel_values: { messages: [{ role: 'human', files: [{ file_id: 'long-gone' }] }] },
+        },
+      }),
+    });
+    const input = { ...createInput({}), pausedFileIds };
+    const result = assertResumeRuntimeContentAllowed(input, dependencies);
+    if (fileId) await expect(result).rejects.toMatchObject({ fileId });
+    else await expect(result).resolves.toMatchObject({ checkpointFiles: [] });
   });
 
   it('checks initialized agent content without loading checkpoint history', async () => {

@@ -61,6 +61,7 @@ function errorCopy(): Record<string, string> {
       'com_error_code_interpreter_spreadsheet_unavailable',
     [ErrorTypes.STREAM_EXPIRED]: 'com_error_stream_expired',
     [ErrorTypes.SUBSCRIPTION_RUN_REFUSED]: 'com_error_subscription_run_refused',
+    [ErrorTypes.FILE_UNAVAILABLE]: 'com_error_file_unavailable',
     [ErrorTypes.MODEL_STREAM_CLOSED]: 'com_error_model_stream_closed',
     [ErrorTypes.MODEL_STREAM_STALLED]: 'com_error_model_stream_stalled',
     [ErrorTypes.COMPACTION_FAILED]: 'com_error_compaction_failed',

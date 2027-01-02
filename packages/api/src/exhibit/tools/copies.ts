@@ -15,9 +15,12 @@ type Copied = { ok: true; files: ImportedFile[] } | { ok: false; error: ToolErro
 export const countCopies = ({ from_attachments = [], from_workspace = [] }: CopyArgs): number =>
   from_attachments.length + from_workspace.length;
 
-const fail = (faults: readonly ImportFault[]): Copied => ({
+const NOT_KEPT =
+  'No file was copied. Correct every file listed here and send the change again. A file that is not found may have been over the size limit: such files are not kept, and the result of the code that made them names them.';
+
+const fail = (faults: readonly ImportFault[], message?: string): Copied => ({
   ok: false,
-  error: { code: 'import_failed', files: faults },
+  error: { code: 'import_failed', files: faults, ...(message && { message }) },
 });
 
 /**
@@ -64,9 +67,12 @@ export async function copyFiles(
       timeoutMs,
     });
     if (!read.ok) {
-      return read.faults
-        ? fail(read.faults)
-        : { ok: false, error: { code: 'workspace_unavailable' } };
+      if (!read.faults) return { ok: false, error: { code: 'workspace_unavailable' } };
+      /** A lasting sandbox keeps large files. */
+      const isLost =
+        sources.workspace.executionProfile === 'default' &&
+        read.faults.some(({ code }) => code === 'file_not_found');
+      return fail(read.faults, isLost ? NOT_KEPT : undefined);
     }
     files.push(...read.files);
   }

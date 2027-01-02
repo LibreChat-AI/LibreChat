@@ -17,6 +17,7 @@ export * from './byom';
 export * from './modes';
 export * from './controller';
 export * from './metadata';
+export * from './missing';
 export * from './capture';
 export * from './context';
 export * from './skills';
