@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Local Agent Workbench</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+      }
+      main {
+        max-width: 760px;
+        margin: auto;
+      }
+      h1 {
+        font-size: 1.15rem;
+        margin: 0 0 8px;
+      }
+      h2 {
+        font-size: 1rem;
+        margin: 16px 0 8px;
+      }
+      p,
+      li {
+        font-size: 0.9rem;
+        line-height: 1.45;
+      }
+      .panel {
+        border: 1px solid GrayText;
+        border-radius: 8px;
+        padding: 12px;
+        margin: 12px 0;
+      }
+      .label {
+        font-weight: 600;
+      }
+      .mono {
+        font-family: ui-monospace, monospace;
+        overflow-wrap: anywhere;
+      }
+      .pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .muted {
+        opacity: 0.8;
+      }
+      mark {
+        background-color: #ffde8a;
+        color: #242424;
+      }
+      textarea {
+        box-sizing: border-box;
+        display: block;
+        width: 100%;
+        margin-top: 8px;
+        min-height: 110px;
+        font:
+          0.8rem ui-monospace,
+          monospace;
+      }
+      button {
+        padding: 0.5em 0.9em;
+        border-radius: 6px;
+        cursor: pointer;
+        margin-top: 8px;
+      }
+      button:disabled {
+        cursor: not-allowed;
+      }
+      label {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        font-size: 0.9rem;
+      }
+      dt {
+        font-weight: 600;
+        font-size: 0.85rem;
+      }
+      dd {
+        margin: 0 0 8px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Local Agent Workbench</h1>
+      <p class="muted" role="status" id="status">Waiting for the tool result…</p>
+      <section id="result" aria-live="polite"></section>
+      <section class="panel" id="export" hidden>
+        <h2>Portable result</h2>
+        <p>Review the content before copying it. Nothing is sent, saved or trained by this view.</p>
+        <label
+          ><input type="checkbox" id="reviewed" /> I have reviewed the data and want to prepare a
+          local copy.</label
+        >
+        <button type="button" id="prepare" disabled>Prepare JSON</button>
+        <textarea id="portable" aria-label="Portable JSON" readonly hidden></textarea>
+      </section>
+    </main>
+    <script type="module">
+      __WORKBENCH_SCRIPT__;
+    </script>
+  </body>
+</html>

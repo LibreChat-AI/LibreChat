@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "local-agent-workbench",
+  "version": "0.1.0",
+  "description": "Local, portable work records, preference review, prose lint, evidence checking and execution receipt inspection.",
+  "license": "MIT"
+}
