@@ -91,9 +91,9 @@ def database_of(files, folder):
 
 
 def signup_of(files, folder):
-    """ALLOW_REGISTRATION as LibreChat gets it: "environment" of the service api wins over .env, which it reads when
-    its container is made."""
-    found, service = None, None
+    """ALLOW_REGISTRATION as LibreChat gets it: "environment" of the service api wins over an env_file, and that over
+    .env, which it reads when its container is made."""
+    found, named, service = None, None, None
     for name in files:
         for line in open(name, encoding="utf-8").read().splitlines():
             if re.match(r"^  \S", line):
@@ -101,6 +101,11 @@ def signup_of(files, folder):
             match = re.match(r"""^      (?:- )?ALLOW_REGISTRATION[:=] *["']?([^"']*)""", line)
             if service == "api" and match:
                 found = match.group(1)
+            if service == "api" and re.match(r"^    env_file:", line):
+                for own in re.findall(r"[^\s,\[\]]+", line.split(":")[1]):
+                    text = open(os.path.join(folder, own), encoding="utf-8", errors="replace").read()
+                    named = (re.findall(r"(?m)^ALLOW_REGISTRATION=(.*)$", text) or [named])[-1]
+    found = named if found is None else found
     own = re.findall(r"""(?m)^\s*(?:export\s+)?ALLOW_REGISTRATION\s*=\s*["']?([A-Za-z]*)""", open(os.path.join(folder, ".env"), encoding="utf-8", errors="replace").read())
     return found, (found if found is not None else (own or [""])[-1]).lower() == "true"
 

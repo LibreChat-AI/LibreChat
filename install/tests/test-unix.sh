@@ -1188,6 +1188,17 @@ t_signup_refusals() {
   fresh; lc stop; lc signup closed; refused "stopped, accounts not known"
   lc signup closed --yes; eq "$RC" 0 "stopped"; has "from the next start"; eq "$(running)" "" "nothing was started"
   lc start; eq "$(signup_in)" False "after the start"
+  # An empty value in the override file means no, and .env does not count.
+  fresh; lc stop; printf 'services:\n  api:\n    environment:\n      ALLOW_REGISTRATION: ""\n' > "$D/docker-compose.override.yml"
+  lc signup open; eq "$RC" 1 "empty in the override file"; has "sets ALLOW_REGISTRATION"; lc signup; has "Sign-up is closed from the next start"
+  # The same .env once more as env_file is no other setting, and a file that only its owner can read is no obstacle.
+  fresh; echo 1 > "$S/accounts"; printf 'services:\n  api:\n    env_file: [.env]\n' > "$D/docker-compose.override.yml"; chmod 400 "$D/.env"
+  lc signup closed; eq "$RC $(signup_in) $(mode "$D/.env")" "0 False 400" "env_file .env, mode 400"
+  printf 'ALLOW_REGISTRATION=false\n' > "$D/own.env"; printf 'services:\n  api:\n    env_file: own.env\n' > "$D/docker-compose.override.yml"
+  before="$(sha "$D/.env")"; lc signup open; eq "$RC $(sha "$D/.env")" "1 $before" "another env_file"; has "sets ALLOW_REGISTRATION"
+  # Closed already, so nothing starts again, but the other ways are still open.
+  fresh; echo '{"registrationEnabled":false,"ldap":{"enabled":true},"openidLoginEnabled":true}' > "$S/config"
+  for _ in 1 2; do lc signup closed; eq "$RC" 0 "closed already"; has "through: LDAP, OpenID"; done
 }
 t_signup_goes_back() {
   local before once="[ -e '$S/once' ] && : > '$S/sick' || { touch '$S/once';"
@@ -1198,7 +1209,9 @@ t_signup_goes_back() {
   ready; STUB_DURING='*--force-recreate api' STUB_DURING_RUN="$once kill -TERM \$(sed -n 's/^PID=//p' '$D/.librechat.lock'); }" lc signup closed
   eq "$RC" 143 "TERM in the middle"; back "TERM"
   ready; echo '{"registrationEnabled":true}' > "$S/config"; lc signup closed
-  eq "$RC" 1 "another setting wins"; has "Sign-up is still open"; eq "$(sha "$D/.env")" "$before" "the old .env"
+  eq "$RC" 1 "another setting wins"; has "Sign-up is still open"; back "another setting"
+  ready; echo '{"registrationEnabled":true}' > "$S/config"; STUB_DURING='*--force-recreate api' STUB_DURING_RUN="chmod 500 '$D'" lc signup closed
+  chmod 700 "$D"; eq "$RC $(val "$D/.env" ALLOW_REGISTRATION)" "1 false" ".env cannot be put back"; hasnt "old setting is back"; has "ALLOW_REGISTRATION=false"
 }
 
 # ---------------------------------------------------------------- tests: in a terminal

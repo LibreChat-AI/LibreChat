@@ -1367,53 +1367,45 @@ other_signup() {
 # LibreChat takes only the word "true", in any case, as yes.
 signup_word() { if [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = true ]; then printf open; else printf closed; fi; }
 
-# signup_fixed ENV_FILE: ALLOW_REGISTRATION as the Compose files set it. It wins over the .env that LibreChat reads.
+# ALLOW_REGISTRATION as the Compose files set it, with a "=" before it, because an empty value counts too. It wins over
+# the .env that LibreChat reads.
 signup_fixed() {
-  local base="$INSTALL_DIR/docker-compose.yml" out
-  [ -f "$base" ] || base="$base.next"
-  out="$(compose_with "$1" "$base" "$INSTALL_DIR/docker-compose.pin.yml" "$(override_file)" config 2>/dev/null)" || return 1
+  local out
+  out="$(compose config 2>/dev/null)" || return 1
   printf '%s\n' "$out" | awk '
     /^[^ ]/ { top = $0 }
     /^  [^ ]/ { service = $0 }
     /^    [^ -]/ { key = $0; next }
     top == "services:" && service == "  api:" && key == "    environment:" && sub(/^      ALLOW_REGISTRATION: /, "") {
-      gsub(/^["\047]|["\047]$/, ""); if ($0 != "null") print }'
+      gsub(/^["\047]|["\047]$/, ""); if ($0 != "null") print "=" $0 }'
 }
 
 # What the settings say, for the next start: open or closed.
 signup_next() {
   local fixed
-  fixed="$(signup_fixed "$INSTALL_DIR/.env")" || fixed=""
-  signup_word "${fixed:-$(read_env_value "$INSTALL_DIR/.env" ALLOW_REGISTRATION)}"
+  fixed="$(signup_fixed)" || fixed=""
+  fixed="${fixed:-=$(read_env_value "$INSTALL_DIR/.env" ALLOW_REGISTRATION)}"
+  signup_word "${fixed#=}"
 }
 
 # signup_env VALUE FILE: prints FILE with another ALLOW_REGISTRATION. LibreChat uses the last line with this name, so
 # only that one is changed, and only its value. Every other byte stays.
 signup_env() {
-  local LC_ALL=C n line head rest gap value
-  n="$(awk '/^[ \t]*(export[ \t]+)?ALLOW_REGISTRATION[ \t]*=/ { n = NR } END { print n + 0 }' "$2")" || return 1
-  if [ "$n" -eq 0 ]; then
-    cat "$2" || return 1
-    [ -z "$(tail -c 1 "$2")" ] || printf '\n' || return 1
-    printf 'ALLOW_REGISTRATION=%s\n' "$1"
-    return
-  fi
-  # The point keeps the line end.
-  line="$(tail -n +"$n" "$2" | head -n 1; printf .)"
-  line="${line%.}"
-  head="${line%%=*}=" rest="${line#*=}"
-  gap="${rest%%[!$' \t']*}"
-  head="$head$gap" rest="${rest#"$gap"}"
-  case "$rest" in
-    \"*\"*) head="$head\"" rest="${rest#\"}"; rest="\"${rest#*\"}" ;;
-    \'*\'*) head="$head'" rest="${rest#\'}"; rest="'${rest#*\'}" ;;
-    *)
-      value="${rest%%[#$'\r\n']*}"
-      value="${value%"${value##*[!$' \t']}"}"
-      rest="${rest#"$value"}"
-      ;;
-  esac
-  { [ "$n" -eq 1 ] || head -n $((n - 1)) "$2"; } && printf '%s%s%s' "$head" "$1" "$rest" && tail -n +$((n + 1)) "$2"
+  local end=""
+  [ -n "$(tail -c 1 "$2")" ] || end='\n'
+  LC_ALL=C awk -v value="$1" -v end="$end" '
+    { line[NR] = $0 }
+    /^[ \t]*(export[ \t]+)?ALLOW_REGISTRATION[ \t]*=/ { n = NR }
+    END {
+      last = NR
+      if (!n) { n = ++last; line[n] = "ALLOW_REGISTRATION="; end = "\n" }
+      match(line[n], /^[^=]*=[ \t]*/)
+      head = substr(line[n], 1, RLENGTH); rest = substr(line[n], RLENGTH + 1)
+      if (match(rest, /^("[^"]*"|\047[^\047]*\047)/)) { head = head substr(rest, 1, 1); rest = substr(rest, RLENGTH) }
+      else sub(/^[^#\r]*[^# \t\r]/, "", rest)
+      line[n] = head value (rest ~ /^#/ ? " " : "") rest
+      for (i = 1; i <= last; i++) printf "%s%s", line[i], (i < last ? "\n" : end)
+    }' "$2"
 }
 
 # ---------------------------------------------------------------- redaction
@@ -1719,32 +1711,40 @@ go_back() {
 
 SIGNUP_OLD="" SIGNUP_ID="" # the old .env while the new one is not confirmed, and the container from before
 
+# Puts the old bytes of .env back. Nothing may stop that halfway. False, with a message, when it did not work.
+signup_undo() {
+  local rc=0
+  # After Ctrl+C in this moment it is called again, and the file is back already.
+  (trap '' INT TERM HUP; [ ! -e "$SIGNUP_OLD" ] || mv -f "$SIGNUP_OLD" "$INSTALL_DIR/.env") || rc=1
+  flush_path "$INSTALL_DIR"
+  SIGNUP_OLD=""
+  [ "$rc" -eq 0 ] || log_err "The old .env could not be put back. It says ALLOW_REGISTRATION=$(read_env_value "$INSTALL_DIR/.env" ALLOW_REGISTRATION) now, and that counts from the next start."
+  return "$rc"
+}
 
 # The sign-up setting did not work, or the command ends before that is known: the old bytes go back, and LibreChat
 # starts again unless it is still the container from before. Says which state is in force.
 signup_back() {
-  local id="" now saved
+  local id="" now old=1
   [ -n "$SIGNUP_OLD" ] || return 0
-  saved="$(trap -p INT TERM HUP)"
-  trap '' INT TERM HUP
-  mv -f "$SIGNUP_OLD" "$INSTALL_DIR/.env" || log_err "The old .env could not be put back. Check ALLOW_REGISTRATION in $INSTALL_DIR/.env."
-  flush_path "$INSTALL_DIR"
-  SIGNUP_OLD=""
-  trap - INT TERM HUP
-  eval "$saved"
+  signup_undo || old=0
+  [ -n "$SIGNUP_ID" ] || return 0
   id="$(container_ids api)" || id=""
-  if [ "$id" != "$SIGNUP_ID" ]; then
+  if [ "$old" -eq 1 ] && [ "$id" != "$SIGNUP_ID" ]; then
     step "Starting with the setting from before"
     detail "Starting LibreChat with the setting from before..."
     { compose up -d --no-deps --force-recreate api && wait_for_ready; } || true
   fi
   now="$(signup_state "$(public_config)")"
   if [ "$now" = '?' ]; then
-    log_err "The old setting is back in .env, but LibreChat does not answer, so it is not known whether sign-up is open."
+    [ "$old" -eq 0 ] || log_info "The old setting is back in .env."
+    log_err "LibreChat does not answer, so it is not known whether sign-up is open."
     offer "Start LibreChat" "To start it, run:" "$(cmd_line start)"
-  else
+  elif [ "$old" -eq 1 ]; then
     step_ok "Running"
     log_info "The old setting is back. Sign-up is $now."
+  else
+    log_info "Sign-up is $now."
   fi
 }
 
@@ -3043,7 +3043,7 @@ cmd_stop() {
 # signup [open|closed]: whether the form for new accounts works. LibreChat reads .env only when its container is made,
 # so a running one is made again, without the databases. Only its own answer counts as done.
 cmd_signup() {
-  local want="" value=false file id="" now="?" have fixed others n config=""
+  local want="" value=false file id="" now="?" fixed refusal="" n config=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       open|closed) want="$1"; shift ;;
@@ -3069,9 +3069,8 @@ cmd_signup() {
   file="$INSTALL_DIR/.env"
   { [ ! -L "$file" ] && [ -O "$file" ]; } || die "$file is a link or belongs to another user. Nothing was changed. Set ALLOW_REGISTRATION=$value there yourself."
   id="$(container_ids api)" || die "Could not ask Docker about the LibreChat container. Nothing was changed."
-  [ -z "$id" ] || now="$(signup_state "$(public_config)")"
-  have="$(signup_word "$(read_env_value "$file" ALLOW_REGISTRATION)")"
-  if [ "$have" = "$want" ] && [ "$now" = "$want" ]; then say_signup "$want"; return 0; fi
+  if [ -n "$id" ]; then config="$(public_config)" || config=""; now="$(signup_state "$config")"; fi
+  if [ "$(signup_next)" = "$want" ] && [ "$now" = "$want" ]; then say_signup "$want" "$config"; return 0; fi
 
   if [ "$want" = closed ] && [ "$now" != closed ]; then
     case "$(accounts)" in
@@ -3081,22 +3080,25 @@ cmd_signup() {
     esac
   fi
 
-  # The copies keep mode, owner and group.
-  { cp -p "$file" "$WORK/env.old" && cp -p "$file" "$WORK/env.next" && signup_env "$value" "$file" > "$WORK/env.next" \
-    && [ "$(read_env_value "$WORK/env.next" ALLOW_REGISTRATION)" = "$value" ]; } || die "Could not write the new .env. Nothing was changed."
-  fixed="$(signup_fixed "$WORK/env.next")" || die "Docker Compose cannot read the settings. Nothing was changed."
-  if [ -n "$fixed" ] && [ "$(signup_word "$fixed")" != "$want" ]; then
-    fixed="$(override_file)"
-    die "Your ${fixed##*/} sets ALLOW_REGISTRATION, and that wins over .env. Nothing was changed. $(signup_now "$now") Change it there."
-  fi
   if [ -n "$id" ] && [ "$now" != "$want" ] && ! (images_match); then
     die "The running LibreChat is not the installed one, and a new start would change it. Sign-up was not changed."
   fi
+  # The copies keep mode, owner and group. The owner can have taken away the right to write.
+  { cp -p "$file" "$WORK/env.old" && cp -p "$file" "$WORK/env.next" && chmod u+w "$WORK/env.next" \
+    && signup_env "$value" "$file" > "$WORK/env.next" && chmod "$(file_mode "$file")" "$WORK/env.next" \
+    && [ "$(read_env_value "$WORK/env.next" ALLOW_REGISTRATION)" = "$value" ]; } || die "Could not write the new .env. Nothing was changed."
 
   flush_path "$WORK/env.next"
   SIGNUP_OLD="$WORK/env.old" SIGNUP_ID="$id"
   mv -f "$WORK/env.next" "$file"
   flush_path "$INSTALL_DIR"
+  # Asked with the new file in its place, because an env_file can be this .env too.
+  if ! fixed="$(signup_fixed)"; then refusal="Docker Compose cannot read the settings. Nothing was changed."
+  elif [ -n "$fixed" ] && [ "$(signup_word "${fixed#=}")" != "$want" ]; then
+    fixed="$(override_file)"
+    refusal="Your ${fixed##*/} sets ALLOW_REGISTRATION, and that wins over .env. Nothing was changed. $(signup_now "$now") Change it there."
+  fi
+  if [ -n "$refusal" ]; then signup_undo || exit 1; die "$refusal"; fi
   if [ -z "$id" ]; then
     SIGNUP_OLD=""
     detail "LibreChat is not running. Sign-up is $want from the next start."
@@ -3113,18 +3115,13 @@ cmd_signup() {
     now="$(signup_state "$config")"
     if [ "$now" = '?' ]; then cause "LibreChat did not say whether sign-up is $want."; signup_failed; fi
     if [ "$now" != "$want" ]; then
-      # LibreChat itself is fine, so it is not started once more.
-      SIGNUP_ID="$(container_ids api)" || SIGNUP_ID=""
       log_err "Sign-up is still $now. Another setting decides this, not ALLOW_REGISTRATION in .env. That can be LDAP, for example."
       signup_back
       exit 1
     fi
   fi
   SIGNUP_OLD=""
-  say_signup "$want"
-  [ "$want" = closed ] || return 0
-  others="$(other_signup "$config")"
-  [ -z "$others" ] || caution "New people can still get an account through: $others."
+  say_signup "$want" "$config"
 }
 
 signup_failed() {
@@ -3134,7 +3131,13 @@ signup_failed() {
   exit 1
 }
 
-say_signup() { detail "Sign-up is $1. LibreChat confirms it."; step_ok "Sign-up is $1"; }
+say_signup() { detail "Sign-up is $1. LibreChat confirms it."; step_ok "Sign-up is $1"; say_others "$1" "$2"; }
+# say_others open|closed CONFIG: "closed" is the form for email and password.
+say_others() {
+  local others
+  others="$(other_signup "$2")"
+  [ "$1" = open ] || [ -z "$others" ] || caution "New people can still get an account through: $others."
+}
 signup_now() { case "$1" in '?') printf 'It is not known whether sign-up is open now.' ;; *) printf 'Sign-up is %s.' "$1" ;; esac; }
 
 # Nobody may be locked out by accident.
@@ -3144,7 +3147,6 @@ ask_close() {
     step_end
     log_info "$1"
     if ui_ask "Close sign-up anyway?" "Close it" "Keep it as it is"; then step "Closing sign-up"; return 0; fi
-    LEAVE="Leave it"
     log_info "Nothing was changed."
     exit 0
   fi
@@ -3155,14 +3157,16 @@ ask_close() {
 }
 
 show_signup() {
-  local now next
+  local now next config
   require_install_dir
   check_docker_ready
   next="$(signup_next)"
   if [ -z "$(container_ids api)" ]; then log_info "LibreChat is not running. Sign-up is $next from the next start."; return 0; fi
-  now="$(signup_state "$(public_config)")"
+  config="$(public_config)" || config=""
+  now="$(signup_state "$config")"
   [ "$now" != '?' ] || die "LibreChat does not answer, so it is not known whether sign-up is open."
   log_info "Sign-up is $now."
+  say_others "$now" "$config"
   [ "$now" = "$next" ] || log_info "The settings say $next. LibreChat reads them when it starts."
 }
 
