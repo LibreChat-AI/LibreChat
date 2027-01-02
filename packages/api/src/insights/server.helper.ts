@@ -1,25 +1,32 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import { createMethods, createModels, tenantStorage } from '@librechat/data-schemas';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { InsightsAccessUser } from './access';
 import { createInsightsHandler, createInsightsConversationsHandler } from './handlers';
 import { createInsightsAccessResolver } from './access';
 import { createUsageHandler } from './usage';
+
+export function insightsDeps(enabled: boolean): AllMethods & {
+  isInsightsEnabled: () => boolean;
+  resolveAccess: ReturnType<typeof createInsightsAccessResolver>;
+} {
+  const db = createMethods(mongoose);
+  const isInsightsEnabled = () => enabled;
+  const resolveAccess = createInsightsAccessResolver({
+    ...db,
+    isInsightsEnabled,
+    getAgents: async (filter, select) => mongoose.models.Agent.find(filter, select).lean().exec(),
+  });
+  return { ...db, isInsightsEnabled, resolveAccess };
+}
 
 export function usageServer(
   user: InsightsAccessUser,
   settings = { usageStats: true },
   mcpConfig?: AppConfig['mcpConfig'],
 ) {
-  const db = createMethods(mongoose);
-  const isInsightsEnabled = () => true;
-  const resolveAccess = createInsightsAccessResolver({
-    ...db,
-    isInsightsEnabled,
-    getAgents: async (filter, select) => mongoose.models.Agent.find(filter, select).lean().exec(),
-  });
-  const deps = { ...db, isInsightsEnabled, resolveAccess };
+  const deps = insightsDeps(true);
   const app = express();
   const route = (path: string, handler: ReturnType<typeof createUsageHandler>) =>
     app.get(path, (req, res) =>

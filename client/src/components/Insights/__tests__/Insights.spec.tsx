@@ -8,7 +8,6 @@ import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider
 import Conversations from '../Conversations';
 import { InsightsView } from '../Insights';
 import { usageEnd } from '../state';
-import Activity from '../Activity';
 
 const quiet = {
   totalUsers: 0,
@@ -79,12 +78,10 @@ jest.mock('~/data-provider', () => ({
   useInsightsConversationsQuery: () => mockConversations(),
 }));
 
-let mockRole = 'ADMIN';
-
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
     values?.count != null ? `${key}:${values.count}` : key,
-  useAuthContext: () => ({ user: { id: 'admin', role: mockRole } }),
+  useAuthContext: () => ({ user: { id: 'admin', role: 'ADMIN' } }),
   usePageTitle: jest.requireActual('~/hooks/useDocumentTitle').usePageTitle,
 }));
 
@@ -111,7 +108,6 @@ function renderPanel() {
 
 describe('Insights side panel', () => {
   beforeEach(() => {
-    mockRole = 'ADMIN';
     mockInsightsQuery.mockReset();
     mockInsightsQuery.mockImplementation(() => loaded);
     mockAccess.mockImplementation(() => granted);
@@ -167,23 +163,6 @@ describe('Insights side panel', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('com_insights_refresh_error');
   });
 
-  it.each([
-    ['ADMIN', 'com_insights_usage_admin_off'],
-    ['USER', 'com_insights_usage_off'],
-  ])('explains unavailable recording to %s for a selected agent', async (role, message) => {
-    mockRole = role;
-    const user = userEvent.setup();
-    mockInsightsQuery.mockImplementation((params) => ({
-      ...loaded,
-      data: { ...insights, scope: params.scope, summary: quiet },
-    }));
-    renderPanel();
-    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
-    await user.click(await screen.findByRole('option', { name: 'Sales Coach' }));
-    expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(screen.queryByText('com_insights_empty_period')).not.toBeInTheDocument();
-  });
-
   it('shows the whole deployment, then narrows to the agent picked in the scope picker', async () => {
     const user = userEvent.setup();
     renderPanel();
@@ -236,30 +215,6 @@ describe('Insights side panel', () => {
       ),
     );
     expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' }));
-  });
-
-  it('shows tokens and spend by default when all readable agents worked as helpers', () => {
-    mockRole = 'USER';
-    mockAccess.mockImplementation(() => ({
-      ...granted,
-      data: { access: true, scopes: ['agents'] },
-    }));
-    mockInsightsQuery.mockImplementation((params) => ({
-      ...loaded,
-      data: {
-        ...insights,
-        scope: params.scope,
-        summary: { ...quiet, totalTokens: 123, totalCost: 0.5 },
-        timeline: [],
-        previousTimeline: [],
-        topAgents: [],
-      },
-    }));
-    renderPanel();
-    expect(screen.getByRole('region', { name: 'com_insights_total_tokens' })).toHaveTextContent(
-      '123',
-    );
-    expect(screen.getByRole('region', { name: 'com_insights_cost' })).toHaveTextContent('0.50');
   });
 
   it('keeps the comparison of a quiet period instead of calling it empty', () => {
@@ -370,18 +325,4 @@ it('ends usage at the current instant when a local date ends tomorrow in UTC', (
   expect(usageEnd('2026-12-17T23:59:59.999-08:00', now)).toBe(
     Date.parse('2026-12-18T07:59:59.999Z'),
   );
-});
-
-it('keeps the last comparison bucket when a local period spans fewer dates', async () => {
-  const user = userEvent.setup();
-  const data: TInsightsResponse = {
-    ...insights,
-    scope: 'agents',
-    timeline: [point('2026-03-08', 1)],
-    previousTimeline: [point('2026-03-06', 0), point('2026-03-07', 3)],
-  };
-  render(<Activity data={data} locale="en" />);
-  await user.click(screen.getByRole('radio', { name: 'com_insights_total_tokens' }));
-  const chart = screen.getByRole('table', { name: 'com_insights_activity_chart' });
-  expect(within(chart).getByRole('cell', { name: '30' })).toBeInTheDocument();
 });

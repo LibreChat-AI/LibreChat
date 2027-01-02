@@ -181,6 +181,8 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
   const insightsError = useLoadFailure(insights, paramsKey);
   const refreshFailure = useQueryFailure(insights, paramsKey);
   const loading =
+    // Keep the picker available, but never show another agent's figures under the selected name.
+    (pickedAgent && insights.isPreviousData) ||
     (access.isLoading && !accessError) ||
     (scopes.length > 0 && insights.isLoading && !insightsError);
   const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
@@ -298,8 +300,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         </>
       );
     }
-    /** While a new period or scope loads, the last one stays in place but recedes, so it is
-     *  never read as the answer to the new choice. */
+    /** The overview keeps its previous figures dimmed while the next period loads. */
     return (
       <div
         className={cn(

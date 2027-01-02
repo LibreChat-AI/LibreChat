@@ -17,7 +17,7 @@ import {
 } from 'librechat-data-provider';
 import type { AppConfig, UsageMethods } from '@librechat/data-schemas';
 import { recordTurnFallbackUsage, turnUsage } from '../agents/chat/usage';
-import { usageServer, record } from './server.helper';
+import { insightsDeps, usageServer, record } from './server.helper';
 import { createUsageHandler } from './usage';
 
 function fixture() {
@@ -60,14 +60,12 @@ function fixture() {
     servers: [],
   }));
   const handler = createUsageHandler({
-    isInsightsEnabled: () => false,
-    resolveAccess: async () => ({ enabled: false, scopes: [], agents: [] }),
+    ...insightsDeps(false),
     resolveUsageItem: async ({ ownerId }) => (!ownerId || ownerId === 'owner' ? item : null),
     getItemUsage: async () => totals,
     getUsageSince: async (_tenantId, now = new Date(), kind) => (kind ? now : new Date(0)),
     getToolResults,
     getUsageCalls,
-    getUsageAgentTools: async () => ({ tools: [], skills: false, authoring: false }),
     getUsageSections: async () => [],
     getUsageComparison: async () => ({ page: 1, items: [], hasMore: false }),
   });

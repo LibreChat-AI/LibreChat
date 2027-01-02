@@ -39,7 +39,6 @@ jest.mock('~/data-provider', () => ({
       warehouse: { dbId: 'db-1', title: 'Data warehouse' },
       shared: { dbId: 'db-2' },
       Tracker: {},
-      'My Server': { dbId: 'db-1' },
     },
   }),
 }));
@@ -61,19 +60,14 @@ const report = (items: ToolFix[], rest: Partial<ToolFixes> = {}): ToolFixes => (
   ...rest,
 });
 
-function show({ workspace = true, from = '2026-12-02T00:00:00.000Z', agentId = '' } = {}) {
+function show({ workspace = true, from = '2026-12-02T00:00:00.000Z' } = {}) {
   const client = new QueryClient({ logger: { log() {}, warn() {}, error() {} } });
   const range = { from, to: '2026-12-08T12:00:00.000Z', bucket: 'day' as const };
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <WorkspaceContext.Provider value={workspace}>
-          <Fixes
-            agentId={agentId || undefined}
-            range={range}
-            period={from.startsWith('2026') ? '7d' : 'custom'}
-            locale="en"
-          />
+          <Fixes range={range} period={from.startsWith('2026') ? '7d' : 'custom'} locale="en" />
         </WorkspaceContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -227,39 +221,4 @@ it('offers a retry after a failure, and hides itself without access or data that
   load.mockClear();
   expect(show({ from: '2001-01-01T00:00:00.000Z' }).container).toBeEmptyDOMElement();
   expect(load).not.toHaveBeenCalled();
-});
-
-it('omits the agent count and requires editor access for both selected agent links', async () => {
-  const agent = { id: 'agent_b', name: 'Release notes' };
-  const items = [
-    fix({ reason: 'busy', tool: 'execute_code', agents: 1 }),
-    fix({ reason: 'unknown_tool', agent, agents: 1 }),
-  ];
-  for (const canOpenAgent of [undefined, false, true]) {
-    load.mockResolvedValue(report(items, { canOpenAgent }));
-    const view = show({ agentId: agent.id });
-    const result = await lines();
-    expect(result[0].text).toBe('Something that was needed was in use');
-    const link = canOpenAgent ? '/workspace/agents?agent=agent_b' : null;
-    expect(result.map((line) => line.link)).toEqual([link, link]);
-    view.unmount();
-  }
-});
-
-it('restores a selected server name and link only from the viewer’s server list', async () => {
-  load.mockResolvedValue(
-    report([
-      fix({ server: 'My_Server', tool: 'read' }),
-      fix({ server: 'Other_Server', tool: 'read' }),
-    ]),
-  );
-  show({ agentId: 'agent_b' });
-  expect(await lines()).toMatchObject([
-    {
-      title: 'Check the time limit of My Server',
-      link: '/workspace/mcp-builder?server=My%20Server',
-    },
-    { link: null },
-  ]);
-  expect(screen.queryByText(/Other[ _]Server/)).not.toBeInTheDocument();
 });

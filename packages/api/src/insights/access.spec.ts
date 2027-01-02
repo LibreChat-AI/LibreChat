@@ -1,16 +1,18 @@
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
+import { createMethods } from '@librechat/data-schemas';
 import { PermissionBits, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
 import { createInsightsAccessResolver, type InsightsAgentAccessDeps } from './access';
 
 const agentA = { _id: new Types.ObjectId(), id: 'agent-a', name: 'Zulu', tenantId: 'tenant-a' };
 const agentB = { _id: new Types.ObjectId(), id: 'agent-b', name: 'Alpha', tenantId: 'tenant-a' };
 
-const createDeps = (enabled = true): jest.Mocked<InsightsAgentAccessDeps> =>
+const { getRoleByName, getAgentPermissionBits } = createMethods(mongoose);
+const createDeps = (enabled = true) =>
   ({
+    getRoleByName,
+    getAgentPermissionBits,
     isInsightsEnabled: jest.fn().mockReturnValue(enabled),
     getAgents: jest.fn().mockResolvedValue([agentA, agentB]),
-    getRoleByName: jest.fn().mockResolvedValue({ permissions: { AGENTS: { USE: true } } }),
-    getAgentPermissionBits: jest.fn().mockResolvedValue(PermissionBits.VIEW),
     getUserPrincipals: jest
       .fn()
       .mockResolvedValue([
@@ -19,7 +21,7 @@ const createDeps = (enabled = true): jest.Mocked<InsightsAgentAccessDeps> =>
       ]),
     hasCapabilityForPrincipals: jest.fn().mockResolvedValue(false),
     findAccessibleResources: jest.fn().mockResolvedValue([]),
-  }) as jest.Mocked<InsightsAgentAccessDeps>;
+  }) satisfies InsightsAgentAccessDeps;
 
 describe('createInsightsAccessResolver', () => {
   it('opens every tenant agent and the whole deployment to an admin by default', async () => {
