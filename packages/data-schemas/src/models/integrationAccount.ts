@@ -129,7 +129,7 @@ export function createIntegrationAccountModel(
 }
 
 /** A failed remote cleanup leaves a notice, never a credential or a provider profile. */
-type Notice = { tenantId?: string; user: string; expiresAt: Date };
+type Notice = { tenantId?: string; user: string; expiresAt: Date; id?: string };
 export function createIntegrationNoticeModel(mongoose: typeof import('mongoose')): Model<Notice> {
   const existing = mongoose.models.IntegrationNotice as Model<Notice> | undefined;
   if (existing) return existing;
@@ -137,6 +137,7 @@ export function createIntegrationNoticeModel(mongoose: typeof import('mongoose')
     tenantId: String,
     user: { type: String, required: true },
     expiresAt: { type: Date, expires: 0 },
+    id: String,
   });
   schema.index({ tenantId: 1, user: 1 }, { unique: true });
   applyTenantIsolation(schema);

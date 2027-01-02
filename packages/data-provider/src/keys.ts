@@ -215,6 +215,7 @@ export enum QueryKeys {
   conversationPullRequest = 'conversationPullRequest',
   pullRequestConnection = 'pullRequestConnection',
   integrations = 'integrations',
+  integrationMismatch = 'integrationMismatch',
   backgroundSignIn = 'backgroundSignIn',
   codeEnvironments = 'codeEnvironments',
   codeSetupAttempt = 'codeSetupAttempt',
@@ -391,6 +392,7 @@ export enum MutationKeys {
   connectIntegration = 'connectIntegration',
   setIntegrationDefault = 'setIntegrationDefault',
   disconnectIntegration = 'disconnectIntegration',
+  clearIntegrationNotice = 'clearIntegrationNotice',
   connectPullRequestAccount = 'connectPullRequestAccount',
   disconnectPullRequestAccount = 'disconnectPullRequestAccount',
 }

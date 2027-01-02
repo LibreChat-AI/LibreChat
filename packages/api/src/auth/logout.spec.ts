@@ -92,6 +92,7 @@ describe('createLogoutCookieClearing', () => {
       'oauth_csrf /api/actions',
       'oauth_csrf /api/integrations/oauth/callback',
       'oauth_csrf /api/pull-requests/oauth/callback',
+      'oauth_mismatch /api/integrations/oauth',
     ]);
   });
 

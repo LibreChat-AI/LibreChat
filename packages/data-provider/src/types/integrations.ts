@@ -131,6 +131,7 @@ export interface TIntegrationList {
   providers: IntegrationProviderInfo[];
   accounts: IntegrationAccountView[];
   cleanupFailed?: boolean;
+  cleanupNotice?: string;
 }
 
 export interface TIntegrationConnectStart {

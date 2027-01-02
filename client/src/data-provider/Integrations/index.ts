@@ -49,6 +49,31 @@ export function useIntegrationsQuery(enabled = true) {
   );
 }
 
+/**
+ * Expected GitHub account login for a bound reconnect mismatch, keyed by flow id.
+ * The server's mismatch cookie expires after two minutes, so the result is kept once read
+ * without retries or background refetches that would clear the name from the screen.
+ */
+export function useIntegrationMismatchQuery(flowId: string | undefined, enabled: boolean) {
+  return useQuery<string | null>(
+    [QueryKeys.integrationMismatch, flowId],
+    async () => {
+      if (!flowId) return null;
+      const res = await dataService.getIntegrationMismatch(flowId);
+      return res?.expected?.trim() || null;
+    },
+    {
+      enabled: enabled && Boolean(flowId),
+      retry: false,
+      retryOnMount: false,
+      staleTime: Infinity,
+      refetchOnMount: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+  );
+}
+
 export type ConnectRequest = {
   features: readonly IntegrationFeature[];
   account?: string;
@@ -106,6 +131,44 @@ export function useDefaultIntegrationMutation() {
   return useAccountMutation(MutationKeys.setIntegrationDefault, (id) =>
     dataService.setIntegrationDefault(id, 'pulls'),
   );
+}
+
+export function useClearIntegrationNoticeMutation() {
+  const queryClient = useQueryClient();
+  return useMutation<
+    { cleanupFailed?: boolean; cleanupNotice?: string } | void,
+    unknown,
+    string | undefined,
+    number
+  >({
+    mutationKey: [MutationKeys.clearIntegrationNotice],
+    mutationFn: (id) => dataService.clearIntegrationNotice(id),
+    onMutate: async () => {
+      const session = pullRequestSignInSession();
+      await queryClient.cancelQueries([QueryKeys.integrations], { exact: true });
+      return session;
+    },
+    onSuccess: (result, id, session) => {
+      if (session !== pullRequestSignInSession()) return;
+      queryClient.setQueryData<TIntegrationList>([QueryKeys.integrations], (current) => {
+        if (!current) return current;
+        if (result?.cleanupFailed && result.cleanupNotice) {
+          return { ...current, cleanupFailed: true, cleanupNotice: result.cleanupNotice };
+        }
+        if (!current.cleanupFailed || (id && current.cleanupNotice && current.cleanupNotice !== id))
+          return current;
+        const { cleanupFailed: _cleared, cleanupNotice: _notice, ...rest } = current;
+        return rest;
+      });
+    },
+    onError: () => {
+      /* Keep the warning visible when dismissal fails; the caller notifies the user. */
+    },
+    onSettled: (_data, _error, _vars, session) => {
+      if (session !== pullRequestSignInSession()) return;
+      void queryClient.invalidateQueries([QueryKeys.integrations]);
+    },
+  });
 }
 
 // A sign-in can publish its account before its event connection has been created.

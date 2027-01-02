@@ -22,17 +22,21 @@ import type { ComponentProps, RefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import {
   useIntegrationSignIn,
+  signInErrorText,
   AccountActions,
   AccountRow,
   accountName,
   Pulls,
   signInUse,
 } from './Accounts';
+import {
+  useClearIntegrationNoticeMutation,
+  useIntegrationsQuery,
+} from '~/data-provider/Integrations';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useEventSetupMutations, useEventSetupConnections } from '~/data-provider/Events';
 import { leaveGuardAtom, leaveForProvider } from '~/components/Workspace/Page/guard';
 import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
-import { useIntegrationsQuery } from '~/data-provider/Integrations';
 import { Part, recovery } from '~/components/Nav/Settings/Place';
 import { usePullRequestConnectionQuery } from '~/data-provider';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
@@ -120,6 +124,7 @@ export default function Detail({
 
   const optionalPrivate = github && githubProvider?.client === 'oauth_app' && features.length > 0;
   const signIn = useIntegrationSignIn(() => setAdding(false));
+  const clearNotice = useClearIntegrationNoticeMutation();
   const signsIn = github && features.length > 0;
   const accounts = github
     ? (integrations.data?.accounts ?? []).filter((one) => one.provider === 'github')
@@ -323,6 +328,16 @@ export default function Detail({
   const heading = connecting ? localize('com_ui_events_connect_github') : (name ?? title);
   const rows = (items: AdminConnection[]) =>
     items.map((one) => item(one, { onManage: () => setSelected(one.id) }));
+  const targetAccount = accounts.find((one) => one.id === signIn.target);
+  const clearSignIn = signIn.clear;
+  const staleTarget =
+    integrations.data != null &&
+    signIn.target != null &&
+    signIn.error != null &&
+    !accounts.some((one) => one.id === signIn.target && !one.disconnecting);
+  useEffect(() => {
+    if (staleTarget) clearSignIn();
+  }, [staleTarget, clearSignIn]);
   const inlineSignInError =
     !connecting &&
     !name &&
@@ -334,6 +349,20 @@ export default function Detail({
         !one.disconnectFailed &&
         one.status !== 'active',
     );
+  const hasOtherBody = Boolean(
+    failure != null ||
+      blocked ||
+      signIn.error ||
+      (access && listFailure != null) ||
+      connecting ||
+      target ||
+      person ||
+      managing ||
+      followed ||
+      (words.account && (legacy || accounts.length || signsIn || tokens.length)) ||
+      (github && addable) ||
+      (access && words.shared && (organizations.length || installable || (app && !signsIn))),
+  );
   const add = !signsIn ? (
     <Button className="self-end" variant="outline" onClick={() => setAdding(true)}>
       {localize('com_ui_events_way_github_token')}
@@ -440,11 +469,30 @@ export default function Detail({
                 <Alert variant="warning">{setupErrorText(localize, failure, title)}</Alert>
               )}
               {github && integrations.data?.cleanupFailed && (
-                <Alert variant="warning">{localize('com_ui_integrations_cleanup_failed')}</Alert>
+                <ErrorCard
+                  variant="warning"
+                  message={localize('com_ui_integrations_cleanup_failed')}
+                  dismissBusy={clearNotice.isLoading}
+                  onDismiss={() =>
+                    clearNotice.mutate(integrations.data?.cleanupNotice, {
+                      onSuccess: (result) => {
+                        if (result?.cleanupFailed) return;
+                        if (!hasOtherBody) {
+                          onOpenChange(false);
+                        } else {
+                          titleRef.current?.focus();
+                        }
+                      },
+                      onError: () => notify.error('com_ui_integrations_cleanup_dismiss_error'),
+                    })
+                  }
+                />
               )}
               {blocked && <Alert variant="warning">{localize('com_ui_events_error')}</Alert>}
               {signIn.error && !inlineSignInError && (
-                <Alert variant="warning">{localize(signIn.error)}</Alert>
+                <Alert variant="warning">
+                  {signInErrorText(localize, signIn.error, targetAccount)}
+                </Alert>
               )}
               {access && listFailure != null && (
                 <ErrorCard
