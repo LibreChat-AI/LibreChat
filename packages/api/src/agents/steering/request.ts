@@ -16,6 +16,7 @@ import type {
 } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { ImportRetentionDependencies } from '~/conversations/retention';
+import type { PluginHookSource } from '../hooks/source';
 import type { SteerRequestUser } from './refs';
 import {
   STEER_ENQUEUE_NOT_RUNNING,
@@ -27,7 +28,6 @@ import { toSteerFileRef, collectFileIds, buildOwnerFilter } from './refs';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { resolveHoldExpiredAt } from '~/conversations/retention';
 import { sanitizeFileForTransmit } from '../../utils/message';
-import { getPluginHookSource } from '../hooks/source';
 import { admitSubmission } from '../hooks/submission';
 import { isSteeringSupported } from './runtime';
 import { getReferencedQuotes } from '~/utils';
@@ -228,6 +228,7 @@ export interface SteerRequestDeps {
   config?: Parameters<typeof admitSubmission>[1] & {
     interfaceConfig?: AppConfig['interfaceConfig'];
   };
+  pluginHookSource?: PluginHookSource;
   queuedTurns?: SteerQueuedTurnDeps;
 }
 
@@ -505,7 +506,7 @@ export async function handleSteerRequest(
     expose: Object.prototype.hasOwnProperty.call(deps, 'generationProtocolVersion'),
   };
   const result =
-    body.queuedTurnId != null
+    body.queuedTurnId != null && deps.requireIdempotentDelivery !== true
       ? await handleQueuedSteerRequest(user, body, deps, protocol)
       : await handleSteerRequestInternal(user, body, deps, protocol);
   return attachProtocol(result, protocol);
@@ -581,7 +582,7 @@ async function handleQueuedSteerRequest(
   };
   let claimBy: 'steer' | 'steer:enqueuing' = 'steer';
   const fence = (): SteerTurnFence => ({ ...scope, claimId, claimBy });
-  const pluginLimitMs = getPluginHookSource()?.submissionPlugins?.()?.limitMs ?? 0;
+  const pluginLimitMs = deps.pluginHookSource?.submissionPlugins?.()?.limitMs ?? 0;
   const claimLeaseMs = STEER_CLAIM_LEASE_MS + Math.max(0, pluginLimitMs);
   const claimed = await qt.claim({
     ...fence(),

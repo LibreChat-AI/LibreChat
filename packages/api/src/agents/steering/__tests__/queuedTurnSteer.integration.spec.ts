@@ -5,7 +5,6 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
-import { setPluginHookSource } from '../../hooks/source';
 import { handleSteerRequest } from '../request';
 
 jest.mock('../runtime', () => ({
@@ -535,35 +534,31 @@ describe('POST /steer atomic queuedTurnId handoff', () => {
     const { turn: pluginRow } = await enqueueRow();
     const beforeClaim = Date.now();
     let observedLeaseMs = 0;
-    setPluginHookSource({
-      hasHooks: () => true,
-      register: () => 0,
-      submissionPlugins: () => ({ limitMs: 60_000, unanswered: [], onGuardFailure: undefined }),
-      checkSubmission: async () => ({ ok: true, context: [] }),
-    });
-    try {
-      const res = await handleSteerRequest(
-        { id: userId.toString() },
-        {
-          conversationId: convoId,
-          text: pluginRow.text,
-          clientSteerId: 'plugin-lease',
-          queuedTurnId: pluginRow.queuedTurnId,
+    const res = await handleSteerRequest(
+      { id: userId.toString() },
+      {
+        conversationId: convoId,
+        text: pluginRow.text,
+        clientSteerId: 'plugin-lease',
+        queuedTurnId: pluginRow.queuedTurnId,
+      },
+      {
+        queuedTurns: queuedDeps(),
+        pluginHookSource: {
+          hasHooks: () => true,
+          register: () => 0,
+          submissionPlugins: () => ({ limitMs: 60_000, unanswered: [], onGuardFailure: undefined }),
+          checkSubmission: async () => ({ ok: true, context: [] }),
         },
-        {
-          queuedTurns: queuedDeps(),
-          checkAgentAccess: async () => {
-            const doc = await models.AgentQueuedTurn.findById(pluginRow.queuedTurnId).lean();
-            observedLeaseMs = (doc?.claimUntil?.getTime() ?? 0) - beforeClaim;
-            return true;
-          },
+        checkAgentAccess: async () => {
+          const doc = await models.AgentQueuedTurn.findById(pluginRow.queuedTurnId).lean();
+          observedLeaseMs = (doc?.claimUntil?.getTime() ?? 0) - beforeClaim;
+          return true;
         },
-      );
-      expect(res).toMatchObject({ status: 202, body: { queuedTurnHandled: true } });
-      expect(observedLeaseMs).toBeGreaterThanOrEqual(60_000);
-    } finally {
-      setPluginHookSource(undefined);
-    }
+      },
+    );
+    expect(res).toMatchObject({ status: 202, body: { queuedTurnHandled: true } });
+    expect(observedLeaseMs).toBeGreaterThanOrEqual(60_000);
 
     // Item 9: unreadable RedisJobStore enqueue result throws and dead-letters as uncertain (never NO_ACTIVE_RUN).
     const fakeRedis = {
@@ -693,5 +688,31 @@ describe('POST /steer atomic queuedTurnId handoff', () => {
       conversationId: convoId,
     });
     expect(afterRetryCancel).toEqual([]);
+
+    // Idempotent delivery ignores queuedTurnId even when queuedTurns deps are wired.
+    const { turn: ignoredRow } = await enqueueRow();
+    const delivered = await handleSteerRequest(
+      { id: userId.toString() },
+      {
+        conversationId: convoId,
+        text: 'trigger delivery payload',
+        clientSteerId: 'idempotent-ignores-queued',
+        queuedTurnId: ignoredRow.queuedTurnId,
+      },
+      {
+        requireIdempotentDelivery: true,
+        queuedTurns: queuedDeps(),
+      },
+    );
+    expect(delivered.status).toBe(202);
+    expect(delivered.body.queuedTurnHandled).toBeUndefined();
+    const [untouched] = await methods.listAgentQueuedTurnReceipts({
+      user: userId,
+      conversationId: convoId,
+    });
+    expect(untouched).toMatchObject({
+      queuedTurnId: ignoredRow.queuedTurnId,
+      status: 'queued',
+    });
   });
 });
