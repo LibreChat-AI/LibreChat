@@ -233,13 +233,24 @@ export function getResumedTitleText(input: {
 export type ResumedTitleEvent = {
   conversationId: string;
   title: string;
-  titleSetByUser?: boolean;
-  titleRevision?: number;
 };
+
+/** Whether the start ACK should report `titlePending` (`true` on admitted retry, `false` on skipped new chat). */
+export function startTitleFields(input: {
+  admitted: boolean;
+  isNewConvo: boolean;
+  hasGenerator: boolean;
+}): { titlePending?: boolean } {
+  if (input.admitted && !input.isNewConvo) return { titlePending: true };
+  if (!input.admitted && input.isNewConvo && input.hasGenerator) return { titlePending: false };
+  return {};
+}
 
 /** Generates and publishes a resumed approval turn's title. Retries claim atomically via
  *  `tasks.admit(owner, { ifIdle: true })` so a live attempt on any replica is never duplicated;
- *  a resumed first turn keeps running as before without blocking on its own paused turn. */
+ *  a resumed first turn keeps running as before without blocking on its own paused turn.
+ *  `onTitle` always receives the persisted title (including a mid-call user rename) for the
+ *  final event, while `onTitleGenerated` fires only when a generated title was saved. */
 export async function runResumedTurnTitle<R extends TurnTitleRequest>(
   deps: {
     tasks: Pick<TitleTasks, 'admit'>;
@@ -258,17 +269,27 @@ export async function runResumedTurnTitle<R extends TurnTitleRequest>(
     req: R;
     conversationId: string;
     client?: TitleClient | null;
+    onTitle?: (title: string) => void;
     onTitleGenerated?: (event: ResumedTitleEvent) => Promise<void> | void;
   },
 ): Promise<void> {
   const text = getResumedTitleText(input);
   if (!text) return;
-  const { req, conversationId, client, isFirstTurn, onTitleGenerated } = input;
+  const { req, conversationId, client, isFirstTurn, onTitle, onTitleGenerated } = input;
   const userId = req.user?.id;
   if (!userId) return;
+  const announceGenerated = (event: ResumedTitleEvent) => {
+    onTitle?.(event.title);
+    return onTitleGenerated?.(event);
+  };
   if (isFirstTurn) {
     if (deps.publish != null) {
-      await deps.publish(req, { text, conversationId, client, onTitleGenerated });
+      await deps.publish(req, {
+        text,
+        conversationId,
+        client,
+        onTitleGenerated: announceGenerated,
+      });
     }
     return;
   }
@@ -285,7 +306,12 @@ export async function runResumedTurnTitle<R extends TurnTitleRequest>(
       timeoutMs: getOutboundTimeoutMs(req.config, 'titleMs'),
       generate: (signal) => deps.generate!(req, { text, client, signal }),
     });
-    if (saved?.title) await onTitleGenerated?.(saved);
+    if (saved?.title) {
+      onTitle?.(saved.title);
+      if (saved.titleSetByUser !== true) {
+        await onTitleGenerated?.({ conversationId: saved.conversationId, title: saved.title });
+      }
+    }
     return;
   }
   if (deps.publish == null) {
@@ -293,7 +319,12 @@ export async function runResumedTurnTitle<R extends TurnTitleRequest>(
     return;
   }
   try {
-    await deps.publish(req, { text, conversationId, client, onTitleGenerated });
+    await deps.publish(req, {
+      text,
+      conversationId,
+      client,
+      onTitleGenerated: announceGenerated,
+    });
   } finally {
     await attempt.release();
   }

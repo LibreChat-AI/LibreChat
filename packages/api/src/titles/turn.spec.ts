@@ -2,7 +2,7 @@ import { Constants, RetentionMode } from 'librechat-data-provider';
 import type { TitleAttempt, TitleRun, TitleTasks } from './task';
 import type { TitleGeneration } from './generate';
 import type { TurnTitleRequest } from './turn';
-import { admitTurnTitle, getResumedTitleText } from './turn';
+import { admitTurnTitle, getResumedTitleText, startTitleFields } from './turn';
 import { readChatTurnState } from '~/agents/chat/state';
 import { asTurn } from '~/agents/chat/turn.helper';
 
@@ -402,5 +402,21 @@ describe('admitTurnTitle', () => {
     ]) {
       expect(getResumedTitleText({ ...base, ...extra } as never)).toBeUndefined();
     }
+  });
+
+  it('computes startTitleFields for admitted retries, skipped new chats, and ordinary turns', () => {
+    expect(startTitleFields({ admitted: true, isNewConvo: false, hasGenerator: true })).toEqual({
+      titlePending: true,
+    });
+    expect(startTitleFields({ admitted: false, isNewConvo: true, hasGenerator: true })).toEqual({
+      titlePending: false,
+    });
+    expect(startTitleFields({ admitted: true, isNewConvo: true, hasGenerator: true })).toEqual({});
+    expect(startTitleFields({ admitted: false, isNewConvo: false, hasGenerator: true })).toEqual(
+      {},
+    );
+    expect(startTitleFields({ admitted: false, isNewConvo: true, hasGenerator: false })).toEqual(
+      {},
+    );
   });
 });

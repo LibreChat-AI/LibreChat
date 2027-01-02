@@ -306,6 +306,7 @@ jest.mock('@librechat/api', () => ({
   describeCreatedTurn: (...args) =>
     jest.requireActual('@librechat/api').describeCreatedTurn(...args),
   admitTurnTitle: (...args) => jest.requireActual('@librechat/api').admitTurnTitle(...args),
+  startTitleFields: (...args) => jest.requireActual('@librechat/api').startTitleFields(...args),
   getPreliminaryResponseMessageId: jest.requireActual(
     '../../../../../packages/api/src/utils/message',
   ).getPreliminaryResponseMessageId,

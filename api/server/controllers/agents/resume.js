@@ -713,20 +713,18 @@ async function finalizeResumedTurn({
             client,
             content,
             text: responseMessage.text,
-            onTitleGenerated: ({ conversationId: titleConvoId, title, titleSetByUser }) => {
+            onTitle: (title) => {
               conversation.title = title;
-              if (titleSetByUser === true) {
-                return;
-              }
-              return GenerationJobManager.emitChunk(
+            },
+            onTitleGenerated: ({ conversationId: titleConvoId, title }) =>
+              GenerationJobManager.emitChunk(
                 streamId,
                 {
                   event: 'title',
                   data: { conversationId: titleConvoId, title },
                 },
                 { expectedCreatedAt: job.createdAt },
-              );
-            },
+              ),
           },
         );
       } catch (err) {

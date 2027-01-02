@@ -1004,6 +1004,7 @@ describe('title stream route', () => {
     await serverA.admit({ ...resumedTarget, ctx: ctxFor(resumedTarget) });
     const genResumed = jest.fn(async () => 'Resumed After Expiry');
     const onTitle = jest.fn();
+    const onTitleGenerated = jest.fn();
     await runResumedTurnTitle(
       { tasks: serverB, generate: genResumed },
       {
@@ -1012,11 +1013,13 @@ describe('title stream route', () => {
         isFirstTurn: false,
         conversation: { title: 'New Chat', titleDue: true },
         userMessage: { text: 'Resumed follow-up' },
-        onTitleGenerated: onTitle,
+        onTitle,
+        onTitleGenerated,
       },
     );
     expect(genResumed).not.toHaveBeenCalled();
     expect(onTitle).not.toHaveBeenCalled();
+    expect(onTitleGenerated).not.toHaveBeenCalled();
 
     const resumedKey = `lc::TITLE_TASKS:${titleKey(resumedTarget)}`;
     kv.set(resumedKey, {
@@ -1034,19 +1037,53 @@ describe('title stream route', () => {
         isFirstTurn: false,
         conversation: { title: 'New Chat', titleDue: true },
         userMessage: { text: 'Resumed follow-up' },
-        onTitleGenerated: onTitle,
+        onTitle,
+        onTitleGenerated,
       },
     );
     expect(genResumed).toHaveBeenCalledTimes(1);
-    expect(onTitle).toHaveBeenCalledWith(
-      expect.objectContaining({
-        conversationId: resumedTarget.conversationId,
-        title: 'Resumed After Expiry',
-      }),
-    );
+    expect(onTitle).toHaveBeenCalledWith('Resumed After Expiry');
+    expect(onTitleGenerated).toHaveBeenCalledWith({
+      conversationId: resumedTarget.conversationId,
+      title: 'Resumed After Expiry',
+    });
     expect(
       (await methods.getConvo(resumedTarget.userId, resumedTarget.conversationId))?.title,
     ).toBe('Resumed After Expiry');
+
+    // A chat manually renamed while a resumed retry title generates still reports the saved
+    // title to `onTitle` (for the final event) without announcing a generated `title` event.
+    const renamedTarget = owner();
+    await createRow(renamedTarget);
+    const onRenamedTitle = jest.fn();
+    const onRenamedGenerated = jest.fn();
+    await runResumedTurnTitle(
+      {
+        tasks: serverB,
+        generate: async () => {
+          await methods.saveConvo(
+            ctxFor(renamedTarget),
+            { conversationId: renamedTarget.conversationId, title: 'User Renamed Mid-Call' },
+            { titleSource: 'manual', noUpsert: true, appendMessageIds: [] },
+          );
+          return 'Ignored Generated Title';
+        },
+      },
+      {
+        req: { user: { id: renamedTarget.userId }, body: {}, config: {} },
+        conversationId: renamedTarget.conversationId,
+        isFirstTurn: false,
+        conversation: { title: 'New Chat', titleDue: true },
+        userMessage: { text: 'Resumed follow-up renamed mid-call' },
+        onTitle: onRenamedTitle,
+        onTitleGenerated: onRenamedGenerated,
+      },
+    );
+    expect(onRenamedTitle).toHaveBeenCalledWith('User Renamed Mid-Call');
+    expect(onRenamedGenerated).not.toHaveBeenCalled();
+    expect(
+      (await methods.getConvo(renamedTarget.userId, renamedTarget.conversationId))?.title,
+    ).toBe('User Renamed Mid-Call');
   });
 });
 

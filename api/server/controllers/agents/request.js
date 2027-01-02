@@ -115,6 +115,7 @@ const {
   describeCreatedTurn,
 
   admitTurnTitle,
+  startTitleFields,
   settleStoppedTurn,
   createScheduleDispatch,
   createFixedOccurrenceWriter,
@@ -2142,8 +2143,11 @@ async function continueRequest({
             generationCreatedAt: jobCreatedAt,
             responseMessageId: preallocatedResponseMessageId,
             ...(parentMessageId !== submittedParent && { parentMessageId }),
-            ...(title != null && !isNewConvo && { titlePending: true }),
-            ...(title == null && isNewConvo && generateTitle != null && { titlePending: false }),
+            ...startTitleFields({
+              admitted: title != null,
+              isNewConvo,
+              hasGenerator: generateTitle != null,
+            }),
           }),
           generationProtocolVersion,
         ),
