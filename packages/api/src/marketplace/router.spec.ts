@@ -472,6 +472,31 @@ describe('marketplace read router', () => {
     expect(backfilled).toBe(0);
   });
 
+  it('excludes only visible sources and installed copies from direct agent results', async () => {
+    const source = (id: Types.ObjectId) => ({ type: ResourceType.AGENT, id });
+    const visible = await seed('guide', { kind: 'agent', source: source(AUTHOR) });
+    await seed('hidden', { kind: 'agent', visibility: 'private', source: source(VIEWER) });
+    await seed('elsewhere', { kind: 'agent', tenantId: 'elsewhere', source: source(VIEWER) });
+    const installed = new Types.ObjectId().toString();
+    const represented = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.getRepresentedAgents(
+        [{ principalType: PrincipalType.USER, principalId: VIEWER.toString() }],
+        VIEWER.toString(),
+        false,
+        10,
+        async () => [
+          {
+            listingId: visible._id.toString(),
+            targetId: installed,
+            targetType: ResourceType.AGENT,
+            state: 'active',
+          },
+        ],
+      ),
+    );
+    expect(represented.sort()).toEqual([AUTHOR.toString(), installed].sort());
+  });
+
   it('serves a visible slug within three queries and hides the rest as not found', async () => {
     const open = await seed('open-one', { source: { type: ResourceType.PROMPTGROUP, id: AUTHOR } });
     await seed('draft-one', { state: 'draft', visibility: 'private' });

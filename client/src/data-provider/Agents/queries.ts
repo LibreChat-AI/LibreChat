@@ -76,6 +76,49 @@ const isCursorOrderingMismatch = (error: unknown): boolean => {
 };
 
 /**
+ * One-shot recovery when the server rejects a cursor because its ordering changed.
+ * Resets the exact infinite query once per parameter signature so page one refetches
+ * without a cursor; a repeated mismatch for the same signature surfaces the normal error.
+ */
+function useMismatchRecovery(
+  queryKey: QueryKey,
+  params: t.AgentListParams,
+  enabled = true,
+  onReset?: () => void,
+) {
+  const queryClient = useQueryClient();
+  const signature = JSON.stringify(params);
+  const mismatchRecovery = useRef({ signature, attempted: false });
+  const changed = mismatchRecovery.current.signature !== signature;
+  if (changed) {
+    mismatchRecovery.current = { signature, attempted: false };
+  }
+
+  const recover = (error: unknown): boolean => {
+    if (
+      !enabled ||
+      !isCursorOrderingMismatch(error) ||
+      mismatchRecovery.current.signature !== signature ||
+      mismatchRecovery.current.attempted
+    ) {
+      return false;
+    }
+    mismatchRecovery.current.attempted = true;
+    onReset?.();
+    /*
+     * `fetchNextPage` normally preserves old pages and appends its result. Resetting
+     * this exact query first discards the foreign-ordered prefix; the active observer
+     * then refetches page one with no cursor. The per-signature guard makes a server
+     * that keeps returning 409 surface one ordinary error instead of looping forever.
+     */
+    void queryClient.resetQueries({ queryKey, exact: true });
+    return true;
+  };
+
+  return { changed, recover };
+}
+
+/**
  * Hook for getting all available tools for A
  */
 export const useAvailableAgentToolsQuery = (): QueryObserverResult<t.TPlugin[]> => {
@@ -151,6 +194,8 @@ export const useListAgentsInfiniteQuery = (
   params: t.AgentListParams = defaultAgentParams,
   config?: UseInfiniteQueryOptions<t.AgentListResponse>,
 ): UseInfiniteQueryResult<t.AgentListResponse> => {
+  const queryKey = [QueryKeys.agents, params] as const;
+  const { recover } = useMismatchRecovery(queryKey, params, Boolean(params.summary));
   const { data: endpointsConfig } = useQuery<t.TEndpointsConfig>(
     [QueryKeys.endpoints],
     () => dataService.getAIEndpoints(),
@@ -169,7 +214,11 @@ export const useListAgentsInfiniteQuery = (
     refetchOnMount: true,
     retry: retryTransientQuery,
     ...config,
-    queryKey: [QueryKeys.agents, params],
+    onError: (error) => {
+      recover(error);
+      config?.onError?.(error);
+    },
+    queryKey,
     queryFn: ({ pageParam }) => {
       const { cursor: initialCursor, ...filters } = params;
       const cursor = pageParam ?? initialCursor;
@@ -179,7 +228,10 @@ export const useListAgentsInfiniteQuery = (
         ...(cursor ? { cursor } : {}),
       });
     },
-    getNextPageParam: (lastPage) => lastPage?.after || undefined,
+    getNextPageParam: (last, pages) =>
+      last?.after && !pages.some((page, i) => i < pages.length - 1 && page.after === last.after)
+        ? last.after
+        : undefined,
     enabled:
       !!endpointsConfig?.[EModelEndpoint.agents] && canUseAgents && (config?.enabled ?? true),
   });
@@ -384,37 +436,19 @@ export const useMarketplaceAgentsInfiniteQuery = (
   params: t.AgentListParams,
   config?: UseInfiniteQueryOptions<t.AgentListResponse, unknown>,
 ) => {
-  const queryClient = useQueryClient();
   const queryKey = [QueryKeys.marketplaceAgents, params] as const;
-  const requestSignature = JSON.stringify(params);
-  const mismatchRecovery = useRef<{ signature: string; attempted: boolean }>({
-    signature: requestSignature,
-    attempted: false,
-  });
   const cursorRecoveryRef = useRef<MarketplaceCursorRecoverySignal>(null);
   const cursorRecoveryIdRef = useRef(0);
-  if (mismatchRecovery.current.signature !== requestSignature) {
-    mismatchRecovery.current = { signature: requestSignature, attempted: false };
+  const { changed, recover } = useMismatchRecovery(queryKey, params, true, () => {
+    const recoveryId = ++cursorRecoveryIdRef.current;
+    cursorRecoveryRef.current = { id: recoveryId, status: 'resetting' };
+  });
+  if (changed) {
     cursorRecoveryRef.current = null;
   }
 
   const onError = (error: unknown) => {
-    if (
-      isCursorOrderingMismatch(error) &&
-      mismatchRecovery.current.signature === requestSignature &&
-      !mismatchRecovery.current.attempted
-    ) {
-      mismatchRecovery.current.attempted = true;
-      const recoveryId = ++cursorRecoveryIdRef.current;
-      cursorRecoveryRef.current = { id: recoveryId, status: 'resetting' };
-      /*
-       * `fetchNextPage` normally preserves old pages and appends its result. Resetting
-       * this exact query first discards the foreign-ordered prefix; the active observer
-       * then refetches page one with no cursor. The per-signature guard makes a server
-       * that keeps returning 409 surface one ordinary error instead of looping forever.
-       */
-      void queryClient.resetQueries({ queryKey, exact: true });
-    }
+    recover(error);
     config?.onError?.(error);
   };
 

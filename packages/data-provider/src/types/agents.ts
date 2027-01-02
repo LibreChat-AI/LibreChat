@@ -1268,7 +1268,23 @@ export interface AgentPlugin {
   version: number;
 }
 
+export const AGENT_ABILITIES = [
+  'code',
+  'files',
+  'web',
+  'skills',
+  'subagents',
+  'servers',
+  'actions',
+  'plugins',
+  'artifacts',
+  'tools',
+] as const;
+export type AgentAbility = (typeof AGENT_ABILITIES)[number];
+
 export type Agent = {
+  /** Fixed kinds only, on summary rows. */
+  abilities?: AgentAbility[];
   _id?: string;
   id: string;
   /** Whether the agent's image tool can edit a selected area of an image. */
@@ -1282,6 +1298,8 @@ export type Agent = {
   authorName?: string | null;
   description: string | null;
   created_at: number;
+  /** When it last changed; a list is in this order. */
+  updatedAt?: string;
   avatar: AgentAvatar | null;
   instructions?: string | null;
   additional_instructions?: string | null;
@@ -1626,13 +1644,17 @@ export type AgentUpdateParams = {
 export type AgentSortOption = 'newest' | 'oldest' | 'popular' | 'author';
 
 export type AgentListParams = {
+  summary?: 1;
+  shared?: 1;
+  unlisted?: 1;
+  ability?: AgentAbility;
   limit?: number;
   requiredPermission: number;
   category?: string;
   search?: string;
   cursor?: string;
   promoted?: 0 | 1;
-  sort?: AgentSortOption;
+  sort?: AgentSortOption | 'name';
   /** When 1, restrict results to agents authored by the requesting user. */
   mine?: 0 | 1;
 };

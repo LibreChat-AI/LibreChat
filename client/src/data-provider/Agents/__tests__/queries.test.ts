@@ -7,6 +7,7 @@ import type { InfiniteData } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import {
   useListAgentsQuery,
+  useListAgentsInfiniteQuery,
   useMarketplaceAgentsInfiniteQuery,
   getAgentListQueryData,
   setAgentListQueryData,
@@ -308,6 +309,67 @@ describe('marketplace cursor recovery', () => {
       expect.objectContaining({ cursor: 'foreign-order', sort: 'popular' }),
     );
     expect(marketplace.mock.calls[2][0]).not.toHaveProperty('cursor');
+  });
+
+  it('resets a summary list once per signature on 409 mismatch and then surfaces the error', async () => {
+    const mismatch = Object.assign(new Error('Cursor ordering mismatch'), {
+      isAxiosError: true,
+      response: { status: 409, data: { error: 'cursor_ordering_mismatch' } },
+    });
+    listAgents.mockImplementation(async ({ cursor }) => {
+      if (cursor) {
+        throw mismatch;
+      }
+      return page(['a'], 'stale-cursor');
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: console.log, warn: console.warn, error: () => {} },
+    });
+    queryClient.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.agents]: {} });
+    const { result, rerender } = renderHook(
+      ({ sort }: { sort?: 'name' }) =>
+        useListAgentsInfiniteQuery({
+          requiredPermission: PermissionBits.VIEW,
+          summary: 1,
+          ...(sort && { sort }),
+        }),
+      { initialProps: {}, wrapper: createWrapper(queryClient) },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess && !result.current.isFetching).toBe(true));
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    await waitFor(() => {
+      expect(listAgents).toHaveBeenCalledTimes(3);
+      expect(result.current.isFetching).toBe(false);
+      expect(result.current.data?.pages).toHaveLength(1);
+    });
+    expect(listAgents.mock.calls[2][0]).not.toHaveProperty('cursor');
+
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(listAgents).toHaveBeenCalledTimes(4);
+    expect(result.current.data?.pages[0].data.map((agent) => agent.id)).toEqual(['a']);
+
+    rerender({ sort: 'name' });
+    await waitFor(() => {
+      expect(listAgents).toHaveBeenCalledTimes(5);
+      expect(result.current.isFetching).toBe(false);
+      expect(result.current.data?.pages).toHaveLength(1);
+    });
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    await waitFor(() => {
+      expect(listAgents).toHaveBeenCalledTimes(7);
+      expect(result.current.isFetching).toBe(false);
+    });
+    expect(listAgents.mock.calls[6][0]).toEqual(expect.objectContaining({ sort: 'name' }));
+    expect(listAgents.mock.calls[6][0]).not.toHaveProperty('cursor');
   });
 });
 

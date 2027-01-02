@@ -16,6 +16,12 @@ import {
   pruneSubagentReferences,
 } from 'librechat-data-provider';
 import type {
+  AgentAbility,
+  AgentPlugin,
+  AgentSortOption,
+  AgentToolResources,
+} from 'librechat-data-provider';
+import type {
   QueryFilter,
   QueryOptions,
   Model,
@@ -23,7 +29,6 @@ import type {
   ProjectionType,
   Types,
 } from 'mongoose';
-import type { AgentPlugin, AgentSortOption, AgentToolResources } from 'librechat-data-provider';
 import type { IAgent, IAclEntry, IMongoFile, IUser, ActionQuery, CacheStore } from '~/types';
 import type { AuthorOrderRecord, AuthorOversizeRecord } from '~/utils/authorOrder';
 import {
@@ -53,6 +58,7 @@ import { filterExistingSkillIds } from './skill';
 import { createListingMethods } from './listing';
 import { endWaitingRuns } from './waitingRuns';
 import { purgeUsage } from './usageScope';
+import { abilities } from './abilities';
 import logger from '~/config/winston';
 
 const { mcp_delimiter } = Constants;
@@ -165,7 +171,7 @@ function trimStringOrEmpty(value: AggregationOperand): AggregationExpression {
   };
 }
 
-export type AgentListSortOption = AgentSortOption | 'recent';
+export type AgentListSortOption = AgentSortOption | 'recent' | 'earliest' | 'name';
 
 /**
  * How each marketplace sort mode orders the agent list, and how a cursor taken from
@@ -191,7 +197,7 @@ export type AgentListSortOption = AgentSortOption | 'recent';
 const AGENT_SORT_CONFIG: Record<
   AgentListSortOption,
   {
-    field: 'createdAt' | 'updatedAt' | 'favoriteCount' | 'authorSortKey';
+    field: 'createdAt' | 'updatedAt' | 'favoriteCount' | 'authorSortKey' | 'nameKey';
     direction: 1 | -1;
     tieBreakDirection: 1 | -1;
     valueType: 'date' | 'number' | 'string';
@@ -205,6 +211,14 @@ const AGENT_SORT_CONFIG: Record<
     valueType: 'date',
     version: 1,
   },
+  earliest: {
+    field: 'updatedAt',
+    direction: 1,
+    tieBreakDirection: -1,
+    valueType: 'date',
+    version: 1,
+  },
+  name: { field: 'nameKey', direction: 1, tieBreakDirection: 1, valueType: 'string', version: 1 },
   newest: {
     field: 'createdAt',
     direction: -1,
@@ -247,6 +261,7 @@ const INTERNAL_SORT_FIELDS = [
   'favoriteCount',
   'authorDisplayName',
   'authorSortKey',
+  'nameKey',
 ] as const;
 
 /**
@@ -276,7 +291,7 @@ const FAVORITE_RISE_MARGIN_MS = 5_000;
  * Not configurable on purpose: it bounds the size of one response and is only reached by a mass
  * change such as a recount, where restarting is the right answer whatever the value.
  */
-const FAVORITE_CATCH_UP_LIMIT = 200;
+const CATCH_UP_LIMIT = 200;
 
 /**
  * Marks a list row whose owner contact the list query already resolved, so `attachOwnerContacts`
@@ -296,7 +311,7 @@ interface AgentSortCursor {
   /** The last row's `_id`, used as the tie-break. */
   secondary: string;
   /**
-   * `popular` only: when the page that issued the cursor started reading, in epoch milliseconds.
+   * Start of the previous read, for changing popularity, edit time and name order.
    * Absent from a cursor a server without the catch-up issued, which then gets no catch-up.
    */
   readAt?: number;
@@ -627,11 +642,18 @@ function decodeAgentSortCursor(
       }
     }
     const readAt =
-      sort === 'popular' &&
+      (sort === 'popular' || sort === 'recent' || sort === 'name') &&
       typeof decoded.readAt === 'number' &&
       Number.isSafeInteger(decoded.readAt)
         ? decoded.readAt
         : undefined;
+    if (
+      readAt != null &&
+      (!Number.isFinite(new Date(readAt).getTime()) ||
+        !Number.isFinite(new Date(readAt - FAVORITE_RISE_MARGIN_MS).getTime()))
+    ) {
+      return { kind: 'unreadable' };
+    }
     const order =
       sort === 'author' && isOrderFingerprint(decoded.order) ? decoded.order : undefined;
     return {
@@ -717,7 +739,7 @@ function buildAgentSortCursorCondition(
 function encodeAgentSortCursor(
   sort: AgentListSortOption,
   lastAgent: Record<string, unknown>,
-  /** `popular`: when the issuing page started reading; see {@link AgentSortCursor.readAt}. */
+  /** When the issuing page started reading; see {@link AgentSortCursor.readAt}. */
   readAt?: number,
   /** `author`: the held order that served the page; see {@link AgentSortCursor.order}. */
   order?: string,
@@ -1587,6 +1609,10 @@ export function createAgentMethods(
     after?: string | null;
     includeSkillConfig?: boolean;
     includeExecutionConfig?: boolean;
+    summary?: boolean;
+    ability?: AgentAbility;
+    excluded?: string[];
+    sharedFrom?: string;
     /** Adds the id of the runtime an agent is bound to. It is for the server, never for a viewer. */
     includeRuntime?: boolean;
     /** Adds attached `actions` refs for internal edit-scoped callers such as `GET /agents/actions`. */
@@ -2841,6 +2867,10 @@ export function createAgentMethods(
     includeSkillConfig = false,
     includeExecutionConfig = false,
     includeRuntime = false,
+    summary = false,
+    ability,
+    excluded,
+    sharedFrom,
     includeActions = false,
     sort: sortInput = 'recent',
   }: {
@@ -2851,6 +2881,10 @@ export function createAgentMethods(
     after?: string | null;
     includeSkillConfig?: boolean;
     includeExecutionConfig?: boolean;
+    summary?: boolean;
+    ability?: AgentAbility;
+    excluded?: string[];
+    sharedFrom?: string;
     /** Adds the id of the runtime an agent is bound to. It is for the server, never for a viewer. */
     includeRuntime?: boolean;
     /** Adds attached `actions` refs for internal edit-scoped callers such as `GET /agents/actions`. */
@@ -2887,7 +2921,22 @@ export function createAgentMethods(
       baseQuery.author = new mongoose.Types.ObjectId(baseQuery.author);
     }
 
-    const projection: Record<string, 1> = {
+    const aggregate =
+      sort === 'author' || sort === 'name' || (summary && sort === 'recent' && after);
+    if (aggregate && accessibleIds) {
+      baseQuery._id = { $in: accessibleIds.map((id) => new mongoose.Types.ObjectId(id)) };
+    }
+    if (sharedFrom) {
+      baseQuery.author = { $ne: new mongoose.Types.ObjectId(sharedFrom) };
+    }
+    if (excluded?.length) {
+      baseQuery.$and = [{ _id: { $nin: excluded.map((id) => new mongoose.Types.ObjectId(id)) } }];
+    }
+    if (summary && ability) {
+      baseQuery.$expr = { $in: [ability, abilities] };
+    }
+
+    const projection: Record<string, 1 | typeof abilities> = {
       id: 1,
       _id: 1,
       name: 1,
@@ -2906,36 +2955,40 @@ export function createAgentMethods(
       projection['sdk_runtime.id'] = 1;
     }
 
-    if (includeActions) {
-      projection.actions = 1;
-      projection.tools = 1;
-    }
+    if (summary) {
+      projection.abilities = abilities;
+    } else {
+      if (includeActions) {
+        projection.actions = 1;
+        projection.tools = 1;
+      }
 
-    if (includeSkillConfig) {
-      projection.skills = 1;
-      projection.skills_enabled = 1;
-      projection.skill_authoring_enabled = 1;
-      projection.skills_scope = 1;
-    }
-    if (includeExecutionConfig) {
-      projection.tools = 1;
-      projection.stateful_code_sessions = 1;
-      projection.code_environment_id = 1;
-      projection.code_workspace_id = 1;
-      projection.code_additional_workspace_ids = 1;
-      projection.code_environment_ids = 1;
-      projection.repositoryInstructions = 1;
-      projection.agent_ids = 1;
-      projection['edges.from'] = 1;
-      projection['edges.to'] = 1;
-      projection['subagents.enabled'] = 1;
-      projection['subagents.graphsEnabled'] = 1;
-      projection['subagents.agent_ids'] = 1;
-      projection['subagents.graphs.agent_ids'] = 1;
+      if (includeSkillConfig) {
+        projection.skills = 1;
+        projection.skills_enabled = 1;
+        projection.skill_authoring_enabled = 1;
+        projection.skills_scope = 1;
+      }
+      if (includeExecutionConfig) {
+        projection.tools = 1;
+        projection.stateful_code_sessions = 1;
+        projection.code_environment_id = 1;
+        projection.code_workspace_id = 1;
+        projection.code_additional_workspace_ids = 1;
+        projection.code_environment_ids = 1;
+        projection.repositoryInstructions = 1;
+        projection.agent_ids = 1;
+        projection['edges.from'] = 1;
+        projection['edges.to'] = 1;
+        projection['subagents.enabled'] = 1;
+        projection['subagents.graphsEnabled'] = 1;
+        projection['subagents.agent_ids'] = 1;
+        projection['subagents.graphs.agent_ids'] = 1;
+      }
     }
 
     const finalizeAgent = (agent: Record<string, unknown>): Record<string, unknown> => {
-      if (includeExecutionConfig) {
+      if (!summary && includeExecutionConfig) {
         agent.tools =
           Array.isArray(agent.tools) && agent.tools.includes(EToolResources.execute_code)
             ? [EToolResources.execute_code]
@@ -2982,14 +3035,8 @@ export function createAgentMethods(
     };
 
     if (accessibleIds?.length === 0) {
-      const cursor = readCursor();
-      // Let Mongoose report an invalid popular catch-up date as it does for nonempty lists.
-      if (
-        cursor?.readAt === undefined ||
-        !Number.isNaN(new Date(cursor.readAt - FAVORITE_RISE_MARGIN_MS).getTime())
-      ) {
-        return buildEnvelope([], false, null);
-      }
+      readCursor();
+      return buildEnvelope([], false, null);
     }
 
     /**
@@ -3333,6 +3380,49 @@ export function createAgentMethods(
       return buildEnvelope(data, hasMore, nextCursor);
     }
 
+    // An edit can move a matching row ahead of the boundary. Recheck only recent edits
+    // against the same filters and permissions. The client merges repeats by agent id.
+    const moved = async (cursor: AgentSortCursor | null, boundary: Record<string, unknown>) => {
+      if (!summary || cursor?.readAt == null) return [];
+      const stages: PipelineStage[] = [
+        { $match: { $and: [baseQuery, { updatedAt: { $gte: new Date(cursor.readAt) } }] } },
+      ];
+      if (sort === 'name') stages.push({ $addFields: { nameKey: { $toLower: '$name' } } });
+      stages.push(
+        { $match: { $nor: [boundary] } },
+        { $limit: CATCH_UP_LIMIT + 1 },
+        { $project: projection },
+      );
+      const rows = await Agent.aggregate<Record<string, unknown>>(stages);
+      if (rows.length > CATCH_UP_LIMIT) throw new AgentSortCursorError('ordering-mismatch');
+      return rows;
+    };
+
+    if (sort === 'name') {
+      const cursor = readCursor();
+      const started = Date.now();
+      const stages: PipelineStage[] = [
+        { $match: baseQuery },
+        { $addFields: { nameKey: { $toLower: '$name' } } },
+      ];
+      const boundary = cursor
+        ? buildAgentSortCursorCondition(sort, cursor, new mongoose.Types.ObjectId(cursor.secondary))
+        : {};
+      if (cursor) stages.push({ $match: boundary });
+      stages.push({ $sort: { nameKey: 1, _id: 1 } });
+      if (isPaginated && normalizedLimit) stages.push({ $limit: normalizedLimit + 1 });
+      stages.push({ $project: { ...projection, nameKey: 1 } });
+      const rows = await Agent.aggregate<Record<string, unknown>>(stages);
+      const more = !!(normalizedLimit && rows.length > normalizedLimit);
+      if (more) rows.pop();
+      const next = more ? encodeAgentSortCursor(sort, rows[rows.length - 1], started) : null;
+      return buildEnvelope(
+        [...(await moved(cursor, boundary)), ...rows].map(finalizeAgent),
+        more,
+        next,
+      );
+    }
+
     if (sort === 'author') {
       /* The joins and the computed author key, applied after `$match: baseQuery`. */
       const stages: PipelineStage[] = [];
@@ -3578,8 +3668,9 @@ export function createAgentMethods(
 
     let finalQuery: Record<string, unknown> = baseQuery;
     const decodedCursor = readCursor();
+    let cursorCondition = {};
     if (decodedCursor) {
-      const cursorCondition = buildAgentSortCursorCondition(
+      cursorCondition = buildAgentSortCursorCondition(
         sort,
         decodedCursor,
         new mongoose.Types.ObjectId(decodedCursor.secondary),
@@ -3624,7 +3715,7 @@ export function createAgentMethods(
             listProjection,
           )
             .sort({ [dateField]: dir, _id: tieBreakDirection })
-            .limit(FAVORITE_CATCH_UP_LIMIT + 1)
+            .limit(CATCH_UP_LIMIT + 1)
             .lean()
         : null;
 
@@ -3633,21 +3724,26 @@ export function createAgentMethods(
        read the other way round, one that climbed between the two reads is in neither. A row
        that climbs and falls back within those few milliseconds can still be missed. */
     const agents = (await query.lean()) as Array<Record<string, unknown>>;
-    const climbed = rose == null ? null : ((await rose) as Array<Record<string, unknown>>);
-    if (climbed != null && climbed.length > FAVORITE_CATCH_UP_LIMIT) {
+    let climbed: Record<string, unknown>[] = [];
+    if (rose != null) {
+      climbed = (await rose) as Array<Record<string, unknown>>;
+    } else if (sort === 'recent') {
+      climbed = await moved(decodedCursor, cursorCondition);
+    }
+    if (climbed.length > CATCH_UP_LIMIT) {
       throw new AgentSortCursorError('ordering-mismatch');
     }
 
     const hasMore = isPaginated && normalizedLimit ? agents.length > normalizedLimit : false;
     const page = isPaginated && normalizedLimit ? agents.slice(0, normalizedLimit) : agents;
-    const data = [...(climbed ?? []), ...page].map(finalizeAgent);
+    const data = [...climbed, ...page].map(finalizeAgent);
 
     let nextCursor: string | null = null;
     if (isPaginated && hasMore && data.length > 0 && normalizedLimit) {
       nextCursor = encodeAgentSortCursor(
         sort,
         agents[normalizedLimit - 1],
-        sort === 'popular' ? readAt : undefined,
+        sort === 'popular' || (summary && sort === 'recent') ? readAt : undefined,
       );
     }
 

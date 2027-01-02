@@ -4534,6 +4534,210 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(agentIds).not.toContain(agentA2.id);
     });
 
+    test.each(['search', 'category'])('rejects repeated %s values', async (key) => {
+      mockReq.query = { [key]: ['a', 'b'] };
+      await getListAgentsHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      expect(mockRes.json).toHaveBeenCalledWith({ error: 'invalid_filter' });
+    });
+
+    test('pages the matching agent grants and returns exactly the kinds that can be filtered', async () => {
+      const rows = Array.from({ length: 9 }, (_, index) => ({
+        _id: new mongoose.Types.ObjectId(),
+        id: 'agent_sample_' + index,
+        author: index < 3 ? userB : userA,
+        name: 'Report ' + index,
+        description: index === 7 ? 'Other' : 'Newsletter',
+        category: index === 6 ? 'writing' : 'work',
+        skills_enabled: true,
+        skills_scope: 'none',
+        agent_ids: index < 5 ? ['private-child'] : [],
+        tools: index >= 5 ? ['web_search'] : [],
+        updatedAt: new Date(2026, 0, 1, index),
+        tenantId: index === 8 ? 'other' : 'here',
+      }));
+      await Agent.collection.insertMany(rows);
+      mockReq.user.id = userB.toString();
+      findAccessibleResources.mockResolvedValue(rows.slice(0, 8).map((row) => row._id));
+      findPubliclyAccessibleResources.mockResolvedValue([]);
+      const walk = async (filters) => {
+        let cursor;
+        const matches = [];
+        do {
+          mockReq.query = { summary: '1', limit: '2', cursor, ...filters };
+          mockRes.json.mockClear();
+          await getListAgentsHandler(mockReq, mockRes);
+          const { data, after } = mockRes.json.mock.calls[0][0];
+          matches.push(...data);
+          cursor = after;
+        } while (cursor && matches.length <= rows.length);
+        return matches;
+      };
+      const filters = { category: 'work', search: 'NEWS', sort: 'name' };
+      const all = await walk(filters);
+      expect(all.map((row) => row.name)).toEqual(rows.slice(0, 6).map((row) => row.name));
+      expect(all[0].abilities).toEqual(['subagents']);
+      expect(all[5].abilities).toEqual(['web']);
+      for (const ability of ['web', 'skills', 'subagents']) {
+        expect(await walk({ ...filters, ability })).toEqual(
+          all.filter((row) => row.abilities.includes(ability)),
+        );
+      }
+      expect(await walk({ ...filters, mine: '1', sort: 'oldest' })).toEqual(all.slice(0, 3));
+      expect(await walk({ ...filters, shared: '1', sort: undefined })).toEqual(
+        all.slice(3).reverse(),
+      );
+      const tenant = await db.getListAgentsByAccess({
+        accessibleIds: null,
+        tenantId: 'here',
+        summary: true,
+        sort: 'name',
+      });
+      expect(tenant.data.map((row) => row.id)).toEqual(rows.slice(0, 8).map((row) => row.id));
+    });
+
+    test.each([
+      [{ skills_scope: 'selected', skills_enabled: true, skills: [] }, []],
+      [{ skills: ['legacy'] }, ['skills']],
+      [{ tools: ['artifact_tools'] }, ['artifacts']],
+      [{ tools: ['mcp_weather', 'find_mcp_Weather'] }, ['servers']],
+      [{ edges: [{ edgeType: 'direct' }] }, []],
+      [{ edges: [{ from: 'a', to: ['b', 'c'] }] }, []],
+      [{ edges: [{ from: 'a', to: 'b' }] }, ['subagents']],
+      [{ subagents: { graphsEnabled: true, graphs: [] } }, []],
+      [{ tool_resources: { file_search: { file_ids: ['one'] } } }, ['files']],
+      [{ tool_resources: { context: { file_ids: ['two'] } } }, ['files']],
+      [{ tool_resources: { execute_code: { file_ids: ['three'] } } }, ['code']],
+      [{ tool_resources: { execute_code: { file_ids: [] } } }, []],
+    ])('summarizes and filters stored settings %j', async (settings, expected) => {
+      const { insertedId } = await Agent.collection.insertOne({
+        id: 'agent_sample',
+        name: 'Sample',
+        author: userB,
+        ...settings,
+      });
+      const read = async (ability) =>
+        (
+          await db.getListAgentsByAccess({
+            accessibleIds: [insertedId],
+            summary: true,
+            ability,
+          })
+        ).data;
+      expect((await read())[0].abilities).toEqual(expected);
+      let ability = expected[0] ?? 'subagents';
+      if (!expected[0] && settings.skills) {
+        ability = 'skills';
+      } else if (!expected[0] && settings.tool_resources) {
+        ability = 'code';
+      }
+      expect(await read(ability)).toHaveLength(expected.length);
+    });
+
+    test.each([
+      [{ mine: '1', unlisted: '1' }, ['Original']],
+      [{ mine: '1' }, ['Original', 'Copy']],
+      [{ unlisted: '1' }, ['Original', 'Copy']],
+    ])('keeps installed copies out of personal Marketplace rows %j', async (filters, names) => {
+      const { insertedIds } = await Agent.collection.insertMany([
+        { id: 'agent_original', name: 'Original', author: userB },
+        {
+          id: 'agent_copy',
+          name: 'Copy',
+          author: userB,
+          marketplace: { listingId: new mongoose.Types.ObjectId() },
+        },
+      ]);
+      mockReq.user.id = userB.toString();
+      findAccessibleResources.mockResolvedValue(Object.values(insertedIds));
+      findPubliclyAccessibleResources.mockResolvedValue([]);
+      mockReq.query = { summary: '1', ...filters };
+      await getListAgentsHandler(mockReq, mockRes);
+      expect(mockRes.json.mock.calls[0][0].data.map((row) => row.name).sort()).toEqual(
+        [...names].sort(),
+      );
+    });
+
+    test.each(['name', 'recent'])(
+      'keeps an unseen match edited past the %s boundary',
+      async (sort) => {
+        const options = {
+          accessibleIds: [agentA1._id, agentA2._id, agentA3._id].map(String),
+          summary: true,
+          sort,
+          limit: 1,
+        };
+        const first = await db.getListAgentsByAccess(options);
+        const unseen = [agentA3, agentA1].find((row) => row.id !== first.data[0].id);
+        await Agent.findByIdAndUpdate(unseen._id, { name: 'A changed name' });
+        const second = await db.getListAgentsByAccess({ ...options, after: first.after });
+        expect(second.data.map((row) => row.id)).toContain(unseen.id);
+      },
+    );
+
+    test('author order includes a viewer grant supplied as a string id', async () => {
+      const result = await db.getListAgentsByAccess({
+        accessibleIds: [String(agentA1._id)],
+        sort: 'author',
+        limit: 2,
+      });
+      expect(result.data.map((row) => row.id)).toEqual([agentA1.id]);
+    });
+
+    test.each(['viewer', 'owner', 'denied'])('agent summary for %s', async (role) => {
+      await Agent.findByIdAndUpdate(agentA1._id, {
+        tools: ['web_search', 'read_mcp_private-user', 'send_action_private.test', 'private-tool'],
+        instructions: 'private instructions',
+        mcpServerNames: ['private-user@private.test'],
+        plugins: [{ id: 'private-plugin', version: 1 }],
+        skills_enabled: true,
+        skills: ['private-skill'],
+        subagents: { enabled: true, agent_ids: ['private-child'] },
+        code_environment_id: 'private-machine',
+      });
+      mockReq.user.id = (role === 'owner' ? userA : userB).toString();
+      mockReq.query = {
+        summary: '1',
+        requiredPermission: String(role === 'owner' ? PermissionBits.EDIT : PermissionBits.VIEW),
+      };
+      findAccessibleResources.mockImplementation(async ({ resourceType, requiredPermissions }) =>
+        resourceType === ResourceType.AGENT &&
+        (role === 'owner' || (role === 'viewer' && requiredPermissions === PermissionBits.VIEW))
+          ? [agentA1._id]
+          : [],
+      );
+      findPubliclyAccessibleResources.mockResolvedValue([]);
+      await getListAgentsHandler(mockReq, mockRes);
+      const { data } = mockRes.json.mock.calls[0][0];
+      if (role === 'denied') {
+        expect(data).toEqual([]);
+        return;
+      }
+      expect(data).toHaveLength(1);
+      expect(data[0].isEditable).toBe(role === 'owner');
+      expect(data[0].abilities.sort()).toEqual([
+        'actions',
+        'plugins',
+        'servers',
+        'skills',
+        'subagents',
+        'tools',
+        'web',
+      ]);
+      expect(JSON.stringify(data)).not.toContain('private');
+      for (const key of [
+        'tools',
+        'plugins',
+        'subagents',
+        'skills_enabled',
+        'mcpServerNames',
+        'instructions',
+        'code_environment_id',
+      ]) {
+        expect(data[0]).not.toHaveProperty(key);
+      }
+    });
+
     test('should apply category filter correctly with ACL', async () => {
       // User has access to all agents but filters by category
       mockReq.user.id = userB.toString();
@@ -4851,7 +5055,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(500);
       expect(mockRes.json).toHaveBeenCalledWith({
-        error: 'Permission service error',
+        error: 'Server error',
       });
     });
 

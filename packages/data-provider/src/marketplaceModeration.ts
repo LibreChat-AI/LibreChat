@@ -99,6 +99,7 @@ export interface TReviewQueueItem {
   author: { id: string; name?: string } | null;
   /** The reviewer is the listing's author. */
   selfReview: boolean;
+  selfApprovalDisabled?: boolean;
 }
 
 export interface TReviewQueuePage {
