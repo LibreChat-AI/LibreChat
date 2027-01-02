@@ -1,7 +1,7 @@
 import { RecoilRoot } from 'recoil';
-import { renderHook } from '@testing-library/react';
-import { Constants, QueryKeys } from 'librechat-data-provider';
+import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
 import type {
   TFile,
   TMessage,
@@ -16,6 +16,10 @@ import { ephemeralAgentByConvoId } from '~/store';
 import * as dataProvider from '~/data-provider';
 import * as Providers from '~/Providers';
 
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return { ...actual, dataService: { ...actual.dataService, getFileExclusion: jest.fn() } };
+});
 jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
   __esModule: true,
   default: () => ({ canUse: true }),
@@ -48,21 +52,32 @@ interface Case {
   composer?: string;
   projectFiles?: string[];
   excluded?: string[];
+  /** The left-out files are known already, as after the chat's file list was open. */
+  listed?: boolean;
+  rows?: TMessage[];
   startup?: Partial<TStartupConfig>;
 }
 
-function shows({
+function show({
   choice,
   composer,
   projectFiles,
   excluded = [],
+  listed = false,
+  rows = messages,
   latest = 'reply',
   startup = { fileSearchOffered: true },
   endpoint = 'openAI',
-}: Case): boolean {
+}: Case) {
   const client = new QueryClient();
-  client.setQueryData([QueryKeys.messages, conversationId], messages);
-  client.setQueryData([QueryKeys.fileExclusion, conversationId], { excludedFiles: excluded });
+  const read = jest
+    .mocked(dataService.getFileExclusion)
+    .mockReset()
+    .mockResolvedValue({ excludedFiles: excluded });
+  client.setQueryData([QueryKeys.messages, conversationId], rows);
+  if (listed) {
+    client.setQueryData([QueryKeys.fileExclusion, conversationId], { excludedFiles: excluded });
+  }
   client.setQueryData([QueryKeys.project, 'project-1'], { file_ids: projectFiles });
   jest
     .spyOn(dataProvider, 'useGetStartupConfig')
@@ -83,7 +98,7 @@ function shows({
       </RecoilRoot>
     </QueryClientProvider>
   );
-  return renderHook(() => useSearchableFiles(), { wrapper }).result.current;
+  return { read, ...renderHook(() => useSearchableFiles(), { wrapper }) };
 }
 
 describe('useSearchableFiles', () => {
@@ -95,12 +110,40 @@ describe('useSearchableFiles', () => {
     ['a file of the project', { latest: 'sibling', projectFiles: ['any'] }, true],
     ['a file only in another branch', { latest: 'sibling' }, false],
     ['a file not kept for search', { latest: 'sibling', composer: 'plain' }, false],
-    ['a file left out of the chat', { excluded: ['indexed'] }, false],
+    ['a file left out of the chat', { excluded: ['indexed'], listed: true }, false],
     ['a choice of the person', { choice: false }, false],
     ['a saved agent', { endpoint: 'agents' }, false],
     ['a deployment that offers no search', { startup: { fileSearchOffered: false } }, false],
     ['an older server, which does not say', { startup: { ragEnabled: true } }, false],
   ])('knows %s', (_label, input, expected) => {
-    expect(shows(input)).toBe(expected);
+    expect(show(input).result.current).toBe(expected);
+  });
+
+  it('asks which files the chat leaves out, and shows nothing if they all are', async () => {
+    const { read, result } = show({ excluded: ['indexed'] });
+    await waitFor(() => expect(result.current).toBe(false));
+    expect(read.mock.calls).toEqual([[conversationId]]);
+  });
+
+  it('stays on while one file is not left out', async () => {
+    const { read, result } = show({ excluded: ['indexed'], composer: 'cleared' });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(result.current).toBe(true);
+  });
+
+  it.each<[string, Case]>([
+    ['somebody chose', { choice: true }],
+    ['there is no file to search', { latest: 'sibling' }],
+    ['the project has files, which no chat leaves out', { projectFiles: ['any'] }],
+    ['a saved agent answers', { endpoint: 'agents' }],
+  ])('asks for nothing when %s', (_label, input) => {
+    expect(show(input).read).not.toHaveBeenCalled();
+  });
+
+  it('does not look at the messages once somebody chose', () => {
+    const rows = [...messages];
+    const find = jest.spyOn(rows, 'find');
+    show({ choice: true, rows });
+    expect(find).not.toHaveBeenCalled();
   });
 });
