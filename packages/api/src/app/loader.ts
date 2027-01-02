@@ -284,21 +284,22 @@ function isFetchTimeout(error: unknown): boolean {
   );
 }
 
+const ERROR_CODE = /^[A-Z][A-Z0-9_]+$/;
+
 /**
  * Where and why reading, parsing or fetching librechat.yaml failed, without its content. Never log
  * the error itself: a parser error quotes the file and keeps all of it on `mark.buffer`, and an
  * HTTP error carries the response body.
  */
 function describeSourceError(error: unknown): string | undefined {
-  if (error == null || typeof error !== 'object') {
+  if (!(error instanceof Error)) {
     return undefined;
   }
-  const { name, reason, mark, code, response } = error as {
-    name?: unknown;
+  const { name, reason, mark, code, response } = error as Error & {
     reason?: unknown;
     mark?: { line: number; column: number };
     code?: unknown;
-    response?: { status?: number };
+    response?: { status?: unknown };
   };
   if (name === 'YAMLException') {
     /* A reason can name a tag or alias from the file: in quotes, in `!<>` or after `: `. A tag
@@ -306,10 +307,10 @@ function describeSourceError(error: unknown): string | undefined {
     const why = String(reason).replace(/ ?(?:!<[\s\S]*>|"[\s\S]*")|: [\s\S]*/, '');
     return mark ? `line ${mark.line + 1}, column ${mark.column + 1}: ${why}` : why;
   }
-  if (response?.status != null) {
+  if (typeof response?.status === 'number') {
     return `HTTP ${response.status}`;
   }
-  return typeof code === 'string' ? code : undefined;
+  return typeof code === 'string' && ERROR_CODE.test(code) ? code : undefined;
 }
 
 /** Creates one process-local custom-config reader. */
@@ -410,9 +411,12 @@ export function createCustomConfigLoader({
         } catch (error) {
           return failSourceLoad(`Failed to parse the YAML config from ${address}`, error, 'info');
         }
-        if (loadedConfig == null) {
-          return failSourceLoad(`Remote config file is empty: ${address}`, undefined, 'info');
-        }
+      }
+      if (loadedConfig == null) {
+        const empty = `${isRemoteConfigPath(configPath) ? 'Remote' : 'Custom'} config file is empty: ${address}`;
+        throw new ConfigReloadError(
+          requireSource ? `Deployment config unavailable for storage selection. ${empty}` : empty,
+        );
       }
 
       if (options.storageSelection) storageSource = 'loaded';

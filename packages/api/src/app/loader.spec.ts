@@ -695,6 +695,9 @@ describe('createCustomConfigLoader source errors', () => {
       ).rejects.toThrow(
         `Deployment config unavailable for storage selection. Remote config file is empty: ${address}`,
       );
+      await expect(remote(async () => '# empty\n')(false)).rejects.toThrow(
+        `Remote config file is empty: ${address}`,
+      );
       const uncoded = await remote(async () => {
         throw new Error(`network failure containing ${secret}`);
       })(false, { storageSelection: true }).catch((cause: unknown) => cause);
@@ -702,6 +705,19 @@ describe('createCustomConfigLoader source errors', () => {
         message: `Deployment config unavailable for storage selection. Failed to fetch the remote config file from ${address}`,
       });
       expect(inspect(uncoded, { depth: Infinity })).not.toContain(secret);
+
+      const craftedFile = path.join(dir, 'crafted.yaml');
+      fs.writeFileSync(
+        craftedFile,
+        `reason: oops\ncode: ${secret}\nresponse:\n  status: ${secret}\n`,
+        'utf8',
+      );
+      process.env.CONFIG_PATH = craftedFile;
+      const craftedErr = await createLoader()(false, { storageSelection: true }).catch(
+        (cause: unknown) => cause,
+      );
+      expect(craftedErr).toBeInstanceOf(ConfigReloadError);
+      expect(inspect(craftedErr, { depth: Infinity })).not.toContain(secret);
 
       const badFile = path.join(dir, 'broken.yaml');
       fs.writeFileSync(badFile, `version: 1.3.0\napiKey: '${secret}' broken\n`, 'utf8');
