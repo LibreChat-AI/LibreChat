@@ -431,8 +431,13 @@ function Column({
         onPointerDownCapture={act}
         onKeyDownCapture={act}
       >
-        {/* Below `sm` the rows have no side padding of their own: this gives them the composer's. */}
-        <div ref={contentRef} className="flex flex-col px-3 pt-4 pb-9 sm:px-0">
+        {/* Below `sm` the rows have no side padding of their own: this gives them the composer's.
+            From `sm` up, cap to `100cqw - 2rem` so messages stay in line with `ChatPanelComposer`
+            even when the panel itself is narrower than the window. */}
+        <div
+          ref={contentRef}
+          className="mx-auto flex w-full flex-col px-3 pt-4 pb-9 sm:max-w-[calc(100cqw_-_2rem)] sm:px-0"
+        >
           {rows.length === 0 ? (
             <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">
               {localize('com_ui_nothing_found')}
