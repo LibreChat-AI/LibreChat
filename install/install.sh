@@ -4054,7 +4054,7 @@ write_override_if_missing() {
   [ -z "$(override_file)" ] || return 0
   cat > "$INSTALL_DIR/docker-compose.override.yml" <<'EOF'
 # Your own LibreChat settings. The installer and 'librechat update' never overwrite this file.
-# Example: mount librechat.yaml after creating it in this folder:
+# To mount librechat.yaml, create it in this folder, delete the last line (services: {}) and remove the "# " before these lines:
 # services:
 #   api:
 #     volumes:
