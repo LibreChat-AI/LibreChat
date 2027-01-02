@@ -3,9 +3,10 @@ import { EModelEndpoint, getEndpointField, resolveLocalizedString } from 'librec
 import type { Agent, TModelSpec, TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
+import { rowEndClasses } from '~/components/Conversations/rowEnd';
 import UnpinButton from '~/components/Conversations/UnpinButton';
+import { cn, getModelLabel, renderAgentAvatar } from '~/utils';
 import MinimalIcon from '~/components/Endpoints/MinimalIcon';
-import { getModelLabel, renderAgentAvatar } from '~/utils';
 import { useLocale } from '~/Providers/LocaleContext';
 import { useFavorites, useLocalize } from '~/hooks';
 
@@ -21,6 +22,8 @@ type FavoriteItemBaseProps = {
   /** Shortcuts an owning list handles for this row, declared here because this
    *  is the element that takes focus. */
   keyShortcuts?: string;
+  /** For the page layout's menu; see `Convo`. */
+  compact?: boolean;
 };
 
 type AgentFavoriteProps = FavoriteItemBaseProps & {
@@ -47,7 +50,7 @@ type SpecFavoriteProps = FavoriteItemBaseProps & {
 type FavoriteItemProps = AgentFavoriteProps | ModelFavoriteProps | SpecFavoriteProps;
 
 export default function FavoriteItem(props: FavoriteItemProps) {
-  const { onRemoveFocus, keyShortcuts } = props;
+  const { onRemoveFocus, keyShortcuts, compact = false } = props;
   const localize = useLocalize();
   const lang = useLocale();
   const { removeFavoriteAgent, removeFavoriteModel, removeFavoriteSpec } = useFavorites();
@@ -92,11 +95,11 @@ export default function FavoriteItem(props: FavoriteItemProps) {
 
   const renderIcon = () => {
     if (props.type === 'agent') {
-      return renderAgentAvatar(props.item, { size: 'icon', className: 'me-2' });
+      return renderAgentAvatar(props.item, { size: 'icon', className: 'shrink-0' });
     }
     if (props.type === 'spec') {
       return (
-        <div className="me-2 h-5 w-5">
+        <div className="h-5 w-5 shrink-0">
           <SpecIcon
             currentSpec={props.item}
             endpointsConfig={props.endpointsConfig}
@@ -106,7 +109,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
       );
     }
     return (
-      <div className="me-2 h-5 w-5">
+      <div className="h-5 w-5 shrink-0">
         <MinimalIcon
           endpoint={props.item.endpoint}
           endpointsConfig={props.endpointsConfig}
@@ -139,12 +142,20 @@ export default function FavoriteItem(props: FavoriteItemProps) {
       tabIndex={0}
       aria-label={ariaLabel}
       aria-keyshortcuts={keyShortcuts}
-      className="group text-text-primary hover:bg-surface-nav-hover focus-visible:ring-text-primary relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
+      className={cn(
+        'group text-text-primary hover:bg-surface-nav-hover focus-visible:ring-text-primary relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+        compact && 'no-touch:focus-within:bg-surface-nav-hover',
+      )}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       data-testid="favorite-item"
     >
-      <div className="flex flex-1 items-center truncate pe-6">
+      <div
+        className={cn(
+          'flex min-w-0 flex-1 items-center',
+          compact ? 'gap-3' : 'gap-2 truncate pe-6',
+        )}
+      >
         {renderIcon()}
         <span className="truncate">{name}</span>
       </div>
@@ -153,7 +164,10 @@ export default function FavoriteItem(props: FavoriteItemProps) {
           36px row, which is also where a pinned chat keeps its last control, so
           the two row kinds line up. Clicks are swallowed here rather than
           reaching the row underneath. */}
-      <div className="absolute inset-e-1 flex items-center" onClick={(e) => e.stopPropagation()}>
+      <div
+        className={compact ? rowEndClasses() : 'absolute inset-e-1 flex items-center'}
+        onClick={(e) => e.stopPropagation()}
+      >
         <UnpinButton
           testId="favorite-unpin-button"
           onClick={handleRemove}

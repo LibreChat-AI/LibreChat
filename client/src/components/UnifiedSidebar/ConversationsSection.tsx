@@ -34,9 +34,9 @@ import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { listedProjects } from '~/data-provider/Projects/lists';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
-import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
 import { cn, collectPinnedConversations } from '~/utils';
+import useLeaveDrawer from '~/hooks/Nav/useLeaveDrawer';
 import SearchBar from '~/components/Nav/SearchBar';
 import store from '~/store';
 
@@ -45,7 +45,6 @@ const chatsHeaderTrailing = <ChatFilterMenu />;
 const ConversationsSection = memo(() => {
   const localize = useLocalize();
   const isSmallScreen = useDrawerViewport();
-  const { setSidebarOpen } = useSidebarToggle();
   const { isAuthenticated } = useAuthContext();
   useConversationTitles(isAuthenticated);
 
@@ -192,24 +191,7 @@ const ConversationsSection = memo(() => {
     [pinnedData?.conversations, conversations, isArchivedView],
   );
 
-  /**
-   * Selecting a conversation is the most common close path — it must take
-   * the animated route or the drawer stalls on the new conversation's
-   * commit before it starts sliding. `afterSlide` carries that navigation:
-   * run synchronously it would flush the conversation switch in the tap's
-   * task and stall the slide anyway; deferred, it lands mid-slide. Desktop
-   * runs it immediately (nothing slides).
-   */
-  const toggleNav = useCallback(
-    (afterSlide?: () => void) => {
-      if (isSmallScreen) {
-        setSidebarOpen(false, afterSlide);
-        return;
-      }
-      afterSlide?.();
-    },
-    [isSmallScreen, setSidebarOpen],
-  );
+  const toggleNav = useLeaveDrawer();
 
   const loadMoreConversations = useCallback(() => {
     if (isFetchingNextPage || !computedHasNextPage) {

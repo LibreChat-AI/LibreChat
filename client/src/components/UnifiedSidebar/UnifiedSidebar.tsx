@@ -9,6 +9,7 @@ import type { ChatFormValues } from '~/common';
 import {
   COLLAPSED_WIDTH,
   LABELED_WIDTH,
+  PAGES_WIDTH,
   EXPANDED_MIN,
   TRANSITION_MS,
   EASING,
@@ -26,13 +27,16 @@ import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
+import useConversationTitles from '~/hooks/Conversations/useTitles';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { createResizeMeasure, resizeTarget } from './resize';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import useSidebarSlide from '~/hooks/Nav/useSidebarSlide';
+import { useEdgeFade } from '~/components/ui/EdgeFades';
 import SidePanelNav from '~/components/SidePanel/Nav';
+import { useAuthContext, useLocalize } from '~/hooks';
 import { UpdateLine } from '~/components/Update';
-import { useLocalize } from '~/hooks';
+import Recents from './Recents';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
 import './navigation.css';
@@ -57,6 +61,14 @@ function SidebarChatProvider({ children }: { children: ReactNode }) {
       <ChatProvider index={0}>{children}</ChatProvider>
     </ChatFormProvider>
   );
+}
+
+/** Writes the titles of new chats in the page layout, where a list of them is not always there
+ *  to do it: one owner for the menu and the Chats page, so neither drops what the other asked. */
+export function TitleWriter() {
+  const { isAuthenticated } = useAuthContext();
+  useConversationTitles(isAuthenticated);
+  return null;
 }
 
 function UnifiedSidebar({
@@ -112,6 +124,13 @@ function UnifiedSidebar({
     return () => cancelAnimationFrame(frame);
   }, [configSettled, allowLayoutTransition]);
 
+  /** A closed drawer stays mounted. Its chats are asked for once it has been opened. */
+  const [drawerOpened, setDrawerOpened] = useState(false);
+  const edgeFade = useEdgeFade<HTMLDivElement>();
+  if (isSmallScreen && expanded && !drawerOpened) {
+    setDrawerOpened(true);
+  }
+
   const links = useUnifiedSidebarLinks();
   const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
   const isWorkspacePath = isWorkspaceRoute(location.pathname);
@@ -124,7 +143,8 @@ function UnifiedSidebar({
   const canResize =
     !isInsightsRoute && !isMarketplaceRoute && !isWorkspacePath && presentation !== 'workspace';
   const panelExpanded = expanded && canResize;
-  const railWidth = showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH;
+  const labeledWidth = presentation === 'workspace' ? PAGES_WIDTH : LABELED_WIDTH;
+  const railWidth = showLabels ? labeledWidth : COLLAPSED_WIDTH;
   /** Stored widths describe the compact layout, so switching labels preserves panel space. */
   const labelWidth = railWidth - COLLAPSED_WIDTH;
 
@@ -473,20 +493,25 @@ function UnifiedSidebar({
             onLeaveInsights={handleLeaveInsights}
             currentPage={currentPage}
             routeActiveId={routeActiveId}
+            pages={presentation === 'workspace'}
           />
           {/* Above the panel rather than inside it: the marketplace is a
               destination like the panels themselves, not a row of whichever
               list happens to be showing, so it stays put while they change and
               does not scroll away with the chats. */}
-          <div data-icon-motion-scope="sidebar" className="shrink-0 px-3 pt-2 empty:hidden">
-            <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
-          </div>
+          {presentation !== 'workspace' && (
+            <div data-icon-motion-scope="sidebar" className="shrink-0 px-3 pt-2 empty:hidden">
+              <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
+            </div>
+          )}
           <nav id="chat-history-nav" className="bg-surface-sidebar min-h-0 flex-1 overflow-hidden">
             {presentation === 'workspace' ? (
               <div
                 data-icon-motion-scope="sidebar"
-                className="flex h-full flex-col gap-1 overflow-y-auto p-3"
+                className="flex h-full scroll-pt-7 scroll-pb-9 flex-col gap-1 overflow-y-auto px-3 pt-3 pb-8"
+                {...edgeFade}
               >
+                <AgentMarketplaceButton layout="entry" onNavigate={handleCollapse} />
                 {links.map((link) => {
                   const isActive = link.id === currentPage;
                   return (
@@ -506,6 +531,7 @@ function UnifiedSidebar({
                     </Button>
                   );
                 })}
+                {drawerOpened && <Recents />}
               </div>
             ) : (
               <SidePanelNav links={links} expanded={expanded} />
@@ -517,7 +543,7 @@ function UnifiedSidebar({
             routeActiveId={routeActiveId}
           />
           <UpdateLine className="mx-3 my-2" />
-          <MobileBottomBar links={links} />
+          <MobileBottomBar links={links} pages={presentation === 'workspace'} />
         </ActivePanelProvider>
       </SidebarChatProvider>
     </div>
@@ -579,6 +605,7 @@ function UnifiedSidebar({
 
   return (
     <>
+      {presentation === 'workspace' && <TitleWriter />}
       {sidebarContent}
       {showFiles && (
         <MyFilesModal

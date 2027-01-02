@@ -4,8 +4,8 @@ import { useAtomValue } from 'jotai';
 import throttle from 'lodash/throttle';
 import { useRecoilValue } from 'recoil';
 import { List, CellMeasurer, CellMeasurerCache } from 'react-virtualized';
-import { Shimmer, Spinner, EmptyState, useRemScale, buttonVariants } from '@librechat/client';
-import { Archive, ChevronDown, MessageSquareDashed, MessageSquareOff, SearchX } from 'lucide-react';
+import { Shimmer, Spinner, EmptyState, useRemScale } from '@librechat/client';
+import { Archive, MessageSquareDashed, MessageSquareOff, SearchX } from 'lucide-react';
 import type { TConversation } from 'librechat-data-provider';
 import type { ErrorCardAction } from '@librechat/client';
 import type { LucideIcon } from 'lucide-react';
@@ -46,6 +46,7 @@ import { ErrorCard, ListLoading } from '~/components/ui';
 import { retryAction } from '~/hooks/useLoadFailure';
 import { groupConversations, cn } from '~/utils';
 import { facetFilterCountAtom } from './facets';
+import SectionHeader from './SectionHeader';
 import Convo from './Convo';
 import store from '~/store';
 
@@ -127,50 +128,6 @@ const MeasuredRow: FC<MeasuredRowProps> = memo(
 );
 
 MeasuredRow.displayName = 'MeasuredRow';
-
-interface ChatsHeaderProps {
-  isExpanded: boolean;
-  onToggle: () => void;
-  /** Section-scoped actions, mirroring the Projects header. */
-  trailing?: ReactNode;
-  /** Drop-target affordance while a project conversation is dragged over the section. */
-  highlight?: boolean;
-}
-
-/** Collapsible header for the Chats section */
-const ChatsHeader: FC<ChatsHeaderProps> = memo(({ isExpanded, onToggle, trailing, highlight }) => {
-  const localize = useLocalize();
-
-  return (
-    <div
-      className={cn(
-        'flex h-8 w-full items-center pe-1',
-        highlight && 'bg-surface-nav-selected rounded-lg',
-      )}
-    >
-      <button
-        onClick={onToggle}
-        className={cn(buttonVariants({ variant: 'section-header' }), 'group min-w-0 flex-1')}
-        type="button"
-        aria-expanded={isExpanded}
-      >
-        <span className="truncate select-none">{localize('com_ui_chats')}</span>
-        <span
-          aria-hidden="true"
-          className={cn(
-            'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
-            isExpanded ? '' : '-rotate-90 rtl:rotate-90',
-          )}
-        >
-          <ChevronDown className="h-3 w-3" />
-        </span>
-      </button>
-      {trailing}
-    </div>
-  );
-});
-
-ChatsHeader.displayName = 'ChatsHeader';
 
 type DateLabelProps = {
   groupName: string;
@@ -779,7 +736,8 @@ const Conversations: FC<ConversationsProps> = ({
       className="group/section text-text-primary relative flex flex-1 flex-col pt-3 pb-2 text-sm"
     >
       <div className="px-3">
-        <ChatsHeader
+        <SectionHeader
+          title={localize('com_ui_chats')}
           isExpanded={isChatsExpanded}
           onToggle={() => setIsChatsExpanded(!isChatsExpanded)}
           trailing={chatsHeaderTrailing}

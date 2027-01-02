@@ -2,11 +2,10 @@ import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
-import { chatFilterTagsAtom } from '../chatFilters';
+import { chatFilterTagsAtom, chatSortAtom } from '../chatFilters';
 import ChatFilterMenu from '../ChatFilterMenu';
 
 let mockCanUseProjects = false;
-
 const mockEndpointsConfig: Record<string, unknown> = {
   openAI: { order: 0 },
   anthropic: { order: 1 },
@@ -254,4 +253,15 @@ describe('ChatFilterMenu beside each list', () => {
       expect(screen.queryAllByText('com_ui_show_project_chats')).toHaveLength(count);
     },
   );
+
+  it('does not report the order of the page on the short list, which is always newest first', () => {
+    const { store } = renderMenu('recents');
+    const trigger = screen.getByTestId('recents-filter-menu');
+
+    act(() => store.set(chatSortAtom, { field: 'title', direction: 'asc' }));
+    expect(trigger).toHaveAttribute('aria-pressed', 'false');
+
+    act(() => store.set(chatFilterTagsAtom, ['work']));
+    expect(trigger).toHaveAttribute('aria-pressed', 'true');
+  });
 });

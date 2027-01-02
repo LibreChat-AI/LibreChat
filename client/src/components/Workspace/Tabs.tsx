@@ -1,7 +1,7 @@
 import { AnimatedTabs } from '@librechat/client';
 import type { ReactNode } from 'react';
 
-export type WorkspaceTab<T extends string> = { id: T; label: string };
+export type WorkspaceTab<T extends string> = { id: T; label: string; icon?: ReactNode };
 
 /**
  * A full page's underline tabs, under the page's bar. The tabs narrow the one list beneath

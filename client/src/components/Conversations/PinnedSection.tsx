@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
 import { useDrag, useDragLayer, useDrop } from 'react-dnd';
-import { Skeleton, useMediaQuery, useToastContext, buttonVariants } from '@librechat/client';
+import { Skeleton, useMediaQuery, useToastContext } from '@librechat/client';
 import type { TConversation, TEndpointsConfig } from 'librechat-data-provider';
 import type { DropTargetMonitor } from 'react-dnd';
 import type {
@@ -26,10 +25,12 @@ import {
 } from '~/data-provider';
 import { runningChats, waitingChats, besideChats } from '~/components/Conversations/running';
 import useFavoritesData from '~/components/Nav/Favorites/useFavoritesData';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
 import { useLocalize, useLocalStorage } from '~/hooks';
 import { getSpecAgentAvatarURL, cn } from '~/utils';
 import { NotificationSeverity } from '~/common';
+import SectionHeader from './SectionHeader';
 import { Collapse } from '~/components/ui';
 import { focusFirstRow } from './focus';
 import Convo from './Convo';
@@ -74,9 +75,12 @@ type PinnedEntry =
 type PinnedRowDragItem = ConversationDragItem & { key: string };
 
 /** Mirrors a favorite row (h-9, icon, title) so the loading swap keeps height. */
-const FavoriteRowSkeleton = () => (
-  <div className="flex w-full items-center rounded-lg p-2" aria-hidden="true">
-    <Skeleton className="me-2 h-5 w-5 rounded-full" />
+const FavoriteRowSkeleton = ({ compact = false }: { compact?: boolean }) => (
+  <div
+    className={cn('flex w-full items-center rounded-lg p-2', compact ? 'gap-3' : 'gap-2')}
+    aria-hidden="true"
+  >
+    <Skeleton className="h-5 w-5 rounded-full" />
     <Skeleton className="h-4 w-24" />
   </div>
 );
@@ -232,6 +236,7 @@ interface FavoriteRowProps {
   onSelectSpec: SelectSpecHandler;
   onRemoveFocus: () => void;
   keyShortcuts?: string;
+  compact?: boolean;
 }
 
 /** One favorite rendered for the unified list; skeleton while its agent is
@@ -247,12 +252,13 @@ const FavoriteRow = ({
   onSelectSpec,
   onRemoveFocus,
   keyShortcuts,
+  compact,
 }: FavoriteRowProps) => {
   if (favorite.agentId) {
     const agent = agentsMap[favorite.agentId];
     if (!agent) {
       if (isAgentsLoading) {
-        return <FavoriteRowSkeleton />;
+        return <FavoriteRowSkeleton compact={compact} />;
       }
       return null;
     }
@@ -263,6 +269,7 @@ const FavoriteRow = ({
         onSelectEndpoint={onSelectEndpoint}
         onRemoveFocus={onRemoveFocus}
         keyShortcuts={keyShortcuts}
+        compact={compact}
       />
     );
   }
@@ -280,6 +287,7 @@ const FavoriteRow = ({
         agentAvatarURL={getSpecAgentAvatarURL(spec, agentsMap)}
         onRemoveFocus={onRemoveFocus}
         keyShortcuts={keyShortcuts}
+        compact={compact}
       />
     );
   }
@@ -292,6 +300,7 @@ const FavoriteRow = ({
         endpointsConfig={endpointsConfig}
         onRemoveFocus={onRemoveFocus}
         keyShortcuts={keyShortcuts}
+        compact={compact}
       />
     );
   }
@@ -310,6 +319,8 @@ interface PinnedSectionProps {
    *  own fetch time to tell membership that reconciled with it from membership
    *  that is merely still inside its own freshness window. */
   membershipUpdatedAt?: number;
+  /** For the page layout's menu, which is narrow and sets its own inset. */
+  compact?: boolean;
 }
 
 /** Pinned chats and pinned agents/models/specs (favorites) render as ONE
@@ -323,6 +334,7 @@ const PinnedSection = ({
   isSmallScreen,
   membershipComplete = false,
   membershipUpdatedAt = 0,
+  compact = false,
 }: PinnedSectionProps) => {
   const localize = useLocalize();
   const [isExpanded, setIsExpanded] = useLocalStorage('pinnedSectionExpanded', true);
@@ -675,24 +687,28 @@ const PinnedSection = ({
     focusFirstRow(sectionRef.current);
   }, []);
 
+  /* A pinned agent or model starts a new chat, which leaves a page with unsaved edits. */
+  const ask = useAskBeforeLeaving();
   const handleSelectEndpoint = useCallback<SelectEndpointHandler>(
-    (...args) => {
-      favoritesData.onSelectEndpoint?.(...args);
-      if (isSmallScreen) {
-        toggleNav();
-      }
-    },
-    [favoritesData, isSmallScreen, toggleNav],
+    (...args) =>
+      ask(() => {
+        favoritesData.onSelectEndpoint?.(...args);
+        if (isSmallScreen) {
+          toggleNav();
+        }
+      }),
+    [ask, favoritesData, isSmallScreen, toggleNav],
   );
 
   const handleSelectSpec = useCallback<SelectSpecHandler>(
-    (...args) => {
-      favoritesData.onSelectSpec?.(...args);
-      if (isSmallScreen) {
-        toggleNav();
-      }
-    },
-    [favoritesData, isSmallScreen, toggleNav],
+    (...args) =>
+      ask(() => {
+        favoritesData.onSelectSpec?.(...args);
+        if (isSmallScreen) {
+          toggleNav();
+        }
+      }),
+    [ask, favoritesData, isSmallScreen, toggleNav],
   );
 
   const conversationByKey = useMemo(
@@ -720,7 +736,7 @@ const PinnedSection = ({
   return (
     <div
       ref={setSectionRef}
-      className="group/section flex flex-col px-3 pt-3 text-sm"
+      className={cn('group/section flex flex-col pt-3 text-sm', !compact && 'px-3')}
       role="region"
       /** The focus handoff after an unpin must act only on rows in this list:
        *  `ConversationsSection` is also a labelled region and an ancestor of
@@ -728,30 +744,13 @@ const PinnedSection = ({
       data-pinned-section=""
       aria-label={localize('com_ui_pinned')}
     >
-      <div
-        className={cn(
-          'flex h-8 w-full items-center pe-1',
-          isPinOver && canPin && 'bg-surface-nav-selected rounded-lg',
-        )}
-      >
-        <button
-          onClick={() => setIsExpanded(!isExpanded)}
-          className={cn(buttonVariants({ variant: 'section-header' }), 'group min-w-0 flex-1')}
-          type="button"
-          aria-expanded={isExpanded}
-        >
-          <span className="truncate select-none">{localize('com_ui_pinned')}</span>
-          <span
-            aria-hidden="true"
-            className={cn(
-              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
-              isExpanded ? '' : '-rotate-90 rtl:rotate-90',
-            )}
-          >
-            <ChevronDown className="h-3 w-3" />
-          </span>
-        </button>
-      </div>
+      <SectionHeader
+        title={localize('com_ui_pinned')}
+        isExpanded={isExpanded}
+        onToggle={() => setIsExpanded(!isExpanded)}
+        highlight={isPinOver && canPin}
+        compact={compact}
+      />
 
       <Collapse open={isExpanded}>
         {/* No scroll pane of its own: the sidebar scrolls as one surface. */}
@@ -776,7 +775,7 @@ const PinnedSection = ({
           <ul className="m-0 list-none p-0">
             {favoritesData.isLoading && favoritesData.favorites.length === 0 && (
               <li className="list-none">
-                <FavoriteRowSkeleton />
+                <FavoriteRowSkeleton compact={compact} />
               </li>
             )}
             {displayEntries.map((entry) => {
@@ -804,6 +803,7 @@ const PinnedSection = ({
                         isWorking={besideIds.has(convo.conversationId ?? '')}
                         isWaiting={waitingIds.has(convo.conversationId ?? '')}
                         keyShortcuts={orderLoaded ? REORDER_SHORTCUTS : undefined}
+                        compact={compact}
                         onRenamingChange={(renaming) => setRowRenaming(entry.key, renaming)}
                       />
                     </DraggablePinnedRow>
@@ -830,6 +830,7 @@ const PinnedSection = ({
                       onSelectSpec={handleSelectSpec}
                       onRemoveFocus={handleRemoveFocus}
                       keyShortcuts={orderLoaded ? REORDER_SHORTCUTS : undefined}
+                      compact={compact}
                     />
                   </DraggablePinnedRow>
                 </li>

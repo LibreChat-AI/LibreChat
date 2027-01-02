@@ -21,14 +21,14 @@ import store from '~/store';
 
 const links = [] as NavLink[];
 
-const renderBar = (searchEnabled = true) =>
+const renderBar = (searchEnabled = true, pages = false) =>
   render(
     <RecoilRoot
       initializeState={({ set }) =>
         set(store.search, (prev) => ({ ...prev, enabled: searchEnabled }))
       }
     >
-      <BottomBar links={links} />
+      <BottomBar links={links} pages={pages} />
     </RecoilRoot>,
   );
 
@@ -53,6 +53,14 @@ describe('mobile bottom bar', () => {
   it('stands down to the safe-area spacer on a panel that has nothing to search', () => {
     activePanel.active = 'prompts';
     const { container } = renderBar();
+
+    expect(screen.queryByTestId('search-bar')).not.toBeInTheDocument();
+    expect(container.firstElementChild).toBeEmptyDOMElement();
+  });
+
+  /** The page layout's drawer lists pages, and its Chats page has the search. */
+  it('stands down to the safe-area spacer in the page layout', () => {
+    const { container } = renderBar(true, true);
 
     expect(screen.queryByTestId('search-bar')).not.toBeInTheDocument();
     expect(container.firstElementChild).toBeEmptyDOMElement();

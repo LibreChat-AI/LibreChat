@@ -1,10 +1,8 @@
 import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
-import { RecoilRoot, useRecoilValue } from 'recoil';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
-import store from '~/store';
 import Chats from './Chats';
 
 let mockHoldSearch = false;
@@ -29,17 +27,10 @@ jest.mock('~/hooks', () => ({
 const mockConversations = jest.fn();
 const fetchNextPage = jest.fn();
 const refetchListing = jest.fn();
-const mockUseTitleGeneration = jest.fn();
-const mockSignedInTransport = { reconnectToStream: jest.fn() };
 
 jest.mock('~/data-provider', () => ({
   useConversationsInfiniteQuery: (...args: unknown[]) => mockConversations(...args),
-  useTitleGeneration: (...args: unknown[]) => mockUseTitleGeneration(...args),
   useActiveJobs: () => ({ data: { activeJobIds: [] } }),
-}));
-
-jest.mock('~/Providers/ChatTransportContext', () => ({
-  useSignedInTransport: () => mockSignedInTransport,
 }));
 
 jest.mock('~/components/Conversations/ChatFilterMenu', () => ({
@@ -59,10 +50,6 @@ jest.mock('~/components/Conversations/Convo', () => ({
 
 jest.mock('~/utils', () => ({
   cn: (...args) => args.filter(Boolean).join(' '),
-  logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
-  storeEndpointSettings: jest.fn(),
-  clearModelForNonEphemeralAgent: jest.fn(),
-  createChatSearchParams: jest.fn(() => ({})),
 }));
 
 const convo = (id: string, title: string): TConversation =>
@@ -93,11 +80,9 @@ function listing(over: Record<string, unknown> = {}) {
 /** Each test gets its own store, so a tab chosen in one does not open the next. */
 function page() {
   return (
-    <RecoilRoot>
-      <MemoryRouter>
-        <Chats />
-      </MemoryRouter>
-    </RecoilRoot>
+    <MemoryRouter>
+      <Chats />
+    </MemoryRouter>
   );
 }
 
@@ -121,7 +106,6 @@ describe('workspace chats page', () => {
     fetchNextPage.mockClear();
     refetchListing.mockClear();
     mockConversations.mockClear();
-    mockUseTitleGeneration.mockClear();
     mockConversations.mockReturnValue(listing());
   });
 
@@ -258,36 +242,5 @@ describe('workspace chats page', () => {
       'aria-selected',
       'true',
     );
-  });
-
-  it('subscribes to title updates with the signed-in transport and updates the open chat heading', () => {
-    function OpenTitle() {
-      const open = useRecoilValue(store.conversationByIndex(0));
-      return <span data-testid="open-title">{open?.title ?? ''}</span>;
-    }
-    render(
-      <RecoilRoot
-        initializeState={({ set }) => {
-          set(store.conversationByIndex(0), convo('1', 'New Chat'));
-        }}
-      >
-        <MemoryRouter>
-          <Chats />
-          <OpenTitle />
-        </MemoryRouter>
-      </RecoilRoot>,
-      { wrapper: Provider },
-    );
-    expect(mockUseTitleGeneration).toHaveBeenCalledWith(
-      true,
-      mockSignedInTransport,
-      expect.any(Function),
-    );
-    const onTitle = mockUseTitleGeneration.mock.calls.at(-1)?.[2] as (
-      id: string,
-      state: { title: string },
-    ) => void;
-    act(() => onTitle('1', { title: 'Retried Workspace Title' }));
-    expect(screen.getByTestId('open-title')).toHaveTextContent('Retried Workspace Title');
   });
 });

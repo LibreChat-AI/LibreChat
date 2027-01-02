@@ -14,12 +14,20 @@ import store from '~/store';
  * every panel it was a second, larger copy of a destination that has nothing to
  * do with prompts, memories or MCP settings.
  */
-function BottomBar({ links }: { links: NavLink[] }) {
+function BottomBar({
+  links,
+  pages = false,
+}: {
+  links: NavLink[];
+  /** In the page layout the Chats page has the search, over the same titles and messages. */
+  pages?: boolean;
+}) {
   const search = useRecoilValue(store.search);
   const { active } = useActivePanel();
 
   /** Searching messages only means anything from the conversation list. */
-  const showSearch = search.enabled === true && resolveActivePanel(active, links) === DEFAULT_PANEL;
+  const showSearch =
+    !pages && search.enabled === true && resolveActivePanel(active, links) === DEFAULT_PANEL;
 
   /** Without search the footer shrinks to the bottom safe-area inset alone, so
    *  the panel content still stops above the home indicator. */

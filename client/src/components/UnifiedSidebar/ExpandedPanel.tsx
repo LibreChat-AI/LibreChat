@@ -5,29 +5,30 @@ import { useLocation, useParams } from 'react-router-dom';
 import { Button, Sidebar, pxToRem, Skeleton, SectionIcons, TooltipAnchor } from '@librechat/client';
 import type { CSSProperties, MouseEvent } from 'react';
 import type { NavLink } from '~/common';
+import { COLLAPSED_WIDTH, LABELED_WIDTH, PAGES_WIDTH, TRANSITION_MS, EASING } from './constants';
 import { useAskBeforePanelSwitch, leaveGuardAtom } from '~/components/Workspace/Page/guard';
-import { COLLAPSED_WIDTH, LABELED_WIDTH, TRANSITION_MS, EASING } from './constants';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import { useActivePanel, resolveActivePanel, DEFAULT_PANEL } from '~/Providers';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
-import { useGetStartupConfig, useOtherWaitingCount } from '~/data-provider';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { useRailReadiness } from '~/hooks/Nav/useSidebarReadiness';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
-import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { useEdgeFade } from '~/components/ui/EdgeFades';
+import { useOtherWaitingCount } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { UpdateButton } from '~/components/Update';
 import Credits from '~/components/Balance/Credits';
 import { withBasePath } from '~/utils/redirect';
-import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 import './navigation.css';
 import { INSIGHTS_PATH, MARKETPLACE_PATH, isPagePath } from '~/components/Workspace/paths';
 import { workspacePanel } from '~/components/Workspace/presentation';
+import Recents from './Recents';
+import Brand from './Brand';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
 
@@ -271,6 +272,8 @@ function ExpandedPanel({
     return cutoff === links.length ? links : links.slice(0, cutoff);
   }, [coreReady, parametersReady, mcpReady, links]);
 
+  const hasChats = workspace && showLabels;
+  const labeledWidth = pxToRem(workspace ? PAGES_WIDTH : LABELED_WIDTH);
   const routePanel = workspacePanel(location.pathname);
   const selectedPanel = workspace ? routePanel : effectiveActive;
   /** Mark the page while keeping the open panel's click and shortcut behavior. If the
@@ -280,7 +283,7 @@ function ExpandedPanel({
   const toggleClick = expanded ? onCollapse : onExpand;
   const toggleSidebarHint = useShortcutHint('toggleSidebar', localize(toggleLabel));
   const toggleSidebarAriaKey = useShortcutAriaKey('toggleSidebar');
-  const { data: config } = useGetStartupConfig();
+  const edgeFade = useEdgeFade<HTMLDivElement>();
   const toggle = workspace ? (
     <WorkspaceToggle />
   ) : (
@@ -313,12 +316,13 @@ function ExpandedPanel({
     <div
       data-icon-motion-scope="sidebar"
       data-sidebar-labels={showLabels}
+      data-sidebar-pages={workspace || undefined}
       data-sidebar-transition={animateLayout ? undefined : 'none'}
       className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 pb-2"
       style={
         {
-          width: pxToRem(showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH),
-          '--sidebar-labeled-width': pxToRem(LABELED_WIDTH),
+          width: showLabels ? labeledWidth : pxToRem(COLLAPSED_WIDTH),
+          '--sidebar-labeled-width': labeledWidth,
           '--sidebar-navigation-duration': `${TRANSITION_MS}ms`,
           '--sidebar-navigation-easing': EASING,
         } as CSSProperties
@@ -330,10 +334,7 @@ function ExpandedPanel({
           aria-hidden={!showLabels}
           className="pointer-events-none absolute inset-y-0 start-2 end-12 flex items-center gap-2"
         >
-          <Logo alt="" className="size-9 shrink-0 p-1" />
-          <span className="text-text-primary min-w-0 flex-1 truncate text-base font-semibold">
-            {config?.appTitle || DEFAULT_APP_TITLE}
-          </span>
+          <Brand />
         </div>
         <div className="ms-auto">{toggle}</div>
       </div>
@@ -346,7 +347,15 @@ function ExpandedPanel({
         <>
           {/* A scroll container clips what its rows draw outside themselves, so it reaches into
               the rail's padding to leave room for their focus rings without moving them. */}
-          <div className="-mx-2 -my-1.5 flex min-h-0 flex-1 scroll-py-1.5 flex-col gap-1 overflow-x-hidden overflow-y-auto px-2 py-1.5">
+          <div
+            className={cn(
+              '-mx-2 -my-1.5 flex min-h-0 flex-1 scroll-py-1.5 flex-col gap-1 overflow-x-hidden overflow-y-auto px-2 py-1.5',
+              /* With chats it is long enough to scroll, so its edges fade like the other lists. */
+              hasChats && 'scroll-pt-7 scroll-pb-9 pb-8',
+            )}
+            /* Always heard, so that the fade knows where the list stands when the chats return. */
+            {...(hasChats ? edgeFade : { onScroll: edgeFade.onScroll })}
+          >
             <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
             {visibleLinks.map((link) => {
               /* On the Insights page its row is the active one, and on a marketplace page none
@@ -377,6 +386,7 @@ function ExpandedPanel({
                 />
               );
             })}
+            {hasChats && <Recents />}
           </div>
         </>
       ) : (

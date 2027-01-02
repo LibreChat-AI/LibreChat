@@ -9,6 +9,7 @@ import Credits from '~/components/Balance/Credits';
 import { useLocalize } from '~/hooks';
 import Switcher from './Switcher';
 import NewChat from './NewChat';
+import Brand from '../Brand';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
 
@@ -29,6 +30,7 @@ function Header({
   onLeaveInsights,
   routeActiveId,
   currentPage,
+  pages = false,
 }: {
   links: NavLink[];
   expanded: boolean;
@@ -38,6 +40,8 @@ function Header({
   onLeaveInsights?: () => void;
   routeActiveId?: string;
   currentPage?: string;
+  /** The page layout lists its pages in the drawer, so its header names the app instead. */
+  pages?: boolean;
 }) {
   const localize = useLocalize();
   const toggleSidebarAriaKey = useShortcutAriaKey('toggleSidebar');
@@ -81,13 +85,19 @@ function Header({
       >
         <SidebarIcon icon={Sidebar} className="size-4 rtl:-scale-x-100" />
       </Button>
-      <Switcher
-        links={links}
-        onLeaveInsights={onLeaveInsights}
-        onNavigate={onClose}
-        currentPage={currentPage}
-        routeActiveId={routeActiveId}
-      />
+      {pages ? (
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Brand />
+        </div>
+      ) : (
+        <Switcher
+          links={links}
+          onLeaveInsights={onLeaveInsights}
+          onNavigate={onClose}
+          currentPage={currentPage}
+          routeActiveId={routeActiveId}
+        />
+      )}
       <NewChat onNewChat={onNewChat} switchToHistory={switchToHistory} />
       <Credits mobile />
       <Suspense fallback={<Skeleton className="size-9 rounded-lg" />}>

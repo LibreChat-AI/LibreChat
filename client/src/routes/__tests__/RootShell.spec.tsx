@@ -12,7 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { QueryKeys, roleDefaults, SystemRoles } from 'librechat-data-provider';
 import type { TBannerResponse, TStartupConfig, TUser } from 'librechat-data-provider';
 import type { TAuthContext } from '~/common';
-import { COLLAPSED_WIDTH, EXPANDED_MIN, LABELED_WIDTH } from '~/components/UnifiedSidebar';
+import { COLLAPSED_WIDTH, EXPANDED_MIN, PAGES_WIDTH } from '~/components/UnifiedSidebar';
 import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
 import { sidebarLabelsAtom } from '~/store/sidebarLabels';
 import { AuthContext } from '~/hooks/AuthContext';
@@ -293,7 +293,7 @@ describe('Root shell integration (real UnifiedSidebar and Banner)', () => {
 
     const aside = container.querySelector('aside[data-sidebar-shell]');
     const rail = container.querySelector('[data-sidebar-labels]');
-    expect(aside).toHaveStyle({ width: `${LABELED_WIDTH / 16}rem` });
+    expect(aside).toHaveStyle({ width: `${PAGES_WIDTH / 16}rem` });
     expect(aside).toHaveAttribute('data-sidebar-transition', 'none');
     expect(rail).toHaveAttribute('data-sidebar-labels', 'true');
     expect(screen.queryByTestId('open-sidebar-button')).not.toBeInTheDocument();

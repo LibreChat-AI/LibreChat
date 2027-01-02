@@ -1,6 +1,8 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
-import { FilterInput } from '@librechat/client';
+import { Pin, Link2, Archive } from 'lucide-react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { FilterInput, SectionIcons } from '@librechat/client';
+import type { LucideIcon } from 'lucide-react';
 import type { ChatTab } from '~/components/Conversations/chatFilters';
 import {
   chatTabAtom,
@@ -12,7 +14,6 @@ import {
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
 import { useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
-import useConversationTitles from '~/hooks/Conversations/useTitles';
 import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import { useConversationsInfiniteQuery } from '~/data-provider';
@@ -21,10 +22,14 @@ import CreateButton from './CreateButton';
 import WorkspaceTabs from './Tabs';
 import ChatList from './ChatList';
 
+/* A phone has just the room for the names. */
+const tabIcon = (Icon: LucideIcon) => (
+  <Icon className="size-4 shrink-0 max-md:hidden" aria-hidden="true" />
+);
+
 export default function Chats() {
   const localize = useLocalize();
   const { isAuthenticated } = useAuthContext();
-  useConversationTitles(isAuthenticated);
   useFreshLocalDay();
   /** The server searches chats, and only where the deployment has set that up. */
   const canSearch = useSearchEnabledStatus() !== 'disabled';
@@ -131,10 +136,10 @@ export default function Chats() {
       <WorkspaceTabs
         label={localize('com_ui_chats')}
         tabs={[
-          { id: 'all', label: localize('com_ui_all_proper') },
-          { id: 'pinned', label: localize('com_ui_pinned') },
-          { id: 'shared', label: localize('com_ui_shared') },
-          { id: 'archived', label: localize('com_ui_archived') },
+          { id: 'all', label: localize('com_ui_all_proper'), icon: tabIcon(SectionIcons.chats) },
+          { id: 'pinned', label: localize('com_ui_pinned'), icon: tabIcon(Pin) },
+          { id: 'shared', label: localize('com_ui_shared'), icon: tabIcon(Link2) },
+          { id: 'archived', label: localize('com_ui_archived'), icon: tabIcon(Archive) },
         ]}
         selected={tab}
         onSelect={selectTab}
