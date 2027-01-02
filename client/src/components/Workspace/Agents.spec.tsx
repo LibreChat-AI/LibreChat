@@ -1,6 +1,5 @@
 import { MemoryRouter } from 'react-router-dom';
-import { PermissionBits } from 'librechat-data-provider';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import Agents from './Agents';
 
 const mockQuery = jest.fn();
@@ -25,10 +24,22 @@ jest.mock('@tanstack/react-query', () => {
   };
 });
 const mockResult = {
-  data: { pages: [{ data: [{ id: 'agent-1', name: 'Research', description: 'Find sources' }] }] },
+  data: {
+    data: [
+      {
+        id: 'agent-1',
+        name: 'Research',
+        description: 'Find sources',
+        author: 'me',
+        category: 'rd',
+      },
+      { id: 'agent-2', name: 'Travel', description: 'Plans trips', author: 'you', category: 'hr' },
+    ],
+  },
   isLoading: false,
   isError: false,
   hasNextPage: false,
+
   refetch: mockRefetch,
 };
 jest.mock('~/hooks', () => ({
@@ -37,11 +48,15 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useDebounce: (value: string) => value,
   useHasAccess: () => mockCanCreate,
-  useAuthContext: () => ({ user: { role: mockRole } }),
+  useAuthContext: () => ({ user: { id: 'me', role: mockRole } }),
   useOnline: () => mockOnline,
 }));
 jest.mock('~/data-provider', () => ({
-  useListAgentsInfiniteQuery: (...args: object[]) => mockQuery(...args),
+  useListAgentsInfiniteQuery: (...args: object[]) => {
+    const result = mockQuery(...args);
+    return { ...result, data: result.data && { pages: [result.data] } };
+  },
+  useGetAgentCategoriesQuery: () => ({ data: [{ value: 'rd', label: 'Science' }] }),
   useGetStartupConfig: () => ({ data: mockConfig }),
 }));
 jest.mock('~/Providers/AgentPanelContext', () => ({
@@ -91,16 +106,18 @@ beforeEach(() => {
   mockAgentId = undefined;
   mockStoredId = undefined;
   mockEditorMounts = 0;
-  mockQuery.mockReturnValue(mockResult);
+  mockQuery.mockImplementation(({ category, search, shared, mine }) => {
+    if (search === 'zzz') return { ...mockResult, data: { data: [] } };
+    if (category === 'rd' || mine)
+      return { ...mockResult, data: { data: mockResult.data.data.slice(0, 1) } };
+    if (shared) return { ...mockResult, data: { data: mockResult.data.data.slice(1) } };
+    return mockResult;
+  });
 });
-it('requests viewable agents without serializing an undefined search', () => {
-  mount();
-  expect(mockQuery).toHaveBeenCalledWith(
-    { requiredPermission: PermissionBits.VIEW, limit: 25 },
-    { enabled: true },
-  );
-  expect(screen.getByText('Research')).toBeInTheDocument();
-});
+/** The names of the rows shown, in their order. */
+const shown = () =>
+  screen.getAllByRole('listitem').map((row) => within(row).getByRole('button').textContent);
+
 it('opens the selected editor independently of the current conversation', () => {
   mount();
   fireEvent.click(screen.getByRole('button', { name: /Research/ }));
@@ -152,7 +169,7 @@ it('keeps the failed card while a first load is asked for again, so its retries 
     </MemoryRouter>,
   );
   expect(card).toBeInTheDocument();
-  expect(screen.queryByLabelText('com_ui_loading')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_loading')).not.toBeInTheDocument();
 });
 it('shows the connection card instead of a spinner while offline', () => {
   mockQuery.mockReturnValue({
@@ -163,7 +180,7 @@ it('shows the connection card instead of a spinner while offline', () => {
     fetchStatus: 'paused',
   });
   mount();
-  expect(screen.queryByLabelText('com_ui_loading')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_loading')).not.toBeInTheDocument();
   expect(screen.getByText('com_agents_error_network_title')).toBeInTheDocument();
 });
 it('names the connection as the cause while the browser is offline and retrying', () => {
@@ -183,7 +200,9 @@ it('keeps loaded agents when a later page fails, and retries that page', () => {
     error: mockError,
     fetchNextPage,
   });
-  mount();
+  mount('/workspace/agents?q=source');
+  expect(screen.queryByText('com_ui_no_results_found')).not.toBeInTheDocument();
+
   expect(screen.getByText('Research')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
   expect(fetchNextPage).toHaveBeenCalledWith({ cancelRefetch: false });
@@ -206,20 +225,31 @@ it('refreshes the loaded agents when a refresh of them failed, instead of paging
   expect(mockRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
   expect(fetchNextPage).not.toHaveBeenCalled();
 });
-it('explains an empty search and recovers when cleared', () => {
-  mockQuery.mockReturnValue({ ...mockResult, data: { pages: [{ data: [] }] } });
+it('leaves only the matches, says when there are none, and sets everything back at once', async () => {
+  mount('/workspace/agents?category=rd');
+  expect(shown()).toEqual(['Research']);
+  const search = screen.getByLabelText('com_ui_workspace_search_agents');
+  fireEvent.change(search, { target: { value: 'zzz' } });
+  expect(await screen.findByText('com_ui_no_results_found')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_clear_filters' }));
+  expect(shown()).toEqual(['Research', 'Travel']);
+  expect(search).toHaveValue('');
+});
+it('divides the agents into own and shared ones', () => {
   mount();
-  fireEvent.change(screen.getByLabelText('com_ui_workspace_search_agents'), {
-    target: { value: 'zzz' },
-  });
-  expect(screen.getByText('com_ui_no_results_found')).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText('com_ui_workspace_search_agents'), {
-    target: { value: '' },
-  });
-  expect(screen.getByLabelText('com_ui_workspace_search_agents')).toHaveValue('');
+  fireEvent.click(screen.getByRole('tab', { name: 'com_marketplace_shared' }));
+  expect(shown()).toEqual(['Travel']);
+  fireEvent.click(screen.getByRole('tab', { name: 'com_marketplace_mine' }));
+  expect(shown()).toEqual(['Research']);
+});
+it('does not call a search empty while later pages are still coming', () => {
+  mockQuery.mockReturnValue({ ...mockResult, data: undefined, isLoading: true });
+  mount('/workspace/agents?q=zzz');
+  expect(screen.queryByText('com_ui_no_results_found')).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_loading')).toBeInTheDocument();
 });
 it('invites creating the first agent when there are none', () => {
-  mockQuery.mockReturnValue({ ...mockResult, data: { pages: [{ data: [] }] } });
+  mockQuery.mockReturnValue({ ...mockResult, data: { data: [] } });
   mount();
   expect(screen.getByText('com_agents_none_title')).toBeInTheDocument();
   expect(screen.getAllByRole('button', { name: 'com_ui_agent_new' }).length).toBeGreaterThan(0);

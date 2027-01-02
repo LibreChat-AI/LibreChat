@@ -39,10 +39,13 @@ const SearchBar: React.FC<SearchBarProps> = ({
 
   /* Adopt a search changed from outside (a Clear button, browser history) during render.
      Done in an effect, the debounce below would still hold the old text in that pass and
-     write it straight back. */
+     write it straight back. A caller that trims what it is given answers with the same words, and
+     then the space just typed before the next one stays. */
   if (value !== syncedValue) {
     setSyncedValue(value);
-    setSearchTerm(value);
+    if (value.trim() !== searchTerm.trim()) {
+      setSearchTerm(value);
+    }
   }
 
   // Debounced search value (300ms delay)
@@ -51,7 +54,7 @@ const SearchBar: React.FC<SearchBarProps> = ({
   useEffect(() => {
     // Only trigger search if the debounced value matches current searchTerm
     // This prevents stale debounced values from triggering after clear
-    if (debouncedSearchTerm !== value && debouncedSearchTerm === searchTerm) {
+    if (debouncedSearchTerm.trim() !== value.trim() && debouncedSearchTerm === searchTerm) {
       onSearch(debouncedSearchTerm);
     }
   }, [debouncedSearchTerm, onSearch, value, searchTerm]);
@@ -83,7 +86,7 @@ const SearchBar: React.FC<SearchBarProps> = ({
         containerClassName="min-w-0 w-full"
         className="min-w-0"
         onClear={handleClear}
-        aria-describedby="search-instructions search-results-count"
+        aria-describedby="search-instructions"
         autoComplete="off"
         spellCheck="false"
       />

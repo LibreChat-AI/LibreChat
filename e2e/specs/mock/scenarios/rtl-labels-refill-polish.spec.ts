@@ -321,38 +321,58 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
       await route.continue();
     });
 
-    // 1. Interactive Agent tiles in RTL.
+    // 1. Workspace Agents list rows in RTL.
     await page.goto('/workspace/agents', { timeout: 20_000 });
     await setDirection(page, 'rtl');
 
-    const longAgentTile = page.getByRole('button', {
+    const longAgentButton = page.getByRole('button', {
       name: new RegExp(LONG_LATIN_TITLE.slice(0, 24)),
     });
-    const arabicAgentTile = page.getByRole('button', {
+    const arabicAgentButton = page.getByRole('button', {
       name: new RegExp(ARABIC_TITLE.slice(0, 18)),
     });
-    const shortAgentTile = page.getByRole('button', { name: new RegExp(SHORT_AGENT_TITLE) });
-    await expect(longAgentTile).toBeVisible({ timeout: 20_000 });
-    await expect(arabicAgentTile).toBeVisible();
-    await expect(shortAgentTile).toBeVisible();
+    const shortAgentButton = page.getByRole('button', { name: new RegExp(SHORT_AGENT_TITLE) });
+    await expect(longAgentButton).toBeVisible({ timeout: 20_000 });
+    await expect(arabicAgentButton).toBeVisible();
+    await expect(shortAgentButton).toBeVisible();
 
-    const longTitleSpan = longAgentTile.locator('[data-overflow-target]').first();
-    const arabicTitleSpan = arabicAgentTile.locator('[data-overflow-target]').first();
+    const longAgentRow = page.getByRole('listitem').filter({ has: longAgentButton });
+    const arabicAgentRow = page.getByRole('listitem').filter({ has: arabicAgentButton });
+
+    const longTitleSpan = longAgentButton.locator('[data-overflow-target]').first();
+    const arabicTitleSpan = arabicAgentButton.locator('[data-overflow-target]').first();
     await expect(longTitleSpan).toHaveAttribute('dir', 'auto');
     await expect(longTitleSpan).toHaveCSS('direction', 'ltr');
     await expect(arabicTitleSpan).toHaveCSS('direction', 'rtl');
-    // Title span carries no native title, while description retains its title.
     await expect(longTitleSpan).not.toHaveAttribute('title');
-    await expect(
-      longAgentTile.locator('[title="Platform infrastructure specialist description"]'),
-    ).toHaveCount(1);
 
-    await hoverAnchor(page, longAgentTile);
+    const longDescription = longAgentRow.locator('span[dir="auto"]:visible', {
+      hasText: 'Platform infrastructure specialist description',
+    });
+    const arabicDescription = arabicAgentRow.locator('span[dir="auto"]:visible', {
+      hasText: 'تحليل شامل للمستندات والتقارير المالية باللغة العربية.',
+    });
+    await expect(longDescription).toHaveCount(1);
+    await expect(longDescription).toHaveAttribute('dir', 'auto');
+    await expect(longDescription).toHaveCSS('direction', 'ltr');
+    await expect(longDescription).not.toHaveAttribute('title');
+    await expect(arabicDescription).toHaveCount(1);
+    await expect(arabicDescription).toHaveAttribute('dir', 'auto');
+    await expect(arabicDescription).toHaveCSS('direction', 'rtl');
+
+    // In RTL, the leading picture sits at inline-start (right of the title).
+    const pictureBox = await longAgentRow.locator('svg').first().boundingBox();
+    const titleBox = await longAgentButton.boundingBox();
+    expect(pictureBox).not.toBeNull();
+    expect(titleBox).not.toBeNull();
+    expect(pictureBox!.x).toBeGreaterThanOrEqual(titleBox!.x + titleBox!.width - 1);
+
+    await hoverAnchor(page, longAgentButton);
     await expect(page.getByRole('tooltip')).toHaveText(LONG_LATIN_TITLE);
     await movePointerAway(page);
     await expect(page.getByRole('tooltip')).toHaveCount(0);
 
-    await hoverAnchor(page, shortAgentTile);
+    await hoverAnchor(page, shortAgentButton);
     await page.waitForTimeout(350);
     await expect(page.getByRole('tooltip')).toHaveCount(0);
 

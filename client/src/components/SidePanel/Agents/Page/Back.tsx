@@ -1,5 +1,6 @@
 import { useSearchParams } from 'react-router-dom';
 import SharedBack from '~/components/Workspace/Page/Back';
+import { withAgent } from '~/components/Workspace/params';
 import { useUnsaved } from './unsaved';
 import { useLocalize } from '~/hooks';
 
@@ -28,7 +29,7 @@ export default function Back({
       name={name || localize('com_agents_editor_untitled')}
       isSaving={isSaving}
       unsaved={unsaved}
-      onLeave={() => setParams({})}
+      onLeave={() => setParams(withAgent())}
       onSaveAndLeave={onSaveAndLeave}
       within={
         onBack && {

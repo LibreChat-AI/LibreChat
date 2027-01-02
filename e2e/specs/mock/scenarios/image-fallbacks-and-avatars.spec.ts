@@ -361,17 +361,21 @@ test.describe('signed-in avatars, endpoints, and workspace tiles', () => {
       });
     });
 
-    // 1. Workspace Agents tile fallback & proportional cover crop
+    // 1. Workspace Agents list picture fallback & proportional cover crop
     await page.goto('/workspace/agents');
-    const brokenTile = page.getByRole('button', { name: /Broken Avatar Agent/ });
-    const wideTile = page.getByRole('button', { name: /Wide Avatar Agent/ });
-    await expect(brokenTile).toBeVisible({ timeout: 20000 });
-    await expect(wideTile).toBeVisible();
+    const brokenRow = page
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('button', { name: /Broken Avatar Agent/ }) });
+    const wideRow = page
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('button', { name: /Wide Avatar Agent/ }) });
+    await expect(brokenRow).toBeVisible({ timeout: 20000 });
+    await expect(wideRow).toBeVisible();
 
-    await expect.poll(() => brokenTile.locator('img').count()).toBe(0);
-    await expect(brokenTile.locator('svg').first()).toBeVisible();
+    await expect.poll(() => brokenRow.locator('img').count()).toBe(0);
+    await expect(brokenRow.locator('svg').first()).toBeVisible();
 
-    const wideTileImg = await wideTile.locator('img').evaluate((el: HTMLImageElement) => {
+    const wideRowImg = await wideRow.locator('img').evaluate((el: HTMLImageElement) => {
       const rect = el.getBoundingClientRect();
       return {
         width: Math.round(rect.width),
@@ -380,9 +384,9 @@ test.describe('signed-in avatars, endpoints, and workspace tiles', () => {
         objectFit: getComputedStyle(el).objectFit,
       };
     });
-    expect(wideTileImg).toEqual({
-      width: 40,
-      height: 40,
+    expect(wideRowImg).toEqual({
+      width: 36,
+      height: 36,
       naturalWidth: 600,
       objectFit: 'cover',
     });
