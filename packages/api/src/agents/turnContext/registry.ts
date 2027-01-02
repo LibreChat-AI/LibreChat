@@ -13,6 +13,7 @@ import {
   listRemovableTools,
   renderToolGroupUpdate,
 } from './tools';
+import { ANSWERS_CONTEXT_KEY, readAnswersNote, renderAnswersNote } from '../hitl/answers';
 import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
 import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
@@ -377,6 +378,16 @@ const SOURCES: ContextSource[] = [
       return typeof text === 'string' && text !== '' ? [[QUEUED_CODE_FILES_CONTEXT_KEY, text]] : [];
     },
     renderUpdate: (_key, value) => value ?? '',
+  },
+  {
+    /** The plan finds what to tell (`tellAnswers`). Last, as its end is looked for in checkpoints. */
+    key: ANSWERS_CONTEXT_KEY,
+    kind: 'message',
+    collect: () => [],
+    renderUpdate: (_key, value) => {
+      const note = value ? readAnswersNote(value) : undefined;
+      return note ? renderAnswersNote(note) : '';
+    },
   },
   {
     key: SEGMENT_KEY_PREFIX,

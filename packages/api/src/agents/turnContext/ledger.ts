@@ -2,6 +2,7 @@ import type { ContextEntry, ContextSource, SendSnapshot } from './registry';
 import type { RenderedAnchor, TurnContextMessage } from './anchor';
 import type { SummarySegment } from '../contextUpdates';
 import type { LiveToolGroups, ToolPlan } from './tools';
+import type { RetainedAnswers } from '../hitl/answers';
 import {
   findGone,
   readOwned,
@@ -13,6 +14,7 @@ import {
   collectLiveContext,
 } from './registry';
 import { collectAnchoredToolNames, findToolResets, isToolGroupKey, planTools } from './tools';
+import { ANSWERS_CONTEXT_KEY, readAnswersNote, readShownAnswers } from '../hitl/answers';
 import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
 import { applyMemoryDiff, diffMemory, retractsMemory } from './memory';
 import { summarySegmentAt } from '../contextUpdates';
@@ -61,6 +63,12 @@ export interface TurnPlan {
   ) => void;
   /** First message index expected to survive SDK window pruning; updates before it are not assumed known. */
   setRetainedFrom: (index: number) => void;
+  /**
+   * Finds the answers to earlier questions that the model would not read, and tells them with the
+   * message sent this turn. Tool results of up to `limit` characters tell their own. Call it again
+   * once the size of the history is known.
+   */
+  tellAnswers: (limit: number) => void;
   /** Entries the message sent this turn announced, once rendered; undefined when none is sent. */
   currentEntries?: ContextEntry[];
   /**
@@ -328,6 +336,7 @@ export function planTurnContext({
   currentIndex,
   retainedFrom,
   regenerates = false,
+  answers,
 }: {
   messages: readonly TurnContextMessage[];
   segment?: Segment;
@@ -338,6 +347,8 @@ export function planTurnContext({
   retainedFrom?: number;
   /** The planned message is regenerated: it keeps the segment, without a declared reset. */
   regenerates?: boolean;
+  /** The answers the person gave on this branch. */
+  answers?: RetainedAnswers;
 }): TurnPlan & RenderedAnchor {
   let { carrier } = segment;
   const stored = carrier >= 0 ? messages[carrier].contextAnchor : conversationAnchor;
@@ -417,9 +428,14 @@ export function planTurnContext({
   const { eventsFrom } = segment;
   /** The files of earlier messages that are still there. */
   let readable: ReadonlySet<string> = new Set();
-  /** What a message told, without passages of files that are not there any more. */
+  const keepAnswers = (entry: ContextEntry): ContextEntry =>
+    entry.key === ANSWERS_CONTEXT_KEY
+      ? { ...entry, value: answers?.keep(entry.value ?? '') ?? null }
+      : entry;
+  /** What a message told, without passages of files and answers that are not there any more. */
   const readSent = ({ contextUpdates }: TurnContextMessage): ContextEntry[] =>
     readEntries(contextUpdates)
+      .map(keepAnswers)
       .filter(
         ({ key, value }) =>
           key !== ContextPartKeys.rag ||
@@ -466,6 +482,27 @@ export function planTurnContext({
     },
     setRetainedFrom: (index) => {
       windowStart = Math.max(segment.visibleFrom, index);
+    },
+    tellAnswers: (limit) => {
+      if (answers == null) {
+        return;
+      }
+      const told = messages.slice(windowStart).map((message, i) => {
+        if (windowStart + i === currentIndex) {
+          return [];
+        }
+        const sent = readSent(message).find(({ key }) => key === ANSWERS_CONTEXT_KEY)?.value;
+        const noted = sent ? (readAnswersNote(sent)?.sets ?? []) : [];
+        return [...noted, ...readShownAnswers(message.content, limit)];
+      });
+      const note = answers.findMissing(told);
+      if (currentIndex == null) {
+        answers.tellApart(note);
+      } else if (note != null) {
+        live.set(ANSWERS_CONTEXT_KEY, JSON.stringify(note));
+      } else {
+        live.delete(ANSWERS_CONTEXT_KEY);
+      }
     },
     previewLines: (message, i) => {
       if (i === currentIndex) {

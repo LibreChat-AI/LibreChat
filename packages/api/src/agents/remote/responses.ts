@@ -1041,7 +1041,7 @@ export async function runRemoteResponse(
             ...step,
             runFiles,
             messages: responseRuntime.graphMessages(formattedMessages),
-            history: previousMessages,
+            ...(turnContext ? { answers: turnContext.answers } : { history: previousMessages }),
             indexTokenCountMap,
             initialSummary,
             compactionSemanticIndex,

@@ -1,6 +1,6 @@
 import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import { normalizeServerName, Permissions, PermissionTypes } from 'librechat-data-provider';
-import type { MemoryAccess, MemoryScope } from 'librechat-data-provider';
+import type { MemoryAccess, MemoryScope, SummarizationConfig } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { LCToolRegistry } from '@librechat/agents';
 import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
@@ -13,23 +13,27 @@ import type { AnchorStoreDb, PendingContextAnchor } from './store';
 import type { AgentRunContext, AgentWithTools } from '../context';
 import type { ReusedUserMessage } from '~/messages/history';
 import type { AdminToolFilterConfig } from '~/tools/filter';
+import type { RetainedAnswers } from '../hitl/answers';
 import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
 import {
-  getAccessibleMCPServerNames,
-  getHiddenMCPServerNames,
-  getMCPServerInstructions,
-} from '~/mcp/instructions';
-import {
+  isToolGroupKey,
   collectToolGroups,
   hasMissingAnchoredMCPGroup,
   hasSdkToolDispatcher,
   TOOL_GROUP_PREFIX,
 } from './tools';
+import {
+  getAccessibleMCPServerNames,
+  getHiddenMCPServerNames,
+  getMCPServerInstructions,
+} from '~/mcp/instructions';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
+import { ASK_USER_QUESTION_TOOL_NAME } from '../hitl/askUserQuestionTool';
 import { findSegment, planTurnContext, readTold } from './ledger';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { resolveCompactionPolicy } from '../overflow';
 import { checkAccess } from '~/middleware/access';
 import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
@@ -40,7 +44,7 @@ export interface TurnContextRequest extends SnapshotRequest {
   user?: MCPLookupUser | null;
   config?: SnapshotRequest['config'] &
     AdminToolFilterConfig & {
-      summarization?: { reserveRatio?: number } | null;
+      summarization?: SummarizationConfig | null;
     };
   /** The conversation as the ingress read it, with its anchor. */
   resolvedConversation?: { contextAnchor?: readonly ContextEntry[] | null } | null;
@@ -106,6 +110,8 @@ type RunAgent = TurnContextAgent &
     memory_access?: MemoryAccess | null;
     instructions?: string | null;
     maxContextTokens?: number;
+    maxToolResultChars?: number;
+    summarization?: SummarizationConfig;
   };
 
 /** The database methods the turn context uses. */
@@ -272,6 +278,8 @@ interface TurnContextParams {
   deferCurrent?: boolean;
   /** Context window budget used to estimate which historical updates survive SDK pruning. */
   maxContextTokens?: number;
+  /** The answers the person gave on this branch. */
+  answers?: RetainedAnswers | Promise<RetainedAnswers>;
   db: Pick<TurnContextDb, 'getConvoContextAnchor' | 'getRoleByName'>;
 }
 
@@ -308,6 +316,43 @@ function computeRetainedFrom({
     used += tokens;
   }
   return visibleFrom;
+}
+
+/**
+ * How long a tool result may be for the model to read it whole. None is trusted once the provider
+ * sent shortened ones, which goes on in later turns, or where old ones are trimmed. Otherwise the
+ * limit is a quarter of what the SDK allows by default, which halves it for a wide batch of calls.
+ */
+function readResultLimit(
+  agent: RunAgent,
+  messages: readonly TurnContextMessage[],
+  config: SummarizationConfig | null | undefined,
+  maxContextTokens: number | undefined,
+): number {
+  let last = messages.length - 1;
+  while (last > 0 && messages[last].contextMeta == null) last--;
+  const meta = messages[last]?.contextMeta;
+  if (
+    !maxContextTokens ||
+    meta?.fading != null ||
+    meta?.fadingTiers?.length ||
+    config?.contextPruning?.enabled === true ||
+    !agent.toolDefinitions?.some(({ name }) => name === ASK_USER_QUESTION_TOOL_NAME)
+  ) {
+    return 0;
+  }
+  return Math.min(agent.maxToolResultChars ?? Infinity, maxContextTokens * 0.3);
+}
+
+/** Whether the history fills more than half of the size at which it is summarized or cut. */
+function isHalfFull(
+  tokens: number,
+  config: SummarizationConfig | null | undefined,
+  maxContextTokens: number,
+): boolean {
+  const { threshold = 1 } = resolveCompactionPolicy(config?.compaction);
+  const reserve = config?.reserveRatio ?? DEFAULT_RESERVE_RATIO;
+  return tokens > (maxContextTokens * Math.min(threshold, 1 - reserve)) / 2;
 }
 
 /**
@@ -372,9 +417,11 @@ async function planTurn({
   conversationId,
   deferCurrent = false,
   maxContextTokens,
+  answers: answersPromise,
   db,
 }: TurnContextParams & { agent: RunAgent }): Promise<TurnContext | undefined> {
-  const [conversationAnchor, memories, sampled] = await Promise.all([
+  const [answers, conversationAnchor, memories, sampled] = await Promise.all([
+    answersPromise,
     readConversationAnchor({ req, conversationId, db }).catch((error: unknown) => {
       logger.error('[turnContext] Failed to read the context anchor', getSafeErrorMetadata(error));
       throw error;
@@ -450,6 +497,7 @@ async function planTurn({
     conversationAnchor,
     currentIndex,
     regenerates,
+    answers,
     snapshot: createSendSnapshot({
       agent,
       req,
@@ -466,6 +514,13 @@ async function planTurn({
   const { carrier } = plan.segment;
   const carrierId = carrier >= 0 ? resolvedMessages[carrier].messageId : undefined;
   const windowBudget = maxContextTokens ?? agent.maxContextTokens;
+  const summarization = agent.summarization ?? req.config?.summarization;
+  /** Another agent of the run may not be given the parts that hold the results. */
+  const resultLimit =
+    peerAgents.length === 0
+      ? readResultLimit(agent, resolvedMessages, summarization, windowBudget)
+      : 0;
+  plan.tellAnswers(resultLimit);
   const pin: TurnContextPin = {
     messageId: carrierId ?? null,
     withheld: [...plan.withheld],
@@ -498,6 +553,14 @@ async function planTurn({
         const reserveRatio = req.config?.summarization?.reserveRatio ?? DEFAULT_RESERVE_RATIO;
         const instructionChars = (agent.instructions?.length ?? 0) + plan.block.length;
         const instructionTokens = Math.ceil(instructionChars / 4);
+        const toolChars = plan.anchor.reduce(
+          (total, { key, value }) => total + (isToolGroupKey(key) ? (value?.length ?? 0) : 0),
+          0,
+        );
+        let tokens = instructionTokens + Math.ceil(toolChars / 4);
+        for (let i = plan.segment.visibleFrom; i < messages.length; i++) {
+          tokens += counts[i] ?? 0;
+        }
         plan.setRetainedFrom(
           computeRetainedFrom({
             messagesLength: messages.length,
@@ -507,6 +570,10 @@ async function planTurn({
             reserveRatio,
             instructionTokens,
           }),
+        );
+        /** Told early, so that a run which outgrows its context has them beside its question. */
+        plan.tellAnswers(
+          sends && isHalfFull(tokens, summarization, windowBudget) ? 0 : resultLimit,
         );
       },
       lines: (message, i) => {

@@ -59,7 +59,7 @@ import {
 } from '../usage';
 import {
   applyRetainedAnswers,
-  prepareRetainedAnswers,
+  composeRetainedAnswers,
   withRetainedAnswerTokenCounter,
 } from '../hitl/answers';
 import { bufferSubagentUpdate, collectFinished, nameSubagentServers } from '../aggregation';
@@ -313,8 +313,10 @@ export interface RemoteRunParams
       | 'compactionSemanticIndex'
     > {
   messages: BaseMessage[];
-  /** The stored turns that `messages` goes on from, whole: a summary may have cut them there. */
+  /** The stored turns that `messages` goes on from, for a turn that is not kept itself. */
   history?: readonly RetainedAnswerSource[];
+  /** The answers of the person that the prompt does not tell, where that is settled already. */
+  answers?: string;
   handlers: RunParams['customHandlers'];
   collectedUsage: UsageMetadata[];
   /** What only this protocol sets on the graph. */
@@ -616,6 +618,7 @@ export async function createRemoteRun(
     messages: prompt,
     indexTokenCountMap: counts,
     history,
+    answers,
     initialSummary,
     compactionSemanticIndex,
     initialSessions,
@@ -655,11 +658,11 @@ export async function createRemoteRun(
   const resumed = prompt.length === 0;
   /** Passed on every run: the SDK makes its own only when counts come with the messages, and
    *  without a counter it neither shortens nor summarizes a history that is too long. */
-  const [counter, { block }] = await Promise.all([
+  const [counter, block] = await Promise.all([
     helpers.createCachedTokenCounter(encoding, agentsConfig?.tokenCountCache),
-    resumed || !history?.length
-      ? { block: undefined }
-      : prepareRetainedAnswers({
+    answers || resumed || !history?.length
+      ? answers
+      : composeRetainedAnswers({
           branch: history,
           config: agentsConfig?.askUserQuestion,
           encoding,

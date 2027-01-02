@@ -3,6 +3,7 @@ import type { AllMethods } from '@librechat/data-schemas';
 import type { ContextUpdateMessage, DatedAgent, HistoryContextInput } from '../contextUpdates';
 import type { TurnContextHolder, TurnContextRequest } from './prepare';
 import type { TurnContextPin, TurnContextRecord } from './pin';
+import type { RetainedAnswerSource } from '../hitl/answers';
 import type { RunInstructions } from '../instructions/run';
 import type { MCPAccessSource } from '~/mcp/instructions';
 import type { RemoteMemories } from '../remote/memories';
@@ -15,13 +16,14 @@ import { createHistoryContextNote, dateTurnMessages } from '../contextUpdates';
 import { createChatContext, createResumeContext } from '../chat/context';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
+import { prepareRetainedAnswers } from '../hitl/answers';
 import { countFormattedMessageTokens } from '../client';
 import { renderHistoryNotes } from '../historyPrompt';
 import { updateChatTurnState } from '../chat/state';
 import { getMessageFilterPii } from '../policy';
 
 /** A message of the conversation or of this turn, as an API run reads it. */
-export interface RunHistoryMessage extends TurnContextMessage {
+export interface RunHistoryMessage extends TurnContextMessage, RetainedAnswerSource {
   role: string;
   content: PromptRow['content'];
   createdAt?: ContextUpdateMessage['createdAt'];
@@ -64,6 +66,8 @@ export interface RunContextParams extends Pick<RunInstructions, 'configServers'>
 export interface RunTurnContext extends TurnContextRecord {
   /** What the model reads before the messages of the person, by their place in the history. */
   notes?: ReadonlyMap<number, string>;
+  /** The answers of the person, for a turn without a message that could tell them. */
+  answers?: string;
   /** Completes the instructions of one agent. */
   complete(agent: AgentWithTools, files?: string): Promise<unknown>;
   /** Call once all agents are complete. */
@@ -123,9 +127,16 @@ export async function openRunContext(
    *  nothing in the prompt: their next message tells what is new. */
   let sent = messages.length - 1;
   while (sent >= stored && messages[sent].role !== 'user') sent--;
+  const encoding = encodingForModel(primary.model_parameters?.model || primary.model || '');
+  const answers = prepareRetainedAnswers({
+    branch: params.messages.slice(0, stored),
+    config: req.config?.endpoints?.agents?.askUserQuestion,
+    encoding,
+  });
   const context = await resolveTurnContext(
     {
       req,
+      answers,
       messages,
       ...(sent >= stored && { index: sent }),
       conversationId,
@@ -145,7 +156,6 @@ export async function openRunContext(
   const history = { req: clock, messages, agents: [primary, ...handoffs], ledger };
   const prompt = messages.map(({ role, content }) => ({ role, content }));
   const note = createHistoryContextNote(history);
-  const encoding = encodingForModel(primary.model_parameters?.model || primary.model || '');
   const notes =
     note &&
     renderHistoryNotes({
@@ -168,6 +178,7 @@ export async function openRunContext(
   });
   return {
     notes,
+    answers: (await answers).block,
     complete,
     storeAnchor,
     pin: context.pin,

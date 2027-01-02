@@ -627,6 +627,11 @@ describe('createRemoteRun', () => {
       expect(texts(messages)).toEqual(['Until now', 'Paint it']);
     });
 
+    it('go to the model as the turn context worded them', async () => {
+      const graph = await start({ answers: 'Q: Which colour?\nA: Blue' });
+      expect(texts(graph.messages)).toEqual(['Q: Which colour?\nA: Blue', 'Paint it']);
+    });
+
     it('do not go again to a run that goes on after an approval', async () => {
       const graph = await start({ history: [answered], messages: [] });
       expect(graph.messages).toEqual([]);
