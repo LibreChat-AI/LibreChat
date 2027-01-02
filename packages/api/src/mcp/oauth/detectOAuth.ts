@@ -23,22 +23,39 @@ export interface OAuthDetectionResult {
   unauthorized?: boolean;
 }
 
+function hasEntries(record?: object): boolean {
+  return record != null && Object.keys(record).length > 0;
+}
+
+type OAuthRequirementConfig = Pick<MCPOptions, 'oauth' | 'apiKey' | 'obo' | 'customUserVars'> & {
+  headers?: Record<string, string>;
+  requestHeaders?: Record<string, string>;
+};
+
 /**
  * Resolves whether an MCP server requires OAuth after probing its endpoint.
  *
  * When discovery finds metadata or a Bearer challenge, OAuth is required as usual.
  * When discovery finds neither, an HTTP 401 refusal still classifies the server as
- * OAuth-required if an explicit `oauth` block is configured and neither `apiKey` nor
- * `obo` is present. Open servers with a leftover `oauth` block stay non-OAuth.
+ * OAuth-required if an explicit `oauth` block is configured and the config carries no
+ * other server-side credential fields (`apiKey`, `obo`, non-empty `headers`,
+ * `requestHeaders`, or `customUserVars`). Open servers with a leftover `oauth` block
+ * stay non-OAuth.
  */
 export function resolveOAuthRequirement(
-  config: Pick<MCPOptions, 'oauth' | 'apiKey' | 'obo'>,
+  config: OAuthRequirementConfig,
   result: OAuthDetectionResult,
 ): boolean {
   if (result.requiresOAuth) {
     return true;
   }
-  if (config.apiKey != null || config.obo != null) {
+  if (
+    config.apiKey != null ||
+    config.obo != null ||
+    hasEntries(config.headers) ||
+    hasEntries(config.requestHeaders) ||
+    hasEntries(config.customUserVars)
+  ) {
     return false;
   }
   return config.oauth != null && result.unauthorized === true;

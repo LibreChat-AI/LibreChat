@@ -689,6 +689,63 @@ describe('MCPServerInspector', () => {
       expect(result.requiresOAuth).toBe(false);
     });
 
+    it.each([
+      ['headers', { headers: { Authorization: 'Bearer static-token' } }],
+      ['requestHeaders', { requestHeaders: { 'X-API-Key': 'static-key' } }],
+      [
+        'customUserVars',
+        {
+          customUserVars: {
+            API_KEY: { title: 'API Key', description: 'Your API key' },
+          },
+        },
+      ],
+    ])('keeps %s plus oauth on a bare 401 as non-OAuth like dev', async (_label, extra) => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        oauth: {
+          client_id: 'client-123',
+        },
+        ...extra,
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig, mockConnection);
+
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(result.requiresOAuth).toBe(false);
+    });
+
+    it('still classifies empty headers plus oauth on a bare 401 as OAuth', async () => {
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/mcp',
+        headers: {},
+        requestHeaders: {},
+        oauth: {
+          client_id: 'client-123',
+        },
+      };
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: false,
+        method: 'no-metadata-found',
+        metadata: null,
+        unauthorized: true,
+      });
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(mockDetectOAuthRequirement).toHaveBeenCalledTimes(1);
+      expect(MCPConnectionFactory.create).not.toHaveBeenCalled();
+      expect(result.requiresOAuth).toBe(true);
+    });
+
     it('keeps startup: false plus oauth as non-OAuth without probing like dev', async () => {
       const rawConfig: t.MCPOptions = {
         type: 'streamable-http',
