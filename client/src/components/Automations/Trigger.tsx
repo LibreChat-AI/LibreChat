@@ -86,7 +86,7 @@ export function Repositories({
         aria-invalid={error != null || undefined}
         aria-describedby={describedBy}
         onChange={(event) => f.setRepoText(event.target.value)}
-        onBlur={() => f.commitRepos()}
+        onBlur={f.checkRepos}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault();

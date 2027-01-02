@@ -487,6 +487,10 @@ export function useEventForm({
     [repoText, repos],
   );
 
+  /** A name left in the field counts as it stands. Turning it into an entry here would move the
+   *  fields below while the press that left this one is still going, and lose that press. */
+  const checkRepos = () => setRepoError(hasInvalidRepo);
+
   const updateRepoText = useCallback(
     (next: string) => {
       if (
@@ -1056,6 +1060,7 @@ export function useEventForm({
     repoError: hasInvalidRepo && repoError,
     setRepoText: updateRepoText,
     commitRepos,
+    checkRepos,
     removeRepo,
     refused,
     valid,
