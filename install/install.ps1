@@ -677,17 +677,21 @@ function Get-WriterState {
     return (Invoke-Docker (@('inspect', '--format', '{{.Id}} {{.State.Running}} {{.State.StartedAt}}') + $ids) -Must 'Could not ask Docker about LibreChat.').Lines -join ' '
 }
 
-# Stops the writers, starts the databases, and remembers the writers for Assert-Paused.
+$StartedByHand = 'LibreChat was started by hand while its data was saved. No data was changed. Run the command again.'
+
+# Stops the writers, starts the databases, and remembers the writers for Assert-Paused. "docker stop" returns
+# when they have ended, and Docker does not start them again by itself. One that runs was started since then.
 function Suspend-Writer {
     Stop-Container $AppServices
     $Lc.Paused = Get-WriterState
+    if ($Lc.Paused -match ' true ') { throw $StartedByHand }
     Start-Database
 }
 
 # The stores are saved one after another, so a writer in between would make a mixed copy.
 function Assert-Paused {
     Assert-NoForeignRun
-    if ((Get-WriterState) -ne $Lc.Paused) { throw 'LibreChat was started by hand while its data was saved. No data was changed. Run the command again.' }
+    if ((Get-WriterState) -ne $Lc.Paused) { throw $StartedByHand }
 }
 
 # Writers are removed before an import: "restart: always" would start a stopped one after a reboot.

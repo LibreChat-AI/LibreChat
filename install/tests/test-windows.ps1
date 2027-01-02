@@ -814,6 +814,26 @@ $Tests.started_by_hand = {
         Assert-Equal ((Get-ChildItem -LiteralPath "$D/backups").Name -join ' ') 'a.zip' 'no archive with mixed data is left'
         Assert-Equal (Get-RunningName) ($All -replace ' api ', ' api api ') 'LibreChat runs again'
     }
+    # Started right after the stop, before the state of the writers was noted. Then the same with LibreChat stopped before.
+    foreach ($list in @(@('backup'), @('update'), @('restore', $A, '--yes'))) {
+        $name = $list[0]
+        Use-Fresh
+        Invoke-Lc $list @{ STUB_HAND = 'docker stop *' }; Assert-Exit 1 "started right after the stop: $name"; Assert-Said 'started by hand'; Assert-NotSaid 'Archive is complete: '
+        Assert-Store 'B'; Assert-NoJournal; Assert-Version $Old; Assert-Equal (Get-RunningName) $All 'everything runs again'
+        Assert-Equal ((Get-ChildItem -LiteralPath "$D/backups").Name -join ' ') 'a.zip' 'no archive with mixed data is left'
+        Invoke-Lc 'stop'
+        Invoke-Lc $list @{ STUB_HAND = 'docker ps -q *service=rag_api' }; Assert-Exit 1 "stopped before: $name"; Assert-Said 'started by hand'; Assert-NotSaid 'Archive is complete: '
+        Assert-Store 'B'; Assert-NoJournal; Assert-Equal (Get-RunningName) 'api' 'what the user started is left alone'
+        Assert-Equal ((Get-ChildItem -LiteralPath "$D/backups").Name -join ' ') 'a.zip' 'no archive with mixed data is left'
+        Invoke-Lc $list; Assert-Exit 0 "$name again"
+    }
+    Use-Fresh
+    Write-Text "$S/sick" $New
+    Invoke-Killed '*compose* logs *' @('update', '--timeout', '1')
+    Set-Data 'C'
+    Invoke-Lc @('update', '--timeout', '1') @{ STUB_HAND = 'docker stop *' }; Assert-Exit 1 'started before the copy of a rollback'; Assert-Said 'started by hand'; Assert-NotSaid 'Archive is complete: '
+    Assert-Store 'C'; Assert-Equal (Get-Phase) 'update:rollback_save' 'still recorded'
+    Invoke-Printed; Assert-Exit 1 'printed command'; Assert-Store 'B'; Assert-Version $Old; Assert-NoJournal
 }
 $Tests.database_does_not_stop = {
     Use-Fresh
