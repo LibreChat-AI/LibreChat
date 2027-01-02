@@ -76,7 +76,10 @@ type ButtonVariantOptions =
         | 'icon-sm'
         | 'icon-button-sm'
         | 'icon-xs'
+        | 'icon-touch'
         | 'icon-theme'
+        | 'composer'
+        | 'theme-xs'
         | 'xs'
         | 'sm'
         | 'sm-touch'
@@ -103,6 +106,8 @@ type ButtonVariantOptions =
         | 'round'
         | 'nested'
         | 'popover-inset'
+        | 'split-start'
+        | 'split-end'
         | null
         | undefined;
     } & ClassProp)
@@ -247,7 +252,8 @@ const buttonVariantRecipe = cva(
           'text-accent-primary underline-offset-4 hover:text-accent-primary-hover hover:underline',
         /** An action set inside a sentence in the hyperlink color, sized by its own text. */
         hyperlink: 'text-link underline-offset-4 hover:underline',
-        submit: 'bg-surface-submit text-text-on-status hover:bg-surface-submit-hover',
+        submit:
+          'bg-surface-submit text-text-on-status hover:bg-surface-submit-hover popup-open:bg-surface-submit-hover',
         /**
          * The toggle that heads a collapsible sidebar section, such as Chats,
          * Projects and Pinned. It stays a quiet label rather than a control:
@@ -436,14 +442,24 @@ const buttonVariantRecipe = cva(
          *  that sit in a row with one. */
         'icon-button-sm': 'size-theme-button-sm rounded-lg p-0',
         'icon-xs': 'size-theme-button-xs',
+        /** `icon-xs` with 44px to press under a finger, drawn at the same size. */
+        'icon-touch':
+          'size-theme-button-xs touch:relative touch:after:absolute touch:after:-inset-2',
         /**
          * A square icon control on the theme's control height — the size of
          * every button in the composer's action row, for a control that has to
          * line up with them.
          */
         'icon-theme': 'min-h-theme-target min-w-theme-target size-theme-control p-0',
+        /** A text control in the row of the message field, as high as the controls beside it, with
+         *  44px to press under a finger. Its glyph starts below the first letter of the text. */
+        composer:
+          'h-theme-control touch:relative touch:after:absolute touch:after:inset-x-0 touch:after:-inset-y-1 gap-1.5 px-2.25 text-xs max-sm:px-3.25',
         theme:
           'min-h-theme-target min-w-theme-target h-theme-control gap-theme-control-gap px-theme-control-x',
+        /** `theme` at the small text size, for a text action beside the round controls of the message
+         *  field that is as easy to press as they are. */
+        'theme-xs': 'h-theme-control touch:min-h-theme-control-touch px-theme-control-x text-xs',
         /** The padding of a list row that is itself the click target. */
         row: 'h-auto gap-3 px-3.5 py-3',
         /** A compact labeled navigation row, with room for translated names to wrap. */
@@ -467,6 +483,11 @@ const buttonVariantRecipe = cva(
         nested: 'rounded-md',
         /** Concentric inner corner for a control set close to the edge of a popover card. */
         'popover-inset': 'rounded-theme-popover-inset',
+        /** The two halves of one filled button: the action, and the arrow with the other ways to do
+         *  it. The arrow is only as wide as its glyph needs, or a finger does. */
+        'split-start': 'rounded-lg rounded-e-none',
+        'split-end':
+          'touch:px-2.5 touch:after:-end-2.5 border-text-on-status/35 rounded-lg rounded-s-none border-s px-1.5',
         unset: '',
       },
     },
