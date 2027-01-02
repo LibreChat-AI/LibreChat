@@ -109,15 +109,21 @@ $Lc = @{
     OldDirs = @(); CopyOf = ''; OldLock = ''; Paused = ''; Apart = ''
 }
 
-function Write-Info { param([string]$Message) [Console]::Out.WriteLine($Message) }
-function Write-ErrLine { param([string]$Message) [Console]::Error.WriteLine("Error: $Message") }
+# Names, labels, logs and files can come from outside and hold codes that a terminal takes as a command. Line ends and tabs stay.
+function Remove-ControlCode {
+    param([string]$Text)
+    return $Text -replace '\x1b\[[0-?]*[ -/]*[@-~]' -replace '\x1b[\]P^_X][^\x07\x1b\n]*(\x07|\x1b\\)?' -replace '\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]'
+}
+
+function Write-Info { param([string]$Message) [Console]::Out.WriteLine((Remove-ControlCode $Message)) }
+function Write-ErrLine { param([string]$Message) [Console]::Error.WriteLine((Remove-ControlCode "Error: $Message")) }
 
 # What was typed before a question was there is no answer to it. The keys are dropped before the question is shown, so
 # an answer to it always counts. Only for a console: the callers refuse another input.
 function Read-Answer {
     param([string]$Question)
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch { Write-Verbose "$_" }
-    return (Read-Host $Question)
+    return (Read-Host (Remove-ControlCode $Question))
 }
 
 # Ends the command after its message was printed. Any other "throw" is printed as an error.
@@ -527,10 +533,11 @@ function Copy-Stream {
 }
 
 # Runs docker. -OutFile saves its output (-Gzip compresses it), -InFile feeds a file (-Gunzip unpacks it)
-# after -InText, -Show leaves the output on the screen, -Must names the error to throw when it fails.
+# after -InText, -Show leaves the screen to docker, which draws a download itself, -Say shows each line that it says, cleaned,
+# -Must names the error to throw when it fails.
 function Invoke-Docker {
     param([string[]]$Arguments, [string]$OutFile = '', [switch]$Gzip, [string]$InText = '', [string]$InFile = '', [switch]$Gunzip,
-        [switch]$Show, [string]$Must = '', [string]$Program = 'docker')
+        [switch]$Show, [switch]$Say, [string]$Must = '', [string]$Program = 'docker')
     $exe = Get-Command $Program -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $exe) { throw "$Program was not found." }
     $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -539,6 +546,7 @@ function Invoke-Docker {
     $info.RedirectStandardOutput = -not $Show
     $info.RedirectStandardError = -not $Show
     $info.RedirectStandardInput = [bool]$InFile
+    if ($Say) { $info.StandardErrorEncoding = $Utf8 }
     if ($Lc.Dir -and (Test-Path -LiteralPath $Lc.Dir)) { $info.WorkingDirectory = $Lc.Dir }
     if ($PSVersionTable.PSVersion.Major -ge 6) { foreach ($a in $Arguments) { $info.ArgumentList.Add($a) } }
     else {
@@ -555,7 +563,7 @@ function Invoke-Docker {
     $text = ''; $err = ''; $file = $null; $source = $null; $done = $false
     try {
         if (-not $Show) {
-            $errTask = $process.StandardError.ReadToEndAsync()
+            $errTask = if (-not $Say) { $process.StandardError.ReadToEndAsync() }
             if ($OutFile) {
                 $file = [System.IO.File]::Create($OutFile)
                 if ($Gzip) { $file = New-Object System.IO.Compression.GZipStream($file, [System.IO.Compression.CompressionMode]::Compress) }
@@ -569,10 +577,13 @@ function Invoke-Docker {
             Copy-Stream $source $process
             try { $process.StandardInput.Close() } catch [System.IO.IOException] { Write-Verbose "$_" }
         }
+        if ($Say) {
+            while ($null -ne ($line = $process.StandardError.ReadLine())) { [Console]::Error.WriteLine((Remove-ControlCode $line)) }
+        }
         if (-not $Show) {
             $out = $outTask.GetAwaiter().GetResult()
             if (-not $OutFile) { $text = $out }
-            $err = $errTask.GetAwaiter().GetResult()
+            if ($errTask) { $err = $errTask.GetAwaiter().GetResult() }
         }
         $process.WaitForExit()
         $code = $process.ExitCode
@@ -797,7 +808,7 @@ function Start-AndCheck {
     }
     $up = @('up', '-d')
     if ($Lc.OldDirs) { $up += '--force-recreate' }
-    if ((Invoke-Docker (Get-ComposeArgument $up) -Show).ExitCode -ne 0) { Write-ErrLine 'docker compose up failed.'; return $false }
+    if ((Invoke-Docker (Get-ComposeArgument $up) -Say).ExitCode -ne 0) { Write-ErrLine 'docker compose up failed.'; return $false }
     return ((Test-RunningImage) -and (Wait-Ready))
 }
 
@@ -811,6 +822,7 @@ function Show-FailureHint {
 
 function Hide-Secret {
     param([string]$Text)
+    $Text = Remove-ControlCode $Text
     if ($Lc.Dir -and (Test-File (InFolder '.env'))) {
         foreach ($line in [System.IO.File]::ReadAllLines((InFolder '.env'))) {
             $key = ($line -split '=', 2)[0]
@@ -2249,7 +2261,7 @@ function Invoke-RestoreCommand {
     Write-Info "Getting the images of LibreChat $version..."
     $stage = $backup.Stage
     $pull = Get-ComposeArgument @('pull', '--quiet', '--policy', 'missing') (Join-Path $stage '.env') (Join-Path $stage 'docker-compose.yml') (Join-Path $stage 'docker-compose.pin.yml') ''
-    [void](Invoke-Docker $pull -Show -Must "Could not download the images of LibreChat $version. Nothing was changed.")
+    [void](Invoke-Docker $pull -Say -Must "Could not download the images of LibreChat $version. Nothing was changed.")
 
     $record = {
         $J.OP = 'restore'; $J.TARGET_VERSION = $version; $J.TARGET_PIN = Get-PinId (Join-Path $stage 'pin.env')

@@ -439,6 +439,29 @@ the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017
 '@ }
     Assert-NotSaid 'secret'; Assert-Said 'mongodb://mongodb:27017/LibreChat'; Assert-Said 'port=3080'
 }
+$Tests.control_codes = {
+    $esc = "$([char]27)]0;pwned$([char]7)$([char]27)[2J"
+    $check = {
+        param($Name, $Text)
+        Assert-True ($T.Out -notmatch '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]') "${Name}: a control code"
+        Assert-NotSaid 'pwned'; Assert-Said $Text
+    }
+    Use-Fresh
+    Add-Container '"id": "m", "service": "extra\u001b]0;pwned\u0007", "name": "chat\u001b[2J-extra"'
+    Invoke-Lc 'logs' @{ STUB_LOGS = "${esc}a log line" }; & $check 'logs' 'a log line'
+    Invoke-Lc 'backup'; & $check 'backup' 'keep running: extra'
+    foreach ($glob in @('docker ps*', '*up -d*')) { Invoke-Lc 'start' @{ STUB_FAIL = $glob; STUB_FAIL_TEXT = "${esc}no daemon" }; & $check $glob 'no daemon' }
+    Edit-Text "$D/pin.env" '^(RELEASE_VERSION=.*)$' "`$1$esc"
+    Invoke-Lc 'version'; & $check 'version' $Old
+    Invoke-Lc 'status'; & $check 'status' 'chat-extra'
+    if ($OnWindows) { return }
+    # A folder name, in the question too. Windows does not allow such a name. The terminal codes of PowerShell itself are left out.
+    Use-Fresh
+    $dir = "$H/odd$esc"
+    Move-Item -LiteralPath $D -Destination $dir
+    Invoke-Typed 'x' 'to continue' 'no' @('restore', "$dir/backups/a.zip", '--dir', $dir)
+    Assert-Exit 1 'answered with no'; Assert-NotSaid 'pwned'; Assert-Said "data in $H/odd. Type `"RESTORE`" to continue"
+}
 $Tests.early_keys = {
     Use-Fresh
     Invoke-Typed 'RESTORE' 'to continue' 'no' @('restore', $A)
