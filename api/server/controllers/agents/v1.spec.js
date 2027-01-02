@@ -4851,7 +4851,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(500);
       expect(mockRes.json).toHaveBeenCalledWith({
-        error: 'Permission service error',
+        error: 'Failed to list agents',
       });
     });
 

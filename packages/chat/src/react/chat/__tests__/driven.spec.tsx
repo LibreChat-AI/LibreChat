@@ -923,6 +923,33 @@ describe('useDrivenContract', () => {
         expect(view.result.current.followed.isUnattached).toBe(false);
       });
 
+      it('keeps Stop addressed to the live run after an older completion', async () => {
+        const { harness, runs } = opened();
+        harness.reconnectToStream
+          .mockImplementationOnce(async (request) => {
+            request?.onGeneration?.(named);
+            harness.setStatus({ ...running, active: false, status: 'complete', createdAt: 2000 });
+            return null;
+          })
+          .mockImplementationOnce(async () => {
+            harness.setStatus(running);
+            return harness.open();
+          });
+        const view = setup({ runs, harness });
+        await view.ready();
+        await waitFor(() => expect(view.streams).toHaveLength(1));
+        expect(view.store.get(showStopButtonByIndex(SIDE_PANE))).toBe(true);
+        await act(async () => {
+          void view.result.current.contract.stopGenerating();
+          await Promise.resolve();
+        });
+        await waitFor(() =>
+          expect(view.abort).toHaveBeenCalledWith(
+            expect.objectContaining({ generationCreatedAt: 3000 }),
+          ),
+        );
+      });
+
       it('can still be stopped while its rows are read, before the server says it has ended', async () => {
         const { harness, runs } = opened();
         const onStopped = jest.fn();

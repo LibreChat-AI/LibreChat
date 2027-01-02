@@ -60,6 +60,7 @@ export type FilterArtifactAccess = (
   user: CapabilityUser,
   ids: string[],
   operation: GrantedOperation,
+  readPrimary?: boolean,
 ) => Promise<Set<string>>;
 
 /** The same rule as `createArtifactAccess` for many artifacts, in as many reads as for one. */
@@ -68,7 +69,7 @@ export function createArtifactFilter({
 }: {
   db: Pick<AllMethods, 'getUserPrincipals' | 'getEffectivePermissionsForResources'>;
 }): FilterArtifactAccess {
-  return async (user, ids, operation) => {
+  return async (user, ids, operation, readPrimary) => {
     if (ids.length === 0) {
       return new Set();
     }
@@ -81,6 +82,7 @@ export function createArtifactFilter({
       principals,
       ResourceType.ARTIFACT,
       ids,
+      readPrimary,
     );
     return new Set(ids.filter((id) => allows(rules[operation], permissions.get(id) ?? 0)));
   };

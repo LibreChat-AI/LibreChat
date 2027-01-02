@@ -652,6 +652,20 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         return;
       }
     }
+    const strict = (parsed.data.mcpStrict ?? existing.mcpStrict) === true;
+    // Only strict edits need the proposed grant for bearer authorization. Keep
+    // permissive edits from waiting on a new server's bearer resolver.
+    const probe =
+      strict && regrant
+        ? {
+            ...regrant,
+            replaces: {
+              agentId: existing.agent_id,
+              configRevision: existing.configRevision ?? 0,
+              revision: basis?.revision ?? null,
+            },
+          }
+        : regrant;
     const unready = enabled
       ? await writer.checkMCP(
           parsed.data.agent_id ?? existing.agent_id,
@@ -659,8 +673,8 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
           mcpSignal,
           limits,
           existing.id,
-          regrant,
-          (parsed.data.mcpStrict ?? existing.mcpStrict) === true,
+          probe,
+          strict,
         )
       : null;
     if (unready) {

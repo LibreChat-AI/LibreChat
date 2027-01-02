@@ -86,6 +86,7 @@ describe('Share Methods', () => {
         user: { type: String, required: true },
         text: String,
         privateTextTokens: { type: [String], select: false, default: undefined },
+        providerBlock: { type: String, select: false },
         contextUpdates: { type: [mongoose.Schema.Types.Mixed], select: false, default: undefined },
         contextAnchor: { type: [mongoose.Schema.Types.Mixed], select: false, default: undefined },
         isCreatedByUser: Boolean,
@@ -958,12 +959,14 @@ describe('Share Methods', () => {
         parentMessageId: NO_PARENT,
         contextUpdates: [{ key: 'memory', value: 'Private memory.' }],
         contextAnchor: [{ key: 'memory', value: 'Private memory.' }],
+        providerBlock: 'input',
       });
       const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
 
       const result = await shareMethods.getSharedMessages(shareId);
       expect(result?.messages).toHaveLength(1);
       expect(JSON.stringify(result)).not.toContain('Private memory.');
+      expect(result?.messages[0]).not.toHaveProperty('providerBlock');
     });
 
     /* The header renders the stored `sender`, so a link publishing a label must not swap

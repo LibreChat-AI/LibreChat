@@ -19,7 +19,7 @@ import {
 } from '~/data-provider';
 import { isCredentialRetirementIncomplete } from '~/components/Nav/SettingsTabs/Account/errors';
 import AuthStatus, { AuthTitle, useHideAuthHead } from './Status';
-import { isSafeRedirect, waitForLogoutRetry } from '~/utils';
+import { manualLoginPath, waitForLogoutRetry } from '~/utils';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { ErrorMessage } from './ErrorMessage';
 import Secret from './Secret';
@@ -97,10 +97,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   const isBusy =
     isGenerating || isVerifying || isAcknowledging || isWaiting || isFinalizing || isCancelling;
   const redirectTo = searchParams.get('redirect_to');
-  const restartLoginPath =
-    redirectTo && isSafeRedirect(redirectTo)
-      ? `/login?redirect_to=${encodeURIComponent(redirectTo)}`
-      : '/login';
+  const restartLoginPath = manualLoginPath(redirectTo);
 
   useEffect(() => {
     phaseRef.current?.focus();

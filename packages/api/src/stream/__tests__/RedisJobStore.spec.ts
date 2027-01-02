@@ -392,6 +392,7 @@ describe('RedisJobStore', () => {
         withheld: ['memory'],
         anchor: [{ key: 'project', value: 'P' }],
       },
+      providerBlock: 'output',
       contextMeta: {
         calibrationRatio: 1.25,
         encoding: 'claude',
@@ -518,6 +519,7 @@ describe('RedisJobStore', () => {
       authoredSkills: [
         { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
       ],
+      providerBlock: 'output',
       contextMeta: {
         calibrationRatio: 1.25,
         encoding: 'claude',

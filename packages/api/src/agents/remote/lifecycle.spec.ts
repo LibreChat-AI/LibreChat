@@ -271,6 +271,123 @@ describe('Agent execution enrollment', () => {
     );
   });
 
+  it('waits for watch subscription before announcing the chat and skips the pause write without followers', async () => {
+    const execution = await enrollAgentExecution(enrollmentParams('resp-watch-order'), {
+      manager,
+    });
+    await execution.beginProviderExecution();
+
+    const watchReady = deferred<() => void>();
+    jest.spyOn(manager, 'onWatched').mockReturnValueOnce(watchReady.promise);
+    execution.openAnswer();
+
+    let announced = false;
+    const announcing = execution.announceChat('question-1').then(() => {
+      announced = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(announced).toBe(false);
+    expect((await manager.getJob(execution.runId))?.metadata.writesChat).toBeUndefined();
+
+    watchReady.resolve(() => undefined);
+    await announcing;
+    expect((await manager.getJob(execution.runId))?.metadata.writesChat).toBe(true);
+
+    expect(await execution.pauseForReview(action(execution.runId), async () => {})).toBe(true);
+    const published: string[] = [];
+    jest.spyOn(manager, 'emitChunk').mockImplementation(async (_, event) => {
+      if ('event' in event) published.push(String(event.event));
+    });
+    await expect(execution.settle()).resolves.toEqual({});
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(published).toEqual([]);
+  });
+
+  it('drops a pause when the subscriber lookup finishes after resume', async () => {
+    const execution = await enrollAgentExecution(enrollmentParams('resp-watch-resume'), {
+      manager,
+    });
+    const { runId, createdAt } = execution;
+    await execution.beginProviderExecution();
+    execution.openAnswer();
+    await execution.announceChat('question-1');
+    const events: string[] = [];
+    const page = await manager.subscribe(runId, (event) => {
+      if ('event' in event) events.push(String(event.event));
+    });
+    const pending = action(runId);
+    expect(await execution.pauseForReview(pending, async () => {})).toBe(true);
+    const lookup = deferred<boolean>();
+    jest.spyOn(manager, 'hasActiveSubscriber').mockReturnValueOnce(lookup.promise);
+    await execution.settle();
+    expect(
+      await manager.approvals.resolve(
+        runId,
+        pending.actionId,
+        { providerExecutionId: 'resumed-provider', providerDrained: true },
+        createdAt,
+      ),
+    ).toBe(true);
+    await manager.emitChunk(runId, { event: 'on_run_step', data: { id: 'next' } });
+    lookup.resolve(true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    page?.unsubscribe();
+    expect(events).toEqual(['on_run_step']);
+  });
+
+  it.each([
+    ['sends a pause when the lookup for a follower fails', 'lookup', 1, ['on_pending_action']],
+    ['reads a pause again after a failed read', 'read', 1, ['on_pending_action']],
+    ['does not send a pause that cannot be read twice', 'read', 2, []],
+  ])('%s', async (_name, failing, times, expected) => {
+    const execution = await enrollAgentExecution(enrollmentParams('resp-watch-read'), { manager });
+    await execution.beginProviderExecution();
+    execution.openAnswer();
+    await execution.announceChat('question-1');
+    const events: string[] = [];
+    const page = await manager.subscribe(execution.runId, (event) => {
+      if ('event' in event) events.push(String(event.event));
+    });
+    expect(await execution.pauseForReview(action(execution.runId), async () => {})).toBe(true);
+    const spy =
+      failing === 'lookup'
+        ? jest.spyOn(manager, 'hasActiveSubscriber')
+        : jest.spyOn(manager.approvals, 'peek');
+    for (let i = 0; i < times; i++) spy.mockRejectedValueOnce(new Error('read failed'));
+    await execution.settle();
+    await new Promise<void>((resolve) => setTimeout(resolve, 300));
+    page?.unsubscribe();
+    expect(events).toEqual(expected);
+  });
+
+  it('settles while the pause notification to an open page is still blocked', async () => {
+    const execution = await enrollAgentExecution(enrollmentParams('resp-watch-slow'), { manager });
+    await execution.beginProviderExecution();
+    execution.openAnswer();
+    await execution.announceChat('question-1');
+    const page = await manager.subscribe(execution.runId, () => undefined);
+    manager.follow(execution.runId, execution.createdAt);
+    expect(await execution.pauseForReview(action(execution.runId), async () => {})).toBe(true);
+    const writing = deferred<void>();
+    const gate = deferred<void>();
+    jest.spyOn(manager, 'emitChunk').mockImplementation(async (_, event) => {
+      if ('event' in event && event.event === 'on_pending_action') {
+        writing.resolve();
+        await gate.promise;
+      }
+    });
+    const settled = execution.settle();
+    await writing.promise;
+    try {
+      expect(
+        await Promise.race([settled, new Promise((resolve) => setImmediate(resolve, 'blocked'))]),
+      ).toEqual({});
+    } finally {
+      gate.resolve();
+      page?.unsubscribe();
+    }
+  });
+
   it('gives back what it kept of the answer when a trailing write of a pause fails', async () => {
     const limits = { maxTotalChars: 1_000 };
     const step = { id: 'step-1', delta: { content: [{ type: 'text', text: 'x'.repeat(700) }] } };

@@ -11,6 +11,7 @@ import type { GetConvoContextAnchor, TurnContextMessage } from './anchor';
 import type { AnchorStoreDb, PendingContextAnchor } from './store';
 import type { AgentRunContext, AgentWithTools } from '../context';
 import type { ReusedUserMessage } from '~/messages/history';
+import type { AdminToolFilterConfig } from '~/tools/filter';
 import type { PromptCacheConfig } from '../promptCache';
 import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
@@ -38,7 +39,8 @@ import { extractMCPServers } from '../context';
 export interface TurnContextRequest extends SnapshotRequest {
   user?: MCPLookupUser | null;
   config?: SnapshotRequest['config'] &
-    PromptCacheConfig & {
+    PromptCacheConfig &
+    AdminToolFilterConfig & {
       summarization?: { reserveRatio?: number } | null;
     };
   /** The conversation as the ingress read it, with its anchor when `stableContext` is on. */
@@ -151,6 +153,7 @@ export async function sampleToolGroups(
     getHiddenServers,
   }: ToolGroupReaders,
   user?: MCPLookupUser | null,
+  adminToolFilter?: AdminToolFilterConfig | null,
 ): Promise<LiveToolGroups | undefined> {
   if (!hasSdkToolDispatcher()) {
     if (!warnedAboutSdk) {
@@ -168,6 +171,7 @@ export async function sampleToolGroups(
     requestScopedConnections != null ? { requestScopedConnections, agentId: agent.id } : undefined;
   return collectToolGroups({
     agent,
+    ...(adminToolFilter != null && { adminToolFilter }),
     getHidden: () =>
       getHiddenServers != null
         ? getHiddenServers(user)
@@ -382,7 +386,7 @@ async function planTurn({
       throw error;
     }),
     memoriesPromise,
-    sampleToolGroups(agent, resolveMCPConfig, readers, req.user),
+    sampleToolGroups(agent, resolveMCPConfig, readers, req.user, req.config),
   ]);
 
   const current = messages[index];

@@ -3,14 +3,14 @@ import type { Browser, Page } from '@playwright/test';
 import type { User } from '../../types';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint, sendMessage } from './helpers';
 import { getSecondaryE2EUser } from '../../setup/users.mock';
-import { register } from '../../setup/authenticate';
+import { appURL, register } from '../../setup/authenticate';
 
 const A_PRIVATE_MARKER = 'A-private-conversation-marker';
 
-async function registerSecondaryUser(page: Page, user: User) {
+async function registerSecondaryUser(page: Page, user: User, baseURL: string) {
   await page.goto('/', { timeout: 10000 });
   await page.waitForURL(/\/login/, { timeout: 10000 });
-  await register(page, user, /\/c\/new/);
+  await register(page, user, appURL(baseURL, 'login'));
 }
 
 /** Register the secondary user in a throwaway context, then log in within `page`. */
@@ -18,7 +18,7 @@ async function ensureSecondaryUser(browser: Browser, page: Page, user: User, bas
   const setupContext = await browser.newContext({ storageState: undefined, baseURL });
   const setupPage = await setupContext.newPage();
   try {
-    await registerSecondaryUser(setupPage, user);
+    await registerSecondaryUser(setupPage, user, baseURL);
   } finally {
     await setupContext.close();
   }

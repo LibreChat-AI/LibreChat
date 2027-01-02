@@ -458,7 +458,9 @@ describe('createRemoteAgentExecutor', () => {
     const emitAttachment = jest.fn();
     const files = jest.fn((host: object) => host);
     const skillSessions = new Map([['code', { session_id: 'skills' }]]);
+    const answerPreview = jest.fn();
     Object.assign(runtime, {
+      answerPreview,
       seedAggregator,
       processRun: resumed.processRun,
       graphOptions: async () => resumed.graphOptions,
@@ -500,6 +502,9 @@ describe('createRemoteAgentExecutor', () => {
     expect(keepAuthoredSkills).toHaveBeenCalledWith(
       expect.objectContaining({ handle: expect.anything() }),
     );
+    // The preview reads handoff names for the person who asked: the run gives it none it loaded.
+    const [[, ...loadedNames]] = answerPreview.mock.calls;
+    expect(loadedNames).toEqual([]);
     const [params] = createRemoteRun.mock.calls[0];
     expect(params.processRun).toBe(resumed.processRun);
     expect(params.contextMeta).toBe(pausedContextMeta);

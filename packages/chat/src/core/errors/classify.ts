@@ -47,6 +47,7 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.CODE_ENVIRONMENT_REFUSED]: 'com_error_code_environment_refused',
     [ErrorTypes.CODE_FILES_REFUSED]: 'com_error_code_files_refused',
     [ErrorTypes.CODE_FILES_RATE_LIMITED]: 'com_error_code_files_rate_limited',
+    [ErrorTypes.PAUSE_SAVE_FAILED]: 'com_error_pause_save_failed',
     [ErrorTypes.RUN_PROCESS_LOST]: 'com_error_run_process_lost',
     [ErrorTypes.MODERATION]: 'com_error_moderation',
     [ErrorTypes.INVALID_ACTION]: 'com_error_invalid_action_error',

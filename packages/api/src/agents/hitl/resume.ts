@@ -1,5 +1,10 @@
 import { GraphEvents } from '@librechat/agents';
-import { SUBSCRIBE, CREATE_SCHEDULE, followAccessSchema } from 'librechat-data-provider';
+import {
+  SUBSCRIBE,
+  isKeepAccess,
+  CREATE_SCHEDULE,
+  followAccessSchema,
+} from 'librechat-data-provider';
 import type {
   ToolApprovalDecision,
   ToolApprovalDecisionMap,
@@ -458,7 +463,8 @@ export function hasInvalidToolApprovalResolutions(
       (resolution.decision !== 'approve' ||
         !automations.has(resolution.tool_call_id) ||
         // A new schedule has no access yet that it could keep.
-        (resolution.access === 'keep' && automations.get(resolution.tool_call_id) !== SUBSCRIBE) ||
+        (isKeepAccess(resolution.access) &&
+          automations.get(resolution.tool_call_id) !== SUBSCRIBE) ||
         !followAccessSchema.safeParse(resolution.access).success)
     ) {
       return true;

@@ -120,7 +120,7 @@ export function buildAppHomeView(snapshot: SlackHomeSnapshot, appTitle = 'LibreC
     blocks.push(
       {
         type: 'section',
-        text: plain('Status: Not connected to your LibreChat account yet.'),
+        text: plain(`Status: Not connected to your ${appTitle} account yet.`),
       },
       {
         type: 'section',

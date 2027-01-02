@@ -33,6 +33,9 @@ export default function Activity({ data, locale }: { data: TInsightsResponse; lo
   const localize = useLocalize();
   const [metric, setMetric] = useState<Metric>('messages');
   const hourly = data.range.bucket === 'hour';
+  // Equal durations can span different numbers of local dates or hours.
+  const extra =
+    data.scope === 'agents' ? Math.max(0, data.previousTimeline.length - data.timeline.length) : 0;
   const { categories, ticks } = useMemo(() => {
     const full = new Intl.DateTimeFormat(
       locale,
@@ -44,13 +47,16 @@ export default function Activity({ data, locale }: { data: TInsightsResponse; lo
       locale,
       hourly ? { hour: 'numeric' } : { month: 'short', day: 'numeric' },
     );
+    const points = extra
+      ? [...data.previousTimeline.slice(0, extra), ...data.timeline]
+      : data.timeline;
     return {
-      categories: data.timeline.map((point) => bucketLabel(point.date, full)),
-      ticks: data.timeline.map((point) => bucketLabel(point.date, short)),
+      categories: points.map((point) => bucketLabel(point.date, full)),
+      ticks: points.map((point) => bucketLabel(point.date, short)),
     };
-  }, [data.timeline, hourly, locale]);
-  const pick = (line: TInsightsPoint[]) =>
-    data.timeline.map((_, index) => line[index]?.[metric] ?? 0);
+  }, [data.timeline, data.previousTimeline, extra, hourly, locale]);
+  const pick = (line: TInsightsPoint[], offset = 0) =>
+    categories.map((_, index) => line[index - offset]?.[metric] ?? 0);
   const series = [
     {
       id: 'previous',
@@ -61,7 +67,7 @@ export default function Activity({ data, locale }: { data: TInsightsResponse; lo
     {
       id: 'current',
       label: localize('com_insights_this_period'),
-      values: pick(data.timeline),
+      values: pick(data.timeline, extra),
       tone: 'primary' as const,
     },
   ];

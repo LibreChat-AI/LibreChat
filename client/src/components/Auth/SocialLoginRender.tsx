@@ -75,10 +75,12 @@ function SocialLoginRender({
   startupConfig,
   /** Passkeys sign an existing account in, so they are offered on login only. */
   showPasskey = false,
+  includeOpenId = false,
   hasForm = false,
 }: {
   startupConfig: TStartupConfig | null | undefined;
   showPasskey?: boolean;
+  includeOpenId?: boolean;
   hasForm?: boolean;
 }) {
   const localize = useLocalize();
@@ -118,13 +120,14 @@ function SocialLoginRender({
   };
 
   const passkeyEnabled = showPasskey && startupConfig.passkeyLoginEnabled === true;
-  const socialEnabled = startupConfig.socialLoginEnabled === true;
-  const providers = socialEnabled
-    ? (startupConfig.socialLogins ?? []).flatMap((id) => {
-        const entry = provider(id);
-        return entry?.enabled ? [{ id, ...entry }] : [];
-      })
-    : [];
+  const listed =
+    startupConfig.socialLoginEnabled === true ? (startupConfig.socialLogins ?? []) : [];
+  /** An automatic provider can be the only way in, even when omitted from the social list. */
+  const ids = includeOpenId && !listed.includes('openid') ? ['openid', ...listed] : listed;
+  const providers = ids.flatMap((id) => {
+    const entry = provider(id);
+    return entry?.enabled ? [{ id, ...entry }] : [];
+  });
 
   if (!passkeyEnabled && providers.length === 0) {
     return null;

@@ -490,6 +490,8 @@ export function createAdminConfigCatalogHandlers(deps: AdminConfigCatalogDeps): 
       toolkits,
       toolDefinitions,
       githubCompare: config.githubCompare,
+      filteredTools: config.filteredTools,
+      includedTools: config.includedTools,
     }).map(toCatalogTool);
   }
 

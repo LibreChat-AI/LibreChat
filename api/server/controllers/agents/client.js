@@ -1932,6 +1932,13 @@ class AgentClient extends BaseClient {
         provider: this.options.agent.provider,
         endpoint: this.options.endpoint,
         agentEndpoint: this.options.agent.endpoint,
+        model: this.options.agent.model,
+        modelParameters: this.options.agent.model_parameters,
+        modelOptions: this.modelOptions,
+        fallbackModel: this.model,
+        vision: this.options.agent.vision,
+        textOnly: this.options.agent.text_only,
+        recipients: this.agentConfigs?.values(),
         imageDetail: this.options.imageDetail,
         onMissingFile,
         onSentFile: noteSentFiles(message),
@@ -2166,6 +2173,7 @@ class AgentClient extends BaseClient {
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
+      purpose: 'prompt',
       omit: excludeAssistantPrefix,
       ...createHistoryRowMapping(createMultiAgentMapper(this.options.agent, this.agentConfigs)),
     });
@@ -4740,6 +4748,8 @@ class AgentClient extends BaseClient {
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
    * @param {Agents.HumanInterruptPayload} [params.pause] - the question this resume answers
+   * @param {Array<{callId: string, agentId: string, position?: number}>} [params.pendingQuestions]
+   * @param {string} [params.questionAgentId] - the owner saved with the question
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
    * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
@@ -4755,6 +4765,8 @@ class AgentClient extends BaseClient {
     seedContent = [],
     runSteps = [],
     pause,
+    questionAgentId,
+    pendingQuestions,
     storedMessages = [],
     abortController = null,
     commandOptions,
@@ -5108,6 +5120,7 @@ class AgentClient extends BaseClient {
           onContext: () => void this.publishRunContextMeta({ live: true }),
         }),
         sdkResumeState: { content: seedContent, steps: runSteps, pause },
+        resumeAction: { payload: pause, questionAgentId, pendingQuestions },
         grantExecution: grantExecution(getMCPRequestContext(this.options.req)),
         recordGrantDenial: createScheduledMCPPolicyRecorder(
           scheduleExecution(getMCPRequestContext(this.options.req)),

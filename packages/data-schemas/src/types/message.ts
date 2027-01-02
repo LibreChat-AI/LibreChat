@@ -139,6 +139,7 @@ export interface IMessage extends Document {
   snapshotOwner?: { streamId: string; createdAt: number; version: number };
   error?: boolean;
   finish_reason?: string;
+  providerBlock?: string;
   feedback?: {
     rating: TFeedbackRating;
     tag: TFeedbackTag | undefined;

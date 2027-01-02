@@ -27,6 +27,7 @@ const ANTHROPIC_PDF_LIMIT = mbToBytes(96);
 const ANTHROPIC_IMAGE_LIMIT = mbToBytes(7.5);
 /** What a custom endpoint, or Anthropic on Vertex AI, is held to without a `fileSizeLimit`. */
 const ANTHROPIC_HOSTED_PDF_LIMIT = mbToBytes(32);
+/** What Anthropic on Vertex AI is held to without a `fileSizeLimit`. */
 const ANTHROPIC_HOSTED_IMAGE_LIMIT = mbToBytes(5);
 /** @see https://developers.openai.com/api/docs/guides/file-inputs */
 const OPENAI_PDF_LIMIT = mbToBytes(50);
@@ -39,6 +40,10 @@ const GEMINI_FILE_LIMIT = mbToBytes(75);
 /** The most any Gemini model takes on Vertex AI; some older ones take less.
  * @see https://docs.cloud.google.com/vertex-ai/generative-ai/docs/multimodal/document-understanding */
 const VERTEX_FILE_LIMIT = mbToBytes(256);
+
+/** Zero and negative values impose no admin per-file cap; provider limits still apply. */
+const positiveLimit = (limit?: number): number | undefined =>
+  limit != null && limit > 0 ? limit : undefined;
 
 export interface ValidationResult {
   isValid: boolean;
@@ -255,7 +260,7 @@ async function validateAnthropicPdf(
       !route.vertex && isProviderEndpoint(route.endpoint ?? Providers.ANTHROPIC)
         ? ANTHROPIC_PDF_LIMIT
         : ANTHROPIC_HOSTED_PDF_LIMIT;
-    const effectiveLimit = configuredFileSizeLimit ?? providerLimit;
+    const effectiveLimit = positiveLimit(configuredFileSizeLimit) ?? providerLimit;
 
     if (fileSize > effectiveLimit) {
       const limitMB = Math.round(effectiveLimit / (1024 * 1024));
@@ -375,7 +380,7 @@ export function getBedrockDocumentLimit(
   const providerLimit = isExemptFromBedrockDocLimit(model, mimeType)
     ? mbToBytes(32)
     : mbToBytes(4.5);
-  return configuredFileSizeLimit ?? providerLimit;
+  return positiveLimit(configuredFileSizeLimit) ?? providerLimit;
 }
 
 /**
@@ -449,7 +454,7 @@ async function validateOpenAIPdf(
   const providerLimit = isProviderEndpoint(endpoint)
     ? OPENAI_PDF_LIMIT
     : OPENAI_COMPATIBLE_PDF_LIMIT;
-  const effectiveLimit = configuredFileSizeLimit ?? providerLimit;
+  const effectiveLimit = positiveLimit(configuredFileSizeLimit) ?? providerLimit;
 
   if (fileSize > effectiveLimit) {
     const limitMB = Math.round(effectiveLimit / (1024 * 1024));
@@ -492,7 +497,7 @@ async function validateGooglePdf(
   configuredFileSizeLimit?: number,
 ): Promise<PDFValidationResult> {
   const providerLimit = provider === Providers.VERTEXAI ? VERTEX_FILE_LIMIT : GEMINI_PDF_LIMIT;
-  const effectiveLimit = configuredFileSizeLimit ?? providerLimit;
+  const effectiveLimit = positiveLimit(configuredFileSizeLimit) ?? providerLimit;
 
   if (fileSize > effectiveLimit) {
     const limitMB = Math.round(effectiveLimit / (1024 * 1024));
@@ -521,7 +526,7 @@ export async function validateVideo(
 ): Promise<VideoValidationResult> {
   if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
     const providerLimit = provider === Providers.VERTEXAI ? VERTEX_FILE_LIMIT : GEMINI_FILE_LIMIT;
-    const effectiveLimit = configuredFileSizeLimit ?? providerLimit;
+    const effectiveLimit = positiveLimit(configuredFileSizeLimit) ?? providerLimit;
 
     if (fileSize > effectiveLimit) {
       const limitMB = Math.round(effectiveLimit / (1024 * 1024));
@@ -558,7 +563,7 @@ export async function validateAudio(
 ): Promise<AudioValidationResult> {
   if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
     const providerLimit = provider === Providers.VERTEXAI ? VERTEX_FILE_LIMIT : GEMINI_FILE_LIMIT;
-    const effectiveLimit = configuredFileSizeLimit ?? providerLimit;
+    const effectiveLimit = positiveLimit(configuredFileSizeLimit) ?? providerLimit;
 
     if (fileSize > effectiveLimit) {
       const limitMB = Math.round(effectiveLimit / (1024 * 1024));
@@ -580,6 +585,31 @@ export async function validateAudio(
 }
 
 /**
+ * The per-image byte limit for one provider route, or `undefined` when neither the admin nor the
+ * provider sets one. Named custom gateways carry no built-in image limit.
+ */
+export function getImageSizeLimit(
+  provider: Providers | string,
+  configuredFileSizeLimit?: number,
+  route: ProviderRoute = {},
+): number | undefined {
+  const configured = positiveLimit(configuredFileSizeLimit);
+  if (configured != null) {
+    return configured;
+  }
+  if (!isProviderEndpoint(route.endpoint ?? provider)) {
+    return undefined;
+  }
+  if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
+    return provider === Providers.VERTEXAI ? VERTEX_FILE_LIMIT : GEMINI_FILE_LIMIT;
+  }
+  if (provider === Providers.ANTHROPIC) {
+    return route.vertex ? ANTHROPIC_HOSTED_IMAGE_LIMIT : ANTHROPIC_IMAGE_LIMIT;
+  }
+  return undefined;
+}
+
+/**
  * Validates image files for different providers
  * @param imageBuffer - The image file as a buffer
  * @param fileSize - The file size in bytes
@@ -594,16 +624,7 @@ export async function validateImage(
   configuredFileSizeLimit?: number,
   route: ProviderRoute = {},
 ): Promise<ImageValidationResult> {
-  // As in the replay filter, zero imposes no admin cap. Provider limits still apply.
-  let limit = configuredFileSizeLimit || undefined;
-  if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
-    limit ??= provider === Providers.VERTEXAI ? VERTEX_FILE_LIMIT : GEMINI_FILE_LIMIT;
-  } else if (provider === Providers.ANTHROPIC) {
-    limit ??=
-      !route.vertex && isProviderEndpoint(route.endpoint ?? provider)
-        ? ANTHROPIC_IMAGE_LIMIT
-        : ANTHROPIC_HOSTED_IMAGE_LIMIT;
-  }
+  const limit = getImageSizeLimit(provider, configuredFileSizeLimit, route);
 
   if (limit != null && fileSize > limit) {
     const limitMB = Number((limit / (1024 * 1024)).toFixed(1));

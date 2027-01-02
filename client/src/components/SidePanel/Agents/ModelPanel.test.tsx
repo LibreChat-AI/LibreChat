@@ -174,6 +174,33 @@ describe('ModelPanel', () => {
     mockWebSearchAllowed.mockReturnValue(true);
   });
 
+  it.each(['openAI', 'Gateway'])(
+    'restores %s settings on a round trip through Mistral',
+    (provider) => {
+      const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+      const custom = { order: 0, type: EModelEndpoint.custom };
+      mockEndpoints.mockReturnValue({ Mistral: custom, Gateway: custom });
+      const saved = { top_p: 0.9, max_tokens: 500, frequency_penalty: 1 };
+      render(
+        <TestForm
+          defaultProvider={provider}
+          defaultModel="opaque"
+          defaultModelParameters={saved}
+          formRef={formRef}
+          models={{ [provider]: ['opaque'], Mistral: ['opaque'] }}
+          modelsReady={true}
+        />,
+      );
+      act(() => formRef.current?.setValue('provider', 'Mistral'));
+      expect(formRef.current?.getValues('model_parameters')).toMatchObject({
+        topP: 0.9,
+        maxTokens: 500,
+      });
+      act(() => formRef.current?.setValue('provider', provider));
+      expect(formRef.current?.getValues('model_parameters')).toEqual(saved);
+    },
+  );
+
   it('updates Responses routing from the native web-search form field without rewriting it', () => {
     const endpoint = EModelEndpoint.openAI;
     const model = 'gpt-6-cyber';

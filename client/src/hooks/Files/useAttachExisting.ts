@@ -118,10 +118,14 @@ export default function useAttachExisting(context: AttachExistingContext): (file
         return;
       }
 
-      if (fileData.bytes > (endpointFileConfig.fileSizeLimit ?? Number.MAX_SAFE_INTEGER)) {
+      if (
+        endpointFileConfig.fileSizeLimit != null &&
+        endpointFileConfig.fileSizeLimit > 0 &&
+        fileData.bytes > endpointFileConfig.fileSizeLimit
+      ) {
         showToast({
           message: `${localize('com_ui_attach_error_size')} ${
-            (endpointFileConfig.fileSizeLimit ?? 0) / megabyte
+            endpointFileConfig.fileSizeLimit / megabyte
           } MB (${endpoint})`,
           status: 'error',
         });

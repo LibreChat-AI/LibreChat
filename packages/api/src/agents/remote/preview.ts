@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  Constants,
   ContentTypes,
   isFailedToolOutput,
   CHANNEL_PREVIEW_MAX_CHARS,
@@ -11,25 +12,36 @@ const MAX_PREVIEW_TASKS = 20;
 const MAX_TASK_ID_CHARS = 64;
 const MAX_TASK_NAME_CHARS = 80;
 
+export function handoffTarget(name: unknown): string | undefined {
+  return typeof name === 'string' && name.startsWith(Constants.LC_TRANSFER_TO_)
+    ? name.slice(Constants.LC_TRANSFER_TO_.length)
+    : undefined;
+}
+
+type HandoffName = (id: string) => string | null | undefined;
+
 /** Sanitizes a tool-call identifier and display name for live/terminal task chunks. */
 export function sanitizePreviewTaskIdentity(
   rawId: unknown,
   rawName: unknown,
   fallbackIndex: number,
+  handoffName?: HandoffName,
 ): { id: string; name: string } | undefined {
+  const target = handoffTarget(rawName);
+  const name = target == null ? rawName : target && handoffName?.(target);
   const cleanedName =
-    typeof rawName === 'string'
-      ? rawName
-          .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    typeof name === 'string'
+      ? name
+          .replace(/(?:(?!\u200D)[\p{Cc}\p{Cf}])+/gu, ' ')
           .replace(/\s+/g, ' ')
           .trim()
       : '';
-  if (!cleanedName) return undefined;
+  if (!cleanedName && target == null) return undefined;
   const cleanedId =
     typeof rawId === 'string' ? rawId.replace(/[^\w:.-]/g, '').slice(0, MAX_TASK_ID_CHARS) : '';
   return {
     id: cleanedId || `step-${fallbackIndex}`,
-    name: [...cleanedName].slice(0, MAX_TASK_NAME_CHARS).join(''),
+    name: [...cleanedName].slice(0, MAX_TASK_NAME_CHARS).join('') || 'Agent',
   };
 }
 
@@ -76,6 +88,7 @@ export function answerText(parts: ReadonlyArray<MessageContentComplex | undefine
  */
 export function answerTasks(
   parts: ReadonlyArray<MessageContentComplex | undefined>,
+  handoffName?: HandoffName,
 ): ChannelRunLiveTask[] {
   const tasks: ChannelRunLiveTask[] = [];
   let index = 0;
@@ -91,7 +104,7 @@ export function answerTasks(
       error?: unknown;
       runStepStatus?: unknown;
     };
-    const identity = sanitizePreviewTaskIdentity(tc.id, tc.name, index);
+    const identity = sanitizePreviewTaskIdentity(tc.id, tc.name, index, handoffName);
     if (!identity) continue;
     let status: ChannelRunLiveTask['status'] = 'in_progress';
     if (
@@ -101,7 +114,11 @@ export function answerTasks(
       (typeof tc.output === 'string' && isFailedToolOutput(tc.output))
     )
       status = 'error';
-    else if (tc.output != null || tc.progress === 1 || tc.runStepStatus === 'completed')
+    // A model can announce a transfer and then fall back. Only the SDK can confirm the switch.
+    else if (
+      handoffTarget(tc.name) == null &&
+      (tc.output != null || tc.progress === 1 || tc.runStepStatus === 'completed')
+    )
       status = 'complete';
     tasks.push({ ...identity, status });
   }
@@ -121,6 +138,7 @@ function tasksDigest(tasks: readonly ChannelRunLiveTask[]): string {
  */
 export function createAnswerPreview(options: {
   intervalMs: number;
+  handoffName?: (id: string, refresh: () => void) => string | undefined;
   /** Text the run had written before it paused, which its final answer starts with. */
   prefix?: string;
   write: (
@@ -162,7 +180,7 @@ export function createAnswerPreview(options: {
     }
     pending = false;
     const text = joinAnswer(prefix, answerText(latest));
-    const tasks = answerTasks(latest);
+    const tasks = answerTasks(latest, (id) => options.handoffName?.(id, changed));
     const digest = tasksDigest(tasks);
     const current = activity;
     if (text === written && current === reported && digest === writtenTasks) return;
@@ -187,6 +205,7 @@ export function createAnswerPreview(options: {
       });
   }
   const changed = (): void => {
+    if (closed) return;
     if (busy) pending = true;
     else if (!timer) flush();
   };

@@ -1,42 +1,70 @@
 import fs from 'fs';
 import path from 'path';
+import ts from 'typescript';
 
-/**
- * What makes a spec file unsafe to run while another worker runs a different one. Each worker
- * signs in as its own user (`e2e/setup/user.ts`), so a spec that only touches its user's data,
- * a tenant of its own or a throwaway account runs beside any other. These do not:
- */
-const RULES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
-  {
-    pattern: /from '(node:)?child_process'|lint\.helpers'/,
-    reason:
-      'spawns tooling (ESLint, tsc, Jest, package builds, CLIs, nested Playwright) that shares ' +
-      '`packages/*/dist` and scratch trees with other tooling specs, and competes with a browser ' +
-      "worker for the runner's CPUs",
-  },
-  {
-    pattern: /\bsetRuntime(Filters|MessageFilterPii|AssistantProtection|Events)\b/,
-    reason: "rewrites the server's base config and reloads it for every user",
-  },
-  {
-    pattern: /\/api\/admin\/config\/(role|group)\//,
-    reason: 'overrides config for a whole role or group, which other workers belong to',
-  },
-  {
-    pattern:
-      /\/__(e2e|debug)\/|\/__(requests|reset|sample|hooks)\b|\b(getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning)\b/,
-    reason:
-      "sets, resets or reads a fake harness server's process-wide state (label, code, RAG, " +
-      'git host, Flux, MCP app): its behavior and request logs serve every worker',
-  },
-  {
-    pattern: /\bstartManagementOidc\(\)/,
-    reason:
-      'starts the management OIDC fixture (`e2e/setup/agent-management.ts`) on its one fixed ' +
-      'port and acts as its one user and tenant, which the other management specs create, ' +
-      'read and delete',
-  },
-];
+// Helpers that rewrite the server's base config, reach a fake server's process-wide state, or
+// start the management fixture (one fixed port, user and tenant).
+const helpers =
+  /\b(setRuntime(Filters|MessageFilterPii|AssistantProtection|Events)|getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning|startManagementOidc)\b/;
+// A role or group override and a fake server's behavior and logs affect every worker.
+const endpoint =
+  /\/api\/admin\/config\/(role|group)\/|\/__(e2e|debug)\/|\/__(requests|reset|sample|hooks)\b/;
+// An address by itself, not one quoted or described in a longer text. It counts wherever the file
+// keeps it: a variable, property or argument can carry it to a request.
+const address = new RegExp(`^[^\\s'"]*(?:${endpoint.source})`);
+// Tooling specs share package builds and scratch trees.
+const tooling = /^((node:)?child_process|([^\s'"]*\/)?lint\.helpers)$/;
+
+const candidates = [helpers, endpoint, /child_process|lint\.helpers/];
+
+/** Whether any runtime syntax of a spec matches. Comments and types never do. */
+function inCode(source: string, matches: (node: ts.Node) => boolean): boolean {
+  const visit = (node: ts.Node): boolean | undefined => {
+    if (
+      ts.isTypeNode(node) ||
+      ts.isInterfaceDeclaration(node) ||
+      ts.isTypeAliasDeclaration(node) ||
+      (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly) ||
+      (ts.isImportSpecifier(node) && node.isTypeOnly)
+    ) {
+      return;
+    }
+    return matches(node) || ts.forEachChild(node, visit);
+  };
+  return visit(ts.createSourceFile('spec.ts', source, ts.ScriptTarget.Latest)) === true;
+}
+
+function usesSharedState(source: string): boolean {
+  // Most specs contain no candidates. Only parse the ones that might be serial.
+  return (
+    candidates.some((rule) => rule.test(source)) &&
+    inCode(source, (node) => {
+      if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) {
+        return address.test(node.text) || tooling.test(node.text);
+      }
+      return ts.isIdentifier(node) && helpers.test(node.text);
+    })
+  );
+}
+
+/** For `workers.spec.ts`, which holds the serial list to the specs that really use these. */
+export const startsManagementOidc = (source: string): boolean =>
+  inCode(
+    source,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'startManagementOidc',
+  );
+
+export const importsEventsHelpers = (source: string): boolean =>
+  inCode(
+    source,
+    (node) =>
+      ts.isImportDeclaration(node) &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      node.moduleSpecifier.text.endsWith('/events.helpers'),
+  );
 
 /**
  * Specs that are unsafe or timing-sensitive alongside another Chromium worker even though they
@@ -75,7 +103,7 @@ export function serialSpecs(testDir: string): string[] {
       return true;
     }
     const source = fs.readFileSync(file, 'utf8');
-    return RULES.some(({ pattern }) => pattern.test(source));
+    return usesSharedState(source);
   });
 }
 

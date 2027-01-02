@@ -76,6 +76,7 @@ async function start({
     emitChunk: async () => {},
     setContentParts: () => {},
     releaseContentParts: () => {},
+    flushCoalescedStreamBuffers: async () => {},
   };
   const root = {
     id: 'agent_1',

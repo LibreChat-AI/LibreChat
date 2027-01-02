@@ -19,6 +19,7 @@ import {
 
 // Mock logger
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     warn: jest.fn(),
     error: jest.fn(),
@@ -511,7 +512,7 @@ describe('access middleware', () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(500);
       expect(mockRes.json).toHaveBeenCalledWith({
-        message: 'Server error: Database error',
+        message: 'Server error',
       });
     });
 
@@ -528,7 +529,7 @@ describe('access middleware', () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(500);
       expect(mockRes.json).toHaveBeenCalledWith({
-        message: 'Server error: Unknown error',
+        message: 'Server error',
       });
     });
   });

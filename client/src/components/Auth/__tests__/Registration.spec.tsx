@@ -137,7 +137,7 @@ test('renders registration form', () => {
   expect(getByTestId('password')).toBeInTheDocument();
   expect(getByTestId('confirm_password')).toBeInTheDocument();
   expect(getByRole('button', { name: /Submit registration/i })).toBeInTheDocument();
-  expect(getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+  expect(getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?redirect=false');
   const divider = getByText(/^or$/i);
   expect(
     getByRole('button', { name: /Submit registration/i }).compareDocumentPosition(divider),

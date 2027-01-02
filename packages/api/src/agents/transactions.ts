@@ -33,6 +33,7 @@ interface BaseTxData {
   context: string;
   messageId?: string;
   conversationId: string;
+  agentId?: string;
   endpointTokenConfig?: EndpointTokenConfig;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
@@ -90,6 +91,7 @@ export interface TxMetadata {
   context: string;
   messageId?: string;
   conversationId: string;
+  agentId?: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
   endpointTokenConfig?: EndpointTokenConfig;

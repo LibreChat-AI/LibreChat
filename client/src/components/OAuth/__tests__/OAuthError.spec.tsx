@@ -24,6 +24,17 @@ const renderAt = (path: string) =>
 describe('OAuthError', () => {
   beforeEach(() => mockAnnounce.mockReset());
 
+  it('closes a cancelled connection without an opener and leaves instructions if closing fails', () => {
+    const close = jest.spyOn(window, 'close').mockImplementation(() => {});
+    try {
+      renderAt('/oauth/error?error=access_denied&flow=flow-a');
+      expect(close).toHaveBeenCalled();
+      expect(screen.getByText('com_ui_oauth_cancelled_description')).toBeVisible();
+    } finally {
+      close.mockRestore();
+    }
+  });
+
   it('announces the failed sign-in with the flow it names', () => {
     renderAt('/oauth/error?error=callback_failed&flow=flow-a');
     expect(mockAnnounce).toHaveBeenCalledTimes(1);

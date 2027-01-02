@@ -18,8 +18,10 @@ export default function Back({
   backLabel,
   name,
   unsaved,
+  sending,
   onLeave,
   onSaveAndLeave,
+  canSave,
   isSaving,
   description,
   within,
@@ -32,9 +34,12 @@ export default function Back({
   /** The item's name, already falling back to a placeholder when it has none. */
   name: string;
   unsaved: boolean;
+  /** A running save holds all of the edits. */
+  sending?: boolean;
   onLeave: () => void;
   /** Saves, then calls back once the save has landed. */
   onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
+  canSave?: boolean;
   isSaving?: boolean;
   /** What is lost by leaving, when it is not an agent's edits. */
   description?: string;
@@ -43,7 +48,6 @@ export default function Back({
   /** Puts the slash in the middle between the two names, without the back button's own room. */
   centered?: boolean;
 }) {
-  useUnloadGuard(unsaved);
   const [asking, setAsking] = useState(false);
   /** Where leaving goes: back to the list, or a move asked for from outside the editor. */
   const [target, setTarget] = useState<{
@@ -56,7 +60,8 @@ export default function Back({
     setAsking(true);
   }, []);
   /* Registered while unsaved, so a route change from the sidebar or browser history asks here. */
-  const guardId = useRegisterLeaveGuard(unsaved, guard);
+  const guardId = useRegisterLeaveGuard(unsaved, guard, { sending });
+  useUnloadGuard(unsaved, guardId);
   const askOthers = useAskOtherLeaveGuards(guardId);
   const leave = target?.go ?? onLeave;
   const backRef = useRef<HTMLButtonElement>(null);
@@ -108,6 +113,8 @@ export default function Back({
       </WorkspaceSearch>
       <LeaveHistoryGuard guardId={guardId} />
       <Leave
+        keepEditing
+        canSave={canSave}
         isSaving={isSaving}
         open={asking}
         onOpenChange={(open) => {

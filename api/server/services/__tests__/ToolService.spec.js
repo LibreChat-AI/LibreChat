@@ -5486,4 +5486,87 @@ describe('ToolService - Action Capability Gating', () => {
       expect(result.loadedTools).toContain(createdTool);
     });
   });
+
+  describe('admin tool filter enforcement (filteredTools / includedTools)', () => {
+    it('strips admin-filtered tools from loadAgentTools(definitionsOnly=true) without dropping non-governed tools under includedTools', async () => {
+      const capabilities = [
+        AgentCapabilities.tools,
+        AgentCapabilities.execute_code,
+        AgentCapabilities.web_search,
+        AgentCapabilities.file_search,
+      ];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const req = createMockReq(capabilities);
+      req.config.includedTools = ['google'];
+      req.config.filteredTools = ['google'];
+
+      await loadAgentTools({
+        req,
+        res: {},
+        agent: {
+          id: 'agent_filtered_defs',
+          tools: [
+            'calculator',
+            'google',
+            'image_gen_oai',
+            'image_edit_oai',
+            Tools.web_search,
+            Tools.file_search,
+            Tools.execute_code,
+          ],
+        },
+        definitionsOnly: true,
+      });
+
+      expect(mockLoadToolDefinitions).toHaveBeenCalledTimes(1);
+      const passedTools = mockLoadToolDefinitions.mock.calls[0][0].tools;
+      expect(passedTools).toContain('google');
+      expect(passedTools).toContain(Tools.web_search);
+      expect(passedTools).toContain(Tools.file_search);
+      expect(passedTools).toContain(Tools.execute_code);
+      expect(passedTools).not.toContain('calculator');
+      expect(passedTools).not.toContain('image_gen_oai');
+      expect(passedTools).not.toContain('image_edit_oai');
+    });
+
+    it('strips admin-filtered tools from loadAgentTools(definitionsOnly=false)', async () => {
+      const capabilities = [AgentCapabilities.tools];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const req = createMockReq(capabilities);
+      req.config.filteredTools = ['calculator'];
+
+      const result = await loadAgentTools({
+        req,
+        res: {},
+        agent: { id: 'agent_filtered_legacy', tools: ['calculator'] },
+        definitionsOnly: false,
+      });
+
+      expect(mockLoadToolsUtil).not.toHaveBeenCalled();
+      expect(result).toEqual({});
+    });
+
+    it('blocks admin-filtered tools at execution time in loadToolsForExecution (including pending approvals hidden meanwhile)', async () => {
+      const capabilities = [AgentCapabilities.tools];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const req = createMockReq(capabilities);
+      req.config.filteredTools = ['calculator'];
+
+      const toolRegistry = new Map([['calculator', { name: 'calculator' }]]);
+      const result = await loadToolsForExecution({
+        req,
+        res: {},
+        agent: { id: 'agent_exec_filtered', tools: ['calculator'] },
+        toolNames: ['calculator'],
+        toolRegistry,
+      });
+
+      expect(mockLoadToolsUtil).not.toHaveBeenCalled();
+      expect(result.loadedTools).toEqual([]);
+      expect(result.unavailable?.get('calculator')).toMatch(/not available/i);
+    });
+  });
 });

@@ -53,7 +53,7 @@ export default function Row({
       )}
     >
       {icon}
-      <div className={icon != null ? 'min-w-0 flex-1' : 'min-w-32 flex-1'}>
+      <div className={icon != null ? 'min-w-0 flex-1 basis-24' : 'min-w-32 flex-1'}>
         <div className="flex items-center gap-1.5">
           {Heading ? (
             <Heading
@@ -80,7 +80,9 @@ export default function Row({
         <div className="order-last flex basis-full @md:order-none @md:basis-36">{slider}</div>
       )}
       {children != null && (
-        <div className="ms-auto flex max-w-full shrink-0 items-center gap-2">{children}</div>
+        <div className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 *:max-w-full *:wrap-anywhere *:whitespace-normal">
+          {children}
+        </div>
       )}
     </div>
   );

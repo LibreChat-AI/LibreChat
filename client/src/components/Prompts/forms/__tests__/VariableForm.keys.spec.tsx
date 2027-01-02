@@ -1,12 +1,14 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { useForm } from 'react-hook-form';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom/extend-expect';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TPromptGroup } from 'librechat-data-provider';
 import type { ChatFormValues } from '~/common';
 import { ChatContext, ChatFormProvider, AddedChatContext } from '~/Providers';
+import VariableDialog from '../../dialogs/VariableDialog';
 import { AuthContext } from '~/hooks/AuthContext';
 import VariableForm from '../VariableForm';
 import store from '~/store';
@@ -69,4 +71,22 @@ describe('VariableForm keyboard', () => {
     expect(fireEvent.keyDown(document.body, { key: 'Enter', repeat: true })).toBe(false);
     expect(fireEvent.keyDown(document.body, { key: 'Enter' })).toBe(true);
   });
+});
+
+it('keeps entered prompt variables on an outside click until the fields are cleared', async () => {
+  function Prompt() {
+    const [open, setOpen] = React.useState(true);
+    return <VariableDialog open={open} group={group} onClose={() => setOpen(false)} />;
+  }
+
+  const user = userEvent.setup();
+  render(<Prompt />, { wrapper: Chat });
+  const field = screen.getByRole('textbox', { name: 'name' });
+  await user.type(field, 'Ada');
+  fireEvent.pointerDown(document.body);
+  expect(screen.getByRole('textbox', { name: 'name' })).toHaveValue('Ada');
+
+  await user.clear(field);
+  fireEvent.pointerDown(document.body);
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 });

@@ -1,6 +1,7 @@
 import path from 'path';
 import IoRedis from 'ioredis';
 import { randomUUID } from 'crypto';
+import { spawnSync } from 'child_process';
 import type { Cluster, Redis } from 'ioredis';
 
 const script = path.resolve(__dirname, '../../../../../config/flush-cache.js');
@@ -80,4 +81,70 @@ describe('flush-cache script', () => {
     },
     30000,
   );
+
+  it('refuses to flush and keeps foreign keys when REDIS_KEY_PREFIX_VAR is unresolved or conflicts with REDIS_KEY_PREFIX', async () => {
+    const id = randomUUID();
+    const foreign = [`other-${id}::session`, `unrelated:${id}`];
+    const varName = 'FLUSH_MISSING_PREFIX';
+    const redisHost = new URL(uri.split(',')[0]).host;
+    await write(foreign);
+
+    const run = (extraEnv: Record<string, string | undefined>, args: string[] = []) => {
+      const env: NodeJS.ProcessEnv = {
+        ...originalEnv,
+        USE_REDIS: 'true',
+        REDIS_URI: uri,
+        REDIS_KEY_PREFIX: '',
+        REDIS_KEY_PREFIX_VAR: varName,
+      };
+      delete env[varName];
+      for (const [key, value] of Object.entries(extraEnv)) {
+        if (value === undefined) {
+          delete env[key];
+        } else {
+          env[key] = value;
+        }
+      }
+      return spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8' });
+    };
+
+    try {
+      const unresolvedCases = [
+        { env: {}, args: [] },
+        { env: { [varName]: '' }, args: ['--dry-run'] },
+        { env: { [varName]: '   \t ' }, args: ['--dry-run', '--verbose'] },
+        { env: { [varName]: '   ' }, args: ['--verbose'] },
+      ];
+
+      for (const entry of unresolvedCases) {
+        const result = run(entry.env, entry.args);
+        const output = `${result.stdout}\n${result.stderr}`;
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBeGreaterThan(0);
+        expect(result.stderr).toContain('REDIS_KEY_PREFIX_VAR');
+        expect(result.stderr).toContain(varName);
+        expect(output).not.toContain(uri);
+        expect(output).not.toContain(redisHost);
+        await expect(remaining(foreign)).resolves.toBe(foreign.length);
+      }
+
+      const conflict = run(
+        { [varName]: `secret-var-${id}`, REDIS_KEY_PREFIX: `secret-direct-${id}` },
+        ['--verbose'],
+      );
+      const conflictOutput = `${conflict.stdout}\n${conflict.stderr}`;
+      expect(conflict.error).toBeUndefined();
+      expect(conflict.status).toBeGreaterThan(0);
+      expect(conflict.stderr).toContain(
+        'Only either REDIS_KEY_PREFIX_VAR or REDIS_KEY_PREFIX can be set.',
+      );
+      expect(conflictOutput).not.toContain(`secret-var-${id}`);
+      expect(conflictOutput).not.toContain(`secret-direct-${id}`);
+      expect(conflictOutput).not.toContain(uri);
+      expect(conflictOutput).not.toContain(redisHost);
+      await expect(remaining(foreign)).resolves.toBe(foreign.length);
+    } finally {
+      await Promise.all(foreign.map((key) => client.del(key)));
+    }
+  }, 30000);
 });

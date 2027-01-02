@@ -12,6 +12,9 @@ jest.mock('@librechat/api', () => ({
   resolveConfigSecret: jest.fn(),
   selectTTSVoice: jest.requireActual('@librechat/api').selectTTSVoice,
   prepareOpenAITTSRequest: jest.requireActual('@librechat/api').prepareOpenAITTSRequest,
+  prepareAzureOpenAITTSRequest: jest.requireActual('@librechat/api').prepareAzureOpenAITTSRequest,
+  prepareElevenLabsTTSRequest: jest.requireActual('@librechat/api').prepareElevenLabsTTSRequest,
+  prepareLocalAITTSRequest: jest.requireActual('@librechat/api').prepareLocalAITTSRequest,
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
   streamSpeech: jest.fn(async ({ synthesize }) => {
     await synthesize('streamed sentence');
@@ -112,9 +115,8 @@ describe('TTSService provider header construction with an undecryptable apiKey',
   });
 
   it('omits the xi-api-key header for elevenLabsProvider instead of sending "undefined"', () => {
-    resolveConfigSecret.mockReturnValue(undefined);
     const [, , headers] = service.elevenLabsProvider(
-      { apiKey: 'v3:corrupted', voices: ['ALL'] },
+      { apiKey: 'v3:0123456789abcdef0123456789abcdef:deadbeef', voices: ['ALL'] },
       'hi',
       'voice1',
       false,
@@ -123,9 +125,8 @@ describe('TTSService provider header construction with an undecryptable apiKey',
   });
 
   it('omits the Authorization header for localAIProvider instead of sending "Bearer undefined"', () => {
-    resolveConfigSecret.mockReturnValue(undefined);
     const [, , headers] = service.localAIProvider(
-      { apiKey: 'v3:corrupted', voices: [] },
+      { apiKey: 'v3:0123456789abcdef0123456789abcdef:deadbeef', voices: [] },
       'hi',
       'voice1',
     );

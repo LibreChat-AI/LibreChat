@@ -145,6 +145,13 @@ export function parseToolName(
   };
 }
 
+/** A tool by its own name, with the connection it comes from where it has one. Two connections can
+ *  each have a tool of the same name. */
+export function toolAndConnection(rawName: string): string {
+  const { toolName, mcpServer } = parseToolName(rawName);
+  return mcpServer ? `${toolName} (${mcpServer})` : toolName;
+}
+
 /**
  * Resolve a tool id to a single user-facing short label. Pure string —
  * use `parseToolName` directly when you need structured parts (e.g. to

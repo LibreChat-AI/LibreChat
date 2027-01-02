@@ -18,6 +18,7 @@ import {
   CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES,
 } from 'librechat-data-provider';
 import type {
+  ChannelPreviewConfig,
   ChannelRunLease,
   ChannelRunLeaseRenewal,
   ChannelResponsePreparation,
@@ -96,7 +97,10 @@ export interface ChannelRunDependencies {
   /** Reads the asking person's time zone. Never throws, and a run without one goes ahead. */
   readSlackProfile?: SlackProfileReader;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
-  advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
+  advance: (
+    run: ChannelRunRecord,
+    preview: ChannelPreviewConfig,
+  ) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
   now?: () => number;
   leaseMs?: number;
@@ -1470,7 +1474,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       );
       res.json(await presentRun(channel, run));
     }),
-    advance: guarded(async (req, res, channel) => {
+    advance: guarded(async (req, res, channel, config) => {
       const parsed = fenceBody.safeParse(req.body);
       const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
       if (!binding) return;
@@ -1481,7 +1485,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       run = await deps.storage.prepareExecution(channel.tenantId ?? '_', fence, now());
-      const result = await deps.advance(run);
+      const result = await deps.advance(run, config.preview);
       if (deps.artifacts && result.snapshot.status === 'completed') {
         try {
           const projection = await deps.artifacts.list(run, result.snapshot);
@@ -1525,9 +1529,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         now(),
         result.generationCreatedAt,
       );
+      /* The names are read first, so that the authority check of the view stays the last step. */
+      const tasks = run.plan ? undefined : await result.tasks?.();
       const view = await presentRun(channel, run);
       if (result.live && run.state === 'executing' && !run.plan) view.live = result.live;
-      if (result.tasks?.length && !run.plan) view.tasks = result.tasks;
+      if (tasks) view.tasks = tasks;
       res.json(view);
     }),
     plan: guarded(async (req, res, channel) => {

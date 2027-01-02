@@ -998,7 +998,7 @@ export interface AgentDeps {
   /** Resolves ACL-visible resources. Kept inside data-schemas so callers use logical IDs. */
   findAccessibleResources: (
     principals: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
-    resourceType: ResourceType,
+    resourceType: ResourceType | ResourceType[],
     requiredPermissions: number,
     resourceIds?: Types.ObjectId[],
   ) => Promise<Types.ObjectId[]>;
@@ -1503,6 +1503,11 @@ export function createAgentMethods(
   getAgent: GetAgent;
   /** The ids among `ids` of agents that exist, matched on `_id`, in one query. */
   getExistingAgentIds: (ids: string[]) => Promise<string[]>;
+  getRemoteAgentNames: (
+    ids: string[],
+    tenantId: string | undefined,
+    viewer: { userId: string },
+  ) => Promise<Map<string, string>>;
   getAgentName: (
     id: string,
     tenantId?: string,
@@ -1792,6 +1797,41 @@ export function createAgentMethods(
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const found = await Agent.find({ _id: { $in: valid } }, { _id: 1 }).lean();
     return found.map((agent) => agent._id.toString());
+  }
+
+  /** Remote callers can see names through either agent viewing or remote use. */
+  async function getRemoteAgentNames(
+    ids: string[],
+    tenantId: string | undefined,
+    viewer: { userId: string },
+  ): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    if (!ids.length) return names;
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const [agents, principals] = await Promise.all([
+      Agent.find(
+        { id: { $in: ids }, tenantId: tenantId ?? null },
+        { id: 1, name: 1, tenantId: 1 },
+      ).lean(),
+      deps.getUserPrincipals(viewer),
+    ]);
+    if (!agents.length) return names;
+    const visible = await deps.findAccessibleResources(
+      principals,
+      [ResourceType.AGENT, ResourceType.REMOTE_AGENT],
+      PermissionBits.VIEW,
+      agents.map((agent) => agent._id),
+    );
+    const allowed = new Set(visible.map(String));
+    for (const agent of agents) {
+      if (
+        (agent.tenantId ?? undefined) === tenantId &&
+        agent.name &&
+        allowed.has(String(agent._id))
+      )
+        names.set(agent.id, agent.name);
+    }
+    return names;
   }
 
   /** Storage-neutral display name; user-facing callers supply a viewer to enforce VIEW ACLs. */
@@ -4148,6 +4188,7 @@ export function createAgentMethods(
     getAgent,
     getExistingAgentIds,
     getAgentName,
+    getRemoteAgentNames,
     getAgentVersions,
     getAgentWithVersionCount,
     getAgents,

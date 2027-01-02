@@ -193,6 +193,31 @@ export function persistRedirectToSession(value: string): void {
   }
 }
 
+/**
+ * Router-relative path to the waiting sign-in page (`redirect=false`), carrying a safe return
+ * address when supplied so manual auth flows never trigger automatic provider sign-in.
+ */
+export function manualLoginPath(redirectTo?: string | null): string {
+  const params = new URLSearchParams({ redirect: 'false' });
+  if (redirectTo && isSafeRedirect(redirectTo)) {
+    params.set(REDIRECT_PARAM, redirectTo);
+  }
+  return `/login?${params.toString()}`;
+}
+
+/**
+ * Full-page href to the waiting sign-in page for anchor links, prefixed with `<base href>` so
+ * clicks, keyboard activation, and open-in-new-tab work under subdirectory deployments. When no
+ * return address is passed, carries any safe destination already saved for this tab.
+ */
+export function manualLoginHref(
+  redirectTo: string | null | undefined = peekPostLoginRedirect(
+    new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search),
+  ),
+): string {
+  return withBasePath(manualLoginPath(redirectTo));
+}
+
 const resumePath = '/channels/discord/install/resume';
 const storageKey = 'discord-install-return';
 export function isInstallResume(path: string): boolean {

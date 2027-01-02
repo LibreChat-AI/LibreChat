@@ -729,27 +729,46 @@ function probeDeps(): Parameters<typeof createScheduleMCPPreflight>[0] {
   };
 }
 
-it('uses only the new schedule grant for activation and reads storage again for a run', async () => {
-  const f = await bearerFixture();
-  const grant = f.snapshot.enrollment!;
-  f.snapshot.enrollment = null;
-  const preflight = createScheduleMCPPreflight({ ...probeDeps(), scheduledBearerHost: f.host });
-  const check = (stage: 'activation' | 'invoke' | 'resume') =>
-    preflight('root', user, { scheduleId: identity.scheduleId, concurrency: 2, stage, grant });
-  await expect(check('activation')).resolves.toEqual([{ server: 'Files', status: 'ready' }]);
-  for (const stage of ['invoke', 'resume'] as const) {
-    await expect(check(stage)).rejects.toMatchObject({
-      outcomes: [expect.objectContaining({ reason: 'consent_missing' })],
-    });
-  }
-});
+it.each([false, true])(
+  'uses a proposal only for activation and reads storage again for a run (edit %s)',
+  async (edit) => {
+    const f = await bearerFixture();
+    const grant = {
+      ...f.snapshot.enrollment!,
+      ...(edit && {
+        scheduleRevision: 1,
+        replaces: { agentId: identity.agentId, configRevision: 0, revision: null },
+      }),
+    };
+    f.snapshot.enrollment = null;
+    const preflight = createScheduleMCPPreflight({ ...probeDeps(), scheduledBearerHost: f.host });
+    const check = (stage: 'activation' | 'invoke' | 'resume') =>
+      preflight('root', user, { scheduleId: identity.scheduleId, concurrency: 2, stage, grant });
+    await expect(check('activation')).resolves.toEqual([{ server: 'Files', status: 'ready' }]);
+    for (const stage of ['invoke', 'resume'] as const) {
+      await expect(check(stage)).rejects.toMatchObject({
+        outcomes: [expect.objectContaining({ reason: 'consent_missing' })],
+      });
+    }
+  },
+);
 
 it.each([
   ['missing server', 'consent_missing', { consents: [] }],
   ['withdrawn', 'consent_revoked', { revokedAtMs: Date.now() }],
   ['expired', 'consent_expired', { absoluteExpiresAtMs: 0 }],
   ['another revision', 'binding_mismatch', { revision: 'other' }],
-  ['edit', 'binding_mismatch', { scheduleRevision: 1 }],
+  ['edit without a basis', 'binding_mismatch', { scheduleRevision: 1 }],
+  [
+    'stale grant',
+    'binding_mismatch',
+    { scheduleRevision: 1, replaces: { agentId: 'root', configRevision: 0, revision: 'stale' } },
+  ],
+  [
+    'stale schedule',
+    'binding_mismatch',
+    { scheduleRevision: 2, replaces: { agentId: 'root', configRevision: 1, revision: null } },
+  ],
 ] as const)(
   'rejects a pending grant with %s even if a stored grant would allow it',
   async (_, reason, change) => {

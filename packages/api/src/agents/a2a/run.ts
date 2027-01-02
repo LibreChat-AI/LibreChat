@@ -32,6 +32,8 @@ export interface A2ARunInput {
   turn?: A2ATurn;
   resumed: boolean;
   canAsk: boolean;
+  /** Bind the graph tool to consume a saved answer without accepting further questions. */
+  answering?: boolean;
   files?: A2AFileHost;
   /** Whether there is a chat to show the remote agent's steps in. */
   showSteps?: boolean;
@@ -171,6 +173,7 @@ export async function createA2ARun({
   files,
   config,
   canAsk,
+  answering,
   signal,
   resumed,
   agentId,
@@ -187,7 +190,7 @@ export async function createA2ARun({
   if (turn && !files && !turn.text.trim()) throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
   const exchange = files && new A2AFiles(files);
   const graphTools: GenericTool[] = [];
-  if (canAsk) graphTools.push(createAskUserQuestionTool(toolInputValidationErrors));
+  if (canAsk || answering) graphTools.push(createAskUserQuestionTool(toolInputValidationErrors));
   if (exchange) graphTools.push(exchange.createTool(signal));
   const run = await Run.create({
     ...config,

@@ -724,6 +724,29 @@ describe('createSpeechOpenIDTokenRefresh', () => {
 
     await expect(run(req)).resolves.toBeUndefined();
     expect(provider).not.toHaveBeenCalled();
+
+    const unsetVar = 'UNSET_OPENID_SPEECH_KEY_SPEC';
+    delete process.env[unsetVar];
+    const user = makeUser();
+    const keylessReq = {
+      ...req,
+      user,
+      config: {
+        speech: {
+          tts: {
+            openai: {
+              apiKey: `\${${unsetVar}}`,
+              model: 'tts-1',
+              voices: ['alloy'],
+              headers: { authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+            },
+          },
+        },
+      },
+    } as unknown as ServerRequest;
+    await expect(run(keylessReq)).resolves.toBeUndefined();
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(user.federatedTokens?.access_token).toBe('fresh-access-token');
   });
 
   it('passes OpenIDReauthRequiredError to next and unlinks staged audio when STT refresh fails', async () => {

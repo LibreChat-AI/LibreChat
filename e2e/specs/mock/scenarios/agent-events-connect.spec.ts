@@ -142,7 +142,7 @@ test.describe('connecting an account for agent events from the app', () => {
     expect(dialogA11y.violations).toEqual([]);
 
     await expect(dialog.getByTestId('event-connection')).toHaveCount(0);
-    await dialog.getByRole('button', { name: 'Install', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Add organization', exact: true }).click();
     const confirmation = `${ACCOUNT} is connected. Its events can now start agent runs.`;
     await expect(page.getByText(confirmation, { exact: true }).first()).toBeVisible({
       timeout: 30_000,
@@ -163,9 +163,7 @@ test.describe('connecting an account for agent events from the app', () => {
     // Closing the GitHub dialog shows GitHub among the connected integrations.
     await dialog.getByRole('button', { name: 'Close' }).first().click();
     await expect(dialog).toBeHidden();
-    await expect(
-      settings.getByText(`Events from ${ACCOUNT}. Your account isn’t connected`),
-    ).toBeVisible();
+    await expect(settings.getByText('Your account isn’t connected')).toBeVisible();
 
     await page.reload();
     await page.goto(path);

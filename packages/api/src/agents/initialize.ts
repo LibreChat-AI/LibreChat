@@ -223,6 +223,7 @@ import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
 import { markProjectFile } from '~/files/rag/owner';
 import { resolveVision } from '~/endpoints/vision';
+import { filterAdminTools } from '~/tools/filter';
 import { getAgentInferencePolicy } from './input';
 import { nameRunProject } from './host/context';
 import { resolveA2ATools } from './a2a/context';
@@ -1701,8 +1702,17 @@ export async function initializeAgent(
     agent.tool_options = pluginToolNames.reduce(deferByDefault, agent.tool_options);
   }
 
-  const effectiveToolNames =
+  const rawEffectiveToolNames =
     extraAllowedToolNames.length > 0 ? [...baseToolNames, ...extraAllowedToolNames] : baseToolNames;
+  const { allowed: effectiveToolNames, blocked: adminBlockedTools } = filterAdminTools(
+    rawEffectiveToolNames,
+    appConfig,
+    agent.id,
+  );
+  const allowedBaseToolNames =
+    adminBlockedTools.length > 0
+      ? filterAdminTools(baseToolNames, appConfig).allowed
+      : baseToolNames;
   // The primary preflight cannot see children or the tools contributed by selected skills.
   if (params.req && (!isInitialAgent || extraAllowedToolNames.length > 0)) {
     const prepare = readUpstreamSource(params.req, user)?.prepare;
@@ -1900,7 +1910,7 @@ export async function initializeAgent(
   let deferredProvisionFileIds: string[] = [];
 
   /** Build the role-gated resource set from the agent and its effective skills. */
-  const resourceToolNames = [...(agent.tools ?? [])];
+  const rawResourceToolNames = [...(agent.tools ?? [])];
   /* A skill's allowed-tools can contribute file_search or execute_code that the agent
    * itself does not list. Eligibility has to reflect the effective tool set, or invoking
    * the skill's tool searches or runs code with nothing provisioned. The primes are
@@ -1908,9 +1918,10 @@ export async function initializeAgent(
    * union later never rewrites these plain resource names. */
   for (const prime of [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])]) {
     for (const tool of prime.allowedTools ?? []) {
-      resourceToolNames.push(tool);
+      rawResourceToolNames.push(tool);
     }
   }
+  const resourceToolNames = filterAdminTools(rawResourceToolNames, appConfig).allowed;
   const toolResourceSet = resolveResendToolResources({
     tools: resourceToolNames,
     codeEnvAvailable: params.codeEnvAvailable === true && !attachedEnvironmentOptOut,
@@ -2546,10 +2557,10 @@ export async function initializeAgent(
         `[allowedTools] loadTools threw with ${extraAllowedToolNames.length} added tool(s); retrying without them`,
         { errorName: err instanceof Error ? err.name : 'UnknownError' },
       );
-      if (!baseToolNames.includes(Tools.file_search)) {
+      if (!allowedBaseToolNames.includes(Tools.file_search)) {
         dropFileSearchResources();
       }
-      loadToolsResult = await callLoadTools(baseToolNames);
+      loadToolsResult = await callLoadTools(allowedBaseToolNames);
     } else {
       throw err;
     }
@@ -2561,10 +2572,10 @@ export async function initializeAgent(
     logger.warn(
       `[allowedTools] loadTools returned no result with ${extraAllowedToolNames.length} added tool(s); retrying without them.`,
     );
-    if (!baseToolNames.includes(Tools.file_search)) {
+    if (!allowedBaseToolNames.includes(Tools.file_search)) {
       dropFileSearchResources();
     }
-    loadToolsResult = await callLoadTools(baseToolNames);
+    loadToolsResult = await callLoadTools(allowedBaseToolNames);
   }
 
   const {

@@ -67,7 +67,7 @@ function EventEditorRoute({
   const canUse = eventsOn && mayUse;
   const canCreate = canUse && mayCreate;
 
-  const subscriptions = useAllEventSubscriptions(canUse);
+  const subscriptions = useAllEventSubscriptions(canUse, id !== NEW_EVENT);
   const connections = useEventConnections(canUse);
   const isNew = id === NEW_EVENT;
   const stored = isNew

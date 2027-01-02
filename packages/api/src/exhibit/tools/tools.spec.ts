@@ -122,7 +122,8 @@ beforeAll(async () => {
       grant(principalType, principalId, resourceId, accessRoleId),
     hasCapability: async () => false,
     builder: { build },
-    links: { among: async () => new Set() },
+    chats: { waiting: async () => 'no' },
+    links: { enabled: () => true, among: async () => new Set() },
     check: createArtifactAccess({ db, hasCapability: async () => false }),
     store: createArtifactStore({
       getFileStrategy: () => 'local',

@@ -1,10 +1,11 @@
-const { encryptV3, logger } = require('@librechat/data-schemas');
+const { encryptV3 } = require('@librechat/data-schemas');
 const {
   clearCloudFrontCookies,
   createFinishTwoFactorSetup,
   createTwoFactorDisableUpdate,
   createOptInTwoFactorConfirmation,
   getAzureResponseEndpoint,
+  sendSafeError,
 } = require('@librechat/api');
 const {
   verifyOTPOrBackupCode,
@@ -72,8 +73,9 @@ const enable2FA = async (req, res) => {
         `otpauth://totp/${safeAppTitle}:${email}?secret=${secret}&issuer=${safeAppTitle}`,
     });
   } catch (err) {
-    logger.error('[enable2FA]', err);
-    return res.status(500).json({ message: err.message });
+    return sendSafeError(res, err, 'Failed to enable two-factor authentication', {
+      log: '[enable2FA]',
+    });
   }
 };
 
@@ -105,8 +107,9 @@ const verify2FA = async (req, res) => {
     }
     return res.status(400).json({ message: 'Invalid token or backup code.' });
   } catch (err) {
-    logger.error('[verify2FA]', err);
-    return res.status(500).json({ message: err.message });
+    return sendSafeError(res, err, 'Failed to verify two-factor authentication', {
+      log: '[verify2FA]',
+    });
   }
 };
 
@@ -152,8 +155,9 @@ const disable2FA = async (req, res) => {
     await updateUser(userId, createTwoFactorDisableUpdate());
     return res.status(200).json();
   } catch (err) {
-    logger.error('[disable2FA]', err);
-    return res.status(500).json({ message: err.message });
+    return sendSafeError(res, err, 'Failed to disable two-factor authentication', {
+      log: '[disable2FA]',
+    });
   }
 };
 
@@ -188,8 +192,9 @@ const regenerateBackupCodes = async (req, res) => {
       backupCodesHash: codeObjects,
     });
   } catch (err) {
-    logger.error('[regenerateBackupCodes]', err);
-    return res.status(500).json({ message: err.message });
+    return sendSafeError(res, err, 'Failed to regenerate backup codes', {
+      log: '[regenerateBackupCodes]',
+    });
   }
 };
 

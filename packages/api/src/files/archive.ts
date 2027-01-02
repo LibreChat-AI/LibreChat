@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { ref } from 'firebase/storage';
 import { Readable } from 'node:stream';
 import {
@@ -186,16 +185,8 @@ async function getImageCopy(
         !isImageName(decodeURIComponent(filepath.slice(prefix.length)))
       )
         return;
-      const paths = config?.paths;
-      // The local reader and deleter root the same URL under imageOutput and publicPath respectively.
-      if (
-        paths?.publicPath &&
-        paths.imageOutput &&
-        path.resolve(paths.publicPath, 'images') === path.resolve(paths.imageOutput)
-      ) {
-        return { source: FileSources.local, filepath };
-      }
-      return;
+      if (!config?.paths?.imageOutput) return;
+      return { source: FileSources.local, filepath };
     }
     const url = httpURL(filepath);
     if (!url || url.hash || !config) return;

@@ -60,6 +60,11 @@ const transactionSchema: z.ZodType<RemoteTransaction> = z.object({
   _id: z.string().regex(/^[0-9a-f]{24}$/),
   tokenType: z.enum(['prompt', 'completion']),
   conversationId: z.string().optional(),
+  agentId: z
+    .string()
+    .regex(/^agent_[a-zA-Z0-9_-]+$/)
+    .optional()
+    .catch(undefined),
   messageId: z.string().optional(),
   model: z.string().optional(),
   context: z.string().optional(),

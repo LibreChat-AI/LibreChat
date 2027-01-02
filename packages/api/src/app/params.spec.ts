@@ -117,6 +117,12 @@ describe('expandCustomEndpoint', () => {
     expect(expandCustomEndpoint(plain)).not.toBe(plain);
   });
 
+  it('refuses agent-only settings as the chat parameter endpoint', () => {
+    expect(() =>
+      expandCustomEndpoint(endpoint({ customParams: { defaultParamsEndpoint: 'mistral' } })),
+    ).toThrow('defaultParamsEndpoint');
+  });
+
   it('throws for an unknown key, an unknown defaultParamsEndpoint and malformed definitions', () => {
     expect(() =>
       expandCustomEndpoint(

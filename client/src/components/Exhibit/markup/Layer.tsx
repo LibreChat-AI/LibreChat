@@ -169,8 +169,8 @@ export default function Layer({
   const [target, setTarget] = useState<{ go: () => void; cancel?: () => void } | null>(null);
   const isUnsent = marks.length > 0;
   const ask = useCallback((go: () => void, cancel?: () => void) => setTarget({ go, cancel }), []);
-  useUnloadGuard(isUnsent);
   const guardId = useRegisterLeaveGuard(isUnsent, ask);
+  useUnloadGuard(isUnsent, guardId);
   const end = () => {
     drop();
     onClose();

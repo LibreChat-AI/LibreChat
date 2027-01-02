@@ -28,11 +28,11 @@ export default function Preview({
   return (
     <>
       {parsed.fields.length > 0 && (
-        <dl className="mb-3 grid grid-cols-[max-content_1fr] items-baseline gap-x-8 gap-y-2">
+        <dl className="mb-3 grid grid-cols-[fit-content(40%)_minmax(0,1fr)] items-baseline gap-x-8 gap-y-2">
           {parsed.fields.map(({ key, value }) => (
             <Fragment key={key}>
-              <dt className="text-text-secondary text-xs">{key}</dt>
-              <dd className="text-text-primary text-sm">{value}</dd>
+              <dt className="text-text-secondary min-w-0 text-xs break-words">{key}</dt>
+              <dd className="text-text-primary min-w-0 text-sm break-words">{value}</dd>
             </Fragment>
           ))}
         </dl>

@@ -2,7 +2,7 @@ import { EToolResources, Tools } from 'librechat-data-provider';
 import type { AgentToolResources, TFile, TurnFileConsumers } from 'librechat-data-provider';
 import type { ProvisionState } from '~/agents/resources';
 
-export const EMPTY_FILE_SEARCH_CONTEXT: string = `- Note: Semantic search is available through the ${Tools.file_search} tool but no files are currently loaded. Request the user to upload documents to search through.`;
+export const EMPTY_FILE_SEARCH_CONTEXT: string = `- Note: Do not call ${Tools.file_search}. It has nothing to search. Use any file content already in the conversation.`;
 
 export const FILE_SEARCH_CONTEXT_HEADER: string = `- Note: Use the ${Tools.file_search} tool to find relevant information within:`;
 
@@ -42,8 +42,7 @@ export function formatFileSearchContext(
 
 /**
  * Surfaces files queued for lazy vector-store provisioning in `dynamicToolContextMap.file_search`
- * so the model sees unembedded turn attachments and deferred files before calling `file_search`,
- * rather than the empty-state prompt telling it to ask the user to upload documents.
+ * so the model sees unembedded turn attachments and deferred files before calling `file_search`.
  */
 export function prepareQueuedFileSearchContext(agent: FileSearchAgent): string | undefined {
   if (agent.fileConsumers?.fileSearch !== true) {

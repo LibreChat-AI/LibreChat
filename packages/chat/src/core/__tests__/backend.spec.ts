@@ -189,7 +189,9 @@ it('sets transport-owned headers without duplicating case variants', async () =>
       'x-tenant': 'fixture',
     }),
   });
-  await backend.abort({ chatId: 'chat', endpoint: EModelEndpoint.agents });
+  const { signal } = new AbortController();
+  await backend.abort({ chatId: 'chat', endpoint: EModelEndpoint.agents }, { signal });
+  expect(fetch.mock.calls[0][1]?.signal).toBe(signal);
   const headers = new Headers(fetch.mock.calls[0][1]?.headers);
   expect(headers.get('content-type')).toBe('application/json');
   expect(headers.get('x-librechat-generation-protocol')).toBe('2');

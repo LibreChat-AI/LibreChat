@@ -18,19 +18,13 @@ import type {
   SubscriptionActors,
 } from 'librechat-data-provider';
 import type { SaveState } from '~/components/Workspace/Page/Status';
-import {
-  EventConditionsFields,
-  EventConnectionField,
-  EventDeliveryFields,
-  EventRecentRuns,
-  EventTypeField,
-} from './EventFields';
 import { grantWarning, runsAsApproved } from '~/components/SidePanel/Agents/Events/labels';
+import { RowHead, Section, Disclosure } from '~/components/Workspace/Page/Section';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { SaveBar, SaveButton } from '~/components/Workspace/Page/Save';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
-import { RowHead, Section } from '~/components/Workspace/Page/Section';
+import { EventDeliveryFields, EventRecentRuns } from './EventFields';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
@@ -39,6 +33,7 @@ import EventAccess, { NewEventAccess } from './EventAccess';
 import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Back from '~/components/Workspace/Page/Back';
+import Trigger, { Results } from './Trigger';
 import { subscriptionTitle } from './items';
 import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
@@ -176,6 +171,7 @@ function EventPageBody({
   );
 
   const f = useEventForm({
+    page: true,
     subscription: base,
     live,
     initialProvider,
@@ -204,6 +200,34 @@ function EventPageBody({
   });
 
   const current = f.current;
+  const conflict = f.stale && f.isDirty && !removed;
+  useEffect(() => {
+    if (!f.stale || f.isDirty || f.isSaving || removed || !live) return;
+    if (deleting || grantOpen || testOpen) return;
+    // A clean refresh remounts this form. Wait for its pickers and portalled dialogs to close.
+    const busy = () =>
+      formRef.current?.querySelector('[aria-haspopup][aria-expanded="true"]') ||
+      document.querySelector(
+        '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]',
+      );
+    if (!busy()) {
+      onSaved(live);
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      if (busy()) return;
+      observer.disconnect();
+      onSaved(live);
+    });
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributeFilter: ['aria-expanded', 'data-state'],
+    });
+    return () => observer.disconnect();
+  }, [f.stale, f.isDirty, f.isSaving, removed, live, onSaved, deleting, grantOpen, testOpen]);
+  const delivery = !isNew || f.choice != null;
+  const disabled = readOnly || f.isSaving || removed;
   const { grant } = f;
   const grantState = grant.data?.state;
   const grantWarningKey = grant.data != null ? grantWarning(grant.data) : undefined;
@@ -258,6 +282,8 @@ function EventPageBody({
         backLabel={localize('com_ui_schedule_back')}
         name={title}
         unsaved={f.isDirty && !readOnly}
+        canSave={f.canSubmit && !removed}
+        isSaving={f.isSaving}
         description={localize('com_ui_automations_event_leave_desc')}
         onLeave={onLeave}
         onSaveAndLeave={(leave, cancel) => {
@@ -287,7 +313,7 @@ function EventPageBody({
           />
         )}
         {readOnly ? (
-          <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
+          <span className="text-text-secondary flex shrink-0 items-center gap-2 text-sm">
             <LockKeyhole className="size-4" aria-hidden="true" />
             {localize('com_agents_editor_view_only')}
           </span>
@@ -301,7 +327,7 @@ function EventPageBody({
         )}
       </WorkspaceActions>
 
-      {f.saveError != null && (
+      {f.saveError != null && !conflict && (
         <div data-page-banner="">
           <ErrorCard message={f.saveError} onDismiss={f.dismissSaveError} />
         </div>
@@ -309,6 +335,24 @@ function EventPageBody({
       {f.toggleError != null && (
         <div data-page-banner="">
           <ErrorCard message={f.toggleError} onDismiss={f.clearToggleError} />
+        </div>
+      )}
+      {conflict && live && (
+        <div data-page-banner="">
+          <Alert variant="warning">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {localize('com_ui_trigger_stale')}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-auto min-h-9 max-w-full whitespace-normal"
+                onClick={() => onSaved(live)}
+              >
+                {localize('com_ui_trigger_latest')}
+              </Button>
+            </div>
+          </Alert>
         </div>
       )}
       {removed && (
@@ -334,7 +378,7 @@ function EventPageBody({
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={removed || f.toggling || f.isSaving}
+                disabled={f.stale || removed || f.toggling || f.isSaving}
                 onClick={() => setGrantOpen(true)}
               >
                 {localize('com_ui_events_grant_title')}
@@ -353,178 +397,179 @@ function EventPageBody({
           onSubmit={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            if (!removed) {
+            if (!disabled) {
               f.submit();
             }
           }}
           aria-label={heading}
           data-page-form=""
         >
-          <div data-page-columns="">
-            <div data-page-main="">
-              {current?.madeBy === 'agent' && <EventFollowed subscription={current} />}
-              <fieldset disabled={readOnly || f.isSaving} className="contents">
-                <Section title={localize('com_ui_automations_trigger')}>
-                  <div className="flex flex-col gap-3">
-                    <EventConnectionField id={id} f={f} portal={true} />
-                    <EventTypeField f={f} disabled={readOnly || f.isSaving} />
+          <div data-page-side="" className="px-4 py-6 wrap-anywhere md:px-6">
+            {current?.madeBy === 'agent' && <EventFollowed subscription={current} />}
+            <Section title={localize('com_ui_automations_trigger')}>
+              <Trigger id={id} f={f} disabled={disabled} connections={connections} />
+            </Section>
+            <fieldset disabled={disabled} className="contents">
+              <Section title={localize('com_ui_agent')}>
+                {isNew ? (
+                  <ControlCombobox
+                    selectedValue={f.agentId}
+                    displayValue={agentItems.find((item) => item.value === f.agentId)?.label ?? ''}
+                    selectPlaceholder={localize('com_ui_select_agent')}
+                    searchPlaceholder={localize('com_agents_search_name')}
+                    setValue={f.setAgentId}
+                    items={agentItems}
+                    ariaLabel={localize('com_ui_agent')}
+                    selectId={`${id}-agent`}
+                    isCollapsed={false}
+                    showCarat={true}
+                    placement="bottom-start"
+                    portal={true}
+                    matchTriggerWidth={true}
+                    variant="field"
+                  />
+                ) : (
+                  <div
+                    role="group"
+                    aria-label={localize('com_ui_agent')}
+                    className="border-border-light bg-surface-secondary text-text-secondary flex h-10 w-full items-center rounded-xl border px-3 text-sm"
+                  >
+                    <span className="truncate">{agentName}</span>
                   </div>
-                </Section>
+                )}
+              </Section>
 
-                <Section title={localize('com_ui_agent')}>
-                  {isNew ? (
-                    <ControlCombobox
-                      selectedValue={f.agentId}
-                      displayValue={
-                        agentItems.find((item) => item.value === f.agentId)?.label ?? ''
-                      }
-                      selectPlaceholder={localize('com_ui_select_agent')}
-                      searchPlaceholder={localize('com_agents_search_name')}
-                      setValue={f.setAgentId}
-                      items={agentItems}
-                      ariaLabel={localize('com_ui_agent')}
-                      selectId={`${id}-agent`}
-                      isCollapsed={false}
-                      showCarat={true}
-                      placement="bottom-start"
+              <Section title={localize('com_ui_events_prompt')}>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor={`${id}-prompt`} className="sr-only">
+                    {localize('com_ui_events_prompt')}
+                  </Label>
+                  <Textarea
+                    ref={promptRef}
+                    id={`${id}-prompt`}
+                    value={f.prompt}
+                    rows={isNew ? 5 : 3}
+                    onChange={(event) => f.setPrompt(event.target.value)}
+                    aria-required={true}
+                    aria-describedby={`${id}-prompt-note`}
+                  />
+                  <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
+                    {localize(
+                      current?.madeBy === 'agent'
+                        ? 'com_ui_events_prompt_note_followed'
+                        : 'com_ui_events_prompt_note',
+                    )}
+                  </p>
+                  {placeholders && (
+                    <Placeholders
+                      menuId={`${id}-fields`}
+                      provider={f.provider}
+                      events={f.events}
+                      prompt={f.prompt}
+                      onInsert={insertPlaceholder}
                       portal={true}
-                      matchTriggerWidth={true}
-                      variant="field"
                     />
-                  ) : (
-                    <div
-                      role="group"
-                      aria-label={localize('com_ui_agent')}
-                      className="border-border-light bg-surface-secondary text-text-secondary flex h-10 w-full items-center rounded-xl border px-3 text-sm"
-                    >
-                      <span className="truncate">{agentName}</span>
-                    </div>
                   )}
-                </Section>
+                </div>
+              </Section>
 
-                <Section title={localize('com_ui_events_prompt')}>
-                  <div className="flex flex-col gap-2">
-                    <Label htmlFor={`${id}-prompt`} className="sr-only">
-                      {localize('com_ui_events_prompt')}
-                    </Label>
-                    <Textarea
-                      ref={promptRef}
-                      id={`${id}-prompt`}
-                      value={f.prompt}
-                      rows={5}
-                      onChange={(event) => f.setPrompt(event.target.value)}
-                      aria-required={true}
-                      aria-describedby={`${id}-prompt-note`}
-                    />
-                    <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
-                      {localize(
-                        current?.madeBy === 'agent'
-                          ? 'com_ui_events_prompt_note_followed'
-                          : 'com_ui_events_prompt_note',
-                      )}
-                    </p>
-                    {placeholders && (
-                      <Placeholders
-                        menuId={`${id}-fields`}
-                        provider={f.provider}
-                        events={f.events}
-                        prompt={f.prompt}
-                        onInsert={insertPlaceholder}
+              {delivery &&
+                f.groups &&
+                f.group &&
+                !(current?.madeBy === 'agent' && f.group.only) && (
+                  <Section title={localize('com_ui_automations_delivery')}>
+                    <Results id={id} f={f} disabled={disabled} />
+                  </Section>
+                )}
+            </fieldset>
+            {delivery && (f.offersProject || f.hasDeliveryExtras) && (
+              <Disclosure
+                title={localize('com_insights_more')}
+                invalid={f.interval === undefined || f.choosing}
+              >
+                <fieldset disabled={disabled} className="contents">
+                  <div className="flex flex-col gap-4">
+                    {f.offersProject && (
+                      <Project
+                        id={`${id}-project`}
+                        value={f.project}
+                        canUse={f.canUseProjects}
+                        canSelect={f.canSelectProject}
+                        onChange={f.setProject}
                         portal={true}
                       />
                     )}
-                  </div>
-                </Section>
-
-                {(f.offersProject || f.hasDeliveryExtras) && (
-                  <Section title={localize('com_ui_automations_delivery')}>
-                    <div className="flex flex-col gap-4">
-                      {f.offersProject && (
-                        <Project
-                          id={`${id}-project`}
-                          value={f.project}
-                          canUse={f.canUseProjects}
-                          canSelect={f.canSelectProject}
-                          onChange={f.setProject}
-                          portal={true}
-                        />
-                      )}
-                      {f.hasDeliveryExtras && (
-                        <EventDeliveryFields id={id} f={f} readOnly={readOnly || f.isSaving} />
-                      )}
-                    </div>
-                  </Section>
-                )}
-              </fieldset>
-            </div>
-
-            <div data-page-side="">
-              <fieldset disabled={readOnly || f.isSaving} className="contents">
-                <Section title={localize('com_ui_events_conditions')}>
-                  <EventConditionsFields id={id} f={f} portal={true} />
-                </Section>
-              </fieldset>
-
-              {f.picksTools && (
-                <Section title={localize('com_ui_events_grant_title')}>
-                  <NewEventAccess f={f} />
-                </Section>
-              )}
-
-              {!isNew && current != null && (
-                <Section title={localize('com_ui_schedule_state')}>
-                  <div className="flex flex-col gap-4">
-                    <RowHead id={`${id}-active-label`} label={localize('com_ui_schedule_enabled')}>
-                      <Switch
-                        id={`${id}-active`}
-                        checked={!f.replacing && current.enabled}
-                        disabled={readOnly || removed || f.replacing || f.toggling || f.isSaving}
-                        aria-busy={f.toggling}
-                        aria-labelledby={`${id}-active-label`}
-                        onCheckedChange={f.toggleEnabled}
-                      />
-                    </RowHead>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        ref={grantButtonRef}
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={removed || f.toggling || f.isSaving}
-                        onClick={() => setGrantOpen(true)}
-                      >
-                        <ShieldCheck className="size-4" aria-hidden="true" />
-                        {localize('com_ui_events_grant_title')}
-                      </Button>
-                      <Button
-                        ref={testButtonRef}
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={removed}
-                        onClick={() => setTestOpen(true)}
-                      >
-                        <FlaskConical className="size-4" aria-hidden="true" />
-                        {localize('com_ui_events_test')}
-                      </Button>
-                    </div>
-
-                    {manualRuns && !readOnly && !removed && (
-                      <RunNow
-                        subscription={current}
-                        granted={!grant.isError && grantState === 'active'}
-                        disabled={f.isDirty || f.isSaving || f.toggling}
-                      />
+                    {f.hasDeliveryExtras && (
+                      <EventDeliveryFields id={id} f={f} readOnly={disabled} page />
                     )}
-
-                    <EventAccess f={f} readOnly={readOnly} />
-
-                    <EventRecentRuns subscription={current} headingId={runsHeadingId} page />
                   </div>
-                </Section>
-              )}
-            </div>
+                </fieldset>
+              </Disclosure>
+            )}
+
+            {f.picksTools && (
+              <Section title={localize('com_ui_events_grant_title')}>
+                <NewEventAccess f={f} />
+              </Section>
+            )}
+
+            {!isNew && current != null && (
+              <Section title={localize('com_ui_schedule_state')}>
+                <div className="flex flex-col gap-4">
+                  <RowHead id={`${id}-active-label`} label={localize('com_ui_schedule_enabled')}>
+                    <Switch
+                      id={`${id}-active`}
+                      checked={!f.replacing && current.enabled}
+                      disabled={
+                        f.stale || readOnly || removed || f.replacing || f.toggling || f.isSaving
+                      }
+                      aria-busy={f.toggling}
+                      aria-labelledby={`${id}-active-label`}
+                      onCheckedChange={f.toggleEnabled}
+                    />
+                  </RowHead>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      ref={grantButtonRef}
+                      className="h-auto min-h-9 max-w-full whitespace-normal"
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={f.stale || removed || f.toggling || f.isSaving}
+                      onClick={() => setGrantOpen(true)}
+                    >
+                      <ShieldCheck className="size-4" aria-hidden="true" />
+                      {localize('com_ui_events_grant_title')}
+                    </Button>
+                    <Button
+                      ref={testButtonRef}
+                      className="h-auto min-h-9 max-w-full whitespace-normal"
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={removed}
+                      onClick={() => setTestOpen(true)}
+                    >
+                      <FlaskConical className="size-4" aria-hidden="true" />
+                      {localize('com_ui_events_test')}
+                    </Button>
+                  </div>
+
+                  {manualRuns && !readOnly && !removed && (
+                    <RunNow
+                      subscription={current}
+                      granted={!grant.isError && grantState === 'active'}
+                      disabled={f.isDirty || f.isSaving || f.toggling}
+                    />
+                  )}
+
+                  <EventAccess f={f} readOnly={readOnly} />
+
+                  <EventRecentRuns subscription={current} headingId={runsHeadingId} page />
+                </div>
+              </Section>
+            )}
           </div>
         </form>
       </div>
@@ -556,7 +601,7 @@ function EventPageBody({
           />
           {grantOpen && (
             <EventGrant
-              canConfirm={canWrite}
+              canConfirm={canWrite && !f.stale && !removed}
               subscription={current}
               workspaces={f.shape.codeWorkspaces === true}
               name={title}

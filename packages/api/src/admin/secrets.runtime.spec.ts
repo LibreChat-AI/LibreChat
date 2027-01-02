@@ -22,19 +22,19 @@ import type {
 import type { TWebSearchConfigInput } from 'librechat-data-provider';
 import type { AddressInfo } from 'node:net';
 import {
-  resolveConfigSecret,
-  isOpaqueSecretInput,
-  getConfigSecretRules,
-  encryptConfigSecretFields,
-} from './secrets';
+  prepareOpenAITTSRequest,
+  prepareLocalAITTSRequest,
+  prepareElevenLabsTTSRequest,
+  prepareAzureOpenAITTSRequest,
+} from '~/files/speech';
+import { isOpaqueSecretInput, getConfigSecretRules, encryptConfigSecretFields } from './secrets';
+import { prepareOpenAISTTRequest, prepareAzureOpenAISTTRequest } from '~/files/stt';
 import { createEnvReferencePolicy, neutralizeEnvReferences } from '~/app/allowlist';
 import { resolveTenantCredentials } from '~/langfuse/utils';
 import { createRatingModel } from '~/agents/rating/model';
 import { resolveConfigOverrides } from '~/app/overrides';
-import { prepareOpenAITTSRequest } from '~/files/speech';
 import { uploadMistralOCR } from '~/files/mistral/crud';
 import { getCustomEndpointConfig } from '~/app/config';
-import { prepareOpenAISTTRequest } from '~/files/stt';
 import { loadWebSearchAuth } from '~/web';
 
 /** Encryption reads `CREDS_KEY` when data-schemas loads, before any spec code runs. */
@@ -299,9 +299,6 @@ function storeSecret(path: string, secret: string): unknown {
   return stored[secretKey];
 }
 
-const TTS_SERVICE = { module: 'api/server/services/Files/Audio/TTSService.js' };
-const STT_SERVICE = { module: 'api/server/services/Files/Audio/STTService.js' };
-
 /**
  * Every registered secret path and the runtime reader that decrypts it. A path
  * the registry encrypts but nothing decrypts silently disables its feature, so
@@ -337,9 +334,47 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
       return headers.Authorization?.replace(/^Bearer /, '');
     },
   },
-  'speech.tts.azureOpenAI.apiKey': TTS_SERVICE,
-  'speech.tts.elevenlabs.apiKey': TTS_SERVICE,
-  'speech.tts.localai.apiKey': TTS_SERVICE,
+  'speech.tts.azureOpenAI.apiKey': {
+    module: 'packages/api/src/files/speech.ts',
+    probe: async (stored) => {
+      const [, , headers] = prepareAzureOpenAITTSRequest(
+        {
+          instanceName: 'inst',
+          deploymentName: 'dep',
+          apiVersion: '2024',
+          model: 'tts-1',
+          voices: ['alloy'],
+          apiKey: stored,
+        },
+        'hello',
+        'alloy',
+      );
+      return headers['api-key'];
+    },
+  },
+  'speech.tts.elevenlabs.apiKey': {
+    module: 'packages/api/src/files/speech.ts',
+    probe: async (stored) => {
+      const [, , headers] = prepareElevenLabsTTSRequest(
+        { model: 'eleven_monolingual_v1', voices: ['Rachel'], apiKey: stored },
+        'hello',
+        'Rachel',
+        false,
+      );
+      return headers['xi-api-key'];
+    },
+  },
+  'speech.tts.localai.apiKey': {
+    module: 'packages/api/src/files/speech.ts',
+    probe: async (stored) => {
+      const [, , headers] = prepareLocalAITTSRequest(
+        { url: 'http://localhost:8080/tts', backend: 'piper', voices: ['en'], apiKey: stored },
+        'hello',
+        'en',
+      );
+      return headers.Authorization?.replace(/^Bearer /, '');
+    },
+  },
   'speech.stt.openai.apiKey': {
     module: 'packages/api/src/files/stt.ts',
     probe: async (stored) => {
@@ -350,7 +385,17 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
       return headers.Authorization?.replace(/^Bearer /, '');
     },
   },
-  'speech.stt.azureOpenAI.apiKey': STT_SERVICE,
+  'speech.stt.azureOpenAI.apiKey': {
+    module: 'packages/api/src/files/stt.ts',
+    probe: async (stored) => {
+      const [, , headers] = prepareAzureOpenAISTTRequest(
+        { instanceName: 'inst', deploymentName: 'dep', apiVersion: '2024', apiKey: stored },
+        Buffer.from('audio'),
+        { originalname: 'a.wav', mimetype: 'audio/wav' },
+      );
+      return headers['api-key'];
+    },
+  },
   'webSearch.serperApiKey': webSearchReader('serperApiKey', {
     searchProvider: SearchProviders.SERPER,
   }),
@@ -477,17 +522,11 @@ describe('config secret registry runtime readers', () => {
       await expect(probe(stored as string)).resolves.toBe(credential(path));
     });
 
-    it.each(
-      Object.entries(RUNTIME_READERS).flatMap(([path, { module, probe }]) =>
-        !probe && isOpaque(path) ? [[path, module]] : [],
-      ),
-    )('%s reaches %s through resolveConfigSecret, which reads ciphertext as is', (path, module) => {
-      const source = readFileSync(join(REPO_ROOT, module), 'utf8');
-
-      expect(source).not.toMatch(/extractEnvVariable\([^)]*apiKey/);
-      expect(resolveConfigSecret(storeSecret(path, credential(path)) as string)).toBe(
-        credential(path),
-      );
+    it('covers every opaque secret reader with a runtime probe', () => {
+      const unprobed = Object.entries(RUNTIME_READERS)
+        .filter(([path, { probe }]) => !probe && isOpaque(path))
+        .map(([path]) => path);
+      expect(unprobed).toEqual([]);
     });
   });
 });

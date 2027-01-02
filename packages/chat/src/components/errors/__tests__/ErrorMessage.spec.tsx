@@ -194,6 +194,37 @@ describe('a failure LibreChat raised itself', () => {
     expect(screen.getByText(message)).toBeInTheDocument();
     expect(screen.queryByText(/OpenAI|provider/)).not.toBeInTheDocument();
   });
+
+  it('renders localized copy directly for a coded pause-save host error before HostError', () => {
+    const stored = text({
+      type: ErrorTypes.HOST_ERROR,
+      code: ErrorTypes.PAUSE_SAVE_FAILED,
+      message: 'Server fallback text',
+    });
+
+    draw(<ErrorText text={stored} message={row} />);
+
+    expect(
+      screen.getByText('The reply could not be saved while it was waiting for your answer'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('This request could not be completed.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Server fallback text')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the server message under HostError for an unknown host code', () => {
+    const fallback = 'The reply could not be saved while it was waiting for your answer';
+    const stored = text({
+      type: ErrorTypes.HOST_ERROR,
+      code: 'unknown_future_host_code',
+      message: fallback,
+    });
+
+    draw(<ErrorText text={stored} message={row} />);
+
+    expect(screen.getByText('This request could not be completed.')).toBeInTheDocument();
+    expect(screen.getByText(fallback)).toBeInTheDocument();
+    expect(screen.queryByText(/OpenAI|provider/)).not.toBeInTheDocument();
+  });
 });
 
 describe('error text', () => {

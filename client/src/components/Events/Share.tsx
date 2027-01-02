@@ -34,11 +34,13 @@ export default function Share({
   name,
   canManage,
   footer = false,
+  compact = false,
 }: {
   access?: ConnectionAccess;
   name: string;
   canManage: boolean;
   footer?: boolean;
+  compact?: boolean;
 }) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
@@ -63,7 +65,12 @@ export default function Share({
       }}
     >
       {footer ? (
-        <Button type="button" variant="outline" aria-label={label}>
+        <Button
+          type="button"
+          variant="outline"
+          size={compact ? 'sm' : 'default'}
+          aria-label={label}
+        >
           <Share2 className="size-4" aria-hidden={true} />
           {localize('com_ui_share')}
         </Button>

@@ -357,6 +357,7 @@ export enum MutationKeys {
   createArtifact = 'createArtifact',
   publishArtifact = 'publishArtifact',
   updateArtifact = 'updateArtifact',
+  getArtifactExposure = 'getArtifactExposure',
   archiveArtifact = 'archiveArtifact',
   deleteArtifact = 'deleteArtifact',
   labelArtifactVersion = 'labelArtifactVersion',

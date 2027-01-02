@@ -14,6 +14,7 @@ import { isEnabled } from '~/utils/common';
 
 /** The agent client's title call: from the user's text alone (`immediate`), or with the reply. */
 export type TitleClient = {
+  truncationSink?: { intervention?: string };
   options?: { titleConvo?: boolean };
   titleConvo: (input: {
     text: string;
@@ -81,6 +82,7 @@ export async function generateAgentTitle(
   }
   if (
     typeof client?.titleConvo !== 'function' ||
+    client.truncationSink?.intervention ||
     !allowsAgentTitle(req, deps.env, client.options?.titleConvo)
   ) {
     return undefined;

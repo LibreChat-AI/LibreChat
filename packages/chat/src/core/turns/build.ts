@@ -97,6 +97,8 @@ export type BuiltTurn = {
   currentMsg: TMessage;
   initialResponse: TMessage;
   submissionMessages: TMessage[];
+  /** Present for Continue: keeps the cut-off reply on screen until the new stream begins. */
+  continuedMessages?: TMessage[];
   /** `null` for a new chat: the server assigns the id. */
   conversationId: string | null;
   regenerateShaped: boolean;
@@ -109,19 +111,24 @@ export type BuiltTurn = {
 };
 
 /**
- * The list a built turn shows from the moment it is asked for: the reply it writes again is gone,
- * with every turn after it, and an empty reply stands in its place. A turn with a message of its
- * own adds that message too.
+ * The list a built turn shows from the moment it is asked for: Regenerate and Edit replace the
+ * target reply with `initialResponse` and drop its descendants, while Continue keeps the cut-off
+ * reply visible until the server streams its replacement. A fresh turn adds its user message too.
  */
 export const shownTurnMessages = ({
   currentMsg,
   initialResponse,
   regenerateShaped,
   submissionMessages,
-}: BuiltTurn): TMessage[] =>
-  regenerateShaped
+  continuedMessages,
+}: BuiltTurn): TMessage[] => {
+  if (continuedMessages) {
+    return continuedMessages;
+  }
+  return regenerateShaped
     ? [...submissionMessages, initialResponse]
     : [...submissionMessages, currentMsg, initialResponse];
+};
 
 /**
  * Builds the turn `ask` submits: the optimistic user message and response placeholder, the
@@ -443,6 +450,15 @@ export function buildTurn({
         initialResponseId: initialResponse.messageId,
       })
     : currentMessages;
+  const continuedMessages =
+    isContinued && editedContent == null && targetResponseMessage != null
+      ? getRegenerateSubmissionMessages({
+          messages: currentMessages,
+          targetResponseMessage,
+          initialResponseId: initialResponse.messageId,
+          keepTarget: true,
+        })
+      : undefined;
   const regenerateMessages = regenerateShaped ? [...currentMessages] : undefined;
 
   const submission: TSubmission = {
@@ -487,6 +503,7 @@ export function buildTurn({
     currentMsg,
     initialResponse,
     submissionMessages,
+    ...(continuedMessages != null && { continuedMessages }),
     conversationId,
     regenerateShaped,
     isEditOrContinue,

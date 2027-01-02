@@ -1,36 +1,49 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSetAtom } from 'jotai';
 import { flushSync } from 'react-dom';
 import { useFormContext } from 'react-hook-form';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { AgentForm } from '~/common';
+import { useRegisterLeaveGuard, useUnloadGuard } from '~/components/Workspace/Page/guard';
 import { activePanelAtom, retainedPanelAtom } from '~/Providers/ActivePanelContext';
-import { useRegisterLeaveGuard } from '~/components/Workspace/Page/guard';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import Leave from '~/components/Workspace/Page/Leave';
-import { useUnsaved } from './unsaved';
+import { useSending, useUnsaved } from './unsaved';
 import { Panel } from '~/common';
 
-type Target = { go: () => void; cancel?: () => void };
+type Target = { go: (drop?: () => void) => void; cancel?: () => void; reason?: 'restore' };
 
 /** Holds on to the sidebar builder's unsaved edits: the builder stays mounted behind another
- *  section, and a move made from outside it, such as opening an automation editor, asks first. */
+ *  section, and a move that would lose them asks first, such as logging out, putting another
+ *  agent in the builder, or reloading, which the browser asks about itself. */
 export default function Leaving({
   onSaveAndLeave,
   isSaving,
+  sent,
 }: {
   /** Saves, then calls back once the save has landed. */
   onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
   isSaving?: boolean;
+  /** The form as the running save sent it. */
+  sent?: AgentForm;
 }) {
   const unsaved = useUnsaved();
-  const { reset } = useFormContext<AgentForm>();
+  const sending = useSending(sent);
+  const { reset, getValues } = useFormContext<AgentForm>();
   const retain = useSetAtom(retainedPanelAtom);
   const show = useSetAtom(activePanelAtom);
   const { setActivePanel } = useAgentPanelContext();
   const [target, setTarget] = useState<Target | null>(null);
-  const guard = useCallback((go: () => void, cancel?: () => void) => setTarget({ go, cancel }), []);
-  useRegisterLeaveGuard(unsaved, guard);
+  const opener = useRef<HTMLElement | null>(null);
+  const guard = useCallback((go: Target['go'], cancel?: () => void, reason?: 'restore') => {
+    opener.current = document.activeElement as HTMLElement | null;
+    setTarget({ go, cancel, reason });
+  }, []);
+  const guardId = useRegisterLeaveGuard(unsaved, guard, {
+    form: EModelEndpoint.agents,
+    sending,
+  });
+  useUnloadGuard(unsaved, guardId);
   useEffect(() => {
     if (!unsaved) {
       return;
@@ -48,6 +61,8 @@ export default function Leaving({
   return (
     <Leave
       isSaving={isSaving}
+      triggerRef={opener}
+      restoring={target?.reason === 'restore'}
       open={target != null}
       onOpenChange={(open) => {
         if (!open) {
@@ -58,15 +73,19 @@ export default function Leaving({
       }}
       onDiscard={() => {
         setTarget(null);
-        /* The builder can outlive the move, so the edits are dropped here. */
-        reset();
-        target?.go();
+        /* The builder can outlive the move, so its edits are dropped as the move happens. */
+        target?.go(() => reset());
       }}
       onSave={() => {
         setTarget(null);
         if (target != null) {
           reveal();
-          onSaveAndLeave(target.go, target.cancel);
+          onSaveAndLeave(() => {
+            /* All of it is stored, so nothing is left to ask about or to hold over what the
+               move loads. */
+            reset(getValues());
+            target.go();
+          }, target.cancel);
         }
       }}
     />

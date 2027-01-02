@@ -1,18 +1,17 @@
 import { toolCauses } from 'librechat-data-provider';
 import type { ToolResults, ToolResultsPage, ToolResultsParams } from 'librechat-data-provider';
 import type { createUsageModel } from '~/models/usage';
-import { usagePartition } from './usageScope';
+import type { CallScope } from './usageCalls';
+import { callFilter, callName } from './usageCalls';
 
 /** Below this many calls a share says little, so such tools come last when sorted by it. */
 const FEW = 20;
 
-export type ToolReport = Required<Pick<ToolResultsParams, 'page' | 'order'>> & {
-  tenantId: string | undefined;
-  start: Date;
-  end: Date;
-  now: Date;
-  limit: number;
-};
+export type ToolReport = CallScope &
+  Required<Pick<ToolResultsParams, 'page' | 'order'>> & {
+    limit: number;
+    configured?: readonly string[];
+  };
 
 const counts = ['uses', ...toolCauses];
 const sums = Object.fromEntries(counts.map((field) => [field, { $sum: '$' + field }]));
@@ -21,20 +20,26 @@ const shown = Object.fromEntries(['users', ...counts].map((field) => [field, 1])
 /** The tools with calls in the period, those that most often gave no result first. */
 export async function rankTools(
   model: ReturnType<typeof createUsageModel>,
-  { tenantId, start, end, now, limit, page, order }: ToolReport,
+  input: ToolReport,
 ): Promise<Omit<ToolResultsPage, 'partial'>> {
+  const { limit, page, order, agentId, selection } = input;
   const rows = await model.aggregate<ToolResults>(
     [
-      {
-        $match: {
-          tenantId: usagePartition(tenantId),
-          kind: 'tool',
-          day: { $gte: start, $lt: end },
-          expiresAt: { $gt: now },
-        },
-      },
-      { $group: { _id: { name: '$itemId', actor: '$actor' }, ...sums } },
-      { $group: { _id: '$_id.name', users: { $sum: 1 }, ...sums } },
+      { $match: { ...callFilter(input), kind: agentId ? 'call' : 'tool' } },
+      ...(agentId
+        ? [
+            {
+              $group: {
+                _id: callName(agentId, selection),
+                ...sums,
+              },
+            },
+            ...(selection ? [] : [{ $addFields: { users: null } }]),
+          ]
+        : [
+            { $group: { _id: { name: '$itemId', actor: '$actor' }, ...sums } },
+            { $group: { _id: '$_id.name', users: { $sum: 1 }, ...sums } },
+          ]),
       { $addFields: { missed: { $add: ['$failed', '$timeout', '$empty', '$unstarted'] } } },
       {
         $addFields: {

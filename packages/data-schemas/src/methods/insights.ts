@@ -20,6 +20,7 @@ import type { Model, PipelineStage } from 'mongoose';
 import type { IConversation, IMessage, IUser } from '~/types';
 import type { ITransaction } from '~/schema/transaction';
 import { SUBAGENT_THREAD_ID_PATTERN } from '~/utils/subagentThreadId';
+import { agentChats, chatAgent } from './insightsScope';
 
 type Scoped = {
   tenantId?: string;
@@ -65,6 +66,12 @@ type UserActivity = { _id: string; messages: number; conversations: number };
 type EndpointCount = { _id: string | null; conversations: number };
 type AgentCount = { _id: string; conversations: number; users: number };
 type SpendRow = {
+  buckets?: {
+    date: string | null;
+    tokens: number;
+    answer: BucketRow['_id'] | null;
+    overlap: number;
+  }[];
   _id: { model: string | null; current: boolean };
   promptTokens: number;
   completionTokens: number;
@@ -233,21 +240,6 @@ const conversationOwnerMatch = ({ conversationId, userId }: ConversationOwner) =
   user: userId,
 });
 
-function conversationScope(match: Record<string, unknown>, agentIds: string[]): PipelineStage[] {
-  return [
-    {
-      $match: {
-        ...match,
-        $or: [
-          { initial_agent_id: { $in: agentIds } },
-          { initial_agent_id: { $exists: false }, agent_id: { $in: agentIds } },
-        ],
-      },
-    },
-    { $addFields: { insightsAgentId: { $ifNull: ['$initial_agent_id', '$agent_id'] } } },
-  ];
-}
-
 function messageScope(
   match: Record<string, unknown>,
   agentIds: string[],
@@ -280,6 +272,7 @@ function messageScope(
     { $unwind: '$insightsConversation' },
     {
       $addFields: {
+        insightsAgentId: chatAgent('insightsConversation.'),
         insightsOwnerMatches: { $eq: ['$user', '$insightsConversation.user'] },
       },
     },
@@ -291,27 +284,11 @@ function messageScope(
         'insightsConversation.user': { $nin: [null, ''] },
         insightsOwnerMatches: true,
         $or: [
-          { isCreatedByUser: true, 'insightsConversation.initial_agent_id': { $in: agentIds } },
-          {
-            isCreatedByUser: true,
-            'insightsConversation.initial_agent_id': { $exists: false },
-            'insightsConversation.agent_id': { $in: agentIds },
-          },
+          { isCreatedByUser: true, insightsAgentId: { $in: agentIds } },
           {
             isCreatedByUser: { $ne: true },
             model: { $in: agentIds },
-            $or: [
-              {
-                'insightsConversation.initial_agent_id': {
-                  $exists: true,
-                  $nin: [null, ''],
-                },
-              },
-              {
-                'insightsConversation.initial_agent_id': { $exists: false },
-                'insightsConversation.agent_id': { $exists: true, $nin: [null, ''] },
-              },
-            ],
+            insightsAgentId: { $exists: true, $nin: [null, ''] },
           },
         ],
       },
@@ -324,12 +301,9 @@ function scopedConversations(
   scope: InsightsScope,
   agentIds: string[],
 ): PipelineStage[] {
-  if (scope === 'agents') {
-    return conversationScope(match, agentIds);
-  }
   return [
-    { $match: match },
-    { $addFields: { insightsAgentId: { $ifNull: ['$initial_agent_id', '$agent_id'] } } },
+    { $match: scope === 'agents' ? { ...match, ...agentChats(agentIds) } : match },
+    { $addFields: { insightsAgentId: chatAgent() } },
   ];
 }
 
@@ -342,7 +316,8 @@ function scopedMessages(
   return scope === 'agents' ? messageScope(match, agentIds, tenantId) : [{ $match: match }];
 }
 
-/** Transactions carry no agent, so the agents scope reaches it through the conversation. */
+/** Keep the root's complete bill, including legacy charges. A tagged executor can also
+ * see its share. Match either once, after checking conversation ownership and tenant. */
 function scopedTransactions(
   match: Record<string, unknown>,
   scope: InsightsScope,
@@ -365,6 +340,7 @@ function scopedTransactions(
     { $unwind: '$insightsConversation' },
     {
       $addFields: {
+        insightsAgentId: chatAgent('insightsConversation.'),
         insightsOwnerMatches: {
           $eq: [
             { $convert: { input: '$user', to: 'string', onError: null, onNull: null } },
@@ -378,13 +354,164 @@ function scopedTransactions(
         ...joinedTenantMatch(tenantId),
         insightsOwnerMatches: true,
         'insightsConversation.isTemporary': { $ne: true },
-        $or: [
-          { 'insightsConversation.initial_agent_id': { $in: agentIds } },
-          {
-            'insightsConversation.initial_agent_id': { $exists: false },
-            'insightsConversation.agent_id': { $in: agentIds },
-          },
+        $or: [{ agentId: { $in: agentIds } }, { insightsAgentId: { $in: agentIds } }],
+      },
+    },
+  ];
+}
+
+/** Collapse ordinary spend by model before looking up answers. A single response can
+ * span multiple billed calls or models, so deduct its visible tokens only once. */
+function spendStages(
+  scope: InsightsScope,
+  agentIds: string[],
+  from: Date,
+  to: Date,
+  previousFrom: Date,
+  bucket: 'hour' | 'day',
+  timeZone: string,
+): PipelineStage[] {
+  const selected = scope === 'agents';
+  const root = '$insightsAgentId';
+  // A child thread can name its worker as owner, but its messages are never visible.
+  const thread = '$insightsConversation.subagentThread';
+  const child = { $or: [{ $eq: [thread, null] }, { $ne: [{ $ifNull: [thread, null] }, null] }] };
+  const delegated = {
+    $or: [
+      { $not: [{ $in: [root, agentIds] }] },
+      { $and: [child, { $in: ['$agentId', agentIds] }] },
+    ],
+  };
+  const amount = { $abs: { $ifNull: ['$rawAmount', 0] } };
+  const completion = { $eq: ['$tokenType', 'completion'] };
+  const current = { $gte: ['$createdAt', from] };
+  const response = {
+    $cond: [
+      {
+        $and: [
+          delegated,
+          completion,
+          { $ne: [{ $ifNull: ['$messageId', ''] }, ''] },
+          { $ne: [{ $ifNull: [root, ''] }, ''] },
+          { $not: [child] },
         ],
+      },
+      {
+        messageId: '$messageId',
+        user: '$insightsConversation.user',
+        tenant: '$tenantId',
+        conversation: '$conversationId',
+        agent: '$agentId',
+      },
+      null,
+    ],
+  };
+  const totals: PipelineStage = {
+    $group: {
+      _id: {
+        model: '$model',
+        current,
+        ...(selected && {
+          response,
+          date: { $cond: [delegated, bucketExpression(bucket, timeZone), null] },
+        }),
+      },
+      ...(selected && { delegated: { $sum: { $cond: [delegated, amount, 0] } } }),
+      promptTokens: { $sum: { $cond: [completion, 0, amount] } },
+      completionTokens: { $sum: { $cond: [completion, amount, 0] } },
+      cost: { $sum: { $abs: { $ifNull: ['$tokenValue', 0] } } },
+      calls: sumWhen(completion),
+    },
+  };
+  if (!selected) return [totals];
+  return [
+    totals,
+    {
+      $group: {
+        _id: { $ifNull: ['$_id.response', '$_id'] },
+        charges: { $push: '$$ROOT' },
+        delegated: { $sum: '$delegated' },
+      },
+    },
+    { $addFields: { response: { $ifNull: ['$_id.messageId', false] } } },
+    {
+      $lookup: {
+        from: 'messages',
+        localField: 'response',
+        foreignField: 'messageId',
+        as: 'answers',
+      },
+    },
+    {
+      $addFields: {
+        answer: {
+          $arrayElemAt: [
+            {
+              $filter: {
+                input: '$answers',
+                as: 'm',
+                cond: {
+                  $and: [
+                    { $eq: ['$$m.user', '$_id.user'] },
+                    { $eq: ['$$m.tenantId', '$_id.tenant'] },
+                    { $eq: ['$$m.conversationId', '$_id.conversation'] },
+                    { $eq: ['$$m.model', '$_id.agent'] },
+                    { $ne: ['$$m.isCreatedByUser', true] },
+                    { $ne: ['$$m.isTemporary', true] },
+                    { $gte: ['$$m.createdAt', previousFrom] },
+                    { $lte: ['$$m.createdAt', to] },
+                  ],
+                },
+              },
+            },
+            0,
+          ],
+        },
+      },
+    },
+    { $unwind: { path: '$charges', includeArrayIndex: 'index' } },
+    {
+      $group: {
+        // Collapse date pairs before collecting buckets. The number of entries
+        // per model depends on the window, never on the number of responses.
+        _id: {
+          model: '$charges._id.model',
+          current: '$charges._id.current',
+          date: '$charges._id.date',
+          answer: {
+            $cond: [
+              { $and: [{ $eq: ['$index', 0] }, { $gt: ['$answer.tokenCount', 0] }] },
+              {
+                current: { $gte: ['$answer.createdAt', from] },
+                date: bucketExpression(bucket, timeZone, '$answer.createdAt'),
+              },
+              null,
+            ],
+          },
+        },
+        promptTokens: { $sum: '$charges.promptTokens' },
+        completionTokens: { $sum: '$charges.completionTokens' },
+        cost: { $sum: '$charges.cost' },
+        calls: { $sum: '$charges.calls' },
+        tokens: { $sum: '$charges.delegated' },
+        overlap: { $sum: { $min: ['$delegated', { $ifNull: ['$answer.tokenCount', 0] }] } },
+      },
+    },
+    {
+      $group: {
+        _id: { model: '$_id.model', current: '$_id.current' },
+        promptTokens: { $sum: '$promptTokens' },
+        completionTokens: { $sum: '$completionTokens' },
+        cost: { $sum: '$cost' },
+        calls: { $sum: '$calls' },
+        buckets: {
+          $push: {
+            date: '$_id.date',
+            tokens: '$tokens',
+            answer: '$_id.answer',
+            overlap: '$overlap',
+          },
+        },
       },
     },
   ];
@@ -396,11 +523,11 @@ const tokenCount = { $ifNull: ['$tokenCount', 0] };
 const withMessages = { 'messages.0': { $exists: true } };
 const sumWhen = (condition: unknown) => ({ $sum: { $cond: [condition, 1, 0] } });
 
-function bucketExpression(bucket: 'hour' | 'day', timeZone: string) {
+function bucketExpression(bucket: 'hour' | 'day', timeZone: string, date = '$createdAt') {
   return {
     $dateToString: {
       format: bucket === 'hour' ? '%Y-%m-%dT%H' : '%Y-%m-%d',
-      date: '$createdAt',
+      date,
       timezone: timeZone,
     },
   };
@@ -566,18 +693,38 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     const churnedCutoff = new Date(to.getTime() - churnedUserWindowDays * dayMs);
     const churnedActivityFrom = new Date(from.getTime() - churnedUserWindowDays * dayMs);
 
-    const conversationMatch = await written(
-      {
-        ...tenant,
-        isTemporary: { $ne: true },
-        subagentThread: { $exists: false },
-        user: { $nin: [null, ''] },
-        createdAt: both,
-      },
-      scope,
-      agentIds,
-      options.tenantId,
-    );
+    // A selected worker typically owns few chats. Bound the candidate list and use the
+    // existing date scan for large catalogs. The join still validates every owner and root.
+    const [conversationMatch, roots] = await Promise.all([
+      written(
+        {
+          ...tenant,
+          isTemporary: { $ne: true },
+          subagentThread: { $exists: false },
+          user: { $nin: [null, ''] },
+          createdAt: both,
+        },
+        scope,
+        agentIds,
+        options.tenantId,
+      ),
+      scope === 'agents' && agentIds.length === 1
+        ? Conversation.aggregate<{ conversationId: string }>([
+            { $match: { ...tenant, isTemporary: { $ne: true }, ...agentChats(agentIds) } },
+            { $limit: recoveryBatch + 1 },
+            { $project: { _id: 0, conversationId: 1 } },
+          ])
+        : null,
+    ]);
+    const candidates =
+      roots && roots.length <= recoveryBatch
+        ? {
+            $or: [
+              { agentId: agentIds[0] },
+              { conversationId: { $in: roots.map((row) => row.conversationId) } },
+            ],
+          }
+        : {};
     /** The agents scope drops subagent threads through its conversation join; the whole
      *  deployment reads messages directly, so it tells threads apart by their reserved ids.
      *  Their spend still counts: that work was paid for. */
@@ -687,39 +834,23 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
           },
         },
       ]),
-      Transaction.aggregate<SpendRow>([
-        ...scopedTransactions(
-          { ...tenant, tokenType: { $in: ['prompt', 'completion'] }, createdAt: both },
-          scope,
-          agentIds,
-          options.tenantId,
-        ),
-        {
-          $group: {
-            _id: { model: '$model', current: isCurrent },
-            promptTokens: {
-              $sum: {
-                $cond: [
-                  { $eq: ['$tokenType', 'prompt'] },
-                  { $abs: { $ifNull: ['$rawAmount', 0] } },
-                  0,
-                ],
-              },
+      Transaction.aggregate<SpendRow>(
+        [
+          ...scopedTransactions(
+            {
+              ...tenant,
+              ...candidates,
+              tokenType: { $in: ['prompt', 'completion'] },
+              createdAt: both,
             },
-            completionTokens: {
-              $sum: {
-                $cond: [
-                  { $eq: ['$tokenType', 'completion'] },
-                  { $abs: { $ifNull: ['$rawAmount', 0] } },
-                  0,
-                ],
-              },
-            },
-            cost: { $sum: { $abs: { $ifNull: ['$tokenValue', 0] } } },
-            calls: sumWhen({ $eq: ['$tokenType', 'completion'] }),
-          },
-        },
-      ]),
+            scope,
+            agentIds,
+            options.tenantId,
+          ),
+          ...spendStages(scope, agentIds, from, to, previousFrom, bucket, timeZone),
+        ],
+        { allowDiskUse: true },
+      ),
       scope === 'all'
         ? Promise.all([
             User.countDocuments({ ...tenant, createdAt: current }),
@@ -800,6 +931,14 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         messages: row.messages,
         totalTokens: row.totalTokens,
       });
+    }
+    // Charges belong to their billing dates. Remove the visible answer once
+    // from its save date, even across a window boundary.
+    for (const { _id, buckets } of spendRows) {
+      for (const { date, tokens, answer, overlap } of buckets ?? []) {
+        if (date) into({ date, current: _id.current }).totalTokens += tokens;
+        if (answer) into(answer).totalTokens -= overlap;
+      }
     }
     const ordered = (line: Map<string, TInsightsPoint>) =>
       [...line.values()].sort((a, b) => a.date.localeCompare(b.date));

@@ -401,6 +401,12 @@ describe('tool results', () => {
         misses: [{ field: 'timeout', count: 1, days: [now] }],
       },
     ]);
+    const selected = await getUsageCalls({
+      ...report,
+      agentId: 'agent_caller',
+      configured: ['Unrelated'],
+    });
+    expect(selected.servers).toEqual(['Data_mcp_Warehouse']);
     // Neither an agent nor a server of another tenant is named.
     expect(rest).toEqual({
       agents: new Map([['agent_caller', 'Support helper']]),
@@ -457,4 +463,109 @@ describe('tool results', () => {
     expect(await getUsageSince(tenantId, today, 'call')).toBeNull();
     expect(await getUsageSince(tenantId, today)).toEqual(new Date('2099-12-20'));
   });
+});
+
+it('ranks only calls belonging to the selected agent without inventing a user count', async () => {
+  const { getToolResults, getUsageCalls } = createUsageMethods(mongoose);
+  const call = {
+    ...use,
+    at: now,
+    kind: 'call',
+    agentId: 'agent_a',
+    itemId: 'search',
+    cause: 'failed',
+    fault: 'auth',
+  } as const;
+  await recordItemUsage(
+    call,
+    { ...call, agentId: 'agent_ab', itemId: 'private' },
+    { ...call, agentId: undefined, itemId: 'anonymous' },
+    { ...call, tenantId: 'two', itemId: 'foreign' },
+    { ...call, itemId: 'subagent' },
+    { ...use, at: now, kind: 'tool', itemId: 'global' },
+  );
+  const window = {
+    tenantId: 'one',
+    agentId: 'agent_a',
+    start: now,
+    end: new Date('2100-01-02'),
+    now,
+  };
+  const page = await getToolResults({ ...window, limit: 1, order: 'count', page: 1 });
+  expect(page).toMatchObject({
+    items: [{ name: 'search', failed: 1, users: null }],
+    hasMore: false,
+  });
+  const { calls } = await getUsageCalls({ ...window, configured: [] });
+  expect(calls).toMatchObject([
+    { agentId: 'agent_a', tool: 'search', misses: [{ field: 'auth', count: 1 }] },
+  ]);
+});
+
+it('distinguishes retained activity, calls without runs, pre-collection chats and no history', async () => {
+  const { getUsageSections, updateUsageCoverage } = createUsageMethods(mongoose);
+  const scope = {
+    tenantId: 'history',
+    agentId: 'agent_history',
+    start: now,
+    end: new Date('2100-01-02'),
+    now,
+    configured: [],
+    limit: 5,
+  };
+  const read = async () => (await getUsageSections(scope))[0];
+  await updateUsageCoverage(scope.tenantId, now, 90);
+  expect((await read()).empty).toBe('unavailable');
+  const run = { ...use, tenantId: scope.tenantId, kind: 'agent', itemId: scope.agentId } as const;
+  await recordItemUsage({ ...run, at: new Date('2099-12-01'), retentionDays: 7 });
+  // Once the worker's run has expired there may be no written thread left.
+  expect((await read()).empty).toBe('unavailable');
+  await mongoose.models.Conversation.collection.insertOne({
+    user: 'one',
+    tenantId: scope.tenantId,
+    agent_id: scope.agentId,
+    messages: [new mongoose.Types.ObjectId()],
+    createdAt: new Date('2099-01-01'),
+    updatedAt: now, // A rename today does not date the agent's work.
+    conversationId: 'older',
+    subagentThread: { parentConversationId: 'private' },
+  });
+  expect((await read()).empty).toBe('older');
+  await recordItemUsage({ ...run, at: new Date('2099-12-31') });
+  expect((await read()).empty).toBe('outside');
+  await recordItemUsage({
+    ...run,
+    at: now,
+    kind: 'call',
+    itemId: 'search',
+    agentId: scope.agentId,
+  });
+  expect((await read()).empty).toBeUndefined();
+  await recordItemUsage({ ...run, at: now, failed: true });
+  expect(await read()).toMatchObject({ kind: 'agent', uses: 1, failed: 1 });
+});
+
+it('recognizes activity outside retention after recording began', async () => {
+  const { getUsageSections, updateUsageCoverage } = createUsageMethods(mongoose);
+  const tenantId = 'short';
+  const agentId = 'agent_expired';
+  await updateUsageCoverage(tenantId, new Date('2099-01-01'), 7);
+  await mongoose.models.Conversation.collection.insertOne({
+    tenantId,
+    agent_id: agentId,
+    user: 'one',
+    messages: [new mongoose.Types.ObjectId()],
+    createdAt: new Date('2099-12-22'),
+    conversationId: 'expired',
+  });
+  const [section] = await getUsageSections({
+    tenantId,
+    agentId,
+    start: new Date('2099-12-01'),
+    end: new Date('2100-01-02'),
+    now,
+    configured: [],
+    limit: 5,
+  });
+  expect(section.empty).toBe('expired');
 });

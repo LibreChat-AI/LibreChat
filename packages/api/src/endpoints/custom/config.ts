@@ -250,6 +250,7 @@ export function loadCustomEndpointsConfig(
 
       customEndpointsConfig[name] = {
         type: EModelEndpoint.custom,
+        provider,
         userProvide: isUserProvided(resolvedApiKey) || userProvideURL,
         userProvideURL,
         customParams: resolvedCustomParams,

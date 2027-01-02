@@ -34,7 +34,8 @@
  *
  * Flags: --staged, --full, --fast, --only <ids>, --skip <ids>, --concurrency <n>,
  * --serial, --verbose, --list. Check ids: eslint, prettier, imports, eslint-config, json,
- * suppressions, css-colors, error-cards, casing, circular-deps, typecheck, config-tests, i18n, depcheck.
+ * suppressions, css-colors, error-cards, casing, guard-specs, circular-deps, typecheck,
+ * config-tests, i18n, depcheck.
  */
 
 import { fileURLToPath } from 'node:url';
@@ -174,6 +175,20 @@ const FILTERS = {
   /** Any added or renamed path can collide with a tracked one on a file system that ignores case.
    *  CI runs this check in the Repository Safety workflow, which has no path filter. */
   casing: ['**'],
+  /** The specs guard-specs.test.mjs scans, the list and the workflows it compares them with.
+   *  CI runs it in the backend and frontend review workflows. */
+  guard_specs: [
+    'api/**.spec.*',
+    'api/**.test.*',
+    'client/**.spec.*',
+    'client/**.test.*',
+    'packages/**.spec.*',
+    'packages/**.test.*',
+    '.github/guard-specs.json',
+    '.github/scripts/guard-specs*.mjs',
+    '.github/workflows/backend-review.yml',
+    '.github/workflows/frontend-review.yml',
+  ],
   // Mirrors the Backend Unit Tests workflow, which owns both of these jobs.
   circular_deps: [
     'api/**',
@@ -2072,6 +2087,14 @@ function checkCasing(context: CheckContext): CheckOutcome {
   };
 }
 
+// --------------------------------------------------------------- guard spec list
+
+async function checkGuardSpecs(): Promise<CheckOutcome> {
+  const args = ['--test', resolve(ROOT, '.github/scripts/guard-specs.test.mjs')];
+  const result = await runCommandAsync({ command: process.execPath, args }, []);
+  return { ok: result.status === 0, output: result.output };
+}
+
 // --------------------------------------------------------------- circular dependencies
 
 async function findCircularDependencies(): Promise<CheckOutcome> {
@@ -2463,6 +2486,13 @@ const CHECKS: Check[] = [
     run: checkErrorCards,
   },
   { id: 'casing', title: 'Path casing', tier: 'fast', group: 'casing', run: checkCasing },
+  {
+    id: 'guard-specs',
+    title: 'Guard spec list',
+    tier: 'fast',
+    group: 'guard_specs',
+    run: checkGuardSpecs,
+  },
   {
     id: 'circular-deps',
     title: 'Circular dependencies',

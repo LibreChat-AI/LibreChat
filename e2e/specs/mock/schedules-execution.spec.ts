@@ -50,6 +50,8 @@ async function ensureAgent(page: Page, token: string, tools: string[] = []): Pro
   return agent;
 }
 
+const created: Array<{ id: string; token: string }> = [];
+
 async function createSchedule(
   page: Page,
   token: string,
@@ -62,6 +64,7 @@ async function createSchedule(
     body,
   });
   expect(schedule.id).toBeTruthy();
+  created.push({ id: schedule.id, token });
   return schedule;
 }
 
@@ -128,6 +131,17 @@ const scheduleBody = (agentId: string, over: Record<string, unknown> = {}) => ({
 });
 
 test.describe('scheduled chat execution', () => {
+  /** Every spec of a shard shares one person, whose number of schedules is limited. */
+  test.afterEach(async ({ request }) => {
+    for (const { id, token } of created.splice(0)) {
+      const response = await request.delete(`/api/schedules/${id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      // A test may have deleted its own schedule already.
+      expect([200, 202, 404]).toContain(response.status());
+    }
+  });
+
   /**
    * Run Now is the one path that dispatches a real generation on demand, so it is
    * where a broken loopback URL, a rejected fire token, or a lost schedule identity

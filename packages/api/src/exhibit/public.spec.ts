@@ -315,7 +315,7 @@ describe('opening a public link', () => {
       reader.id,
     );
     const artifact = { _id: new mongoose.Types.ObjectId(resource), artifactId: id };
-    const isMarked = async () => (await links.among(configNow(), [artifact])).has(id);
+    const isMarked = async () => (await links.among([artifact])).has(id);
     const seen = async () =>
       unwrap(await links.get({ user: reader, config: configNow() }, id))?.isBlocked;
     expect([await isMarked(), await seen()]).toEqual([true, undefined]);
@@ -456,12 +456,18 @@ describe('managing a public link', () => {
     expect(events).toEqual([]);
   });
 
+  it('checks archived links under the settings of the publisher', async () => {
+    const { id, resource } = await share();
+    await db.setArtifactArchived(id, true);
+    const made = [{ artifactId: id, _id: new mongoose.Types.ObjectId(resource) }];
+    expect(await links.among(made)).toEqual(new Set([id]));
+  });
+
   it('is named among other artifacts until it ends or links are switched off', async () => {
     const { id, owner, resource } = await share();
     const plain = await make(owner);
     const among = () =>
       links.among(
-        configNow(),
         [{ id, resource }, plain].map((made) => ({
           artifactId: made.id,
           _id: new mongoose.Types.ObjectId(made.resource),
@@ -495,7 +501,7 @@ describe('managing a public link', () => {
       jest.spyOn(db, 'getUserPrincipals'),
       jest.spyOn(db, 'getEffectivePermissionsForResources'),
     ];
-    expect((await links.among(configNow(), made)).size).toBe(6);
+    expect((await links.among(made)).size).toBe(6);
     expect(reads.map(({ mock }) => mock.calls.length)).toEqual([1, 1, 2, 2]);
   });
 

@@ -51,11 +51,11 @@ export function useEventSubscriptions(agentId?: string) {
  * Every event subscription the caller owns, across their agents, with what the deployment says
  * of them (the actor rules it can decide, whether it fills in placeholders).
  */
-export function useAllEventSubscriptions(enabled = true) {
+export function useAllEventSubscriptions(enabled = true, refetchOnWindowFocus = false) {
   return useQuery<SubscriptionsResponse>(
     [QueryKeys.agentEventSubscriptions, null],
     () => dataService.getAgentEventSubscriptions(),
-    { enabled, retry: false, refetchOnWindowFocus: false },
+    { enabled, retry: false, refetchOnWindowFocus },
   );
 }
 
@@ -478,13 +478,14 @@ export function useEventConnectionUsage(id: string, enabled = true) {
 
 /** Everything a change to a connection can make stale. */
 export function refreshConnections(queryClient: QueryClient) {
-  void queryClient.invalidateQueries([QueryKeys.agentEventSetupConnections]);
+  const setup = queryClient.invalidateQueries([QueryKeys.agentEventSetupConnections]);
   void queryClient.invalidateQueries([QueryKeys.agentEventSources]);
   // The picker in the Events panel, and what each subscription and watch can still do.
   void queryClient.invalidateQueries([QueryKeys.agentEventConnections]);
   void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions]);
   void queryClient.invalidateQueries([QueryKeys.agentEventWatches]);
   void queryClient.invalidateQueries([QueryKeys.agentEventConnectionUsage]);
+  return setup;
 }
 
 /**
@@ -522,7 +523,7 @@ export function useEventBind(payload: ConnectionBindRequest | undefined, id: num
 
 export function useEventSetupMutations() {
   const queryClient = useQueryClient();
-  const refresh = () => refreshConnections(queryClient);
+  const refresh = () => void refreshConnections(queryClient);
   const install = useMutation([MutationKeys.startAgentEventInstall], (provider: InstallProvider) =>
     dataService.startAgentEventInstall({ provider }),
   );
@@ -546,7 +547,7 @@ export function useEventSetupMutations() {
  */
 export function useEventTokenMutations() {
   const queryClient = useQueryClient();
-  const refresh = () => refreshConnections(queryClient);
+  const refresh = () => void refreshConnections(queryClient);
   const create = useMutation(
     [MutationKeys.createAgentEventToken],
     (payload: ConnectionTokenRequest) => dataService.createAgentEventTokenConnection(payload),
@@ -595,7 +596,7 @@ const SECRET_KEYS = [MutationKeys.createAgentEventSource, MutationKeys.rotateAge
  */
 export function useEventSourceMutations() {
   const queryClient = useQueryClient();
-  const refresh = () => refreshConnections(queryClient);
+  const refresh = () => void refreshConnections(queryClient);
   const once = { onSettled: refresh, cacheTime: 0 };
   const create = useMutation(
     [MutationKeys.createAgentEventSource],

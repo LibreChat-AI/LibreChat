@@ -61,6 +61,21 @@ export interface SharedLinkRules {
 const runWithTenant = <T>(tenantId: string | undefined, fn: () => Promise<T>): Promise<T> =>
   tenantId ? tenantStorage.run({ tenantId }, fn) : runAsSystem(fn);
 
+/**
+ * A public grant takes precedence even for a named reader. When checking a
+ * prospective audience, the grant lookup asks about any reader besides the owner.
+ */
+export async function canReadChat(
+  isPublic: boolean,
+  signedIn: boolean,
+  hasGrant: (permission: PermissionBits) => Promise<boolean>,
+): Promise<boolean> {
+  if (isPublic) {
+    return signedIn || isEnabled(process.env.ALLOW_SHARED_LINKS_PUBLIC);
+  }
+  return signedIn && hasGrant(PermissionBits.VIEW);
+}
+
 /** The one access rule for chat links. The routes and the artifacts in a shared chat use it. */
 export function createSharedLinkRules(deps: SharedLinkAccessDeps): SharedLinkRules {
   const { mongoose: mg } = deps;
@@ -101,28 +116,24 @@ export function createSharedLinkRules(deps: SharedLinkAccessDeps): SharedLinkRul
         await autoMigrateLegacyLink(found);
       }
 
-      if (await isPublic(resourceId)) {
-        return reader || isEnabled(process.env.ALLOW_SHARED_LINKS_PUBLIC)
-          ? { ok: true, share: found, isPublic: true }
-          : refuse(401, 'Authentication required');
-      }
-
-      const userId = reader?.id;
-      if (!reader || !userId) {
-        return refuse(401, 'Authentication required');
-      }
-
-      const hasAccess = await aclService.checkPermission({
-        userId,
-        // Trust the viewer's role only for a same-tenant view, comparing the share
-        // tenant to the user's own tenantId (the ALS context is absent on cookie-auth
-        // file requests). null suppresses the ROLE principal for cross-tenant views.
-        role: found.tenantId === reader.tenantId ? reader.role : null,
-        resourceType: ResourceType.SHARED_LINK,
-        resourceId,
-        requiredPermission: PermissionBits.VIEW,
+      const everyone = await isPublic(resourceId);
+      const allowed = await canReadChat(everyone, !!reader, async (requiredPermission) => {
+        if (!reader?.id) {
+          return false;
+        }
+        return aclService.checkPermission({
+          userId: reader.id,
+          // A role applies only within the reader's own tenant, even without an ALS context.
+          role: found.tenantId === reader.tenantId ? reader.role : null,
+          resourceType: ResourceType.SHARED_LINK,
+          resourceId,
+          requiredPermission,
+        });
       });
-      return hasAccess ? { ok: true, share: found, isPublic: false } : refuse(403);
+      if (!allowed) {
+        return reader?.id ? refuse(403) : refuse(401, 'Authentication required');
+      }
+      return { ok: true, share: found, isPublic: everyone };
     });
   }
 

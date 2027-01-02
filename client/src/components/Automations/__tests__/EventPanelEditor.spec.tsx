@@ -265,6 +265,50 @@ function renderEditor(props: Partial<Parameters<typeof EventPanelEditor>[0]> = {
 }
 
 describe('eventForm pure helpers', () => {
+  it('leaves stored provider filters, grouping, replies and delays unchanged together', () => {
+    for (const provider of ['github', 'linear', 'webhook'] as const) {
+      const shape = SUBSCRIPTION_SHAPES[provider];
+      for (const by of shape.groups ?? []) {
+        for (const actors of shape.actors) {
+          for (let mask = 0; mask < 2 ** shape.filters.length; mask++) {
+            const dimensions = shape.filters.filter((_, index) => mask & (1 << index));
+            const filters = Object.fromEntries(
+              dimensions.map((key) => [key, key === 'labels' ? ['a,b', 'c'] : ['bike/shop']]),
+            );
+            const text = Object.fromEntries(
+              dimensions.map((key) => [key, filters[key].join(', ')]),
+            );
+            for (const only of shape.watch ? [true, false, undefined] : [undefined]) {
+              for (const ms of shape.window ? [undefined, 0, 1501] : [undefined]) {
+                for (const reply of shape.reply ? [true, false] : [false]) {
+                  const current: Subscription = {
+                    ...existingSub,
+                    actors,
+                    group: { by, only },
+                    filters: mask ? filters : undefined,
+                    watch: only === true,
+                    bots: shape.bots,
+                    window: ms == null ? undefined : { ms },
+                    after: reply ? [{ kind: 'reply' }] : undefined,
+                  };
+                  const patch = changes(current, {
+                    ...current,
+                    filters: filtersFrom(text, shape.filters, current.filters),
+                    group: groupFrom(shape.groups, undefined, only === true, current),
+                    after: afterFrom(shape.reply, reply, current),
+                    window: windowFrom(seconds(current.window), current.window) ?? null,
+                    when: null,
+                  });
+                  expect(patch).toBeNull();
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
   it('preserves stored filter values, window parsing, actor rules, grouping, reply, and diffing', () => {
     expect(seconds({ ms: 1500 })).toBe('1.5');
     expect(windowFrom('1.5')).toEqual({ ms: 1500 });

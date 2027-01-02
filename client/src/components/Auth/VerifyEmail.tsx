@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { Button, Spinner } from '@librechat/client';
 import { Check, Clock, Mail, MailX } from 'lucide-react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
@@ -10,7 +10,7 @@ import {
   useResendVerificationEmail,
   useConfirmEmailChangeMutation,
 } from '~/data-provider';
-import { getResponseErrorCode } from '~/utils';
+import { getResponseErrorCode, manualLoginPath } from '~/utils';
 import { useLocalize } from '~/hooks';
 import AuthStatus from './Status';
 import AuthShell from './Shell';
@@ -39,17 +39,33 @@ function VerifyEmail() {
   const userId = useMemo(() => params.get('userId') || '', [params]);
   const isEmailChange = useMemo(() => params.get('type') === 'email-change', [params]);
 
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        clearInterval(timerRef.current);
+      }
+    },
+    [],
+  );
+
   const countdownRedirect = useCallback(() => {
-    setCountdown(3);
-    const timer = setInterval(() => {
-      setCountdown((prevCountdown) => {
-        if (prevCountdown <= 1) {
-          clearInterval(timer);
-          navigate('/c/new', { replace: true });
-          return 0;
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+    }
+    let remaining = 3;
+    setCountdown(remaining);
+    timerRef.current = setInterval(() => {
+      remaining -= 1;
+      setCountdown(remaining);
+      if (remaining <= 0) {
+        if (timerRef.current !== null) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
         }
-        return prevCountdown - 1;
-      });
+        navigate(manualLoginPath(), { replace: true });
+      }
     }, 1000);
   }, [navigate]);
 
@@ -208,7 +224,7 @@ function VerifyEmail() {
       >
         {retryable && actionButton('com_auth_try_again', retryVerification)}
         {verifyEmailMutation.isSuccess &&
-          actionButton('com_auth_continue', () => navigate('/c/new', { replace: true }))}
+          actionButton('com_auth_continue', () => navigate(manualLoginPath(), { replace: true }))}
         {canResend &&
           !redirecting &&
           actionButton(

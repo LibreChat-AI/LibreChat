@@ -1,8 +1,18 @@
 import { useId, useState } from 'react';
-import { Webhook } from 'lucide-react';
-import { EmptyState, Alert, Input, Label, Button, Spinner } from '@librechat/client';
+import { Webhook, ExternalLink } from 'lucide-react';
 import { CONNECTION_NAME_MAX_LENGTH, CONNECTION_TOKEN_MAX_LENGTH } from 'librechat-data-provider';
+import {
+  EmptyState,
+  Alert,
+  Input,
+  SecretInput,
+  Label,
+  Button,
+  Spinner,
+  InfoHoverCard,
+} from '@librechat/client';
 import type { ConnectionHook, ConnectionHookError } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useEventTokenMutations } from '~/data-provider/Events';
 import { setupErrorLabel } from './errors';
@@ -21,7 +31,10 @@ const hookErrors: Record<ConnectionHookError, TranslationKeys> = {
  * Adding a GitHub token connection of the caller's own. The token is typed, sent once and
  * cleared from the field and the mutation as soon as the server answers; it is never shown back.
  */
-export default function Tokens() {
+export default function Tokens({
+  cancel,
+  onAdded,
+}: { cancel?: ReactNode; onAdded?: () => void } = {}) {
   const localize = useLocalize();
   const id = useId();
   const { create, forget } = useEventTokenMutations();
@@ -42,6 +55,7 @@ export default function Tokens() {
           setToken('');
           setName('');
           setAdded(connection.account.name);
+          onAdded?.();
         },
         onError: (error) => setFailure(error),
         // Whatever the answer, the token is not kept in the mutation once it settles.
@@ -56,22 +70,32 @@ export default function Tokens() {
       className="flex flex-col gap-2"
       data-testid="event-token-connect"
     >
-      <p className="text-text-secondary text-xs">{localize('com_ui_events_token_hint')}</p>
       <form
         className="flex flex-col gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           // A submit carries through the portal to any form around the dialog.
           event.stopPropagation();
-          add();
+          if (token.trim() && !create.isLoading) add();
         }}
       >
-        <Label htmlFor={`${id}-token`} className="text-xs">
-          {localize('com_ui_events_token_field')}
-        </Label>
-        <Input
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor={`${id}-token`} variant="field" className="w-auto">
+            {localize('com_ui_events_token_field')}
+          </Label>
+          <Button variant="link" size="bare" asChild>
+            <a
+              href="https://github.com/settings/personal-access-tokens/new?repository_hooks=write"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {localize('com_ui_github_create')}
+              <ExternalLink className="size-3" aria-hidden />
+            </a>
+          </Button>
+        </div>
+        <SecretInput
           id={`${id}-token`}
-          type="password"
           autoComplete="off"
           spellCheck={false}
           value={token}
@@ -79,24 +103,33 @@ export default function Tokens() {
           disabled={create.isLoading}
           onChange={(event) => setToken(event.target.value)}
         />
-        <Label htmlFor={`${id}-name`} className="text-xs">
+        <div className="text-text-secondary flex items-center gap-1 text-xs">
+          {localize('com_ui_github_hooks')}
+          <InfoHoverCard text={localize('com_ui_events_token_hint')} />
+        </div>
+        <Label htmlFor={`${id}-name`} variant="field" className="mt-2">
           {localize('com_ui_events_token_name')}
         </Label>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            id={`${id}-name`}
-            value={name}
-            maxLength={CONNECTION_NAME_MAX_LENGTH}
-            className="min-w-0 flex-1"
-            disabled={create.isLoading}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <Button type="submit" disabled={create.isLoading || token.trim() === ''}>
-            {create.isLoading ? (
-              <Spinner className="size-4" />
-            ) : (
-              localize('com_ui_events_token_add')
-            )}
+
+        <Input
+          id={`${id}-name`}
+          placeholder={localize('com_ui_github_token_name_hint')}
+          value={name}
+          maxLength={CONNECTION_NAME_MAX_LENGTH}
+          className="min-w-0 flex-1"
+          disabled={create.isLoading}
+          onChange={(event) => setName(event.target.value)}
+        />
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          {cancel && <fieldset disabled={create.isLoading}>{cancel}</fieldset>}
+          <Button
+            variant="submit"
+            className="ms-auto"
+            type="submit"
+            disabled={create.isLoading || token.trim() === ''}
+          >
+            {create.isLoading && <Spinner className="size-4" aria-hidden />}
+            {localize(cancel ? 'com_ui_github_add_token' : 'com_ui_events_token_add')}
           </Button>
         </div>
       </form>

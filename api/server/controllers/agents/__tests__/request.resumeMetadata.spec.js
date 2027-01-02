@@ -302,6 +302,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
   buildGenerationStartedResponse: (...args) =>
     jest.requireActual('@librechat/api').buildGenerationStartedResponse(...args),
+  deriveNewConversationId: jest.requireActual('@librechat/api').deriveNewConversationId,
+  cancelledStart: jest.requireActual('@librechat/api').cancelledStart,
   isAnswerEdit: (...args) => jest.requireActual('@librechat/api').isAnswerEdit(...args),
   describeCreatedTurn: (...args) =>
     jest.requireActual('@librechat/api').describeCreatedTurn(...args),
@@ -315,6 +317,8 @@ jest.mock('@librechat/api', () => ({
   persistPausedUserMessage: (...args) =>
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
+  providerBlockFields: jest.requireActual('@librechat/api').providerBlockFields,
+  readReusableActorContext: jest.requireActual('@librechat/api').readReusableActorContext,
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   withContextAnchorRead: jest.requireActual('@librechat/api').withContextAnchorRead,
   withInputModel: jest.requireActual('@librechat/api').withInputModel,
@@ -323,6 +327,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
   getUserFacingGenerationError: (...args) =>
     jest.requireActual('@librechat/api').getUserFacingGenerationError(...args),
+  getPauseSaveErrorText: (...args) =>
+    jest.requireActual('@librechat/api').getPauseSaveErrorText(...args),
   stampPreliminaryPrivateTextMessage: (_req, message) => message,
   getSteerRecoveryFailure: jest.requireActual(
     '../../../../../packages/api/src/stream/SteerRecovery',
@@ -4302,7 +4308,11 @@ describe('ResumableAgentController resume metadata', () => {
     expect(failArgs).toEqual([
       'conversation-123',
       'action-paused-save-fails',
-      userSaveError.message,
+      JSON.stringify({
+        type: 'host_error',
+        code: 'pause_save_failed',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
       1000,
     ]);
     expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();
@@ -4313,6 +4323,71 @@ describe('ResumableAgentController resume metadata', () => {
       undefined,
       { checkpointNamespace: '1000' },
     );
+  });
+
+  it('sends a fixed host sentence instead of the raw error message when pause persistence fails', async () => {
+    const userMessage = {
+      messageId: 'pause-raw-user-msg',
+      parentMessageId: 'parent-msg',
+      conversationId: 'conversation-123',
+      text: 'Pause before approval.',
+    };
+    mockSaveMessage.mockRejectedValueOnce(new Error('connect ECONNREFUSED 10.0.0.5:27017'));
+    let signalPauseFailed;
+    const pauseFailed = new Promise((resolve) => {
+      signalPauseFailed = resolve;
+    });
+    mockGenerationJobManager.failPausePersistence.mockImplementation(async (...args) => {
+      signalPauseFailed(args);
+      return true;
+    });
+    const client = {
+      options: {},
+      pendingApproval: { actionId: 'action-paused-save-raw-error' },
+      skipSaveUserMessage: false,
+      sendMessage: jest.fn(async (_text, options) => {
+        options.onStart(userMessage, 'response-msg');
+        return {
+          messageId: 'response-msg',
+          databasePromise: Promise.resolve({
+            conversation: { conversationId: 'conversation-123' },
+          }),
+        };
+      }),
+    };
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: userMessage.text,
+        messageId: userMessage.messageId,
+        parentMessageId: userMessage.parentMessageId,
+        conversationId: 'conversation-123',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config: {},
+    };
+
+    await AgentController(
+      req,
+      createResumableResponse(),
+      jest.fn(),
+      jest.fn().mockResolvedValue({ client }),
+      null,
+    );
+    const failArgs = await pauseFailed;
+    await nextTick();
+
+    expect(failArgs).toEqual([
+      'conversation-123',
+      'action-paused-save-raw-error',
+      JSON.stringify({
+        type: 'host_error',
+        code: 'pause_save_failed',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
+      1000,
+    ]);
+    expect(failArgs[2]).not.toContain('ECONNREFUSED');
   });
 
   it('fails the pause when a normal user-row retry resolves without a durable row', async () => {
@@ -4375,7 +4450,11 @@ describe('ResumableAgentController resume metadata', () => {
     expect(failArgs).toEqual([
       'conversation-123',
       'action-normal-user-falsy',
-      'User message could not be persisted before HITL pause',
+      JSON.stringify({
+        type: 'host_error',
+        code: 'pause_save_failed',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
       1000,
     ]);
     expect(mockSaveMessage).toHaveBeenCalledTimes(1);
@@ -4384,88 +4463,81 @@ describe('ResumableAgentController resume metadata', () => {
   });
 
   it.each([
-    [
-      'message row',
-      { message: undefined, conversation: { conversationId: 'conversation-123' } },
-      'User message could not be persisted before HITL pause',
-    ],
-    [
-      'conversation row',
-      { message: { messageId: 'user-msg' }, conversation: undefined },
-      'Conversation could not be persisted before HITL pause',
-    ],
-  ])(
-    'fails the pause when the BaseClient retry returns no %s',
-    async (_label, retryResult, expectedError) => {
-      const userMessage = {
-        messageId: 'user-msg',
-        parentMessageId: 'parent-msg',
+    ['message row', { message: undefined, conversation: { conversationId: 'conversation-123' } }],
+    ['conversation row', { message: { messageId: 'user-msg' }, conversation: undefined }],
+  ])('fails the pause when the BaseClient retry returns no %s', async (_label, retryResult) => {
+    const userMessage = {
+      messageId: 'user-msg',
+      parentMessageId: 'parent-msg',
+      conversationId: 'conversation-123',
+      text: 'Repair the whole user turn before approval.',
+    };
+    let signalPauseFailed;
+    const pauseFailed = new Promise((resolve) => {
+      signalPauseFailed = resolve;
+    });
+    mockGenerationJobManager.failPausePersistence.mockImplementation(async (...args) => {
+      signalPauseFailed(args);
+      return true;
+    });
+    const client = {
+      options: {},
+      pendingApproval: { actionId: 'action-base-client-retry-falsy' },
+      skipSaveUserMessage: false,
+      skipSaveConvo: false,
+      getSaveOptions: jest.fn(() => ({ endpoint: 'agents' })),
+      saveMessageToDatabase: jest.fn().mockResolvedValue(retryResult),
+      sendMessage: jest.fn(async (_text, options) => {
+        options.onStart(userMessage, 'response-msg');
+        return {
+          messageId: 'response-msg',
+          databasePromise: Promise.resolve({
+            conversation: { conversationId: 'conversation-123' },
+          }),
+        };
+      }),
+    };
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: userMessage.text,
+        messageId: userMessage.messageId,
+        parentMessageId: userMessage.parentMessageId,
         conversationId: 'conversation-123',
-        text: 'Repair the whole user turn before approval.',
-      };
-      let signalPauseFailed;
-      const pauseFailed = new Promise((resolve) => {
-        signalPauseFailed = resolve;
-      });
-      mockGenerationJobManager.failPausePersistence.mockImplementation(async (...args) => {
-        signalPauseFailed(args);
-        return true;
-      });
-      const client = {
-        options: {},
-        pendingApproval: { actionId: 'action-base-client-retry-falsy' },
-        skipSaveUserMessage: false,
-        skipSaveConvo: false,
-        getSaveOptions: jest.fn(() => ({ endpoint: 'agents' })),
-        saveMessageToDatabase: jest.fn().mockResolvedValue(retryResult),
-        sendMessage: jest.fn(async (_text, options) => {
-          options.onStart(userMessage, 'response-msg');
-          return {
-            messageId: 'response-msg',
-            databasePromise: Promise.resolve({
-              conversation: { conversationId: 'conversation-123' },
-            }),
-          };
-        }),
-      };
-      const req = {
-        user: { id: 'user-123' },
-        body: {
-          text: userMessage.text,
-          messageId: userMessage.messageId,
-          parentMessageId: userMessage.parentMessageId,
-          conversationId: 'conversation-123',
-          endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
-        },
-        config: {},
-      };
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config: {},
+    };
 
-      await AgentController(
-        req,
-        createResumableResponse(),
-        jest.fn(),
-        jest.fn().mockResolvedValue({ client }),
-        null,
-      );
-      const failArgs = await pauseFailed;
-      await nextTick();
+    await AgentController(
+      req,
+      createResumableResponse(),
+      jest.fn(),
+      jest.fn().mockResolvedValue({ client }),
+      null,
+    );
+    const failArgs = await pauseFailed;
+    await nextTick();
 
-      expect(client.saveMessageToDatabase).toHaveBeenCalledWith(
-        userMessage,
-        { endpoint: 'agents' },
-        'user-123',
-      );
-      expect(failArgs).toEqual([
-        'conversation-123',
-        'action-base-client-retry-falsy',
-        expectedError,
-        1000,
-      ]);
-      expect(mockSaveMessage).not.toHaveBeenCalled();
-      expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();
-      expect(mockGenerationJobManager.completeJob).not.toHaveBeenCalled();
-    },
-  );
+    expect(client.saveMessageToDatabase).toHaveBeenCalledWith(
+      userMessage,
+      { endpoint: 'agents' },
+      'user-123',
+    );
+    expect(failArgs).toEqual([
+      'conversation-123',
+      'action-base-client-retry-falsy',
+      JSON.stringify({
+        type: 'host_error',
+        code: 'pause_save_failed',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
+      1000,
+    ]);
+    expect(mockSaveMessage).not.toHaveBeenCalled();
+    expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();
+    expect(mockGenerationJobManager.completeJob).not.toHaveBeenCalled();
+  });
 
   it('verifies a reused protected parent without rewriting it when an edited reply pauses', async () => {
     const userMessage = {
@@ -4579,7 +4651,11 @@ describe('ResumableAgentController resume metadata', () => {
     expect(failArgs).toEqual([
       'conversation-123',
       'action-replaced-before-pause-save',
-      'Paused response could not be persisted as unfinished',
+      JSON.stringify({
+        type: 'host_error',
+        code: 'pause_save_failed',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
       1000,
     ]);
     expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();

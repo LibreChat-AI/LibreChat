@@ -15,6 +15,7 @@ import {
   canWriteAccountStorage,
   getStorageSession,
   markLogoutPending,
+  providerSignIn,
   trackLogout,
 } from '~/utils';
 import { useClearSessionState } from '~/hooks/Auth/useClearSessionState';
@@ -26,9 +27,6 @@ function hintOwner() {
   const hint = readSessionHint(document.cookie);
   return hint && parseSessionHint(hint)?.owner;
 }
-
-/** Only the provider callback changes this marker. Silent refresh renews the hint. */
-const providerSignIn = () => /(?:^|;\s*)provider_sign_in=([^;]+)/.exec(document.cookie)?.[1];
 
 function session() {
   const generation = request.getAuthGeneration();

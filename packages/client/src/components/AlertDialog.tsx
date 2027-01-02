@@ -100,7 +100,7 @@ const AlertDialogHeader: {
   ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element;
   displayName: string;
 } = ({ className = '', ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element => (
-  <div className={cn('flex flex-col space-y-2 text-start', className)} {...props} />
+  <div className={cn('flex min-w-0 flex-col space-y-2 text-start', className)} {...props} />
 );
 AlertDialogHeader.displayName = 'AlertDialogHeader';
 
@@ -108,7 +108,7 @@ const AlertDialogFooter: {
   ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element;
   displayName: string;
 } = ({ className = '', ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element => (
-  <div className={cn('flex flex-wrap justify-end gap-2', className)} {...props} />
+  <div className={cn('flex min-w-0 flex-wrap justify-end gap-2', className)} {...props} />
 );
 AlertDialogFooter.displayName = 'AlertDialogFooter';
 
@@ -124,7 +124,10 @@ const AlertDialogTitle: React.ForwardRefExoticComponent<
 >(({ className = '', ...props }, ref) => (
   <AlertDialogPrimitive.Title
     ref={ref}
-    className={cn('text-text-primary font-display text-lg font-semibold', className)}
+    className={cn(
+      'text-text-primary font-display min-w-0 text-lg font-semibold break-words',
+      className,
+    )}
     {...props}
   />
 ));
@@ -142,7 +145,7 @@ const AlertDialogDescription: React.ForwardRefExoticComponent<
 >(({ className = '', ...props }, ref) => (
   <AlertDialogPrimitive.Description
     ref={ref}
-    className={cn('text-text-secondary text-sm', className)}
+    className={cn('text-text-secondary min-w-0 text-sm break-words', className)}
     {...props}
   />
 ));

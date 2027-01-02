@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useStore } from 'jotai';
+import { Constants, StepEvents } from 'librechat-data-provider';
 import type {
   TMessage,
   EventSubmission,
@@ -29,6 +30,7 @@ import {
   MESSAGE_UPDATE_INTERVAL,
 } from '../../core';
 import { phaseReceipts, visitPhaseStamps } from './receipt';
+import { siblingIdxFamily, siblingKey } from '../thread';
 import { createToolWriter } from './tools';
 
 type TUseStepHandler = {
@@ -241,7 +243,23 @@ export function useStepHandler({
         lastAnnouncementTimeRef.current = currentTime;
       }
       const ctx: StepContext = { submission, getMessages, setMessages };
+      const isContinueStep =
+        stepEvent.event === StepEvents.ON_RUN_STEP &&
+        submission.isContinued === true &&
+        submission.editedContent == null;
+      let continuedRunId: string | undefined;
+      if (isContinueStep) {
+        continuedRunId =
+          stepEvent.data.runId === Constants.USE_PRELIM_RESPONSE_MESSAGE_ID
+            ? submission.initialResponse?.messageId
+            : stepEvent.data.runId;
+      }
+      const hadContinued = Boolean(continuedRunId && stream.current.messages.has(continuedRunId));
       applyEffects(reduceStep(stream.current, stepEvent, ctx), ctx);
+      if (continuedRunId && !hadContinued && stream.current.messages.has(continuedRunId)) {
+        const parentId = submission.initialResponse?.parentMessageId;
+        if (parentId != null) subagentStore.set(siblingIdxFamily(siblingKey(parentId)), 0);
+      }
     },
     [
       getMessages,

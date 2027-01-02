@@ -9,6 +9,7 @@ import {
 import { PRODUCT_SESSION_END_EVENT, PRODUCT_SESSION_KEY_PREFIX } from './productSession';
 import { FILE_SEARCH_CHOICE_PREFIX, clearFileSearchChoices } from './choices';
 import { VIEWED_BRANCHES_PREFIX } from './branch';
+import { resumeAutoSignIn } from './logout';
 
 export { canWriteAccountStorage, isLocalStorageOwnedByAnotherUser };
 
@@ -154,6 +155,7 @@ export function claimLocalStorage(userId?: string | null, options?: { signIn: bo
     unstoredDrafts.clear();
   }
   heldFor = userId;
+  resumeAutoSignIn(options?.signIn === true);
   if (options?.signIn) {
     try {
       localStorage.setItem(STORAGE_SESSION_KEY, v4());

@@ -1,4 +1,5 @@
 const { TTSProviders } = require('librechat-data-provider');
+const { sendSafeError } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 const { getProvider } = require('./TTSService');
 
@@ -49,7 +50,10 @@ async function getVoices(req, res) {
 
     res.json(voices);
   } catch (error) {
-    res.status(500).json({ error: `Failed to get voices: ${error.message}` });
+    sendSafeError(res, error, 'Failed to get voices', {
+      field: 'error',
+      log: '[getVoices]',
+    });
   }
 }
 

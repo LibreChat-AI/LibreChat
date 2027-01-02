@@ -122,6 +122,9 @@ export function getIconForItem(item: AgentItem): ItemIcon {
   if (item.kind === 'builtin') {
     return BUILTIN_ICONS[item.iconKey] ?? KIND_FALLBACK_ICONS.builtin;
   }
+  if (item.kind === 'tool' && item.iconKey in BUILTIN_ICONS) {
+    return BUILTIN_ICONS[item.iconKey];
+  }
   const base = KIND_FALLBACK_ICONS[item.kind];
   const iconUrl = extractIconUrl(item);
   return iconUrl ? { ...base, iconUrl } : base;

@@ -669,4 +669,58 @@ describe('turnContext tool groups', () => {
     expect(executed).toEqual(['beta:ok']);
     expect(String(turn3Result.messages[0].content)).toContain('not available');
   });
+
+  it.each([{ filteredTools: ['ask_user_question'] }, { includedTools: ['calculator'] }])(
+    'drops the admin-hidden Ask user schema and resets once with %j',
+    async (adminToolFilter) => {
+      const name = 'ask_user_question';
+      const ask: LCTool = {
+        name,
+        description: 'Ask',
+        parameters: { type: 'object', properties: {} },
+      };
+      const initial = await collectToolGroups({ agent: { toolDefinitions: [ask] } });
+      const anchor = entries(initial);
+      const agent = { toolDefinitions: [], selectedToolNames: [name] };
+      expect(findToolResets(anchor, await collectToolGroups({ agent }))).toEqual([]);
+      const hidden = await collectToolGroups({ agent, adminToolFilter });
+      expect(findToolResets(anchor, hidden)).toEqual(['tools']);
+      expect(
+        planTools({ agent, anchor, toolGroups: hidden, dispatch: true }).toolDefinitions,
+      ).toEqual([]);
+      expect(hidden.unavailable.has('tool:builtin:ask_user_question')).toBe(false);
+      expect(findToolResets(entries(hidden), hidden)).toEqual([]);
+    },
+  );
+
+  it('resets and omits an anchored agent tool when admin filteredTools hides it in an open chat', async () => {
+    const calcTool: LCTool = {
+      name: 'calculator',
+      description: 'Do arithmetic',
+      parameters: { type: 'object', properties: { input: { type: 'string' } } },
+    };
+    const turn1Groups = await collectToolGroups({
+      agent: { toolDefinitions: [calcTool], selectedToolNames: ['calculator'] },
+    });
+    const anchor: IContextEntry[] = [
+      {
+        key: 'tool:agent:calculator',
+        value: turn1Groups.groups.get('tool:agent:calculator')!.value,
+      },
+    ];
+
+    const turn2Groups = await collectToolGroups({
+      agent: { toolDefinitions: [], selectedToolNames: ['calculator'] },
+      adminToolFilter: { filteredTools: ['calculator'] },
+    });
+    expect(findToolResets(anchor, turn2Groups)).toContain('tools');
+    const plan = planTools({
+      agent: { toolDefinitions: [] },
+      anchor,
+      toolGroups: turn2Groups,
+      dispatch: true,
+    });
+    expect(plan.toolDefinitions.map((def) => def.name)).not.toContain('calculator');
+    expect(turn2Groups.unavailable.has('tool:agent:calculator')).toBe(false);
+  });
 });

@@ -16,6 +16,7 @@ import {
   shouldWatermarkImageTool,
 } from '../watermark';
 import { GEMINI_IMAGE_GEN_TOOL, IMAGE_EDIT_OAI_TOOL } from '~/tools/toolkits/mapping';
+import { registerShutdownTask } from '~/app/shutdown';
 import { createIdentityStore } from './identity';
 import { createImageSigner } from './signer';
 
@@ -224,7 +225,10 @@ export async function signImage(params: {
     warnUnsigned('unsupported_format');
     return null;
   }
-  signer ??= createImageSigner(getWorkerPath(), identities.load);
+  if (!signer) {
+    signer = createImageSigner(getWorkerPath(), identities.load);
+    registerShutdownTask('image credentials signer', () => signer?.close());
+  }
   const maxBytes = (settings?.maxSizeMB ?? DEFAULT_MAX_SIZE_MB) * 1024 * 1024;
   const result = await signer.sign(
     {

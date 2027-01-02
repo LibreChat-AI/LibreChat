@@ -2,16 +2,16 @@ import React, { useContext, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Lock, Mail } from 'lucide-react';
 import { Turnstile } from '@marsidev/react-turnstile';
+import { REGISTRATION_NOT_READY_CODE } from 'librechat-data-provider';
 import { useNavigate, useOutletContext, useLocation } from 'react-router-dom';
 import { useRegisterUserMutation } from 'librechat-data-provider/react-query';
-import { loginPage, REGISTRATION_NOT_READY_CODE } from 'librechat-data-provider';
 import { ThemeContext, FieldMessage, Spinner, Button, isDark } from '@librechat/client';
 import type { TRegisterUser, TError } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
+import { AUTH_EMAIL_MAX_LENGTH, manualLoginPath } from '~/utils';
 import { useLocalize, TranslationKeys } from '~/hooks';
 import SocialLoginRender from './SocialLoginRender';
-import { AUTH_EMAIL_MAX_LENGTH } from '~/utils';
-import AuthStatus, { AuthLink } from './Status';
+import AuthStatus, { SignInLink } from './Status';
 import { ErrorMessage } from './ErrorMessage';
 import LegalConsent from './LegalConsent';
 import AuthField from './AuthField';
@@ -48,9 +48,9 @@ const Registration: React.FC = () => {
     },
     onSuccess: () => {
       setIsSubmitting(false);
-      /** Without email verification the new account is signed in already. */
+      /** Without email verification the new account can sign in immediately. */
       if (!startupConfig?.emailEnabled) {
-        navigate('/c/new', { replace: true });
+        navigate(manualLoginPath(), { replace: true });
       }
     },
     onError: (error: unknown) => {
@@ -96,7 +96,7 @@ const Registration: React.FC = () => {
     return null;
   }
 
-  const back = <AuthLink href={loginPage()}>{localize('com_auth_back_to_sign_in')}</AuthLink>;
+  const back = <SignInLink>{localize('com_auth_back_to_sign_in')}</SignInLink>;
 
   /** An invitation link still creates an account while open sign-up is off. */
   if (startupConfig.registrationEnabled === false && !token) {
@@ -112,7 +112,7 @@ const Registration: React.FC = () => {
           shape="soft"
           size="auth"
           className="w-full"
-          onClick={() => navigate('/login')}
+          onClick={() => navigate(manualLoginPath())}
         >
           {localize('com_auth_back_to_sign_in')}
         </Button>
@@ -243,7 +243,7 @@ const Registration: React.FC = () => {
 
       <p className="text-text-secondary mt-3 text-center text-sm">
         {localize('com_auth_already_have_account')}{' '}
-        <AuthLink href={loginPage()}>{localize('com_auth_sign_in')}</AuthLink>
+        <SignInLink>{localize('com_auth_sign_in')}</SignInLink>
       </p>
     </div>
   );

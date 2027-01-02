@@ -403,6 +403,47 @@ describe('A2A subagent', () => {
       });
     });
 
+    it('answers a hidden question on the remote helper that paused', async () => {
+      const server = await serve(asking('travel'));
+      const harness = { remotes: { travel: { server } }, conversationId: 'conversation-hidden' };
+      const first = await build(harness);
+      await first.start();
+      const payload = first.run.getInterrupt()?.payload;
+      if (payload?.type !== 'ask_user_question') throw new Error('Expected a question');
+      const second = await build(harness, {
+        appConfig: { ...configure(harness), filteredTools: ['ask_user_question'] },
+        sessionStartSource: 'resume',
+        resumeAction: { payload },
+      });
+      await second.resume('Blue');
+      expect(second.results).toEqual([[expect.stringContaining('travel booked for Blue')]]);
+      expect(second.run.getInterrupt()).toBeFalsy();
+    });
+
+    it('only resumes the paused task when two calls use the same hidden helper', async () => {
+      const server = await serve(asking('travel'));
+      const harness: Harness = {
+        remotes: { travel: { server } },
+        conversationId: 'conversation-hidden-sibling',
+        calls: [
+          ['agent_travel', 'Task one'],
+          ['agent_travel', 'Task two'],
+        ],
+      };
+      const first = await build(harness);
+      await first.start();
+      const payload = first.run.getInterrupt()?.payload;
+      if (payload?.type !== 'ask_user_question') throw new Error('Expected a question');
+      const second = await build(harness, {
+        appConfig: { ...configure(harness), filteredTools: ['ask_user_question'] },
+        sessionStartSource: 'resume',
+        resumeAction: { payload },
+      });
+      await second.resume('Blue');
+      expect(second.run.getInterrupt()).toBeFalsy();
+      expect(second.results[0]).toContainEqual(expect.stringContaining('travel booked for Blue'));
+    });
+
     it('of two subagents each get their own answer', async () => {
       const [left, right] = [await serve(asking('left')), await serve(asking('right'))];
       const { asked, results } = await converse(

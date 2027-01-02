@@ -46,6 +46,8 @@ import { useClockFormat, useLocalize } from '~/hooks';
 import { getMessageTimestamp } from '~/utils';
 import { classifyRun } from './activityRows';
 
+export const fieldLabel = 'text-text-primary text-sm font-semibold';
+
 export type EventFormModel = ReturnType<typeof useEventForm>;
 
 /** Connection picker on create, or a status summary card on edit. */
@@ -54,11 +56,15 @@ export function EventConnectionField({
   f,
   portal = true,
   agentField = false,
+  fault = false,
+  page = false,
 }: {
   id: string;
   f: EventFormModel;
   portal?: boolean;
   agentField?: boolean;
+  fault?: boolean;
+  page?: boolean;
 }) {
   const localize = useLocalize();
   const items = useMemo(
@@ -78,7 +84,7 @@ export function EventConnectionField({
         <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
           <ConnectionLabel connection={f.choice} />
         </span>
-        {f.choice != null && (
+        {!fault && f.choice != null && (
           <Chip tone={status === 'suspended' ? 'warning' : 'success'} className="shrink-0">
             {localize(
               status === 'suspended'
@@ -103,7 +109,9 @@ export function EventConnectionField({
       )}
       <div data-agent-field={agentField ? '' : undefined} className="flex flex-col gap-1.5">
         <Label htmlFor={`${id}-connection`} variant="secondary">
-          {localize('com_ui_events_connection')}
+          <span className={page ? fieldLabel : undefined}>
+            {localize('com_ui_events_connection')}
+          </span>
         </Label>
         <ControlCombobox
           selectedValue={f.replacing && f.choice == null ? '' : f.connection}
@@ -129,10 +137,12 @@ export function EventConnectionField({
 /** Lossless multi-event selector backed by `@librechat/client` `MultiSelect`. */
 export function EventTypeField({
   f,
+  page = false,
   disabled,
   agentField = false,
 }: {
   f: EventFormModel;
+  page?: boolean;
   disabled?: boolean;
   agentField?: boolean;
 }) {
@@ -145,6 +155,8 @@ export function EventTypeField({
       })),
     [f.offeredEvents, localize],
   );
+  const label = localize(page ? 'com_ui_trigger_when' : 'com_ui_events_listen');
+  const agentLabel = agentField ? 'mb-0' : undefined;
   const selectedSummary = useMemo(
     () => f.events.map((value) => eventLabelOf(value, localize)).join(', '),
     [f.events, localize],
@@ -152,11 +164,16 @@ export function EventTypeField({
 
   return (
     <div data-agent-field={agentField ? 'events' : undefined} className="flex flex-col gap-1.5">
+      {page && (
+        <span aria-hidden className={fieldLabel}>
+          {label}
+        </span>
+      )}
       <MultiSelect
         className={agentField ? 'contents' : undefined}
-        labelClassName={agentField ? 'mb-0' : undefined}
+        labelClassName={page ? 'sr-only' : agentLabel}
         items={items}
-        label={localize('com_ui_events_listen')}
+        label={label}
         placeholder={localize('com_ui_automations_event_pick')}
         selectedValues={f.events}
         setSelectedValues={f.setEvents}
@@ -168,13 +185,14 @@ export function EventTypeField({
           if (values.length === 0) {
             return placeholder;
           }
+          if (page) return selectedSummary;
           if (values.length === 1) {
             return eventLabelOf(values[0], localize);
           }
           return localize('com_ui_automations_events_selected', { count: values.length });
         }}
       />
-      {f.events.length > 1 && (
+      {!page && f.events.length > 1 && (
         <p className="text-text-secondary text-xs break-words">{selectedSummary}</p>
       )}
     </div>
@@ -185,21 +203,32 @@ export function EventTypeField({
 export function EventConditionsFields({
   id,
   f,
+  page = false,
   portal = true,
 }: {
   id: string;
   f: EventFormModel;
+  page?: boolean;
   portal?: boolean;
 }) {
   const localize = useLocalize();
+  const filters = f.shape.filters.filter((key) => !page || key !== 'repositories');
   return (
     <div className="flex flex-col gap-4">
       <div className="space-y-2">
-        <span id={`${id}-actors`} className="text-text-primary block text-xs font-medium">
+        <span
+          id={`${id}-actors`}
+          className={page ? fieldLabel : 'text-text-primary block text-xs font-medium'}
+        >
           {localize('com_ui_events_actors')}
         </span>
         <Radio
           aria-labelledby={`${id}-actors`}
+          buttonClassName={
+            page
+              ? 'h-auto! min-h-9 max-w-full [&>span]:whitespace-normal [&>span]:wrap-anywhere'
+              : undefined
+          }
           value={f.actors}
           onChange={(value) => f.setPicked(value as SubscriptionActors)}
           options={f.rules.map((value) => ({
@@ -230,12 +259,12 @@ export function EventConditionsFields({
         )}
       </div>
 
-      {f.shape.filters.length > 0 && (
-        <fieldset className="space-y-2">
-          <legend className="text-text-primary text-xs font-medium">
+      {filters.length > 0 && (
+        <fieldset className="min-w-0 space-y-2">
+          <legend className={page ? fieldLabel : 'text-text-primary text-xs font-medium'}>
             {localize('com_ui_events_filters')}
           </legend>
-          {f.shape.filters.map((key) => {
+          {filters.map((key) => {
             const note: TranslationKeys | undefined =
               key === 'repositories' &&
               f.choice?.kind === 'github_token' &&
@@ -246,7 +275,9 @@ export function EventConditionsFields({
             return (
               <div key={key} className="space-y-1">
                 <Label htmlFor={`${id}-${key}`} variant="secondary">
-                  {localize(filterLabels[key])}
+                  <span className={page ? fieldLabel : undefined}>
+                    {localize(filterLabels[key])}
+                  </span>
                 </Label>
                 <Input
                   id={`${id}-${key}`}
@@ -286,10 +317,12 @@ export function EventConditionsFields({
 export function EventDeliveryFields({
   id,
   f,
+  page = false,
   readOnly,
 }: {
   id: string;
   f: EventFormModel;
+  page?: boolean;
   readOnly: boolean;
 }) {
   const localize = useLocalize();
@@ -339,22 +372,26 @@ export function EventDeliveryFields({
           /* While only followed chats get events, what a grouping starts is not true. */
           aria-describedby={f.group.only === true ? undefined : `${id}-group-note`}
         >
-          <legend className="text-text-primary text-xs font-medium">
+          <legend className={page ? fieldLabel : 'text-text-primary text-xs font-medium'}>
             {localize('com_ui_events_group')}
           </legend>
-          <span id={`${id}-group-by`} className="text-text-secondary block text-xs">
-            {localize('com_ui_events_group_by')}
-          </span>
-          <Radio
-            aria-labelledby={`${id}-group-by`}
-            value={f.group.by}
-            onChange={(value) => f.setBy(value as SubscriptionGroupBy)}
-            options={f.groups.map((value) => ({
-              value,
-              label: localize(groupWords(value, f.provider).label),
-            }))}
-            wrap
-          />
+          {!page && (
+            <>
+              <span id={`${id}-group-by`} className="text-text-secondary block text-xs">
+                {localize('com_ui_events_group_by')}
+              </span>
+              <Radio
+                aria-labelledby={`${id}-group-by`}
+                value={f.group.by}
+                onChange={(value) => f.setBy(value as SubscriptionGroupBy)}
+                options={f.groups.map((value) => ({
+                  value,
+                  label: localize(groupWords(value, f.provider).label),
+                }))}
+                wrap
+              />
+            </>
+          )}
           {f.group.only !== true && f.groups.includes(f.group.by) && (
             <p id={`${id}-group-note`} className="text-text-secondary text-xs">
               {localize(groupWords(f.group.by, f.provider).note)}
@@ -384,7 +421,9 @@ export function EventDeliveryFields({
       {f.shape.window && (
         <div className="space-y-2">
           <Label htmlFor={`${id}-window`} variant="secondary">
-            {localize('com_ui_events_window')}
+            <span className={page ? fieldLabel : undefined}>
+              {localize('com_ui_events_window')}
+            </span>
           </Label>
           <div className="flex items-center gap-2">
             <Input
@@ -462,7 +501,7 @@ export function EventDeliveryFields({
   );
 }
 
-/** Recent runs list for an existing event subscription, with View all link to Activity. */
+/** Recent runs with a link to Activity. */
 export function EventRecentRuns({
   subscription,
   headingId,
@@ -485,7 +524,7 @@ export function EventRecentRuns({
       <GuardedLink
         to={activityHref(`automation=${encodeURIComponent(`event:${subscription.id}`)}`)}
       >
-        {localize('com_ui_automations_view_all')}
+        {localize(page ? 'com_ui_events_activity' : 'com_ui_automations_view_all')}
       </GuardedLink>
     </Button>
   );

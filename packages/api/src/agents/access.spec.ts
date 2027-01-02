@@ -28,6 +28,7 @@ import {
 } from './access';
 import { generateCapabilityCheck } from '~/middleware/capabilities';
 import { AccessControlService } from '~/acl/accessControlService';
+import { createInsightsAccessResolver } from '~/insights/access';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -137,6 +138,35 @@ describe('authorizeAgent', () => {
 
     expect(view.ok).toBe(true);
     expect(edit).toEqual({ ok: false, error: { code: 'forbidden' } });
+  });
+
+  it('matches the Insights editor link to the expanded agent grant', async () => {
+    await methods.initializeRoles();
+    await mongoose.models.Role.updateOne(
+      { name: SystemRoles.USER },
+      { $set: { 'permissions.AGENTS.USE': true } },
+    );
+    const owner = await createUser();
+    const viewer = await createUser();
+    const agent = await createAgentFor(owner);
+    await grant(viewer, agent, PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS);
+    const resolve = createInsightsAccessResolver({
+      isInsightsEnabled: () => true,
+      getAgents: async (filter, select) => mongoose.models.Agent.find(filter, select).lean().exec(),
+      getUserPrincipals: methods.getUserPrincipals,
+      getRoleByName: methods.getRoleByName,
+      hasCapabilityForPrincipals: methods.hasCapabilityForPrincipals,
+      findAccessibleResources: methods.findAccessibleResources,
+      getAgentPermissionBits: methods.getAgentPermissionBits,
+    });
+    const selection = () => resolve(viewer, { editorFor: agent.id });
+    const expanded = () =>
+      authorizeAgent({ user: viewer, agentId: agent.id, required: 'EDIT' }, deps);
+    expect(await selection()).toMatchObject({ agents: [{ id: agent.id }], canOpenAgent: false });
+    expect((await expanded()).ok).toBe(false);
+    await grantToRole(SystemRoles.USER, agent, PermissionBits.EDIT, owner);
+    expect((await selection()).canOpenAgent).toBe(true);
+    expect((await expanded()).ok).toBe(true);
   });
 
   it('requires every listed level', async () => {

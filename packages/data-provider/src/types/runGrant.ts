@@ -345,12 +345,21 @@ const allowsSomething = (value: Choice): boolean =>
 export const confirmRunGrantSchema = consentChoice.strict().refine(allowsSomething);
 export type ConfirmRunGrant = z.infer<typeof confirmRunGrantSchema>;
 
+/** Keeping a trigger's stored grant, bound to the revision the card showed. */
+export const keepRunGrantSchema = z.object({ keep: identifier }).strict();
+export type KeepRunGrant = z.infer<typeof keepRunGrantSchema>;
+
 /**
  * What a person chose on the card of a chat that is to follow something: no tools for this item
- * whatever the trigger allows (`none`), what the trigger allows already (`keep`), or a grant. On
- * the card of a new schedule: no tools, or a grant.
+ * whatever the trigger allows (`none`), what the trigger allows already (`{ keep }` with the
+ * shown grant revision, or bare `keep` from an older client), or a grant. On the card of a new
+ * schedule: no tools, or a grant.
  */
-export const followAccessSchema = z.union([z.enum(['none', 'keep']), confirmRunGrantSchema]);
+export const followAccessSchema = z.union([
+  z.enum(['none', 'keep']),
+  keepRunGrantSchema,
+  confirmRunGrantSchema,
+]);
 export type FollowAccess = z.infer<typeof followAccessSchema>;
 
 /**

@@ -74,8 +74,10 @@ export const publicLinkCapabilities = (
 /** The limits of public links, read from a configuration that may be from an earlier release. */
 export const publicLinkLimitsOf = (
   config: AppConfig | undefined,
-): Pick<PublicLinkSettings, 'opensPerMinute' | 'refusalsPerMinute' | 'changesPerMinute'> =>
-  settingsIn(config);
+): Pick<
+  PublicLinkSettings,
+  'opensPerMinute' | 'refusalsPerMinute' | 'changesPerMinute' | 'maxRestoreChats'
+> => settingsIn(config);
 
 /**
  * When a link ends. `maxDays` also counts for links from before it was set, and from when the end
@@ -384,13 +386,15 @@ export type LinkedArtifact = Pick<LeanArtifact, '_id' | 'artifactId'>;
  * the only way to make one: no grant and no setting ever opens an artifact by itself.
  */
 export interface PublicLinks {
+  /** Deployment-wide switch, independent of the caller and the publisher. */
+  enabled: () => boolean;
   get: (caller: ArtifactCaller, id: string) => Promise<PublicLinkOutcome<PublicLink | null>>;
   /**
    * Which of these artifacts have a link that opens them, or would if they were not archived.
-   * Does not check the rights of who asks: only whoever may share an artifact may be told. Looks
-   * up nothing while public links are switched off.
+   * Does not check the rights of who asks: only whoever may share an artifact may be told. The
+   * settings of each publisher decide, independently of the caller.
    */
-  among: (config: AppConfig, artifacts: LinkedArtifact[]) => Promise<Set<string>>;
+  among: (artifacts: LinkedArtifact[]) => Promise<Set<string>>;
   /** The ends the person may choose from, or nothing for who may not make links. */
   ends: (caller: ArtifactCaller) => Promise<TArtifactLinkEnds | undefined>;
   save: (
@@ -550,8 +554,8 @@ export function createPublicLinks({
     return new Set(found.flat().map(({ link }) => link.artifactId));
   }
 
-  async function among(config: AppConfig, artifacts: LinkedArtifact[]): Promise<Set<string>> {
-    if (!arePublicLinksOn(config, env)) {
+  async function among(artifacts: LinkedArtifact[]): Promise<Set<string>> {
+    if (!isSharedLinksEnabled(env)) {
       return new Set();
     }
     return working(
@@ -658,5 +662,5 @@ export function createPublicLinks({
     }
   }
 
-  return { get, ends, save, among, withdraw };
+  return { get, ends, save, among, withdraw, enabled: () => isSharedLinksEnabled(env) };
 }

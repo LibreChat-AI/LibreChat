@@ -2,7 +2,13 @@ import { useMemo } from 'react';
 import { atom, useAtom } from 'jotai';
 import { parseToolName } from '@librechat/chat';
 import { useQuery } from '@tanstack/react-query';
-import { QueryKeys, UNKNOWN_TOOL, dataService, toolCauses } from 'librechat-data-provider';
+import {
+  QueryKeys,
+  OTHER_TOOLS,
+  UNKNOWN_TOOL,
+  dataService,
+  toolCauses,
+} from 'librechat-data-provider';
 import {
   Dropdown,
   EmptyState,
@@ -123,7 +129,7 @@ export default function Tools({ period, locale }: Props) {
         <EmptyState icon={SectionIcons.insights} title={localize('com_ui_tool_results_none')} />
       )}
       {rows.length > 0 && (
-        <div className="-mx-4 -mb-4 overflow-x-auto tabular-nums @xl/insights:-mx-5 @xl/insights:-mb-5">
+        <div className="-mx-4 overflow-x-auto tabular-nums">
           <Table unwrapped className="table-fixed" aria-label={localize('com_ui_tool_results')}>
             <TableHeader filled={false}>
               <TableRow interactive={false}>
@@ -137,7 +143,7 @@ export default function Tools({ period, locale }: Props) {
                   </Wide>
                 ))}
                 <Wide head>{localize('com_ui_tool_results_calls')}</Wide>
-                <Wide head>{localize('com_ui_item_users')}</Wide>
+                {!period.agentIds && <Wide head>{localize('com_ui_item_users')}</Wide>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -190,7 +196,9 @@ function Row({ row, locale }: { row: ToolResults; locale: string }) {
   const { name, uses, users } = row;
   const { toolName, mcpServer, friendlyKey } = parseToolName(name, servers);
   const unknown = name === UNKNOWN_TOOL;
-  const label = unknown ? 'com_ui_tool_results_unknown' : friendlyKey;
+  let label: TranslationKeys | undefined = friendlyKey;
+  if (unknown) label = 'com_ui_tool_results_unknown';
+  if (name === OTHER_TOOLS) label = 'com_ui_schedule_consent_other_tools';
   const title = label ? localize(label) : toolName;
   const detail = unknown
     ? localize('com_ui_tool_results_unknown_help')
@@ -226,7 +234,7 @@ function Row({ row, locale }: { row: ToolResults; locale: string }) {
         <Wide key={cause}>{exact(row[cause], locale)}</Wide>
       ))}
       <Wide>{exact(uses, locale)}</Wide>
-      <Wide>{exact(users, locale)}</Wide>
+      {users != null && <Wide>{exact(users, locale)}</Wide>}
     </TableRow>
   );
 }

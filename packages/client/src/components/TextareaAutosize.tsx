@@ -40,7 +40,8 @@ const message = `message-editor-text rounded-lg border border-border-medium bg-s
 /** The control is bare by default and the caller draws it. `field` is a form field like `Textarea`,
  *  with its outline and focus ring, that grows with its text, `field-filled` is that field on
  *  the secondary surface, as a settings panel's inputs draw it, and `field-tray` is `field` set on a
- *  tray's secondary fill. `framed` is the bordered, rounded
+ *  tray's secondary fill. `field-code` is that field in the size of the code it stands in for, with
+ *  6px around the text. `framed` is the bordered, rounded
  *  editor box, `flush` draws no border or ring because the surrounding frame owns the indicator,
  *  `note` is a short text in a floating card, `embedded` fills a list or popover row edge to edge,
  *  `message` is a message edited in place, and `composer` is the chat draft. */
@@ -49,6 +50,7 @@ const AUTOSIZE_VARIANTS: Record<
   | 'field'
   | 'field-filled'
   | 'field-tray'
+  | 'field-code'
   | 'framed'
   | 'filled'
   | 'flush'
@@ -64,6 +66,7 @@ const AUTOSIZE_VARIANTS: Record<
   /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
    * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
   'field-tray': `${fieldBase} border-border-medium`,
+  'field-code': `${fieldBase} border-border-medium min-h-0 rounded-lg px-1.75 py-1.25 text-xs leading-5`,
   framed,
   filled,
   flush: `${FIELD_OWN_FOCUS} ${fieldFlush}`,

@@ -21,7 +21,6 @@ export function useTurnHandlers({
   regenerate: latestRegenerate,
   getMessages,
   getLatestMessage,
-  setSiblingIdx,
 }: TurnHandlersParams): TurnHandlers {
   const askRef = useRef(latestAsk);
   askRef.current = latestAsk;
@@ -33,11 +32,6 @@ export function useTurnHandlers({
     (...args) => regenerateRef.current(...args),
     [],
   );
-
-  /** The setter is rebound whenever the tail's parent changes (every turn); the
-   *  ref keeps `handleContinue` referentially stable so rows do not re-render. */
-  const setSiblingIdxRef = useRef(setSiblingIdx);
-  setSiblingIdxRef.current = setSiblingIdx;
 
   const continueGeneration = useCallback((): false | void => {
     const currentLatest = getLatestMessage();
@@ -88,10 +82,7 @@ export function useTurnHandlers({
   const handleContinue = useCallback(
     (e: MouseEvent<HTMLButtonElement>) => {
       e.preventDefault();
-      if (continueGeneration() === false) {
-        return;
-      }
-      setSiblingIdxRef.current(0);
+      continueGeneration();
     },
     [continueGeneration],
   );

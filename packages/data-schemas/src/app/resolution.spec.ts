@@ -1966,6 +1966,17 @@ describe('getConfigOverrideIssues', () => {
     );
   });
 
+  it('accepts partial speech.stt.openai and speech.tts.openai overrides that set only model', () => {
+    const stt = { speech: { stt: { openai: { model: 'whisper-1' } } } };
+    const tts = { speech: { tts: { openai: { model: 'tts-1' } } } };
+    const base = {
+      speech: { stt: { openai: { url: 'http://localhost:8000/v1/audio/transcriptions' } } },
+    };
+    expect(getConfigOverrideIssues(stt)).toEqual([]);
+    expect(getConfigOverrideIssues(tts)).toEqual([]);
+    expect(getConfigOverrideIssues(stt, base)).toEqual([]);
+  });
+
   it('rejects retired endpoint override settings without rejecting active siblings', () => {
     const overrides = {
       endpoints: {

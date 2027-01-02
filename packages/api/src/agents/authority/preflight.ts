@@ -11,7 +11,6 @@ import {
   stripServerNamePrefix,
 } from 'librechat-data-provider';
 import type {
-  RunGrant,
   RunGrantIdentity,
   ScheduleMCPStatus,
   ScheduleMCPOutcome,
@@ -26,6 +25,7 @@ import type {
 import type { UpstreamTokenProvider, UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
 import type { RunGrantExecution, RunGrantExecutionFactory } from './execution';
 import type { ServerKeyReader } from '~/agents/credentials/server';
+import type { PendingGrant, PreflightGrant } from './contract';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -79,9 +79,9 @@ export interface PreflightOptions<Identity extends RunGrantIdentity = ScheduledM
   manual?: boolean;
   /**
    * A grant that is not stored yet, handed over: readiness then covers the MCP tools it
-   * allows, as for a stored grant, and the grant it replaces is not consulted.
+   * allows, as for a stored grant, without taking permissions from the grant it replaces.
    */
-  grant?: RunGrant<Identity> | Pick<RunGrant<Identity>, 'consents' | 'everything' | 'tools'>;
+  grant?: PreflightGrant<Identity>;
 }
 
 /** Resolves with every server ready, or with nothing to make ready. Throws `PreflightError`. */
@@ -131,7 +131,7 @@ export interface PreflightCredentials<Identity extends RunGrantIdentity = Schedu
     identity: Identity,
     stage: RunGrantExecution['stage'],
     signal: AbortSignal | undefined,
-    options: { manual: boolean; principal?: ExecutionPrincipal; pending?: RunGrant<Identity> },
+    options: { manual: boolean; principal?: ExecutionPrincipal; pending?: PendingGrant<Identity> },
   ) => void;
 }
 
@@ -549,7 +549,9 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
               ...(options.stage === 'activation' &&
                 options.grant &&
                 'scheduleRevision' in options.grant &&
-                options.grant.scheduleRevision === 0 && { pending: options.grant }),
+                (options.grant.scheduleRevision === 0 || options.grant.replaces) && {
+                  pending: options.grant,
+                }),
             });
           try {
             throwIfAborted();

@@ -28,6 +28,8 @@ jest.mock('~/mcp/registry/MCPServerInspector');
 jest.mock('~/mcp/registry/db/ServerConfigsDB', () => ({
   ServerConfigsDB: jest.fn().mockImplementation(() => ({
     get: jest.fn().mockResolvedValue(undefined),
+    getByName: jest.fn().mockResolvedValue(undefined),
+    getById: jest.fn().mockResolvedValue(undefined),
     getAll: jest.fn().mockResolvedValue({}),
     add: jest.fn().mockImplementation(async (serverName: string, config: t.ParsedServerConfig) => ({
       serverName,
@@ -1135,7 +1137,7 @@ describe('MCPServersRegistry', () => {
     it.each(rebindingCases)(
       'rejects an omitted-key %s rebinding before outbound inspection',
       async (_label, existingConfig, update, changedFields) => {
-        jest.spyOn(registry['dbConfigsRepo'], 'get').mockResolvedValue(existingConfig);
+        jest.spyOn(registry['dbConfigsRepo'], 'getByName').mockResolvedValue(existingConfig);
         const inspectSpy = jest.mocked(MCPServerInspector.inspect);
         inspectSpy.mockClear();
 
@@ -1174,7 +1176,7 @@ describe('MCPServersRegistry', () => {
           custom_header: 'x-api-key',
         },
       };
-      jest.spyOn(registry['dbConfigsRepo'], 'get').mockResolvedValue(existingConfig);
+      jest.spyOn(registry['dbConfigsRepo'], 'getByName').mockResolvedValue(existingConfig);
       const inspectSpy = jest.mocked(MCPServerInspector.inspect);
       inspectSpy.mockClear();
 

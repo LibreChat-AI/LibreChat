@@ -35,8 +35,10 @@ import {
   canWriteAccountStorage,
   isLoginRoute,
   isSafeRedirect,
+  manualLoginPath,
   isLogoutPending,
   markLogoutPending,
+  requireManualSignIn,
   clearLogoutPending,
   retryLogout,
   waitForLogoutRetry,
@@ -271,15 +273,11 @@ const AuthContextProvider = ({
     onError: (error: TResError | unknown) => {
       clearTwoFactorSetupToken();
       doSetError(getLoginErrorText(error as TResError));
-      // Preserve a valid redirect_to across login failures so the deep link survives retries.
+      // Preserve a valid redirect_to and manual sign-in across login failures so retries survive.
       // Cannot use buildLoginRedirectUrl() here: it reads the current pathname (already /login)
       // and would return plain /login, dropping the redirect_to destination.
       const redirectTo = new URLSearchParams(window.location.search).get('redirect_to');
-      const loginPath =
-        redirectTo && isSafeRedirect(redirectTo)
-          ? `/login?redirect_to=${encodeURIComponent(redirectTo)}`
-          : '/login';
-      navigate(loginPath, { replace: true });
+      navigate(manualLoginPath(redirectTo), { replace: true });
     },
   });
   const refreshToken = useRefreshTokenMutation();
@@ -353,6 +351,7 @@ const AuthContextProvider = ({
       /** Clear drafts first so a full store has room for the mark. */
       if (canWriteAccountStorage()) {
         markLogoutPending();
+        requireManualSignIn();
       }
       setIsAuthReady(true);
       /** Keep the provider sign-out alive even when this browser refuses the mark. */
@@ -465,6 +464,21 @@ const AuthContextProvider = ({
       setIsAuthReady(true);
       return;
     }
+    /** Navigating back to login from login drops the manual sign-in choice and return address;
+     *  leaving an expired setup screen skips its message and restarts automatic provider sign-in. */
+    const showLogin = () => {
+      if (authConfig?.optional === true || isRequiredTwoFactorSetupRoute()) {
+        return;
+      }
+      const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (
+        path === withBasePath('/login').toLowerCase() ||
+        path === withBasePath('/login/2fa/setup').toLowerCase()
+      ) {
+        return;
+      }
+      navigate(buildLoginRedirectUrl());
+    };
     const refreshGeneration = request.getAuthGeneration();
     refreshToken.mutate(undefined, {
       onSuccess: (data: t.TRefreshTokenResponse | undefined) => {
@@ -529,12 +543,7 @@ const AuthContextProvider = ({
         if (authConfig?.test === true) {
           return;
         }
-        if (isRequiredTwoFactorSetupRoute()) {
-          return;
-        }
-        if (authConfig?.optional !== true) {
-          navigate(buildLoginRedirectUrl());
-        }
+        showLogin();
       },
       onError: (error) => {
         if (isExternalRedirectRef.current) {
@@ -565,12 +574,7 @@ const AuthContextProvider = ({
         if (authConfig?.test === true) {
           return;
         }
-        if (isRequiredTwoFactorSetupRoute()) {
-          return;
-        }
-        if (authConfig?.optional !== true) {
-          navigate(buildLoginRedirectUrl());
-        }
+        showLogin();
       },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deps are stable at mount; adding refreshToken causes infinite re-fire

@@ -103,6 +103,7 @@ describe('/api/artifacts', () => {
       ['get', url],
       ['patch', url, { expectedRevision: 1, title: 'Other' }],
       ['delete', url],
+      ['get', `${url}/archive`],
       ['post', `${url}/archive`],
       ['delete', `${url}/archive`],
       ['get', `${url}/versions`],

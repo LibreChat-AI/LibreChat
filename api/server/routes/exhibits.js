@@ -61,6 +61,7 @@ router.delete('/:id/link', linkHandlers.withdraw);
 router.get('/:id/notes', handlers.listNotes);
 router.put('/:id/note-names', limitWrites, handlers.nameNotes);
 router.delete('/:id/notes/:noteId', handlers.removeNote);
+router.get('/:id/archive', handlers.exposure);
 router.post('/:id/archive', handlers.archive);
 router.delete('/:id/archive', handlers.unarchive);
 router.get('/:id/versions', handlers.listVersions);

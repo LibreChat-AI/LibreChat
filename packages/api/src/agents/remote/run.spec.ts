@@ -1,5 +1,8 @@
+import mongoose from 'mongoose';
 import { createServer } from 'http';
 import { StepEvents } from 'librechat-data-provider';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createModels, createMethods } from '@librechat/data-schemas';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import { GraphEvents, StepTypes, captureGeminiReplayParts } from '@librechat/agents';
 import type { MessageContentComplex, SubagentExecutionContext } from '@librechat/agents';
@@ -72,6 +75,7 @@ function createStep(
         manager: {
           emitChunk: async () => {},
           setContentParts: () => {},
+          flushCoalescedStreamBuffers: async () => {},
           releaseContentParts: () => {},
         },
         runId: 'run-1',
@@ -879,6 +883,94 @@ describe('createRemoteUsageSettlement', () => {
       recordFallbackTokenUsage: fallback,
     });
   const estimate = jest.fn(() => ({ promptTokens: 40, completionTokens: 4 }));
+
+  async function withLedger(
+    check: (
+      db: RemoteAgentDeps['db'],
+      transactions: ReturnType<typeof createModels>['Transaction'],
+    ) => Promise<void>,
+  ) {
+    const mongo = await MongoMemoryServer.create();
+    try {
+      await mongoose.connect(mongo.getUri());
+      const { Transaction } = createModels(mongoose);
+      const methods = createMethods(mongoose);
+      const db: RemoteAgentDeps['db'] = {
+        ...methods,
+        saveMessage: async (...args) => {
+          const saved = await methods.saveMessage(...args);
+          return saved
+            ? { conversationId: saved.conversationId, messageId: saved.messageId }
+            : null;
+        },
+      };
+      await check(db, Transaction);
+    } finally {
+      await mongoose.disconnect();
+      await mongo.stop();
+    }
+  }
+
+  it('stores the executor only when API run collection is enabled', async () => {
+    await withLedger(async (db, Transaction) => {
+      for (const usageStats of [false, true]) {
+        const step = createStep();
+        const userId = new mongoose.Types.ObjectId().toString();
+        step.principal = { ...step.principal, userId };
+        const services = createServices();
+        if (!services.appConfig) throw new Error('Missing test config');
+        services.appConfig.interfaceConfig = { usageStats };
+        const settlement = createRemoteUsageSettlement(step, services, { db }, [
+          { ...usage[0], agentId: 'agent_remote' },
+        ]);
+        await settlement.settle('completed');
+        const rows = await Transaction.find({ user: userId, messageId: step.runId }).lean();
+        expect(rows.map((row) => row.tokenType).sort()).toEqual(['completion', 'prompt']);
+        for (const row of rows) {
+          if (usageStats) expect(row.agentId).toBe('agent_remote');
+          else expect(row).not.toHaveProperty('agentId');
+        }
+      }
+    });
+  }, 60_000);
+
+  it('attributes estimated API answers to a single saved agent', async () => {
+    await withLedger(async (db, Transaction) => {
+      for (const [usageStats, id, team, expected] of [
+        [false, 'agent_remote', false, undefined],
+        [undefined, 'agent_remote', false, undefined],
+        [true, 'temporary-model', false, undefined],
+        [true, 'agent_remote', true, undefined],
+        [true, 'agent_remote____1', false, 'agent_remote'],
+      ] as const) {
+        const step = createStep();
+        const userId = new mongoose.Types.ObjectId().toString();
+        step.principal = { ...step.principal, userId };
+        const primary = { ...step.setup.primaryConfig, id };
+        step.setup.primaryConfig = primary;
+        step.setup.runAgents = team ? [primary, { ...primary, id: 'agent_other' }] : [primary];
+        const services = createServices();
+        if (!services.appConfig) throw new Error('Missing test config');
+        services.appConfig.interfaceConfig = { usageStats };
+        const fresh = createRemoteUsageSettlement(step, services, { db }, []);
+        await fresh.settle('completed', () => ({ promptTokens: 10, completionTokens: 5 }));
+        const resumed = createRemoteUsageSettlement(step, services, { db }, []);
+        await resumed.settle('stopped', () => ({ completionTokens: 3 }));
+        const rows = await Transaction.find({ user: userId })
+          .sort({ context: 1, tokenType: 1 })
+          .lean();
+        expect(rows).toMatchObject([
+          { context: 'abort', tokenType: 'completion', rawAmount: -3 },
+          { context: 'message', tokenType: 'completion', rawAmount: -5 },
+          { context: 'message', tokenType: 'prompt', rawAmount: -10 },
+        ]);
+        for (const row of rows) {
+          if (expected) expect(row.agentId).toBe(expected);
+          else expect(row).not.toHaveProperty('agentId');
+        }
+      }
+    });
+  }, 60_000);
 
   beforeEach(() => {
     estimate.mockClear();
