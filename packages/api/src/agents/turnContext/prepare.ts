@@ -29,10 +29,11 @@ import {
   getMCPServerInstructions,
 } from '~/mcp/instructions';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
-import { DEFAULT_RESERVE_RATIO, halfCompactionSize } from '../overflow';
 import { findSegment, planTurnContext, readTold } from './ledger';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { DEFAULT_RESERVE_RATIO } from '../overflow';
+import { readRepeatLimit } from '../hitl/answers';
 import { checkAccess } from '~/middleware/access';
 import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
@@ -523,8 +524,7 @@ async function planTurn({
             reserveRatio,
             instructionTokens,
           }),
-          /** A summary in the middle of the run keeps what stands beside the newest message. */
-          tokens > halfCompactionSize(windowBudget, config),
+          readRepeatLimit(tokens, windowBudget, config),
         );
       },
       lines: (message, i) => {

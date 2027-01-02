@@ -17,7 +17,7 @@ import {
   reachesBranchRoot,
   readAnswersNote,
   renderAnswersNote,
-  findUntoldAnswers,
+  selectAnswers,
   fitRetainedAnswers,
   resolveRetainedAnswersConfig,
   RETAINED_ANSWER_ROW_FIELDS,
@@ -793,17 +793,23 @@ describe('retained answer lifecycle', () => {
     ]);
   });
 
-  test('tells a warm checkpoint the answers with each message once it is half full', async () => {
-    const answers = await answersOf(asked('Where?', 'staging'));
-    const tells = async (length: number) => {
-      const history = [new HumanMessage(staging), new AIMessage('x'.repeat(length))];
+  test('repeats the newest answers in a warm checkpoint once it is half full', async () => {
+    const answers = await answersOf(asked('When?', 'now'), asked('Where?', 'staging'));
+    const tell = async (length: number, after = 0) => {
+      const history = [
+        new AIMessage('x'.repeat(length)),
+        new HumanMessage(`${now}\n\n${staging}`),
+        new AIMessage('x'.repeat(after)),
+      ];
       const store = jest.fn();
       const read = readState(history);
-      await prepareRetainedAnswerInvocationMessages([event], true, read, answers, store, 500);
-      return store.mock.calls.length === 1;
+      await prepareRetainedAnswerInvocationMessages([event], true, read, answers, store, 1_000);
+      return store.mock.calls[0]?.[0][0].value;
     };
-    expect(await tells(1_000)).toBe(false);
-    expect(await tells(2_000)).toBe(true);
+    expect(await tell(1_000)).toBeUndefined();
+    expect(await tell(2_000)).toBe(JSON.stringify({ sets: [staging], omitted: 1 }));
+    /** The run cuts the message that told them. */
+    expect(await tell(0, 4_000)).toBe(JSON.stringify({ sets: [now, staging] }));
   });
 
   test.each([
@@ -842,10 +848,31 @@ describe('retained answer lifecycle', () => {
       asked('When?', 'now'),
       asked('Where?', 'production'),
     );
-    expect(findUntoldAnswers(answers, [])?.sets).toEqual([staging, now, production]);
-    expect(findUntoldAnswers(answers, [[staging], [production]])?.sets).toEqual([now, production]);
-    expect(findUntoldAnswers(answers, [[staging, now]])?.sets).toEqual([production]);
-    expect(findUntoldAnswers(answers, [[staging], [now], [production]])).toBeUndefined();
+    expect(selectAnswers(answers, [])?.sets).toEqual([staging, now, production]);
+    expect(selectAnswers(answers, [[staging], [production]])?.sets).toEqual([now, production]);
+    expect(selectAnswers(answers, [[staging, now]])?.sets).toEqual([production]);
+    expect(selectAnswers(answers, [[staging], [now], [production]])).toBeUndefined();
+  });
+
+  test('repeats the newest answers up to a limit, and tells new ones in full', async () => {
+    const both = {
+      questions: [
+        { id: 'a', question: 'A?' },
+        { id: 'b', question: 'B?' },
+      ],
+    };
+    const answers = await answersOf(
+      askPart(both, JSON.stringify({ answers: { a: 'one '.repeat(50), b: 'two' } })),
+      asked('When?', 'now'),
+      asked('Where?', 'production'),
+    );
+    const all = answers.note?.sets ?? [];
+    const told = [all];
+    const full = renderAnswersNote({ sets: all }).length;
+    expect(selectAnswers(answers, told, full)).toEqual({ sets: all });
+    expect(selectAnswers(answers, told, full - 1)).toEqual({ sets: [now, production], omitted: 2 });
+    expect(selectAnswers(answers, told, 1)).toEqual({ sets: [production], omitted: 3 });
+    expect(selectAnswers(answers, [], 1)).toEqual({ sets: all });
   });
 
   test('takes an answer given again for a new one', async () => {
@@ -856,8 +883,8 @@ describe('retained answer lifecycle', () => {
     );
     const told = [staging, production];
     const all = [...told, staging];
-    expect(findUntoldAnswers(answers, [told, told])?.sets).toEqual(all);
-    expect(findUntoldAnswers(answers, [all])).toBeUndefined();
+    expect(selectAnswers(answers, [told, told])?.sets).toEqual(all);
+    expect(selectAnswers(answers, [all])).toBeUndefined();
   });
 
   test('does not tell again what the budget left out', async () => {
@@ -866,10 +893,10 @@ describe('retained answer lifecycle', () => {
       config: { retainedAnswers: { maxTokens: 600 } },
       countTokens: countChars,
     });
-    const note = findUntoldAnswers(answers, []);
+    const note = selectAnswers(answers, []);
     expect(note?.omitted).toBeGreaterThan(0);
     expect(note?.sets.length).toBeGreaterThan(1);
-    expect(findUntoldAnswers(answers, [note?.sets ?? []])).toBeUndefined();
+    expect(selectAnswers(answers, [note?.sets ?? []])).toBeUndefined();
   });
 
   test('keeps of a stored note only the answers that are still on the branch', async () => {

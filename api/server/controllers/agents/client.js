@@ -118,7 +118,6 @@ const {
   prepareRetainedAnswerInvocationMessages,
   withoutToldAnswers,
   storeContextUpdates,
-  halfCompactionSize,
   resolveRetainedAnswersConfig,
   hydrateResumeRunSteps,
   createContentIndexOffsetHandlers,
@@ -4493,10 +4492,8 @@ class AgentClient extends BaseClient {
             () => run.graphRunnable.getState(config),
             this.retainedAnswers,
             storeContextUpdates(this.options.req, this.parentMessageId),
-            halfCompactionSize(
-              this.maxContextTokens,
-              this.options.agent.summarization ?? appConfig?.summarization,
-            ),
+            this.maxContextTokens,
+            this.options.agent.summarization ?? appConfig?.summarization,
           );
           await loop.execute((built) =>
             processAssistantStream(built, { messages: invocationMessages }, config, {

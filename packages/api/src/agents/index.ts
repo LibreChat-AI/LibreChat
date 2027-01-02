@@ -34,7 +34,6 @@ export * from './content';
 export * from './actionContent';
 export * from './context';
 export * from './contextUpdates';
-export { halfCompactionSize } from './overflow';
 export * from './historyPrompt';
 export * from './turnContext';
 export * from './control';

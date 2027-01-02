@@ -134,6 +134,26 @@ describe('the answers to questions of earlier turns', () => {
     expect(later.sent.slice(0, 5)).toEqual(turn.sent);
   });
 
+  it('repeat above half of the size within a hundredth of the window', async () => {
+    const colours = Array.from({ length: 20 }, (_, i) => ask(`Colour ${i}?`, 'x'.repeat(50)));
+    const rows = [person('u1'), reply('a1', colours, { tokenCount: WINDOW / 2 }), person('u2')];
+    const first = await play(rows);
+    const read = (stored: typeof first.stored) => JSON.parse(stored?.[0]?.value ?? '{}');
+    expect(read(first.stored).sets).toHaveLength(20);
+
+    rows[2].contextUpdates = first.stored;
+    const later = await play([...rows, reply('a2', [text('Yes')]), person('u3')]);
+    const { sets, omitted } = read(later.stored);
+    expect(sets.at(-1)).toContain('Colour 19?');
+    expect(sets.length).toBeGreaterThan(0);
+    expect(sets.length + omitted).toBe(20);
+    expect(sets.join('').length).toBeLessThan((WINDOW / 100) * 4);
+    expect(later.sent.slice(0, 3)).toEqual(first.sent);
+
+    const going = [...rows, reply('a2', [text('Half')])];
+    expect((await play(going, { opts: { isEdited: true } })).missed).toBe(false);
+  });
+
   it('follow the admin who lets a summary start earlier', async () => {
     const rows = [
       ...asked,

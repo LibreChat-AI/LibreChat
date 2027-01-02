@@ -14,7 +14,7 @@ import {
   collectLiveContext,
 } from './registry';
 import { collectAnchoredToolNames, findToolResets, isToolGroupKey, planTools } from './tools';
-import { ANSWERS_CONTEXT_KEY, findUntoldAnswers, readAnswersNote } from '../hitl/answers';
+import { ANSWERS_CONTEXT_KEY, selectAnswers, readAnswersNote } from '../hitl/answers';
 import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
 import { applyMemoryDiff, diffMemory, retractsMemory } from './memory';
 import { summarySegmentAt } from '../contextUpdates';
@@ -64,8 +64,8 @@ export interface TurnPlan {
   /** First message index expected to survive SDK window pruning; updates before it are not assumed known. */
   setRetainedFrom: (
     index: number,
-    /** Tell all answers with the message sent this turn, also those told before. */
-    repeatAnswers?: boolean,
+    /** How many characters of answers told before the message sent this turn repeats. */
+    repeatLimit?: number,
   ) => void;
   /** Whether this turn, which sends no message, leaves out answers of the person. */
   missesAnswers: () => boolean;
@@ -442,13 +442,13 @@ export function planTurnContext({
           readOwned(value ?? '').owners.every((id) => readable.has(id)),
       )
       .sort((a, b) => compareContextKeys(a.key, b.key));
-  let repeats = false;
-  const findAnswers = () => {
+  let repeatLimit = 0;
+  const findAnswers = (limit?: number) => {
     const told = messages.slice(windowStart, currentIndex).map(({ contextUpdates }) => {
       const entry = contextUpdates?.find(({ key }) => key === ANSWERS_CONTEXT_KEY);
       return readAnswersNote(entry?.value, answers)?.sets ?? [];
     });
-    return answers && findUntoldAnswers(answers, repeats ? [] : told);
+    return answers && selectAnswers(answers, told, limit);
   };
   let cachedToolPlan: { plan: ToolPlan | undefined } | undefined;
 
@@ -488,9 +488,9 @@ export function planTurnContext({
         live.delete(ContextPartKeys.rag);
       }
     },
-    setRetainedFrom: (index, repeatAnswers = false) => {
+    setRetainedFrom: (index, limit = 0) => {
       windowStart = Math.max(segment.visibleFrom, index);
-      repeats = repeatAnswers;
+      repeatLimit = limit;
     },
     missesAnswers: () => currentIndex == null && findAnswers() != null,
     previewLines: (message, i) => {
@@ -575,7 +575,7 @@ export function planTurnContext({
       const isCurrent = i === currentIndex;
       let entries: ContextEntry[];
       if (isCurrent) {
-        const note = findAnswers();
+        const note = findAnswers(repeatLimit);
         if (note) {
           live.set(ANSWERS_CONTEXT_KEY, JSON.stringify(note));
         }

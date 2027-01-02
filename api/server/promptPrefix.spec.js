@@ -386,21 +386,29 @@ describe('prompt prefix of a chat with Claude', () => {
     expect(findRewrites()).toEqual([]);
   });
 
-  it('still has an answer after a summary in the middle of a run', async () => {
+  it('still has the newest answer after a summary in the middle of a run, and then all', async () => {
     const chat = { agent: painter };
-    const question = { id: 'go', question: 'Which colour?' };
-    await send(chat, 'Paint it', [{ call: ['ask_user_question', { questions: [question] }] }]);
-    await decide(chat, [{ text: 'Blue it is' }], { answers: { go: 'Deep blue' } });
+    for (const colour of ['Pale green', 'Soft grey', 'Deep blue']) {
+      const question = { id: 'go', question: 'Which colour?' };
+      const answer = `${colour}, and ${'keep it as it is, '.repeat(8)}please`;
+      await send(chat, 'Paint it', [{ call: ['ask_user_question', { questions: [question] }] }]);
+      await decide(chat, [{ text: 'Fine' }], { answers: { go: answer } });
+    }
     await send(chat, 'Five more words for it. '.repeat(900), [{ text: 'Second' }]);
     await send(chat, 'Three', [
       { call: [remember, { fact: 'Paint dries slowly here. '.repeat(600) }] },
       { text: 'So far we painted' },
       { text: 'Third' },
     ]);
-    const last = requests.at(-1);
-    expect(countIn('So far we painted')(last)).toBe(1);
-    expect(countIn('Five more words')(last)).toBe(0);
-    expect(countIn('Deep blue')(last)).toBe(1);
+    const count = (request) =>
+      ['So far we painted', 'Five more', 'Pale green', 'Soft grey', 'Deep blue'].map((text) =>
+        countIn(text)(request),
+      );
+    expect(count(requests.at(-1))).toEqual([1, 0, 0, 0, 1]);
+    await send(chat, 'Four', [{ text: 'Fourth' }]);
+    expect(count(requests.at(-1))).toEqual([1, 0, 1, 1, 2]);
+    await send(chat, 'Five', [{ text: 'Fifth' }]);
+    expect(count(requests.at(-1))).toEqual([1, 0, 1, 1, 2]);
   });
 
   it('lists the tools to search for at the start, and tells a new one in a note', async () => {
