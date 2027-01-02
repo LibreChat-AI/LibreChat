@@ -183,6 +183,7 @@ fresh() { # an installed old release with data A and backup $A of it, then live 
 t_install() {
   reset_state
   printf 'librechat_pgdata2\n' > "$S/volumes"
+  touch "$ROOT/before"
   install --pin-file "$NEW_PIN" --port 4080
   eq "$RC" 0 "install"
   has "The first account is the admin"; has "ALLOW_REGISTRATION=false"
@@ -193,7 +194,7 @@ t_install() {
   eq "$(val "$D/.env" CREDS_KEY | wc -c | tr -d ' ')" 65 "generated secret"
   eq "$(grep -B1 '^SCHEDULES_SINGLE_PROCESS=' "$D/.env")" "# Only right while one LibreChat process uses this database."$'\n'"SCHEDULES_SINGLE_PROCESS=true" "scheduled chats"
   agrees "$NEW"
-  no "temp files stay" bash -c "ls '${TMPDIR:-/tmp}'/librechat-*.?????? | xargs -r -n1 stat -c '%Y %n' | awk -v now=\$(date +%s) '\$1 > now - 5' | grep ."
+  eq "$(find "${TMPDIR:-/tmp}/" -maxdepth 1 -name 'librechat-*.??????' -newer "$ROOT/before")" "" "temp files stay"
 }
 NEXT_LINE_URI=$'MONGO_URI:\n        mongodb://db.example.com/LibreChat'
 t_schedules_setting_of_the_user() {
@@ -1019,7 +1020,8 @@ t_search_index_is_built_again() {
 reset_state
 install --pin-file "$OLD_PIN" --no-open
 [ "$RC" -eq 0 ] || { TEST=template; bad "install"; exit 1; }
-printf 'A' > "$D/data-node/x"
+# On macOS the databases are in volumes, not in this folder.
+[ "$(uname -s)" = Darwin ] || printf 'A' > "$D/data-node/x"
 data A
 lc backup "$D/backups/a.tar.gz"
 [ "$RC" -eq 0 ] || { TEST=template; bad "backup"; exit 1; }
