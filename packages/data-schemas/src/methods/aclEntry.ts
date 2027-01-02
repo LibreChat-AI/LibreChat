@@ -288,7 +288,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   ) => Promise<IAclEntry | null>;
   findAccessibleResources: (
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
-    resourceType: ResourceType,
+    resourceType: ResourceType | ResourceType[],
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
@@ -662,7 +662,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   }
 
   /**
-   * Find all resources of a specific type that a set of principals has access to.
+   * Find accessible resources. Combine types only when they refer to the same underlying IDs.
    * See {@link permissionBitSupersets} for the Cosmos-compatible bit filter.
    * @param principalsList - List of principals, each containing { principalType, principalId }
    * @param resourceType - The type of resource
@@ -678,7 +678,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    */
   async function findAccessibleResources(
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
-    resourceType: ResourceType,
+    resourceType: ResourceType | ResourceType[],
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary = false,
@@ -686,10 +686,11 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   ): Promise<Types.ObjectId[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const principalsQuery = principalClauses(principalsList);
+    const types = Array.isArray(resourceType) ? { $in: resourceType } : resourceType;
     const filter = {
       $or: principalsQuery,
       ...(resourceIds !== undefined && { resourceId: { $in: resourceIds } }),
-      resourceType,
+      resourceType: types,
       permBits: { $in: permissionBitSupersets(requiredPermBit) },
       ...activeGrantFilter(),
     };
@@ -708,7 +709,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
       }
       const now = new Date();
       const base = {
-        resourceType,
+        resourceType: types,
         permBits: { $in: permSupersets },
         $nor: [{ expiredAt: { $lte: now } }],
       };

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type {
   ResponseOwner,
   StoredResponseRecord,
@@ -32,6 +33,7 @@ export type {
   StoredResponseRecord,
   StoredResponseStatus,
   ResponseReviewCheckpoint,
+  ResponseHandoff,
   ResponseResumeIntent,
   ResponseTerminalReceipt,
 } from '~/models/response';
@@ -128,6 +130,7 @@ function responseReviewFilter(
       partialResponseJSON: review.partialResponseJSON,
       projectionJSON: review.projectionJSON,
       stoppedTurnJSON: review.stoppedTurnJSON,
+      channelHandoffs: review.channelHandoffs,
       visibleOutputTokens: review.visibleOutputTokens,
       pendingActionJSON: review.pendingActionJSON,
       checkpointConfigJSON: review.checkpointConfigJSON,
@@ -322,6 +325,7 @@ export function sameResponseTerminalReceipt(
     ownerId: a.ownerId === b.ownerId,
     status: a.status === b.status,
     responseJSON: a.responseJSON === b.responseJSON,
+    channelHandoffs: isDeepStrictEqual(a.channelHandoffs, b.channelHandoffs),
     turnJSON: a.turnJSON === b.turnJSON,
     checkpointNamespace: a.checkpointNamespace === b.checkpointNamespace,
     checkpointConfigJSON: a.checkpointConfigJSON === b.checkpointConfigJSON,
@@ -336,6 +340,7 @@ function terminalReceipt(receipt: ResponseTerminalReceipt): ResponseTerminalRece
     ...(receipt.ownerId == null ? {} : { ownerId: receipt.ownerId }),
     status: receipt.status,
     responseJSON: receipt.responseJSON,
+    ...(receipt.channelHandoffs && { channelHandoffs: receipt.channelHandoffs }),
     ...(receipt.turnJSON == null ? {} : { turnJSON: receipt.turnJSON }),
     ...(receipt.checkpointNamespace == null
       ? {}
@@ -356,6 +361,7 @@ function terminalFilter(prefix: string, receipt: ResponseTerminalReceipt): Recor
     ownerId: receipt.ownerId,
     status: receipt.status,
     responseJSON: receipt.responseJSON,
+    channelHandoffs: receipt.channelHandoffs,
     turnJSON: receipt.turnJSON,
     checkpointNamespace: receipt.checkpointNamespace,
     checkpointConfigJSON: receipt.checkpointConfigJSON,
@@ -642,7 +648,11 @@ export function createResponseStorage(
             ...terminalFilter('pendingTerminal', receipt),
           },
           {
-            $set: { status: receipt.status, responseJSON: receipt.responseJSON },
+            $set: {
+              status: receipt.status,
+              responseJSON: receipt.responseJSON,
+              ...(receipt.channelHandoffs && { channelHandoffs: receipt.channelHandoffs }),
+            },
             $unset: { pendingTerminal: 1, preparedTerminal: 1 },
             $inc: { revision: 1 },
           },
@@ -718,6 +728,7 @@ export function createResponseStorage(
                 ...(review.stoppedTurnJSON == null
                   ? {}
                   : { stoppedTurnJSON: review.stoppedTurnJSON }),
+                ...(review.channelHandoffs && { channelHandoffs: review.channelHandoffs }),
                 ...(review.visibleOutputTokens == null
                   ? {}
                   : { visibleOutputTokens: review.visibleOutputTokens }),

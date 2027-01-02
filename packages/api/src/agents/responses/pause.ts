@@ -1,5 +1,9 @@
 import { MAX_SUBAGENT_GRAPH_NODES } from 'librechat-data-provider';
-import type { ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
+import type {
+  ResponseReviewCheckpoint,
+  StoredResponseRecord,
+  ResponseStorage,
+} from '@librechat/data-schemas';
 import type { Agents, TCheckpointerConfig } from 'librechat-data-provider';
 import type { RunInterruptResult } from '@librechat/agents';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -38,6 +42,7 @@ export async function pauseResponseForReview(
     checkpointer?: TCheckpointerConfig;
     /** Kept with the paused run, as in web chat, so that it goes on with the same prompt. */
     turnContextPin?: TurnContextPin;
+    channelHandoffs?: ResponseReviewCheckpoint['channelHandoffs'];
   },
   deps: ResponsePauseDependencies,
 ): Promise<boolean> {
@@ -123,6 +128,7 @@ export async function pauseResponseForReview(
           ? {}
           : { visibleOutputTokens: input.visibleOutputTokens }),
         ...(stoppedTurnJSON == null ? {} : { stoppedTurnJSON }),
+        ...(input.channelHandoffs?.length && { channelHandoffs: input.channelHandoffs }),
         pendingActionJSON: JSON.stringify(action),
         checkpointId: interrupt.checkpointId,
         checkpointNs: interrupt.checkpointNs ?? '',

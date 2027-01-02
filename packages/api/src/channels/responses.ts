@@ -5,6 +5,7 @@ import {
   CHANNEL_REFUSAL_REASON_MAX_CHARS,
 } from 'librechat-data-provider';
 import type {
+  ChannelPreviewConfig,
   ChannelRunFailureCode,
   ChannelRunIncomplete,
   ChannelRunSnapshot,
@@ -14,17 +15,21 @@ import type {
 import type {
   ChannelRunRecord,
   ChannelRunStorage,
+  ResponseHandoff,
   ResponseStorage,
   ResponseOwner,
+  AgentMethods,
 } from '@librechat/data-schemas';
 import type { FunctionCallOutputItem, Response } from '~/agents/responses/types';
 import type { BackgroundResponseResult } from '~/agents/responses/background';
 import type { GenerationJobMetadata } from '~/types';
+import { handoffTarget, sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { BACKGROUND_SIGN_IN_REQUIRED_CODE } from '~/auth/background/errors';
-import { sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { responseOutputText } from '~/agents/responses/segments';
 import { NOT_STARTED_IN_TIME } from '~/agents/responses/refusal';
+import { responseHandoffs } from '~/agents/responses/types';
 import { getToolFailure } from '~/agents/failures/reason';
+import { nameHandoffs } from '~/agents/remote/handoffs';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ownsGeneration } from '~/stream/metadata';
 import { ChannelExecutionError } from './errors';
@@ -43,8 +48,9 @@ export interface ChannelResponseProjection {
   generationCreatedAt?: number;
   /** The answer so far while the response runs; for the gateway only, never stored. */
   live?: ChannelRunLive;
-  /** Terminal tool-call outcomes projected from response.output; for the gateway only, never stored. */
-  tasks?: ChannelRunLiveTask[];
+  /** Final task outcomes for the gateway only, omitted from the run snapshot. Reading them looks
+   *  up the names this viewer may see, so it is done after the snapshot is saved. */
+  tasks?: () => Promise<ChannelRunLiveTask[]>;
 }
 
 export interface ChannelResponseProjectionDependencies {
@@ -54,6 +60,8 @@ export interface ChannelResponseProjectionDependencies {
   cancelResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
   /** The run's generation job, where its answer so far is published; absent: no answer so far. */
   readJob?: (responseId: string) => Promise<ChannelGenerationJob | undefined>;
+  /** The names of handoff targets that the viewer may see; absent: a handoff names no one. */
+  getRemoteAgentNames?: AgentMethods['getRemoteAgentNames'];
   now?: () => number;
 }
 
@@ -176,8 +184,17 @@ function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
   }
 }
 
-/** Projects terminal tool-call outcomes from `response.output` without reading the job store. */
+/** A handoff's card before a name is confirmed for it. */
+function handoffTask({ id, status }: ResponseHandoff): ChannelRunLiveTask {
+  return { id, name: 'Agent', status };
+}
+
+/**
+ * Open calls are omitted from interrupted Responses. The private handoff rows survive that
+ * filter, and only a recorded switch can complete a transfer, even on a successful response.
+ */
 function responseTasks(response: Response): ChannelRunLiveTask[] {
+  const handoffs = new Map(response[responseHandoffs]?.map((task) => [task.id, task]));
   const outputs = new Map<string, FunctionCallOutputItem>();
   for (const item of response.output) {
     if (item.type === 'function_call_output') outputs.set(item.call_id, item);
@@ -186,17 +203,22 @@ function responseTasks(response: Response): ChannelRunLiveTask[] {
   let index = 0;
   for (const item of response.output) {
     if (item.type !== 'function_call') continue;
-    index++;
-    const identity = sanitizePreviewTaskIdentity(item.call_id, item.name, index);
+    const identity = sanitizePreviewTaskIdentity(item.call_id, item.name, ++index);
     if (!identity) continue;
+    if (handoffTarget(item.name) != null) {
+      const row = handoffs.get(identity.id);
+      handoffs.delete(identity.id);
+      tasks.push({ ...identity, name: 'Agent', status: row?.status ?? 'error' });
+      continue;
+    }
     const result = outputs.get(item.call_id);
     const succeeded =
-      result != null &&
       item.status === 'completed' &&
-      result.status === 'completed' &&
+      result?.status === 'completed' &&
       !isFailedToolOutput(result.output);
     tasks.push({ ...identity, status: succeeded ? 'complete' : 'error' });
   }
+  for (const row of handoffs.values()) tasks.push(handoffTask(row));
   return tasks;
 }
 
@@ -232,7 +254,10 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       ...(tasks?.length ? { tasks } : {}),
     };
   }
-  return async (run: ChannelRunRecord): Promise<ChannelResponseProjection> => {
+  return async (
+    run: ChannelRunRecord,
+    settings?: ChannelPreviewConfig,
+  ): Promise<ChannelResponseProjection> => {
     const execution = run.execution;
     if (execution?.protocol !== 'responses' || !execution.responseId)
       throw new ChannelExecutionError('execution_not_prepared');
@@ -269,17 +294,36 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
     const status = snapshotStatus(response);
     const action = response.required_action;
     const preview =
-      status === 'running' && !run.cancellationRequested
+      settings?.mode !== 'off' && status === 'running' && !run.cancellationRequested
         ? await live(response.id, owner, stored.generationCreatedAt)
         : undefined;
-    const tasks = terminal ? responseTasks(response) : undefined;
+    const showTitles = settings?.mode !== 'off' && settings?.taskDisplayMode !== 'off';
+    if (!showTitles && preview) delete preview.tasks;
+    /* A run that waits reports only the switches it made: its other tasks are still open. */
+    const handoffs = response[responseHandoffs] ?? [];
+    let tasks: ChannelRunLiveTask[] = [];
+    if (terminal) tasks = responseTasks(response);
+    else if (status === 'requires_action') tasks = handoffs.map(handoffTask);
     const incomplete = reachedLimit(response);
     const reason = failureReason(response);
     const skipped = leftOut(response);
     return {
       generationCreatedAt: stored.generationCreatedAt,
       ...(preview ? { live: preview } : {}),
-      ...(tasks?.length ? { tasks } : {}),
+      ...(tasks.length
+        ? {
+            tasks: async () =>
+              showTitles
+                ? nameHandoffs(
+                    tasks,
+                    handoffs,
+                    owner,
+                    deps.getRemoteAgentNames,
+                    settings?.intervalMs,
+                  )
+                : tasks,
+          }
+        : {}),
       snapshot: {
         responseId: response.id,
         status,

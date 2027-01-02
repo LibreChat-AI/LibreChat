@@ -13,12 +13,16 @@ import type {
   Run,
 } from '@librechat/agents';
 import type {
+  AgentMethods,
+  ResponseTerminalReceipt,
+  StoredResponseRecord,
+} from '@librechat/data-schemas';
+import type {
   Agents,
   TMessage,
   TAgentsEndpoint,
   ChannelRunFailureCode,
 } from 'librechat-data-provider';
-import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
 import type { Request, Response as HttpResponse } from 'express';
 import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/host';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -27,8 +31,8 @@ import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
 import type { TurnContextPin } from '../turnContext/pin';
 import type { ResponsesRunEnvelope } from '../envelope';
-import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { AnswerPreview } from '../remote/preview';
+import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
@@ -81,6 +85,7 @@ import { markNativeCodeToolApprovalRequests, resolveStoredCodeApprovalMode } fro
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { createsAutomation, resolveRunApproval } from '../automations/approval';
 import { captureAuthoredSkills, restoreAuthoredSkills } from '../authored';
+import { createHandoffTitles, handoffOutcomes } from '../remote/handoffs';
 import { AgentRunBalanceError, getAgentErrorMetadata } from '../errors';
 import { isToolInputResume, readAnsweredInputs } from '../hitl/input';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
@@ -247,7 +252,8 @@ export interface ResponseExecutionRuntime {
   /** The response of a run that failed, with what it had written and why it ended. */
   failed: (response: Response, error: unknown) => Response & { status: 'failed' };
   processRun: (
-    run: Pick<Run<IState>, 'processStream' | 'resume'>,
+    run: Pick<Run<IState>, 'processStream' | 'resume'> &
+      Partial<Pick<Run<IState>, 'getHandoffOutcome'>>,
     ...args: Parameters<Run<IState>['processStream']>
   ) => ReturnType<Run<IState>['processStream']>;
   resolveContinuation: (envelope: ResponsesRunEnvelope) => Promise<{
@@ -343,6 +349,7 @@ export function createResponseExecutionRuntime(
   res: HttpResponse,
   continuation: Parameters<typeof resolveResponseContinuation>[2] & {
     generateResponseId?: () => string;
+    getRemoteAgentNames?: AgentMethods['getRemoteAgentNames'];
     /** What a background response's owner is told about a run that failed. */
     describeFailure: (error: unknown) => string;
     failureReason?: (error: unknown) => ChannelRunFailureCode | undefined;
@@ -387,6 +394,20 @@ export function createResponseExecutionRuntime(
   let toolHandler: EventHandler | undefined;
   const seeded = new WeakSet<ResponseAggregator>();
   let live: ResponseAggregator | undefined;
+  let handoffs: ReturnType<typeof createHandoffTitles> | undefined;
+  let outcome: Run<IState>['getHandoffOutcome'] | undefined;
+  /** The handoffs of this answer as they stand. One confirmed before a pause stays confirmed,
+   *  however little the run that goes on from it got to do. Nothing here waits. */
+  function channelTasks() {
+    const tasks =
+      handoffs && live ? handoffOutcomes(live.toolCalls, outcome?.()?.transitions) : undefined;
+    const paused = admission?.resume ? admission.record.review?.channelHandoffs : undefined;
+    if (!paused) return tasks;
+    const merged = new Map(tasks?.map((task) => [task.id, task]));
+    for (const task of paused)
+      merged.set(task.id, { ...(merged.get(task.id) ?? task), status: 'complete' });
+    return [...merged.values()];
+  }
   let finishedCalls: ReadonlySet<string> | undefined;
   /** Adds what the owner answered in the pause this run goes on from. */
   function addAnswers(response: Response, { review, resume }: StoredResponseRecord): void {
@@ -698,6 +719,7 @@ export function createResponseExecutionRuntime(
             ...identity,
             status: final.status,
             responseJSON: JSON.stringify(final),
+            channelHandoffs: channelTasks(),
             ...(paused?.stoppedTurnJSON != null && { turnJSON: paused.stoppedTurnJSON }),
             ...(!candidate && kept && { turnJSON: kept.turnJSON }),
             ...(checkpoint ??
@@ -730,6 +752,7 @@ export function createResponseExecutionRuntime(
       ...enrolledExecution.getPersistenceIdentity(),
       status: prepared.status,
       responseJSON: JSON.stringify(prepared),
+      channelHandoffs: channelTasks(),
       ...(turnJSON == null ? {} : { turnJSON }),
       ...(checkpoint ??
         (admission.resume && admission.record.review?.checkpointConfigJSON
@@ -792,7 +815,8 @@ export function createResponseExecutionRuntime(
   async function saveStopped(prepareTurn?: (response: Response) => Promise<string>): Promise<void> {
     if (!admission || !live || !enrolledExecution) return;
     const { pending, output, kept } = written(admission.record, live);
-    if (!output.length) return;
+    // A handoff can come before any output, and its outcome is only here until it is saved.
+    if (!output.length && !channelTasks()?.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
     if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
@@ -800,7 +824,11 @@ export function createResponseExecutionRuntime(
       ...stoppedResponse(previous() ?? pending, output),
       ...kept,
     };
-    await prepare(response, await prepareTurn?.(response));
+    // Nothing written adds nothing to the chat; a turn saved at a pause ends as it was saved.
+    await prepare(
+      response,
+      output.length ? await prepareTurn?.(response) : admission.record.review?.stoppedTurnJSON,
+    );
   }
   return {
     completion:
@@ -1095,6 +1123,7 @@ export function createResponseExecutionRuntime(
         background: true,
         store: true,
       };
+      const handedOver = channelTasks()?.filter((task) => task.status === 'complete');
       const paused = await pauseResponseForReview(
         {
           run: input.run,
@@ -1104,6 +1133,7 @@ export function createResponseExecutionRuntime(
           visibleOutputTokens: visibleOutputTokens(input.visibleOutputTokens),
           checkpointer: config?.checkpointer,
           turnContextPin: input.turnContextPin,
+          channelHandoffs: handedOver,
         },
         {
           storage: admission.storage,
@@ -1198,6 +1228,7 @@ export function createResponseExecutionRuntime(
     checkpointInstructions: (present) => (responseHadInstructions ??= present),
     graphMessages: (messages) => (admission?.resume ? [] : messages),
     async processRun(run, input, config, options) {
+      if (handoffs) outcome = run.getHandoffOutcome?.bind(run);
       if (!admission?.resume) {
         if (!admission || !interactive || !continuation.jobs)
           return run.processStream(input, config, options);
@@ -1285,17 +1316,18 @@ export function createResponseExecutionRuntime(
     answerPreview(execution) {
       const jobs = continuation.jobs;
       if (!admission || !jobs?.updateMetadata) return;
-      const intervalMs = previewInterval(
-        admission.record.requestKey,
-        (req as ServerRequest).config?.endpoints?.agents,
-      );
+      const intervalMs = previewInterval(admission.record.requestKey, agentsConfig);
       if (intervalMs == null) return;
       const prior = previous();
       const { responseId, requestKey } = admission.record;
       // A client of another system reads the answer only, never what the run does for it.
       const textOnly = requestKey.startsWith(A2A_TASK_PREFIX);
+      if (!textOnly && agentsConfig?.channels?.preview?.taskDisplayMode !== 'off') {
+        handoffs ??= createHandoffTitles(admission.record, continuation.getRemoteAgentNames);
+      }
       return createAnswerPreview({
         intervalMs,
+        handoffName: handoffs?.name,
         prefix: prior ? responseOutputText(prior) : '',
         write: async (preview, previewLength, previewActivity, previewTasks) => {
           await jobs.updateMetadata?.(

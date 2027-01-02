@@ -7,7 +7,6 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { Run, Providers, Constants } from '@librechat/agents';
 import { FakeChatModel } from '@langchain/core/utils/testing';
 import { AIMessageChunk, HumanMessage } from '@langchain/core/messages';
-import { FileSources, Constants as ChatConstants } from 'librechat-data-provider';
 import {
   createResponseStorage,
   tenantStorage,
@@ -15,6 +14,12 @@ import {
   createModels,
   createMethods,
 } from '@librechat/data-schemas';
+import {
+  FileSources,
+  channelConfigSchema,
+  channelPreviewConfigSchema,
+  Constants as ChatConstants,
+} from 'librechat-data-provider';
 import type { AppConfig, IRole, ResponseStorage } from '@librechat/data-schemas';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { Agent } from 'librechat-data-provider';
@@ -51,15 +56,16 @@ import {
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
   __resetCheckpointerForTests,
 } from '../checkpointer';
+import { buildPendingBackgroundResponse, createBackgroundResponseService } from './background';
 import { buildEffectiveToolApprovalPolicy, markToolApprovalAllowAlways } from '../hitl/allow';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createResponseResumeAdmission, createResponseResumeValidation } from './resume';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createAskUserQuestionTool } from '../hitl/askUserQuestionTool';
+import { createChannelResponseProjection } from '~/channels/responses';
 import { createResponseAccountingCollector } from './accounting';
 import { NO_CHAT_PROJECT_CONTEXT_KEY } from '~/projects/context';
 import { ContentFilterError } from '~/middleware/contentFilter';
-import { buildPendingBackgroundResponse } from './background';
 import { createResponseDecisionSubmission } from './decision';
 import { resolveToolApprovalResume } from '../hitl/resume';
 import { enrollAgentExecution } from '../remote/lifecycle';
@@ -75,6 +81,7 @@ import { createAgentRunEnvelope } from '../envelope';
 import { responsePrivateReasoning } from './types';
 import { pauseResponseForReview } from './pause';
 import { executeAgentRun } from '../remote/host';
+import { createResponseReview } from './review';
 import { createResponseTurn } from './turn';
 import { REVIEW_EXPIRED } from './expiry';
 
@@ -190,11 +197,11 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-async function reserveOriginal() {
+async function reserveOriginal(requestKey = 'request') {
   return storage.reserve({
     ...owner,
     responseId,
-    requestKey: 'request',
+    requestKey,
     fingerprint: 'request',
     agentId: 'agent',
     sourceKeyId: 'key',
@@ -214,6 +221,7 @@ async function setup(
   processRun?: ResponseExecutionRuntime['processRun'],
   toolReviews = false,
   reviewedToolName = 'review_lookup',
+  requestKey?: string,
 ) {
   const execution = await enrollAgentExecution(
     {
@@ -227,7 +235,7 @@ async function setup(
     },
     { manager },
   );
-  await reserveOriginal();
+  await reserveOriginal(requestKey);
   if (onEnrolled) await onEnrolled(execution);
   else
     await storage.publish(owner, responseId, 0, {
@@ -670,6 +678,392 @@ it('captures a real SDK question interrupt and cancels its actual durable checkp
     const saver = await getAgentCheckpointer(checkpointer);
     expect(await saver!.getTuple(f.config)).toBeUndefined();
   }));
+
+describe('a handoff before a pause', () => {
+  const transfer = { id: 'handoff', name: 'lc_transfer_to_child', arguments: '{}' };
+  const confirmed = [{ id: 'handoff', target: 'child', status: 'complete' }];
+  const writer = { id: 'handoff', name: 'Writer', status: 'complete' };
+
+  /** A channel run whose Agent handed over and then paused, through the runtime's own hooks. */
+  async function pausedAfterHandoff() {
+    /* A name lookup that never answers: saving the pause must not wait for it. */
+    const lookup = jest.fn(() => new Promise<Map<string, string>>(() => {}));
+    const reserved = await reserveOriginal('channel:run-1');
+    if (!reserved.ok) throw new Error('Reservation failed');
+    const secret = 'handoff-pause-test-secret';
+    const user = new mongoose.models.User({ _id: owner.userId, tenantId: owner.tenantId });
+    const errors: unknown[] = [];
+    let done!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createBackgroundResponseWorkerAuth(
+        {
+          storage,
+          signingSecret: () => secret,
+          findUser: async () => user,
+          authorize: async () => true,
+          admitResume: async () => ({ ok: false, code: 'response_resume_unavailable' }),
+          onError: (error) => {
+            errors.push(error);
+          },
+        },
+        (_req, res) => {
+          res.status(401).end();
+        },
+      ),
+    );
+    app.post('/', async (req, res) => {
+      try {
+        (req as ServerRequest).config = {
+          config: {},
+          fileStrategy: FileSources.local,
+          imageOutputType: 'png',
+          endpoints: {
+            agents: {
+              checkpointer,
+              channels: channelConfigSchema.parse({ preview: { intervalMs: 250 } }),
+            },
+          },
+        };
+        const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: () => 'It failed.',
+          getMessage: async () => null,
+          jobs: manager,
+          getRemoteAgentNames: lookup,
+        });
+        runtime.inputChain({
+          messages: [{ messageId: 'original-user-message' }],
+          parentMessageId: 'original-user-message',
+        });
+        await runtime.graphOptions();
+        let enrolled!: AgentExecutionEnrollment;
+        const aggregator = createResponseAggregator();
+        const f = await setup(
+          async (execution) => {
+            enrolled = execution;
+            await runtime.hooks.onEnrolled!(execution);
+          },
+          (run, input, config) => {
+            runtime.seedAggregator(aggregator);
+            runtime.answerPreview?.(enrolled);
+            aggregator.toolCalls.set(transfer.id, transfer);
+            return runtime.processRun(
+              {
+                processStream: run.processStream.bind(run),
+                resume: run.resume.bind(run),
+                getHandoffOutcome: () => ({
+                  executionId: 'execution',
+                  entryAgentId: 'agent',
+                  status: 'incomplete',
+                  reason: 'interrupted',
+                  transitions: [
+                    {
+                      id: 'transition',
+                      depth: 0,
+                      scope: 'conversation',
+                      toolCallId: transfer.id,
+                      sourceAgentId: 'agent',
+                      targetAgentId: 'child',
+                    },
+                  ],
+                }),
+              },
+              input,
+              config,
+            );
+          },
+          false,
+          undefined,
+          'channel:run-1',
+        );
+        await runtime.completeTurn(
+          {
+            run: f.run,
+            execution: f.execution,
+            agents: [],
+            visibleOutputTokens: 0,
+            buildPartial: () => ({
+              ...f.partial,
+              output: [
+                {
+                  type: 'function_call' as const,
+                  id: 'call-item',
+                  call_id: transfer.id,
+                  name: transfer.name,
+                  arguments: transfer.arguments,
+                  status: 'completed' as const,
+                },
+                {
+                  type: 'function_call_output' as const,
+                  id: 'output-item',
+                  call_id: transfer.id,
+                  output: 'Handed over',
+                  status: 'completed' as const,
+                },
+              ],
+            }),
+            persistence: {
+              saveConversation: async () => {},
+              saveInput: async () => {},
+              saveOutput: async () => {},
+            },
+          },
+          async () => {
+            throw new Error('Expected a pause');
+          },
+        );
+        await f.execution.settle();
+        await runtime.hooks.afterPause!(f.execution);
+      } catch (error) {
+        errors.push(error);
+        if (!res.writableEnded) res.status(500).end();
+      } finally {
+        done();
+      }
+    });
+    await request(app)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(reserved.record, secret), { type: 'bearer' })
+      .send({})
+      .expect(202);
+    await finished;
+    expect(errors).toEqual([]);
+    const paused = (await storage.read(owner, responseId))!;
+    expect(paused.status).toBe('requires_action');
+    expect(paused.channelHandoffs).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
+    return paused;
+  }
+
+  const retire = () =>
+    createResponseRetirement({
+      storage,
+      jobs: manager,
+      cleanupCheckpoint: cleanupResponseCheckpoint,
+    });
+
+  it('shows the channel of the waiting run the switch that happened', () =>
+    scoped(async () => {
+      const record = await pausedAfterHandoff();
+      const review = createResponseReview({ jobs: manager, publicBaseURL: 'http://localhost/' });
+      const service = createBackgroundResponseService({
+        storage,
+        authorize: async () => true,
+        observe: review.observe,
+        recoverTerminal: createResponseCompletion({
+          storage,
+          cleanupCheckpoint: cleanupResponseCheckpoint,
+          confirmExecution: createResponseExecutionConfirmation(manager),
+          releaseExecution: createResponseExecutionRelease(manager),
+        }).finish,
+        enqueue: async () => {
+          throw new Error('Projection must not enqueue');
+        },
+        resolveContinuation: async () => {
+          throw new Error('Projection must not rebuild history');
+        },
+        cancel: async () => {},
+      });
+      let visible = new Map([['child', 'Writer']]);
+      const project = createChannelResponseProjection({
+        storage,
+        readResponse: service.retrieve,
+        cancelResponse: service.cancel,
+        getRemoteAgentNames: async () => visible,
+      });
+      const run = {
+        tenantId: owner.tenantId,
+        agentId: record.agentId,
+        runId: 'run-1',
+        receivedAt: Date.now(),
+        principal: { userId: owner.userId, channelRevision: 'revision' },
+        cancellationRequested: false,
+        execution: {
+          protocol: 'responses' as const,
+          responseId,
+          requestId: 'run-1',
+          conversationId: record.conversationId,
+          parentMessageId: record.parentMessageId,
+        },
+      } as Parameters<typeof project>[0];
+      const shown = await project(run);
+      expect(shown.snapshot.status).toBe('requires_action');
+      expect(await shown.tasks?.()).toEqual([writer]);
+      const anonymous = [{ id: 'handoff', name: 'Agent', status: 'complete' }];
+      const untitled = channelPreviewConfigSchema.parse({ taskDisplayMode: 'off' });
+      expect(await (await project(run, untitled)).tasks?.()).toEqual(anonymous);
+      visible = new Map();
+      expect(await (await project(run)).tasks?.()).toEqual(anonymous);
+    }));
+
+  it('keeps it when the owner stops the paused run', () =>
+    scoped(async () => {
+      await pausedAfterHandoff();
+      expect(await retire()(owner, responseId)).toBe('stopped');
+      const record = (await storage.read(owner, responseId))!;
+      expect(record.status).toBe('cancelled');
+      expect(record.channelHandoffs).toEqual(confirmed);
+    }));
+
+  it.each(['completed', 'cancelled'] as const)(
+    'keeps it when the run that goes on ends %s without having restored its handoffs',
+    (status) =>
+      scoped(async () => {
+        const paused = await pausedAfterHandoff();
+        const reserved = await storage.reserveResume(
+          owner,
+          responseId,
+          {
+            generationCreatedAt: paused.generationCreatedAt!,
+            intentId: 'handoff-intent',
+            actionId: paused.review!.actionId,
+            previousProviderExecutionId: paused.review!.providerExecutionId,
+            providerExecutionId: 'handoff-provider',
+            fingerprint: 'handoff-answer',
+            decisionJSON: JSON.stringify({ answer: 'staging' }),
+            resolutionJSON: JSON.stringify({ answer: 'staging' }),
+          },
+          Date.now(),
+        );
+        if (!reserved.ok) throw new Error('Missing resume intent');
+        const admit = createResponseResumeAdmission({
+          storage,
+          jobs: manager,
+          authorize: async () => true,
+          validate: async () => ({ ok: true, provenance: {} }),
+        });
+        const user = new mongoose.models.User({ _id: owner.userId, tenantId: owner.tenantId });
+        const errors: unknown[] = [];
+        let began!: () => void;
+        const working = new Promise<void>((resolve) => {
+          began = resolve;
+        });
+        let done!: () => void;
+        const finished = new Promise<void>((resolve) => {
+          done = resolve;
+        });
+        const app = express();
+        app.use(express.json());
+        app.use(
+          createBackgroundResponseWorkerAuth(
+            {
+              storage,
+              signingSecret: () => 'handoff-resume-test-secret',
+              findUser: async () => user,
+              authorize: async () => true,
+              admitResume: (record, _user, intentId) => admit(record, record.responseId, intentId),
+              onError: (error) => {
+                errors.push(error);
+              },
+            },
+            (_req, res) => {
+              res.status(401).end();
+            },
+          ),
+        );
+        app.post('/', async (req, res) => {
+          (req as ServerRequest).config = {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+            endpoints: {
+              agents: {
+                checkpointer,
+                channels: channelConfigSchema.parse({ preview: { intervalMs: 250 } }),
+              },
+            },
+          };
+          const runtime = createResponseExecutionRuntime(req, res, {
+            describeFailure: () => 'It failed.',
+            getMessage: async () => null,
+            jobs: manager,
+          });
+          try {
+            await executeAgentRun(
+              {
+                envelope: createAgentRunEnvelope({
+                  protocol: 'responses',
+                  requestId: responseId,
+                  receivedAt: Date.now(),
+                  principal: { id: owner.userId, tenantId: owner.tenantId },
+                  payload: req.body,
+                }),
+                runId: responseId,
+                conversationId,
+                ...runtime.hooks,
+                isPrincipalActive: async () => true,
+                execute: async (execution) => {
+                  const aggregator = createResponseAggregator();
+                  runtime.seedAggregator(aggregator);
+                  runtime.answerPreview?.(execution);
+                  await runtime.processRun(
+                    {
+                      processStream: async () => undefined,
+                      resume: async () => {
+                        began();
+                        if (status === 'cancelled')
+                          await new Promise((resolve) =>
+                            execution.signal.addEventListener('abort', resolve, { once: true }),
+                          );
+                        return undefined;
+                      },
+                      getHandoffOutcome: () => undefined,
+                    },
+                    { messages: [] },
+                    { configurable: {}, version: 'v2' },
+                  );
+                  if (status === 'completed')
+                    await runtime.completion!.prepare({
+                      ...buildPendingBackgroundResponse(paused),
+                      status,
+                    });
+                },
+              },
+              { manager },
+            );
+          } catch (error) {
+            errors.push(error);
+          } finally {
+            done();
+          }
+        });
+        await request(app)
+          .post('/')
+          .set('x-lc-response-worker', '1')
+          .auth(mintResponseResumeWorkerToken(reserved.record, 'handoff-resume-test-secret'), {
+            type: 'bearer',
+          })
+          .send({})
+          .expect(202);
+        await working;
+        if (status === 'cancelled') expect(await retire()(owner, responseId)).toBe('stopped');
+        await finished;
+        expect(errors).toEqual([]);
+        const ended = (await storage.read(owner, responseId))!;
+        expect(ended.status).toBe(status);
+        expect(ended.channelHandoffs).toEqual([expect.objectContaining({ status: 'complete' })]);
+      }),
+  );
+
+  it('keeps it when the pause passes its deadline', () =>
+    scoped(async () => {
+      const record = await pausedAfterHandoff();
+      jest.spyOn(Date, 'now').mockReturnValue(record.review!.expiresAt);
+      try {
+        await retire()(owner, responseId, undefined, { record, error: REVIEW_EXPIRED });
+      } finally {
+        jest.restoreAllMocks();
+      }
+      const ended = (await storage.read(owner, responseId))!;
+      expect(ended.status).toBe('failed');
+      expect(ended.channelHandoffs).toEqual(confirmed);
+    }));
+});
 
 describe('the deadline of a pause', () => {
   /** Paused by the real SDK, with the parts of the host that read, stop and recover a response. */

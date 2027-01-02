@@ -1,8 +1,8 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
-import { Constants } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { Constants, channelPreviewConfigSchema } from 'librechat-data-provider';
 import {
   createModels,
   createMethods,
@@ -156,6 +156,7 @@ describe('mounted service-token advance cannot execute an unbound run', () => {
 });
 
 describe('Responses-only Channels execution', () => {
+  const preview = channelPreviewConfigSchema.parse({});
   let run: ChannelRunRecord;
   let deps: ChannelExecutionDependencies;
   let adapter: ReturnType<typeof createChannelExecutionAdapter>;
@@ -182,15 +183,19 @@ describe('Responses-only Channels execution', () => {
       if (kind === 'unprepared') run.execution = undefined;
       if (kind === 'legacy_dispatched') run.execution!.deliveryKey = 'old-trigger';
       if (kind === 'responses_unbound') run.execution!.protocol = 'responses';
-      await expect(adapter.advance(run)).rejects.toMatchObject({ code: 'execution_not_prepared' });
+      await expect(adapter.advance(run, preview)).rejects.toMatchObject({
+        code: 'execution_not_prepared',
+      });
       expect(deps.responseProjection).not.toHaveBeenCalled();
     },
   );
 
   it('delegates a bound Response to its canonical projection and retirement', async () => {
     run.execution = { ...run.execution!, protocol: 'responses', responseId: 'resp_saved' };
-    await expect(adapter.advance(run)).resolves.toMatchObject({ snapshot: { status: 'running' } });
-    expect(deps.responseProjection).toHaveBeenCalledWith(run);
+    await expect(adapter.advance(run, preview)).resolves.toMatchObject({
+      snapshot: { status: 'running' },
+    });
+    expect(deps.responseProjection).toHaveBeenCalledWith(run, preview);
     loseAuthority();
     await expect(adapter.retireForAuthorityLoss(run)).resolves.toBe('pending');
     expect(deps.responseRetirement).toHaveBeenCalledWith(run);

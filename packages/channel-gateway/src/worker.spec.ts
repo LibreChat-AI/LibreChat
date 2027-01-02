@@ -267,7 +267,10 @@ function fixture() {
         state.cancellationRequested = true;
         return json({ cancellationRequested: true });
       } else throw new Error('Unexpected backend fixture path');
-      return json(snapshot());
+      const view = snapshot();
+      /** As on the server, only `advance` returns the task outcomes. */
+      if (!path.endsWith('/advance')) delete view.tasks;
+      return json(view);
     },
   );
   let streamMode: string | undefined;
@@ -279,7 +282,7 @@ function fixture() {
       if (method.endsWith('Stream')) {
         const modes = ['chunks', 'markdown_text'].filter((key) => body.has(key));
         if (method === 'chat.startStream') streamMode = modes[0];
-        if (modes.some((mode) => mode !== streamMode))
+        if (streamMode && modes.some((mode) => mode !== streamMode))
           return json({ ok: false, error: 'streaming_mode_mismatch' });
       }
       if (hooks.slack) return hooks.slack(method, body, init?.signal);
@@ -2190,6 +2193,165 @@ describe('streamed preview of the answer so far', () => {
     expect(calls(f, 'chat.stopStream')).toHaveLength(1);
   }, 20_000);
 
+  const switched = { id: 'tc-hand', name: 'Writer', status: 'complete' as const };
+  const cards = (request: { body: URLSearchParams }) =>
+    JSON.parse(request.body.get('chunks') ?? '[]') as Array<Record<string, unknown>>;
+  const done = { type: 'task_update', id: 'tc-hand', title: 'Writer', status: 'complete' };
+  function snapshot(status: 'running' | 'requires_action' | 'completed' | 'cancelled' | 'failed') {
+    return { status, text: '', responseId: 'resp_test', elapsedMs: 2 };
+  }
+  /** One poll with a handoff and a tool call still open, then a pause that `confirmed` precedes. */
+  function pausesAfterHandoff(f: ReturnType<typeof fixture>, confirmed = [switched]) {
+    writes(f, ['Hello']);
+    let poll = 0;
+    const grow = f.hooks.advance;
+    f.hooks.advance = () => {
+      if (poll++ === 0) {
+        grow?.();
+        f.state.live!.tasks = [
+          { id: 'tc-hand', name: 'Writer', status: 'in_progress' },
+          { id: 'tc-tool', name: 'send_mail', status: 'in_progress' },
+        ];
+        return;
+      }
+      f.state.state = 'requires_action';
+      delete f.state.live;
+      f.state.snapshot = snapshot('requires_action');
+      f.state.tasks = confirmed;
+    };
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream' || method === 'chat.stopStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+  }
+  /** The next turn at the same run, by the same process, showing what `advance` reports. */
+  function turn(f: ReturnType<typeof fixture>, advance: () => void) {
+    f.state.state = 'executing';
+    delete f.state.tasks;
+    f.hooks.advance = advance;
+    return f.worker.process(
+      { ...f.lease, run: structuredClone(f.state) },
+      new AbortController().signal,
+    );
+  }
+
+  test.each([
+    ['approved or refused, and completed', 'completed'],
+    ['stopped', 'cancelled'],
+    ['expired', 'failed'],
+    ['paused a second time, then completed', 'paused'],
+  ] as const)(
+    'sends the confirmed handoff as done before closing for a pause, then: %s',
+    async (_way, end) => {
+      const f = fixture();
+      pausesAfterHandoff(f);
+      await expect(f.execute()).rejects.toThrow();
+      const [stop] = calls(f, 'chat.stopStream');
+      expect(cards(stop)).toEqual([done]);
+
+      if (end === 'paused') {
+        await expect(
+          turn(f, () => {
+            f.state.state = 'requires_action';
+            f.state.snapshot = snapshot('requires_action');
+            f.state.tasks = [switched, { id: 'tc-next', name: 'Editor', status: 'complete' }];
+          }),
+        ).rejects.toThrow();
+      }
+      await turn(f, () => {
+        f.state.state = 'delivering';
+        f.state.snapshot = snapshot(end === 'paused' ? 'completed' : end);
+        f.state.tasks = [switched];
+      });
+      expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+      expect(calls(f, 'chat.startStream')).toHaveLength(1);
+      expect(calls(f, 'chat.appendStream')).toHaveLength(0);
+    },
+    20_000,
+  );
+
+  test('a pause before a switch happened leaves every card as it is', async () => {
+    const f = fixture();
+    pausesAfterHandoff(f, []);
+    await expect(f.execute()).rejects.toThrow();
+    const [stop] = calls(f, 'chat.stopStream');
+    expect(stop.body.get('chunks')).toBeNull();
+  }, 20_000);
+
+  test('a workspace that refuses task cards at a pause still gets the stream closed', async () => {
+    const f = fixture();
+    pausesAfterHandoff(f);
+    f.hooks.slack = async (method, body) => {
+      if (method === 'chat.stopStream' && body.get('chunks'))
+        return json({ ok: false, error: 'invalid_chunks' });
+      return slackOK({ channel: 'C1', ts: method === 'chat.startStream' ? '555.001' : '123.800' });
+    };
+    await expect(f.execute()).rejects.toThrow();
+    const stops = calls(f, 'chat.stopStream');
+    expect(stops).toHaveLength(2);
+    expect(stops[1].body.get('chunks')).toBeNull();
+  }, 20_000);
+
+  test.each(['refuses them', 'never answers'])(
+    'closes the stream at a pause although Slack %s to the task cards',
+    async (way) => {
+      const f = fixture();
+      pausesAfterHandoff(f);
+      let closed = false;
+      f.hooks.slack = async (method, body, signal) => {
+        if (method === 'chat.stopStream' && body.get('chunks')) {
+          if (way === 'refuses them') return json({ ok: false, error: 'msg_too_long' });
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        }
+        if (method === 'chat.stopStream') closed = !signal?.aborted;
+        return slackOK({
+          channel: 'C1',
+          ts: method === 'chat.startStream' ? '555.001' : '123.800',
+        });
+      };
+      await expect(f.execute()).rejects.toThrow();
+      expect(closed).toBe(true);
+    },
+    20_000,
+  );
+
+  test.each([
+    ['still streaming', undefined, 1],
+    ['already closed', 'message_not_in_streaming_state', 2],
+    ['without task cards', 'streaming_mode_mismatch', 2],
+  ])(
+    "another process's stream that is %s gets the confirmed handoff at a pause",
+    async (_state, error, stops) => {
+      const f = fixture();
+      pausesAfterHandoff(f);
+      f.state.preview = {
+        rendererVersion: 'slack-preview-v1',
+        outcome: 'confirmed',
+        attempts: 1,
+        externalMessageKey: 'C1:555.001',
+      };
+      f.hooks.advance = () => {
+        f.state.state = 'requires_action';
+        f.state.snapshot = snapshot('requires_action');
+        f.state.tasks = [switched];
+      };
+      f.hooks.slack = async (method, body) =>
+        method === 'chat.stopStream' &&
+        error &&
+        (body.has('chunks') || error === 'message_not_in_streaming_state')
+          ? json({ ok: false, error })
+          : slackOK({ channel: 'C1', ts: '555.001' });
+      await expect(f.execute()).rejects.toThrow();
+      const [stop] = calls(f, 'chat.stopStream');
+      expect(cards(stop)).toEqual([done]);
+      expect(calls(f, 'chat.stopStream')).toHaveLength(stops);
+      expect(f.log.warn).not.toHaveBeenCalledWith('optional_preview_stop_unavailable');
+    },
+    20_000,
+  );
+
   test('finalizes a single-part streamed reply in place with remaining tail and trailing blocks', async () => {
     const f = fixture();
     f.bundle.gateway.nativeSessions = true;
@@ -2341,14 +2503,49 @@ describe('streamed preview of the answer so far', () => {
       activity: 'tools',
       tasks: [
         { id: 't1', name: 'init', status: 'complete' },
-        { id: 't2', name: 'search_docs <!channel>', status: 'in_progress' },
+        {
+          id: 't2',
+          name: 'search_docs <!channel> A&B <https://example.org|Docs> 👩‍💻',
+          status: 'in_progress',
+        },
       ],
     };
     const label = liveStatusText(f.state, 10_000);
     expect(label).toContain('Running search_docs');
     expect(label).toContain('20 s');
     expect(label).not.toContain('<!channel>');
+    expect(label).toContain('A&amp;B &lt;https://example.org|Docs&gt; 👩‍💻');
+    expect(liveStatusText(f.state, 10_000, 'off')).not.toContain('search_docs');
   });
+
+  test.each(['failed', 'cancelled'] as const)(
+    'closes handoff cards when the answer is %s',
+    async (status) => {
+      const f = fixture();
+      writes(f, ['']);
+      const advance = f.hooks.advance;
+      f.hooks.advance = () => {
+        advance?.();
+        if (f.state.live) {
+          f.state.live.tasks = [{ id: 'tc', name: 'Agent', status: 'in_progress' }];
+        } else {
+          f.state.snapshot = { status, text: '', responseId: 'resp_test', elapsedMs: 2000 };
+          f.state.tasks = [{ id: 'tc', name: 'Writer', status: 'complete' }];
+        }
+      };
+      f.hooks.slack = async (method) =>
+        slackOK({ channel: 'C1', ts: method.endsWith('Stream') ? '555.001' : '123.800' });
+      await f.execute();
+      const chunks = JSON.parse(calls(f, 'chat.stopStream')[0].body.get('chunks') ?? '[]');
+      expect(chunks).toContainEqual({
+        type: 'task_update',
+        id: 'tc',
+        title: 'Writer',
+        status: 'complete',
+      });
+    },
+    20_000,
+  );
 
   test('streams task_update and plan_update chunks in timeline/plan modes and completes open tasks on finalize', async () => {
     const f = fixture();
