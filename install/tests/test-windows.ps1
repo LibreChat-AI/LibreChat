@@ -51,7 +51,8 @@ foreach ($dir in @($Bin, "$Root/tmp", "$Mirror/$Commit", "$Mirror/$OldCommit")) 
 if ($OnWindows) {
     # A real docker.exe: the small launcher that pip uses for its own commands, with our script inside.
     $python = (& python -c 'import sys; print(sys.executable)').Trim()
-    $launcher = (& python -c 'import pip, os; print(os.path.join(os.path.dirname(pip.__file__), "_vendor", "distlib", "t64.exe"))').Trim()
+    # PowerShell 5.1 drops double quotes inside an argument, so this one has none.
+    $launcher = Join-Path (Split-Path -Parent (& python -c 'import pip; print(pip.__file__)').Trim()) '_vendor/distlib/t64.exe'
     $pack = Join-Path $Root 'pack'
     [void][System.IO.Directory]::CreateDirectory($pack)
     Copy-Item -LiteralPath (Join-Path $Repo 'install/tests/stub-docker.py') -Destination (Join-Path $pack '__main__.py')
