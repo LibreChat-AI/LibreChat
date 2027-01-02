@@ -107,9 +107,9 @@ export function SourceHovercard({
   );
 
   return (
-    <span className="relative ms-0.5 inline-block">
+    <span className="relative ms-0.5">
       <Ariakit.HovercardProvider store={hovercard}>
-        <span className="flex items-center">
+        <span className="inline-flex items-center">
           <Ariakit.HovercardAnchor
             render={
               isFile ? (
