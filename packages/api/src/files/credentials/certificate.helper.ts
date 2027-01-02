@@ -53,11 +53,13 @@ function certify(options: {
   from: number;
   to: number;
   ca: boolean;
+  v1?: boolean;
+  serial?: number;
   usage?: string;
   address?: Uint8Array;
   host?: string;
 }): string {
-  const { issuer, ca, usage = EMAIL, address, host } = options;
+  const { issuer, ca, v1 = false, serial = ca ? 1 : 2, usage = EMAIL, address, host } = options;
   const extensions = [
     extension('551d13', true, ca ? seq(der(0x01, Buffer.from([0xff]))) : seq()),
     extension('551d0f', true, ca ? bits(1, 0x06) : bits(7, 0x80)),
@@ -67,16 +69,25 @@ function certify(options: {
     ...(address ? [extension('551d11', false, seq(der(0x87, address)))] : []),
     ...(host ? [extension('551d11', false, seq(der(0x82, Buffer.from(host))))] : []),
   ];
-  const body = seq(
-    der(0xa0, der(0x02, Buffer.from([2]))),
-    der(0x02, Buffer.from([ca ? 1 : 2])),
-    ECDSA_SHA256,
-    name(issuer.name),
-    seq(time(options.from), time(options.to)),
-    name(options.subject),
-    options.key.export({ type: 'spki', format: 'der' }),
-    der(0xa3, seq(...extensions)),
-  );
+  const body = v1
+    ? seq(
+        der(0x02, Buffer.from([serial])),
+        ECDSA_SHA256,
+        name(issuer.name),
+        seq(time(options.from), time(options.to)),
+        name(options.subject),
+        options.key.export({ type: 'spki', format: 'der' }),
+      )
+    : seq(
+        der(0xa0, der(0x02, Buffer.from([2]))),
+        der(0x02, Buffer.from([serial])),
+        ECDSA_SHA256,
+        name(issuer.name),
+        seq(time(options.from), time(options.to)),
+        name(options.subject),
+        options.key.export({ type: 'spki', format: 'der' }),
+        der(0xa3, seq(...extensions)),
+      );
   const signature = sign('sha256', body, issuer.privateKey);
   const certificate = seq(body, ECDSA_SHA256, der(0x03, Buffer.from([0]), signature));
   const lines = certificate.toString('base64').match(/.{1,64}/g) ?? [];
@@ -121,6 +132,131 @@ export function createTestIdentity(
   return {
     key: leaf.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
     chain: certificate + authority,
+  };
+}
+
+export interface TestCertificateDates {
+  subject?: string;
+  fromDays?: number;
+  toDays?: number;
+  from?: number;
+  to?: number;
+  v1?: boolean;
+  keyPair?: KeyPairKeyObjectResult;
+  /** Extra certificates issued for this same key and subject (e.g., renewed or cross-signed copies). */
+  copies?: {
+    fromDays?: number;
+    toDays?: number;
+    from?: number;
+    to?: number;
+    issuer?: { name: string; publicKey: KeyObject; privateKey: KeyObject };
+  }[];
+}
+
+export interface TestIssuer {
+  name: string;
+  publicKey: KeyObject;
+  privateKey: KeyObject;
+}
+
+/**
+ * Builds a throwaway signing key, leaf, intermediates (in file order: leaf's direct issuer first)
+ * and self-signed root for chain tests.
+ */
+export function createTestChain(
+  options: {
+    leaf?: TestCertificateDates;
+    intermediates?: TestCertificateDates[];
+    root?: TestCertificateDates;
+    now?: number;
+  } = {},
+): {
+  key: string;
+  leaf: string;
+  intermediates: string[];
+  copies: string[][];
+  root: string;
+  rootIssuer: TestIssuer;
+  chain: string;
+} {
+  const pair = () => generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const now = options.now ?? Date.now();
+  const bounds = (
+    spec: { fromDays?: number; toDays?: number; from?: number; to?: number } | undefined,
+    defaultFrom: number,
+    defaultTo: number,
+  ) => ({
+    from: spec?.from ?? now + (spec?.fromDays ?? defaultFrom) * DAY_MS,
+    to: spec?.to ?? now + (spec?.toDays ?? defaultTo) * DAY_MS,
+  });
+
+  let serial = 1;
+  const rootPair = options.root?.keyPair ?? pair();
+  const rootSubject = options.root?.subject ?? AUTHORITY;
+  const rootIssuer: TestIssuer = { name: rootSubject, ...rootPair };
+  const root = certify({
+    issuer: rootIssuer,
+    ca: true,
+    v1: options.root?.v1,
+    serial: serial++,
+    subject: rootSubject,
+    key: rootPair.publicKey,
+    ...bounds(options.root, -1000, 1000),
+  });
+
+  const specs = options.intermediates ?? [];
+  let issuer = rootIssuer;
+  const intermediates: string[] = [];
+  const copies: string[][] = [];
+  for (let i = specs.length - 1; i >= 0; i--) {
+    const spec = specs[i];
+    const subject = spec.subject ?? `Intermediate ${i + 1}`;
+    const keyPair = spec.keyPair ?? pair();
+    const certIssuer = issuer;
+    intermediates.unshift(
+      certify({
+        issuer: certIssuer,
+        ca: true,
+        v1: spec.v1,
+        serial: serial++,
+        subject,
+        key: keyPair.publicKey,
+        ...bounds(spec, -30, 365),
+      }),
+    );
+    copies.unshift(
+      (spec.copies ?? []).map((copy) =>
+        certify({
+          issuer: copy.issuer ?? certIssuer,
+          ca: true,
+          serial: serial++,
+          subject,
+          key: keyPair.publicKey,
+          ...bounds(copy, -30, 365),
+        }),
+      ),
+    );
+    issuer = { name: subject, ...keyPair };
+  }
+
+  const leafPair = options.leaf?.keyPair ?? pair();
+  const leaf = certify({
+    issuer,
+    ca: false,
+    serial: serial++,
+    subject: options.leaf?.subject ?? 'Test Signer',
+    key: leafPair.publicKey,
+    ...bounds(options.leaf, -1, 90),
+  });
+
+  return {
+    key: leafPair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    leaf,
+    intermediates,
+    copies,
+    root,
+    rootIssuer,
+    chain: [leaf, ...intermediates].join(''),
   };
 }
 
