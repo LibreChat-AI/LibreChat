@@ -81,13 +81,28 @@ STAGE=""              # folder with an unpacked, complete archive
 ARCHIVE_SHA=""        # its SHA-256
 RUNNING="" EXTRA=""   # set by query_running
 OLD_DIRS="" COPY_OF="" # set by find_origin
-REPLY=""              # set by ask_line
+SAFE="" REPLY=""      # set by safe and ask_line
 WITHOUT_SAFETY=0
 YES=0
 JOURNAL_LIVE=0        # 1 while this command carries out the recorded work
 
-log_info() { printf '%s\n' "$*"; }
-log_err() { printf 'Error: %s\n' "$*" >&2; }
+# ---------------------------------------------------------------- messages
+#
+# Names, labels, logs and files can come from outside and hold codes that a terminal takes as a command. So every
+# message goes through safe(), and the output of other programs through plain_text().
+
+CODES=($'s;\033\\[[0-?]*[ -/]*[@-~];;g' $'s;\033[]P^_X][^\007\033]*(\007|\033\\\\)?;;g'
+  $'s;\302[\200-\237];;g' $'s;(^|[^\200-\377])[\200-\237]+;\\1;g' $'s;[^\011\040-\176\200-\377];;g')
+plain_text() { LC_ALL=C sed -E "$(printf '%s\n' "${CODES[@]}")"; }
+
+# safe TEXT: sets SAFE to TEXT without such codes.
+safe() {
+  SAFE="$1"
+  case "$1" in *[![:print:]]*) SAFE="$(printf '%s\n' "$1" | plain_text)" || SAFE="${1//[[:cntrl:]]/ }" ;; esac
+}
+
+log_info() { safe "$*"; printf '%s\n' "$SAFE"; }
+log_err() { log_info "Error: $*" >&2; }
 die() { log_err "$*"; exit 1; }
 
 # What was typed before a question was there is no answer to it. Only for a terminal on stdin.
@@ -102,8 +117,9 @@ forget_keys() {
 # ask_line QUESTION: sets REPLY. The keys are dropped before the question is shown, so an answer to it always counts.
 ask_line() {
   REPLY=""
+  safe "$1"
   forget_keys
-  printf '%s' "$1"
+  printf '%s' "$SAFE"
   IFS= read -r REPLY || true
 }
 
@@ -481,10 +497,18 @@ fetch_verified_file() {
 
 # ---------------------------------------------------------------- Docker
 
+# Every call of docker goes through here, so that what it says about an error is shown without control codes.
+docker() {
+  local said rc=0
+  { said="$(command docker "$@" 2>&1 >&3 3>&-)" || rc=$?; } 3>&1
+  [ -z "$said" ] || plain_text <<<"$said" >&2
+  return "$rc"
+}
+
 check_docker_ready() {
   local min_ver="${1:-2.24.4}" os info_err compose_ver
   os="$(detect_os)"
-  if ! command -v docker >/dev/null 2>&1; then
+  if ! type -P docker >/dev/null; then
     log_err "Docker is not installed."
     if [ "$os" = "Darwin" ]; then
       log_info "Install Docker Desktop for Mac: https://docs.docker.com/desktop/install/mac-install/"
@@ -540,12 +564,21 @@ override_file() {
 }
 
 # compose_with ENV BASE PIN OVERRIDE args...: every Compose call goes through here, so each one
-# uses this install's own project name.
+# uses this install's own project name. "pull" draws the download itself, and "logs" is cleaned by the caller.
 compose_with() {
-  local env="$1" base="$2" pin="$3" override="$4"
+  local env="$1" base="$2" pin="$3" override="$4" verb="${5:-} ${6:-}"
   shift 4
   if [ -n "$override" ]; then set -- -f "$override" "$@"; fi
-  (cd "$INSTALL_DIR" && docker compose -p "$PROJECT" --env-file "$env" -f "$base" -f "$pin" "$@")
+  set -- compose -p "$PROJECT" --env-file "$env" -f "$base" -f "$pin" "$@"
+  (
+    cd "$INSTALL_DIR" || exit 1
+    case "$verb" in
+      "pull --quiet") docker "$@" ;;
+      pull*|logs*) command docker "$@" ;;
+      up*) command docker "$@" 2>&1 | plain_text >&2 ;;
+      *) docker "$@" ;;
+    esac
+  )
 }
 
 compose() {
@@ -803,7 +836,7 @@ scrub_secrets() {
   local values="" line val words quote='["'\'']'
   [ ! -f "$INSTALL_DIR/.env" ] || values="$(secret_values)"
   words="$(any_case '(api[_-]?key|access[_-]?key|master[_-]?key|private[_-]?key|creds[_-]?(key|iv)|secret([_-]?key)?|token|password|passwd|passphrase|credentials?)')"
-  while IFS= read -r line || [ -n "$line" ]; do
+  plain_text | while IFS= read -r line || [ -n "$line" ]; do
     while IFS= read -r val; do
       [ -z "$val" ] || line="${line//"$val"/[REDACTED]}"
     done <<VALUES
@@ -2047,7 +2080,7 @@ open_url() {
 
 print_ready_guide() {
   local url="$1" env="$INSTALL_DIR/.env"
-  cat <<EOF
+  log_info "$(cat <<EOF
 
 LibreChat is ready at $url
 
@@ -2069,6 +2102,7 @@ Useful commands:
   $(cmd_line stop)      Stop LibreChat without deleting data
   $(cmd_line doctor)    Look for common problems
 EOF
+)"
 }
 
 # run_start OPEN GUIDE
@@ -2161,7 +2195,7 @@ cmd_status() {
   log_info "Running:     $running"
   [ -z "$image" ] || [ "$image" = "$(read_env_value "$INSTALL_DIR/pin.env" IMAGE_API)" ] \
     || log_info "Warning:     the running LibreChat image is not the installed one: $image"
-  project_ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' || die "Could not ask Docker for the containers."
+  project_ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' | plain_text || die "Could not ask Docker for the containers."
   show_journal
 }
 
@@ -2192,7 +2226,7 @@ cmd_version() {
     show_journal
     exit 1
   fi
-  printf '%s\n' "${version:-unknown}"
+  log_info "${version:-unknown}"
   journal_read || rc=$?
   [ "$rc" -eq 1 ] || log_info "Warning: unfinished work is recorded. Run $(cmd_line status) for the next step." >&2
 }

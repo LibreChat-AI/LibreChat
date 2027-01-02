@@ -333,6 +333,24 @@ the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017
   hasnt secret
   has "mongodb://mongodb:27017/LibreChat"; has "port=3080"
 }
+t_control_codes() {
+  local esc=$'\033]0;pwned\a\033[2J' dir
+  fresh
+  add_container "{\"id\": \"m\", \"service\": \"extra\\u001b]0;pwned\\u0007\", \"name\": \"chat\\u001b[2J-extra\"}"
+  check() { eq "$(printf '%s' "$OUT" | LC_ALL=C tr -d '\011\012\040-\176\200-\377' | od -An -c)" "" "$1: control codes"; hasnt pwned; has "$2"; }
+  STUB_LOGS="${esc}a log line" lc logs; check logs "a log line"
+  lc backup; check backup "keep running: extra"
+  STUB_FAIL='docker ps*' STUB_FAIL_TEXT="${esc}no daemon" lc start; check error "no daemon"
+  sed "s/^RELEASE_VERSION=.*/&$esc/" "$D/pin.env" > "$ROOT/p"; cat "$ROOT/p" > "$D/pin.env"
+  lc version; check version "$OLD"
+  lc status; check status "chat-extra"
+  # A folder name, in the question too.
+  fresh
+  dir="$H/odd$esc"
+  mv "$D" "$dir"
+  typed "" 'to continue: ' no restore "$dir/backups/a.tar.gz" --dir "$dir"
+  OUT="${OUT//$'\r'/}"; eq "$RC" 1 "answered with no"; check question "data in $H/odd. Type \"RESTORE\" to continue: "
+}
 t_early_keys() {
   fresh
   typed RESTORE 'to continue: ' no restore "$A"
