@@ -1,8 +1,10 @@
-import { Constants } from 'librechat-data-provider';
-import { Providers, getChatModelClass } from '@librechat/agents';
+import { Constants, ContentTypes } from 'librechat-data-provider';
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
+import { Providers, getChatModelClass, formatAgentMessages } from '@librechat/agents';
 import type { ConverseStreamCommand, ConverseStreamOutput } from '@aws-sdk/client-bedrock-runtime';
 import type { OutputTruncationSink } from '~/agents/truncation';
+import { loadForegroundResponseHistory } from '~/agents/responses/foreground';
+import { resolveCheckpointMessage } from '~/agents/compaction';
 import { recordModelTruncation } from '~/agents/truncation';
 import { providerBlockFields } from '~/agents/intervention';
 import { orderHistory } from '~/messages/history';
@@ -147,3 +149,207 @@ it.each([
     expect(sink.intervention).toBe(expected);
   },
 );
+
+it('keeps a saved summary from an earlier skipped caller-tool reply in both history walks', async () => {
+  const root = String(Constants.NO_PARENT);
+  const summary = {
+    type: ContentTypes.SUMMARY,
+    content: [{ type: ContentTypes.TEXT, text: 'SUMMARY' }],
+    tokenCount: 3,
+    boundary: { messageId: 'm1', contentIndex: 0 },
+  };
+  const call = {
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      id: 'c1',
+      name: 'lookup',
+      args: '{}',
+      type: ContentTypes.TOOL_CALL,
+      clientToolCall: true,
+    },
+  };
+  const rounds = [
+    { ...question, messageId: 'm0', parentMessageId: root, text: 'old 0' },
+    { ...answer, messageId: 'm1', parentMessageId: 'm0', text: 'old 1' },
+    {
+      ...question,
+      messageId: 'u1',
+      parentMessageId: 'm1',
+      text: 'look up',
+      isUserSubmitted: true,
+      metadata: { responseInputRole: 'user' },
+    },
+    {
+      ...answer,
+      messageId: 'r1',
+      parentMessageId: 'u1',
+      text: '',
+      content: [summary, { type: ContentTypes.TEXT, text: 'Looking' }, call],
+    },
+    {
+      ...answer,
+      messageId: 't1',
+      parentMessageId: 'r1',
+      text: '',
+      isUserSubmitted: true,
+      metadata: {
+        responseInputRole: 'assistant',
+        responseClientToolOrigin: { responseId: 'r1', callIds: ['c1'] },
+      },
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { ...call.tool_call, clientToolCall: undefined, output: 'result' },
+        },
+      ],
+    },
+    {
+      ...answer,
+      messageId: 'r2',
+      parentMessageId: 't1',
+      text: 'Unavailable',
+      providerBlock: 'input',
+    },
+  ];
+  const next = { ...question, messageId: 'n', parentMessageId: 'r2', text: 'next' };
+  const loaded = orderHistory({
+    purpose: 'load',
+    messages: [...rounds, next] as never,
+    parentMessageId: 'n',
+  });
+  const appPrompt = orderHistory({
+    purpose: 'prompt',
+    messages: loaded as never,
+    parentMessageId: 'n',
+  });
+  const appFormatted = formatAgentMessages(
+    appPrompt.map((row) => ({
+      role: row.isCreatedByUser ? 'user' : 'assistant',
+      content: row.content?.length ? row.content : row.text,
+    })) as never,
+  );
+  expect((appFormatted as { summary?: { text?: string } }).summary?.text).toBe('SUMMARY');
+  expect(JSON.stringify(appFormatted.messages.map((m) => m.content))).not.toContain('old 0');
+  expect(JSON.stringify(appPrompt)).not.toContain('Looking');
+
+  const checkpoint = orderHistory({
+    purpose: 'load',
+    messages: rounds as never,
+    parentMessageId: 'r2',
+    checkpointFor: resolveCheckpointMessage as never,
+  });
+  expect(checkpoint.map((row) => row.messageId)).toEqual(['r1', 'r2']);
+
+  const apiHistory = await loadForegroundResponseHistory(
+    { conversationId: 'c', userId: 'u', previousResponseId: 'r2', ownBranch: true },
+    { getMessages: async () => structuredClone(rounds) as never },
+  );
+  const apiFormatted = formatAgentMessages(
+    apiHistory.map((row) => ({
+      role: row.isCreatedByUser ? 'user' : 'assistant',
+      content: row.content?.length ? row.content : row.text,
+    })) as never,
+  );
+  expect((apiFormatted as { summary?: { text?: string } }).summary?.text).toBe('SUMMARY');
+  expect(JSON.stringify(apiFormatted.messages.map((m) => m.content))).not.toContain('old 0');
+  expect(JSON.stringify(apiHistory)).not.toContain('Looking');
+});
+
+it('keeps finished caller exchanges while leaving out the stopped turn and its tool pair', async () => {
+  const root = String(Constants.NO_PARENT);
+  const plainExchange = [
+    {
+      ...question,
+      messageId: 'u0',
+      parentMessageId: root,
+      text: 'My name is Ada',
+      isUserSubmitted: true,
+      sender: 'user',
+    },
+    {
+      ...answer,
+      messageId: 'a0',
+      parentMessageId: 'u0',
+      text: 'Hello Ada',
+      isUserSubmitted: true,
+      sender: 'assistant',
+      content: [{ type: ContentTypes.TEXT, text: 'Hello Ada' }],
+    },
+    {
+      ...question,
+      messageId: 'u1',
+      parentMessageId: 'a0',
+      text: 'new question',
+      isUserSubmitted: true,
+      sender: 'user',
+    },
+    {
+      ...answer,
+      messageId: 'r1',
+      parentMessageId: 'u1',
+      text: 'Unavailable',
+      sender: 'Assistant',
+      providerBlock: 'input',
+    },
+  ];
+  expect(
+    orderHistory({
+      purpose: 'prompt',
+      messages: plainExchange as never,
+      parentMessageId: 'r1',
+    }).map((row) => row.messageId),
+  ).toEqual(['u0', 'a0']);
+  expect(
+    (
+      await loadForegroundResponseHistory(
+        { conversationId: 'c', userId: 'u', previousResponseId: 'r1', ownBranch: true },
+        { getMessages: async () => structuredClone(plainExchange) as never },
+      )
+    ).map((row) => row.messageId),
+  ).toEqual(['u0', 'a0']);
+
+  const withToolCall = [
+    ...plainExchange.slice(0, 3),
+    {
+      ...answer,
+      messageId: 'tc',
+      parentMessageId: 'u1',
+      text: '',
+      isUserSubmitted: true,
+      sender: 'assistant',
+      content: [
+        { type: ContentTypes.TOOL_CALL, tool_call: { id: 'c1', name: 'lookup', args: '{}' } },
+      ],
+    },
+    {
+      ...answer,
+      messageId: 'tr',
+      parentMessageId: 'tc',
+      text: 'tool result',
+      isUserSubmitted: true,
+      sender: 'tool',
+      content: [{ type: ContentTypes.TEXT, text: 'tool result' }],
+    },
+    {
+      ...answer,
+      messageId: 'r2',
+      parentMessageId: 'tr',
+      text: 'Unavailable',
+      sender: 'Assistant',
+      providerBlock: 'input',
+    },
+  ];
+  expect(
+    orderHistory({ purpose: 'prompt', messages: withToolCall as never, parentMessageId: 'r2' }).map(
+      (row) => row.messageId,
+    ),
+  ).toEqual(['u0', 'a0']);
+  expect(
+    (
+      await loadForegroundResponseHistory(
+        { conversationId: 'c', userId: 'u', previousResponseId: 'r2', ownBranch: true },
+        { getMessages: async () => structuredClone(withToolCall) as never },
+      )
+    ).map((row) => row.messageId),
+  ).toEqual(['u0', 'a0']);
+});

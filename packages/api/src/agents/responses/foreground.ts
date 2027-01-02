@@ -58,6 +58,7 @@ import {
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getContextUpdates, getTurnSentAt } from '../contextUpdates';
+import { beforeBlockedTurn, blockedSummary } from '../intervention';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
@@ -66,7 +67,6 @@ import { getPrivateResponseReasoning } from './reasoning';
 import { TURN_CONTEXT_SELECT } from '~/messages/history';
 import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { beforeBlockedTurn } from '../intervention';
 import { describeTextParts } from './annotations';
 import { pickReportedSettings } from './settings';
 import { storedClientToolCalls } from './stored';
@@ -131,6 +131,7 @@ export interface ResponseHistoryMessage
   extends StoredResponseMessage,
     Pick<
       IMessage,
+      | 'sender'
       | 'files'
       | 'quotes'
       | 'trigger'
@@ -256,16 +257,16 @@ function withoutBlockedTurns(rows: ResponseHistoryMessage[]): ResponseHistoryMes
   if (!rows.some((row) => row.providerBlock)) return rows;
   const byId = new Map(rows.map((row) => [row.messageId, row]));
   const skipped = new Set<string>();
-  for (const row of rows) {
-    if (!row.providerBlock || row.isCreatedByUser) continue;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!row.providerBlock || row.isCreatedByUser || skipped.has(row.messageId)) continue;
     skipped.add(row.messageId);
     beforeBlockedTurn(row, byId, skipped);
   }
   return rows.flatMap((row): ResponseHistoryMessage[] => {
     if (!skipped.has(row.messageId)) return [row];
-    if (!row.providerBlock || !Array.isArray(row.content)) return [];
-    const content = row.content.filter((part) => part?.type === ContentTypes.SUMMARY);
-    return content.length ? [{ messageId: row.messageId, content, isCreatedByUser: false }] : [];
+    const summary = blockedSummary(row);
+    return summary ? [summary] : [];
   });
 }
 
@@ -907,7 +908,7 @@ export interface ResponsePersistenceDependencies {
 
 /** The shared turn's storage and transport inputs; terminal ownership is selected separately. */
 export interface ResponseStageInput {
-  intervention?: Intervention;
+  intervention?: Intervention | (() => Intervention | undefined);
   terminal: Pick<ForegroundResponseTerminal<StoredReply>, 'stage'>;
   request: CompletionRequest;
   response: Response;
@@ -1001,6 +1002,8 @@ export function createResponsePersistence(
   deps: ResponsePersistenceDependencies,
 ) {
   const context = getConversationWriteContext(request);
+  const readIntervention = (): Intervention | undefined =>
+    typeof intervention === 'function' ? intervention() : intervention;
   /** Saved as the time the conversation starts, so its next turn is dated the same. */
   const { conversationCreatedAt } = request;
   const resolveOutputServerNames = (result: Response): Record<string, string> | undefined =>
@@ -1067,7 +1070,7 @@ export function createResponsePersistence(
       const inputs = saved ? [] : messages;
       const intent: ResponseTurnIntent = {
         version: inputs.some((m) => m.responseFileReplay) ? 3 : 2,
-        providerBlock: intervention,
+        providerBlock: readIntervention(),
         projectionState: captureResponseProjectionState(result),
         inputs: inputs.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
@@ -1189,7 +1192,7 @@ export function createResponsePersistence(
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
             ...(attachments && { attachments }),
           },
-          { context: 'Responses API - save assistant response', providerBlock: intervention },
+          { context: 'Responses API - save assistant response', providerBlock: readIntervention() },
         ),
         { conversationId, messageId: result.id },
       ).then((saved) => {

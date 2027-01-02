@@ -1,3 +1,5 @@
+import { ContentTypes } from 'librechat-data-provider';
+
 export type Intervention = 'input' | 'output';
 
 function field(value: unknown, key: string): unknown {
@@ -42,33 +44,104 @@ export function providerBlockFields(
   return { providerBlock: sink.intervention ?? null };
 }
 
+const CHAT_INPUT_ROLES = new Set(['system', 'developer', 'user', 'assistant', 'tool']);
+
 type Row = {
   messageId: string;
+  conversationId?: string | null;
   parentMessageId?: string | null;
   isCreatedByUser?: boolean;
   isUserSubmitted?: boolean;
+  sender?: string | null;
+  content?: unknown;
   metadata?: unknown;
   providerBlock?: string | null;
+  summary?: string;
+  summaryTokenCount?: number;
 };
 
-/** A single request can supply several rows, including assistant-role inputs.
- * A caller tool result also consumes the prior reply that requested it. */
+/** The caller-supplied role of a submitted API input row, if this row is one. */
+function inputRole(row: Row): { role: string; fromResponse: boolean } | undefined {
+  if (!row.isUserSubmitted) return undefined;
+  const responseRole = field(row.metadata, 'responseInputRole');
+  if (typeof responseRole === 'string') return { role: responseRole, fromResponse: true };
+  if (typeof row.sender === 'string' && CHAT_INPUT_ROLES.has(row.sender))
+    return { role: row.sender, fromResponse: false };
+  return undefined;
+}
+
+/** Whether an assistant-role input row carries a tool call rather than a finished answer. */
+function isToolInput(row: Row, fromResponse: boolean): boolean {
+  if (fromResponse && field(field(row.metadata, 'responseClientToolOrigin'), 'responseId'))
+    return true;
+  if (!Array.isArray(row.content)) return false;
+  return row.content.some(
+    (part) =>
+      field(part, 'type') === ContentTypes.TOOL_CALL &&
+      (fromResponse || field(field(part, 'tool_call'), 'output') == null),
+  );
+}
+
+/** Summary-only checkpoint of a skipped server reply, or undefined when it holds no summary. */
+export function blockedSummary<T extends Row>(
+  row: T,
+  legacy = false,
+):
+  | {
+      messageId: string;
+      conversationId?: T['conversationId'];
+      isCreatedByUser: false;
+      text: '';
+      content?: T['content'];
+      summary?: string;
+      summaryTokenCount?: number;
+    }
+  | undefined {
+  if (row.isCreatedByUser || row.isUserSubmitted) return undefined;
+  const content = Array.isArray(row.content)
+    ? (row.content.filter((part) => field(part, 'type') === ContentTypes.SUMMARY) as T['content'])
+    : undefined;
+  const hasContent = Array.isArray(content) && content.length > 0;
+  const hasLegacy = legacy && Boolean(row.summary);
+  if (!hasContent && !hasLegacy) return undefined;
+  return {
+    messageId: row.messageId,
+    ...(row.conversationId !== undefined && {
+      conversationId: row.conversationId as T['conversationId'],
+    }),
+    isCreatedByUser: false,
+    text: '',
+    ...(hasContent && { content }),
+    ...(hasLegacy && { summary: row.summary, summaryTokenCount: row.summaryTokenCount }),
+  };
+}
+
+/** Walk back past the inputs and prior caller-tool replies of a stopped turn,
+ * stopping at any assistant-role input row that does not ask for a tool. */
 export function beforeBlockedTurn<T extends Row>(
   reply: T,
   byId: ReadonlyMap<string | undefined, T>,
   skipped: Set<string>,
-): string | null | undefined {
+): { parent: string | null | undefined; rows: T[] } {
+  const rows: T[] = [reply];
   let id = reply.parentMessageId;
-  if (reply.providerBlock !== 'input') return id;
+  if (reply.providerBlock !== 'input') return { parent: id, rows };
   let call: unknown;
   while (id && !skipped.has(id)) {
     const row = byId.get(id);
     if (!row) break;
-    const input = row.isUserSubmitted && field(row.metadata, 'responseInputRole');
-    if (!row.isCreatedByUser && !input && call !== id) break;
+    const input = inputRole(row);
+    const keepSkipping =
+      call === id ||
+      row.isCreatedByUser === true ||
+      (input != null && (input.role !== 'assistant' || isToolInput(row, input.fromResponse)));
+    if (!keepSkipping) break;
     skipped.add(id);
-    call = input && field(field(row.metadata, 'responseClientToolOrigin'), 'responseId');
+    rows.push(row);
+    call = input?.fromResponse
+      ? field(field(row.metadata, 'responseClientToolOrigin'), 'responseId')
+      : undefined;
     id = row.parentMessageId;
   }
-  return id;
+  return { parent: id, rows };
 }

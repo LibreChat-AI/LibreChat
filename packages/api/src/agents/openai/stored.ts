@@ -102,7 +102,7 @@ interface MessageRow {
   expiredAt?: Date;
   content?: Part[];
   text?: string;
-  metadata?: UsageRecord | { responseInputRole: ChatMessage['role'] };
+  metadata?: UsageRecord;
   chatCompletionReceipt?: unknown;
   pluginContext?: PluginNote[];
 }
@@ -247,7 +247,6 @@ function readInputs(messages: StoredChatInput[]) {
       isCreatedByUser: message.role === 'user',
       isUserSubmitted: true,
       sender: message.role,
-      metadata: { responseInputRole: message.role },
       text: visibleText(content),
       content,
       ...(message.pluginContext?.length && { pluginContext: message.pluginContext }),

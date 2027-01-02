@@ -49,6 +49,7 @@ import { createStoredForegroundResponseReader } from './stored';
 import { prepareResponseRunPrompt } from '../remote/prompt';
 import { stopUserGenerations } from '~/user/generations';
 import { createAgentRunEnvelope } from '../envelope';
+import { createStoredChat } from '../openai/stored';
 import { executeAgentRun } from '../remote/host';
 import { responseSignatures } from './types';
 
@@ -220,6 +221,55 @@ it('keeps a blocked response readable but starts its continuation with empty his
       .expect(200);
     expect(read.body.id).toBe(responseId);
     expect(JSON.stringify(read.body)).not.toContain('providerBlock');
+  }));
+
+it('keeps stored Chat Completion input rows and Responses history roles unchanged without a stop', () =>
+  scoped(async () => {
+    const completion = {
+      id: 'chatcmpl-nostop',
+      object: 'chat.completion' as const,
+      created: 1720000000,
+      model: 'agent',
+      choices: [
+        {
+          index: 0,
+          finish_reason: 'stop' as const,
+          message: { role: 'assistant' as const, content: 'Reply' },
+        },
+      ],
+    };
+    await createStoredChat({
+      req: { user: { id: owner.userId } },
+      conversationId,
+      model: 'agent',
+      deps: {
+        reserveChatPublication: db.reserveChatPublication,
+        acknowledgeChatPublication: db.acknowledgeChatPublication,
+        renewChatPublication: db.renewChatPublication,
+        reconcileChatPublication: db.reconcileChatPublication,
+        saveConvo: db.saveConvo,
+        saveMessage: db.saveMessage as Parameters<
+          typeof createStoredChat
+        >[0]['deps']['saveMessage'],
+      },
+    }).answer({
+      messages: [
+        { role: 'system', content: 'Be brief' },
+        { role: 'user', content: 'Hi' },
+      ],
+      response: completion,
+    });
+    const rows = (await db.getMessages({ user: owner.userId, conversationId })) ?? [];
+    expect(rows.map((row) => row.metadata ?? null)).toEqual([null, null, null]);
+    const history = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId, previousResponseId: conversationId },
+      db,
+    );
+    expect(history.map((row) => [row.role, row.text])).toEqual([
+      ['assistant', 'Be brief'],
+      ['user', 'Hi'],
+      ['assistant', 'Reply'],
+    ]);
   }));
 
 it('stores canonical tool history and accounting, resolves the returned response ID and retrieves that exact turn', () =>

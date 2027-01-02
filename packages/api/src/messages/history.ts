@@ -1,9 +1,9 @@
+import { Constants } from 'librechat-data-provider';
 import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
-import { Constants, ContentTypes } from 'librechat-data-provider';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
-import { beforeBlockedTurn } from '../agents/intervention';
+import { beforeBlockedTurn, blockedSummary } from '../agents/intervention';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 /**
@@ -118,6 +118,12 @@ export function indexHistoryRows<T extends StoredRow>(
   return byId;
 }
 
+type HistoryRow = TMessage & {
+  providerBlock?: string | null;
+  summary?: string;
+  summaryTokenCount?: number;
+};
+
 /** Follow the selected branch through omitted rows without putting them in the prompt. */
 export function orderHistory({
   messages,
@@ -131,13 +137,7 @@ export function orderHistory({
   reusedUserMessage,
   omit,
 }: {
-  messages?:
-    | readonly (TMessage & {
-        providerBlock?: string | null;
-        summary?: string;
-        summaryTokenCount?: number;
-      })[]
-    | null;
+  messages?: readonly HistoryRow[] | null;
   /** Keep empty links until the next message has been attached to the saved branch tip. */
   purpose?: 'load' | 'prompt';
   /** Edit and Continue resubmit the original tip with its parent. */
@@ -154,6 +154,16 @@ export function orderHistory({
   const byId = indexHistoryRows(messages, reusedUserMessage);
   const ordered: TMessage[] = [];
   const visited = new Set<string>();
+  const emit = (entry: TMessage, allowCheckpoint: boolean): boolean => {
+    if (omit?.(entry)) return false;
+    const prepared = prepareRow != null ? prepareRow(entry) : entry;
+    const checkpoint = allowCheckpoint ? checkpointFor?.(prepared) : null;
+    const resolved = checkpoint ?? prepared;
+    ordered.push(
+      mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,
+    );
+    return checkpoint != null;
+  };
   let id = parentMessageId;
   while (id && !visited.has(id)) {
     let row = byId.get(id);
@@ -164,37 +174,46 @@ export function orderHistory({
         row = { ...row };
         delete row.providerBlock;
       } else {
-        const parent = beforeBlockedTurn(row, byId, visited);
-        const summaries = Array.isArray(row.content)
-          ? row.content.filter((part) => part?.type === ContentTypes.SUMMARY)
-          : undefined;
-        const summary = summaries?.length || row.summary;
-        if (!summary && purpose === 'prompt') {
-          id = parent;
-          continue;
+        const { parent, rows } = beforeBlockedTurn(row, byId, visited);
+        const kept: HistoryRow[] = [];
+        for (const skipped of rows) {
+          const summary = blockedSummary(skipped, true);
+          if (summary) {
+            kept.push({
+              ...summary,
+              conversationId: summary.conversationId ?? row.conversationId,
+              parentMessageId: null,
+            });
+          }
         }
-        // Keep only the branch link and checkpoint, never reply text, tools or files.
-        row = {
-          messageId: row.messageId,
-          conversationId: row.conversationId,
-          parentMessageId: parent ?? null,
-          isCreatedByUser: false,
-          text: '',
-          ...(summary
-            ? { content: summaries, summary: row.summary, summaryTokenCount: row.summaryTokenCount }
-            : { providerBlock: 'output' }),
-        };
+        // Keep only the branch link and summary points, never reply text, tools or files.
+        if (purpose === 'load' && kept[0]?.messageId !== row.messageId) {
+          kept.unshift({
+            messageId: row.messageId,
+            conversationId: row.conversationId,
+            parentMessageId: null,
+            isCreatedByUser: false,
+            text: '',
+            providerBlock: 'output',
+          });
+        }
+        let stopped = false;
+        for (let i = 0; i < kept.length; i++) {
+          const entry: HistoryRow = {
+            ...kept[i],
+            parentMessageId: kept[i + 1]?.messageId ?? parent ?? null,
+          };
+          if (emit(entry, true)) {
+            stopped = true;
+            break;
+          }
+        }
+        if (stopped) break;
+        id = parent === Constants.NO_PARENT ? null : parent;
+        continue;
       }
     }
-    if (!omit?.(row)) {
-      const prepared = prepareRow != null ? prepareRow(row) : row;
-      const checkpoint = replay && id === parentMessageId ? null : checkpointFor?.(prepared);
-      const resolved = checkpoint ?? prepared;
-      ordered.push(
-        mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,
-      );
-      if (checkpoint) break;
-    }
+    if (emit(row, !(replay && id === parentMessageId))) break;
     id = row.parentMessageId === Constants.NO_PARENT ? null : row.parentMessageId;
   }
   return ordered.reverse();

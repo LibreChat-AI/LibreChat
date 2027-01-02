@@ -24,6 +24,7 @@ import type { ResponsesRunEnvelope } from '../envelope';
 import type { OpenAIRunContextParams } from './prompt';
 import type { SubagentBuffers } from '../aggregation';
 import type { RemoteRun, RemoteRunStep } from './run';
+import type { Intervention } from '../intervention';
 import type { Response } from '../responses/types';
 import {
   inspectContent,
@@ -853,8 +854,14 @@ export async function runRemoteResponse(
       const tracker = helpers.createResponseTracker();
       responseRuntime.seedAggregator(aggregator);
 
+      let readRunIntervention: (() => Intervention | undefined) | undefined;
+      const readIntervention = (): Intervention | undefined =>
+        inputChain.intervention === 'input'
+          ? 'input'
+          : (readRunIntervention?.() ?? inputChain.intervention);
+
       const turnInput = {
-        intervention: inputChain.intervention,
+        intervention: readIntervention,
         agents: runAgents,
         request: services.turn,
         conversationId,
@@ -1059,6 +1066,7 @@ export async function runRemoteResponse(
         );
         const { run, execute } = answer;
         isSpent = answer.isSpent;
+        readRunIntervention = () => answer.intervention;
         (aggregator ?? tracker).readUsage = answer.readUsage;
         const ending = await execute();
         context.refusedCalls = answer.readRefusals();
@@ -1068,10 +1076,7 @@ export async function runRemoteResponse(
           causes: answer.readCauses(),
           ratings: answer.readRatings(),
           forwards: answer.readForwards(),
-          intervention:
-            inputChain.intervention === 'input'
-              ? ('input' as const)
-              : (answer.intervention ?? inputChain.intervention),
+          intervention: readIntervention(),
           signatures: answer.readSignatures(),
           summary: answer.readSummary(),
           contextMeta: answer.readContextMeta(),
