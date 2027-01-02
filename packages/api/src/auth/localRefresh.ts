@@ -69,8 +69,10 @@ interface LocalRefreshDependencies {
   /** Rotates a found session; rejects with `REFRESH_TOKEN_ROTATED` if another refresh did first. */
   generateRefreshToken: (session: RefreshSession) => Promise<string>;
   generateToken: (user: RefreshUser, expiresIn: number) => Promise<string>;
-  /** Issues the tokens of a new session, which only the CI shortcut uses. */
-  setAuthTokens: (userId: string, res: Response, session: null, req: Request) => Promise<string>;
+  /** Issues the tokens of a new session, used only when a test harness passes `skipSessionCheck`. */
+  setAuthTokens?: (userId: string, res: Response, session: null, req: Request) => Promise<string>;
+  /** Test-harness shortcut: skip session lookup and rotation. Never set by the running app. */
+  skipSessionCheck?: boolean;
   setCloudFrontAuthCookies: (
     req: Request,
     res: Response,
@@ -118,6 +120,9 @@ export function sanitizeUserForAuthResponse<T extends object>(
 
 /** Handles only the local refresh branch after OpenID ownership has been resolved. */
 export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
+  if (deps.skipSessionCheck && !deps.setAuthTokens) {
+    throw new Error('setAuthTokens is required when skipSessionCheck is enabled');
+  }
   const requiresEnrollment = deps.isTwoFactorEnrollmentRequired ?? isTwoFactorEnrollmentRequired;
   const mintSetupToken = deps.generateTwoFactorSetupToken ?? generateTwoFactorSetupToken;
 
@@ -231,7 +236,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
         return res.status(401).send(EXPIRED_REFRESH_MESSAGE);
       }
 
-      if (process.env.NODE_ENV === 'CI') {
+      if (deps.skipSessionCheck && deps.setAuthTokens) {
         const token = await deps.setAuthTokens(userId, res, null, req);
         return res
           .status(200)

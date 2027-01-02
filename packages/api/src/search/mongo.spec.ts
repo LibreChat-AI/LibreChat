@@ -184,6 +184,27 @@ it('streams only live rows backed by an owned conversation and withholds unverif
   expect(await rebuild(source)).toMatchObject([{ text: 'owner', expiresAt: time + 1000 }]);
   expect(await rebuild(source, tenant)).toMatchObject([{ text: 'other tenant' }]);
   expect(await rebuild(source, user)).toMatchObject([{ text: 'other user' }]);
+  // Cross-tenant conversationId collision and excluded conversation scopes must stay isolated.
+  await conversations().insertOne({
+    tenantId: owner.tenantId,
+    user: owner.userId,
+    conversationId: 'project-convo',
+    isTemporary: false,
+    chatProjectId: new mongoose.Types.ObjectId(),
+  });
+  await rows().insertOne({
+    tenantId: owner.tenantId,
+    user: owner.userId,
+    conversationId: 'project-convo',
+    messageId: 'project-msg',
+    isTemporary: false,
+    text: 'project message',
+    isCreatedByUser: true,
+  });
+  expect(
+    await source.read(owner, [{ conversationId: 'project-convo', messageId: 'project-msg' }]),
+  ).toEqual([]);
+  expect(await rebuild(source)).toHaveLength(1);
   await expect(tenantStorage.run(owner, () => rebuild(source, tenant))).rejects.toThrow(
     'Invalid replacement search scope',
   );

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ListFilter, X } from 'lucide-react';
-import { Alert, Button, Input, ControlCombobox } from '@librechat/client';
+import { Alert, Button, Input, Label, ControlCombobox } from '@librechat/client';
 import type { ConnectionChoice } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { EventFormModel } from './EventFields';
@@ -34,24 +34,48 @@ import { useConnectionIssues } from './health';
 
 type Props = { id: string; f: EventFormModel; disabled: boolean };
 
-function Repositories({ id, f, disabled }: Props) {
+export function Repositories({
+  id,
+  f,
+  disabled,
+  page = true,
+  agentField = false,
+}: Props & { page?: boolean; agentField?: boolean }) {
   const localize = useLocalize();
   const names = f.repositories;
   const invalid = f.repoError;
-  const required = f.needsRepository ? ('com_ui_trigger_repo_required' as const) : null;
-  const note =
+  const missing = !invalid && f.repoMissing;
+  let error: 'com_ui_trigger_repo_invalid' | 'com_ui_trigger_repo_required' | null = null;
+  if (invalid) {
+    error = 'com_ui_trigger_repo_invalid';
+  } else if (missing) {
+    error = 'com_ui_trigger_repo_required';
+  }
+  let note:
+    | 'com_ui_events_private_organization'
+    | 'com_ui_trigger_repo_required'
+    | 'com_ui_trigger_repo_all'
+    | null = null;
+  if (
     f.choice?.kind === 'github_token' &&
     f.actors === 'write' &&
     names.some((name) => name.includes('/*'))
-      ? 'com_ui_events_private_organization'
-      : required;
+  ) {
+    note = 'com_ui_events_private_organization';
+  } else if (error == null && f.needsRepository) {
+    note = 'com_ui_trigger_repo_required';
+  } else if (error == null && f.allRepositories) {
+    note = 'com_ui_trigger_repo_all';
+  }
   const describedBy =
-    [invalid && `${id}-error`, note && `${id}-note`].filter(Boolean).join(' ') || undefined;
+    [error && `${id}-error`, note && `${id}-note`].filter(Boolean).join(' ') || undefined;
   return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className={fieldLabel}>
-        {localize('com_ui_events_filter_repositories')}
-      </label>
+    <div data-agent-field={agentField ? '' : undefined} className="flex flex-col gap-1.5">
+      <Label htmlFor={id} variant="secondary">
+        <span className={page ? fieldLabel : undefined}>
+          {localize('com_ui_events_filter_repositories')}
+        </span>
+      </Label>
       <Input
         disabled={disabled}
         id={id}
@@ -59,10 +83,10 @@ function Repositories({ id, f, disabled }: Props) {
         placeholder={localize(
           names.length ? 'com_ui_trigger_another' : 'com_ui_trigger_repository',
         )}
-        aria-invalid={invalid || undefined}
+        aria-invalid={error != null || undefined}
         aria-describedby={describedBy}
         onChange={(event) => f.setRepoText(event.target.value)}
-        onBlur={() => f.commitRepos()}
+        onBlur={f.checkRepos}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -80,9 +104,9 @@ function Repositories({ id, f, disabled }: Props) {
           f.commitRepos(combined);
         }}
       />
-      {invalid && (
+      {error && (
         <p id={`${id}-error`} role="alert" className="text-text-destructive text-xs">
-          {localize('com_ui_trigger_repo_invalid')}
+          {localize(error)}
         </p>
       )}
       {names.length > 0 && (
@@ -262,9 +286,7 @@ export default function Trigger({
             (!isNew && (!f.choice || connections.length > 1))) && (
             <EventConnectionField id={id} f={f} page fault={!!issue} />
           )}
-        {f.shape.filters.includes('repositories') && (
-          <Repositories id={id + '-repositories'} f={f} disabled={disabled} />
-        )}
+        {f.hasRepoField && <Repositories id={id + '-repositories'} f={f} disabled={disabled} />}
         <EventTypeField f={f} disabled={disabled} page />
       </fieldset>
       <Button

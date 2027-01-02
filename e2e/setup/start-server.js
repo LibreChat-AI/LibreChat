@@ -360,6 +360,33 @@ function gateFixedChatClaims() {
   };
 }
 
+/**
+ * Global setup signs in once and saves that refresh cookie into `storageState`, which every test
+ * loads. Inject the sessionless refresh dependency here so the running app never skips session
+ * checks based on `NODE_ENV=CI`.
+ */
+function allowReusableStorageState() {
+  if (process.env.NODE_ENV !== 'CI') {
+    return;
+  }
+  const api = require('@librechat/api');
+  if (
+    typeof api.createLocalRefreshHandler !== 'function' ||
+    api.createLocalRefreshHandler._e2eSessionless
+  ) {
+    return;
+  }
+  const createLocalRefreshHandler = api.createLocalRefreshHandler;
+  const apiRoot = path.resolve(__dirname, '../../api');
+  require('module-alias').addAlias('~', apiRoot);
+  const wrapped = (deps) => {
+    const { setAuthTokens } = require(path.join(apiRoot, 'server/services/AuthService'));
+    return createLocalRefreshHandler({ ...deps, setAuthTokens, skipSessionCheck: true });
+  };
+  wrapped._e2eSessionless = true;
+  api.createLocalRefreshHandler = wrapped;
+}
+
 function startServer() {
   const {
     setupGracefulShutdown,
@@ -379,6 +406,7 @@ function startServer() {
     .then(async () => {
       if (isShutdownInProgress()) return;
       gateFixedChatClaims();
+      allowReusableStorageState();
       const streams = watchStreams();
       require(path.resolve(__dirname, '../../api/server/index.js'));
       await verifyRedisStreams(streams);

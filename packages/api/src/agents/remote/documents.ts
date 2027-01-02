@@ -54,7 +54,8 @@ import { resolveVision } from '~/endpoints/vision';
 import { sniffImageMimeType } from '~/files/mime';
 
 /** What a file adds to the size limit of a turn. One sent several times counts each time. */
-export type AdmittedFileSize = { bytes: number; type?: string };
+/** `file_id` only for a stored file. */
+export type AdmittedFileSize = { bytes: number; type?: string; file_id?: string };
 
 export interface FileInputHost {
   req: ServerRequest;
@@ -773,9 +774,10 @@ export async function resolveRemoteInputFiles(
       ([
         ,
         {
-          file: { bytes, type },
+          stored,
+          file: { bytes, type, file_id },
         },
-      ]) => ({ bytes, type }),
+      ]) => ({ bytes, type, ...(stored && { file_id }) }),
     ),
   );
 

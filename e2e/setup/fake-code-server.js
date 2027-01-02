@@ -304,6 +304,33 @@ async function handleExec(req, res) {
     });
     return;
   }
+  /** A file that the program made and the sandbox did not keep, because it is too large. */
+  const large = body.code?.match(/E2E_TOO_LARGE:(\S+)/)?.[1];
+  if (large) {
+    sendJson(res, 200, {
+      session_id: `e2e-large-${randomUUID()}`,
+      stdout: 'Made it\n',
+      stderr: '',
+      files: [],
+      artifact_truncation: {
+        code: 'artifact_truncated',
+        reasons: { size: 1 },
+        skipped: [large],
+        skipped_count: 1,
+      },
+    });
+    return;
+  }
+  /** The program that copies files into an artifact finds none of them. */
+  if (body.code?.includes('for name in data["paths"]')) {
+    const files = [{ code: 'file_not_found' }];
+    sendJson(res, 200, {
+      stdout: `${JSON.stringify({ parts: 0, files })}\n`,
+      stderr: '',
+      files: [],
+    });
+    return;
+  }
   sendJson(res, 200, { stdout: 'E2E code exec ok\n', stderr: '', files: [] });
 }
 

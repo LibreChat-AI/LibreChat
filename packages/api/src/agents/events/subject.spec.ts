@@ -3294,7 +3294,13 @@ describe('saving a subscription, and the tool access it renews', () => {
       request(app)
         .post('/')
         .set('x-user', user)
-        .send({ ...draft, connection: connectionId, ...extra, authorization });
+        .send({
+          ...draft,
+          connection: connectionId,
+          filters: { repositories: ['acme/widgets'] },
+          ...extra,
+          authorization,
+        });
     const choice = (shown: RunGrantView, tools: string[]) => ({
       offerDigest: shown.offer!.digest,
       lifetimeHours: shown.offer!.maxLifetimeHours,
@@ -3458,7 +3464,12 @@ describe('saving a subscription, and the tool access it renews', () => {
     };
     await request(app)
       .post('/')
-      .send({ ...draft, connection: connectionId, authorization })
+      .send({
+        ...draft,
+        connection: connectionId,
+        filters: { repositories: ['acme/widgets'] },
+        authorization,
+      })
       .expect(400, { code: 'subscription_grant_limit' });
     // One stored for the whole agent has no list of its own until a save names the tools.
     const whole = await made();

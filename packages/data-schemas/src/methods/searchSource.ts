@@ -41,6 +41,15 @@ function conversationScope({ tenantId, userId }: Owner) {
   };
 }
 
+function prefixedConversationScope(owner: Owner) {
+  return Object.fromEntries(
+    Object.entries(conversationScope(owner)).map(([field, predicate]) => [
+      `conversation.${field}`,
+      predicate,
+    ]),
+  );
+}
+
 export function createSearchTitleReader(
   mongoose: typeof import('mongoose'),
 ): (owner: Owner, ids: readonly string[]) => Promise<Map<string, string>> {
@@ -90,21 +99,17 @@ export function createSearchSourceStorage(
         },
       },
       {
+        // Classic equality `$lookup` (no `pipeline`) so Amazon DocumentDB 5.0 accepts the read;
+        // lookup stages bypass Conversation middleware, so the `$match` below scopes the join.
         $lookup: {
           from: 'conversations',
           localField: 'conversationId',
           foreignField: 'conversationId',
-          // Lookup stages do not run Conversation middleware, so scope this join explicitly.
-          pipeline: [
-            {
-              $match: conversationScope({ tenantId, userId }),
-            },
-            { $project: { _id: 0, expiredAt: 1, retentionDeadline: 1 } },
-          ],
           as: 'conversation',
         },
       },
       { $unwind: '$conversation' },
+      { $match: prefixedConversationScope({ tenantId, userId }) },
       {
         $project: {
           _id: 0,

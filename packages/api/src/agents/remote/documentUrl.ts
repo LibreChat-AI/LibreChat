@@ -20,6 +20,10 @@ export class FileInputError extends Error {
   }
 }
 
+/** Whether a request names a file that is gone, or that its caller may not read. */
+export const isMissingFileInput = (error: unknown): boolean =>
+  error instanceof FileInputError && error.status === 404;
+
 /** The server could not look at a PDF, which says nothing about the file. */
 export const uncheckedPdf = (): FileInputError =>
   new FileInputError(
