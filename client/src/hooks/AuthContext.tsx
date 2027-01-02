@@ -37,6 +37,7 @@ import {
   isSafeRedirect,
   isLogoutPending,
   markLogoutPending,
+  requireManualSignIn,
   clearLogoutPending,
   retryLogout,
   waitForLogoutRetry,
@@ -353,6 +354,7 @@ const AuthContextProvider = ({
       /** Clear drafts first so a full store has room for the mark. */
       if (canWriteAccountStorage()) {
         markLogoutPending();
+        requireManualSignIn();
       }
       setIsAuthReady(true);
       /** Keep the provider sign-out alive even when this browser refuses the mark. */

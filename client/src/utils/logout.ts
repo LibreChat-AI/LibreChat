@@ -1,10 +1,19 @@
 import { apiBaseUrl, getClientLimit, readSessionHint } from 'librechat-data-provider';
 
-/** Only the provider callback changes this marker. Silent refresh renews the hint. */
+/** Only a completed provider sign-in changes this marker. Silent refresh renews the hint. */
 export const providerSignIn = () => /(?:^|;\s*)provider_sign_in=([^;]+)/.exec(document.cookie)?.[1];
 
 /** A completed logout ends retries, but the next sign-in still needs to be deliberate. */
 const manualKey = () => `manualSignIn:${apiBaseUrl()}`;
+
+/** Only deliberate sign-out should affect later visits. Retry also uses the pending marker. */
+export function requireManualSignIn(): void {
+  try {
+    localStorage.setItem(manualKey(), providerSignIn() ?? '');
+  } catch {
+    /* Storage is unavailable. */
+  }
+}
 
 export function requiresManualSignIn(): boolean {
   try {
@@ -50,7 +59,6 @@ const currentHint = (): string => readSessionHint(document.cookie) ?? '';
 export const markLogoutPending = (): void => {
   try {
     localStorage.setItem(LOGOUT_PENDING_KEY, currentHint());
-    localStorage.setItem(manualKey(), providerSignIn() ?? '');
   } catch {
     /* Storage is unavailable. */
   }

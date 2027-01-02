@@ -75,8 +75,10 @@ function Login() {
   const state = location.state as LoginLocationState | null;
   const disableAutoRedirect = searchParams.get('redirect') === 'false';
 
-  /** Stay on this page even if the sign-out finishes or a failed login replaces the URL. */
-  const [manual, setManual] = useState(() => state?.manualLogin || isLogoutPending());
+  /** A successful sign-in clears the browser preference before this page unmounts. */
+  const [manual, setManual] = useState(
+    () => disableAutoRedirect || state?.manualLogin || isLogoutPending() || requiresManualSignIn(),
+  );
 
   useEffect(() => {
     const redirectTo = searchParams.get('redirect_to');
@@ -142,34 +144,20 @@ function Login() {
     startupConfig?.openidLoginEnabled &&
     startupConfig?.openidAutoRedirect &&
     startupConfig?.serverDomain;
-  const signedOut = autoOpenId && requiresManualSignIn();
-  const shouldAutoRedirect = autoOpenId && !disableAutoRedirect && !manual && !signedOut;
+  const shouldAutoRedirect = autoOpenId && !disableAutoRedirect && !manual;
 
   useEffect(() => {
     if (shouldAutoRedirect) {
       console.log('Auto-redirecting to OpenID provider...');
       window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
+    } else if (startupConfig != null) {
+      /** A config refresh must not interrupt a sign-in already offered on this page. */
+      setManual(true);
     }
   }, [shouldAutoRedirect, startupConfig]);
 
   /** The address the last attempt signed in with, for resending its verification email. */
   const submitted = useRef<string | undefined>(undefined);
-
-  /** Auto-redirect can be the only way in when the social list omits OpenID. */
-  const showFallback =
-    signedOut &&
-    (!startupConfig.socialLoginEnabled || !startupConfig.socialLogins?.includes('openid'));
-  const openidButton = (shouldAutoRedirect || showFallback) && (
-    <SocialButton
-      key="openid"
-      enabled={startupConfig.openidLoginEnabled}
-      serverDomain={startupConfig.serverDomain}
-      oauthPath="openid"
-      Icon={renderOpenIdIcon}
-      label={startupConfig.openidLabel}
-      id="openid"
-    />
-  );
 
   if (shouldAutoRedirect) {
     return (
@@ -179,7 +167,15 @@ function Login() {
       >
         <Spinner className="size-5" aria-label={localize('com_ui_loading')} />
         <div className="mt-6 flex w-full flex-col items-center gap-6">
-          {openidButton}
+          <SocialButton
+            key="openid"
+            enabled={startupConfig.openidLoginEnabled}
+            serverDomain={startupConfig.serverDomain}
+            oauthPath="openid"
+            Icon={renderOpenIdIcon}
+            label={startupConfig.openidLabel}
+            id="openid"
+          />
           <a href={withBasePath('/login?redirect=false')} className={linkClassName}>
             {localize('com_auth_other_ways')}
           </a>
@@ -237,9 +233,9 @@ function Login() {
           error={error}
         />
       )}
-      {showFallback && openidButton}
       <SocialLoginRender
         startupConfig={startupConfig}
+        includeOpenId={!!autoOpenId}
         hasForm={startupConfig?.emailLoginEnabled}
         showPasskey
       />

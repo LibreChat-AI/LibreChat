@@ -29,6 +29,7 @@ import {
   isLogoutPending,
   getCachedTTSAudio,
   markLogoutPending,
+  requiresManualSignIn,
   clearLogoutPending,
   setCachedTTSAudio,
   retainFileDeletion,
@@ -2415,6 +2416,7 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     expect(logoutRequest).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fconvo-1');
+    expect(requiresManualSignIn()).toBe(false);
     expect(request.getAuthGeneration()).toBe(generationBefore + 1);
     expect(
       screen.queryByRole('heading', { name: 'Couldn’t check your session' }),

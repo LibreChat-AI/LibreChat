@@ -152,6 +152,15 @@ export function clearOAuthFlowCookies(res: Response): void {
   clearOAuthCsrfCookies(res);
 }
 
+/** A provider returns through silent refresh. Let other tabs distinguish that return
+ * from a renewal for the same person, including after a two-factor challenge. */
+export function markProviderSignIn(res: Response): void {
+  res.cookie('provider_sign_in', crypto.randomUUID(), {
+    secure: shouldUseSecureCookie(),
+    sameSite: 'strict',
+  });
+}
+
 /**
  * Sign-ins under way belong to the person `oauth_session` names, so another person signing in
  * ends them. Only `/api` is sent that cookie: a sign-in answered elsewhere, as a provider's is,
@@ -162,13 +171,7 @@ export function endOtherOAuthSignIns(res: Response, userId: string): void {
   const { req } = res;
   if (!req) return;
   if (req.originalUrl && !req.originalUrl.startsWith(`${OAUTH_SESSION_COOKIE_PATH}/`)) {
-    /** A provider returns through silent refresh. Let a pending logout or deletion in
-     * another tab distinguish that return from a renewal for the same person. This
-     * browser-only marker grants nothing and survives the old response clearing cookies. */
-    res.cookie('provider_sign_in', crypto.randomUUID(), {
-      secure: shouldUseSecureCookie(),
-      sameSite: 'strict',
-    });
+    markProviderSignIn(res);
     res.cookie(OAUTH_SIGNED_IN_COOKIE, generateOAuthCsrfToken(userId), oauthSessionOptions());
     clearOAuthCsrfCookies(res);
     return;

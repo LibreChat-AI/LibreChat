@@ -3,8 +3,8 @@ import React from 'react';
 import axios from 'axios';
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom';
-import { act, render, renderHook, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { request, QueryKeys, LocalStorageKeys, setTokenHeader } from 'librechat-data-provider';
 import type { TUser, TLogoutResponse } from 'librechat-data-provider';
 import { AuthContextProvider, useAuthContext } from '~/hooks/AuthContext';
@@ -36,6 +36,9 @@ async function start(operation = 'logout', beforeRequest?: () => void) {
   axios.defaults.adapter = async (config) => {
     const ok = (data: object) => ({ data, status: 200, statusText: 'OK', headers: {}, config });
     switch (config.url) {
+      case '/api/auth/login':
+        user = account('bob');
+        return ok({ user, token: 'bob' });
       case '/api/user':
         return ok(user);
       case '/api/roles/USER':
@@ -154,6 +157,51 @@ it.each([
   expect(isLogoutPending()).toBe(false);
 });
 
+function loginPage(client: QueryClient, path = '/login', socialLogins = ['openid']) {
+  window.history.replaceState({}, '', path);
+  const startupConfig = {
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    openidLabel: 'OpenID',
+    serverDomain: window.location.origin,
+    socialLoginEnabled: true,
+    emailLoginEnabled: true,
+    socialLogins,
+  };
+  return render(
+    <QueryClientProvider client={client}>
+      <RecoilRoot>
+        <MemoryRouter initialEntries={[path]}>
+          <AuthContextProvider authConfig={{ test: true, loginRedirect: '/login' }}>
+            <Routes>
+              <Route element={<Outlet context={{ startupConfig }} />}>
+                <Route path="/login" element={<Login />} />
+              </Route>
+              <Route path="/c/new" element={<main />} />
+            </Routes>
+          </AuthContextProvider>
+        </MemoryRouter>
+      </RecoilRoot>
+    </QueryClientProvider>,
+  );
+}
+
+it('completes the chosen password sign-in after sign-out', async () => {
+  const { client, finish, unmount } = await start();
+  document.cookie = 'session_hint=; path=/; max-age=0';
+  await finish();
+  unmount();
+  loginPage(client);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'bob@example.com' } });
+  fireEvent.change(screen.getByLabelText(/password/i, { selector: 'input' }), {
+    target: { value: 'example-password' },
+  });
+  fireEvent.click(screen.getByTestId('login-button'));
+  await screen.findByRole('main');
+  expect(request.getAuthSessionIdentity()?.userId).toBe('bob');
+  expect(window.location.pathname).toBe('/login');
+});
+
 it.each([
   [
     'decline',
@@ -171,31 +219,7 @@ it.each([
     expect(replace).toHaveBeenCalledWith(redirect);
   }
   unmount();
-  window.history.replaceState({}, '', path);
-  const startupConfig = {
-    openidLoginEnabled: true,
-    openidAutoRedirect: true,
-    openidLabel: 'OpenID',
-    serverDomain: window.location.origin,
-    socialLoginEnabled: true,
-    socialLogins: operation === 'reload' ? [] : ['openid'],
-  };
-  const page = () =>
-    render(
-      <QueryClientProvider client={client}>
-        <RecoilRoot>
-          <MemoryRouter initialEntries={[path]}>
-            <AuthContextProvider authConfig={{ test: true, loginRedirect: '/login' }}>
-              <Routes>
-                <Route element={<Outlet context={{ startupConfig }} />}>
-                  <Route path="/login" element={<Login />} />
-                </Route>
-              </Routes>
-            </AuthContextProvider>
-          </MemoryRouter>
-        </RecoilRoot>
-      </QueryClientProvider>,
-    );
+  const page = () => loginPage(client, path, operation === 'reload' ? [] : ['openid']);
   const manual = page();
   expect(window.location.pathname).toBe('/login');
   expect(screen.getByRole('link', { name: 'OpenID' })).toHaveAttribute(
