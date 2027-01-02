@@ -22,6 +22,7 @@ let mockConversation: {
 } | null;
 const mockSetEphemeralAgent = jest.fn();
 let mockFileSearchEnabled = true;
+let mockFileSearchAccess = true;
 let mockStaged: Map<string, ExtendedFile>;
 /** Raw, not merged: the hook's own `select` merges it, and merging twice
  *  scales the megabyte limits twice and puts them out of reach. */
@@ -44,6 +45,11 @@ jest.mock('~/data-provider', () => ({
 jest.mock('~/hooks/Files/useUpdateFiles', () => ({
   __esModule: true,
   default: () => ({ addFile: mockAddFile }),
+}));
+
+jest.mock('~/hooks/Files/useFileSearchAccess', () => ({
+  __esModule: true,
+  default: () => mockFileSearchAccess,
 }));
 
 jest.mock('~/hooks/useLocalize', () => ({
@@ -102,6 +108,7 @@ describe('useAttachExisting', () => {
     mockFileMap = { f1: file() };
     mockConversation = { endpoint: EModelEndpoint.openAI };
     mockFileSearchEnabled = true;
+    mockFileSearchAccess = true;
     mockStaged = new Map();
     mockFileConfig = {
       endpoints: {
@@ -131,15 +138,31 @@ describe('useAttachExisting', () => {
     expect(getFileSearchChoice(Constants.NEW_CONVO)?.enabled).toBe(true);
   });
 
-  it('leaves file search alone for a saved agent, a plain file or a disabled capability', () => {
+  it.each([
+    ['the role or the model spec does not allow it', true, false],
+    ['the capability is off', false, true],
+  ])('refuses a file that only file search reads when %s', (_label, enabled, access) => {
+    mockFileSearchEnabled = enabled;
+    mockFileSearchAccess = access;
+    attach(file({ embedded: true }));
+    expect(mockShowToast).toHaveBeenCalledWith({
+      message: 'com_ui_attach_error_file_search',
+      status: 'error',
+    });
+    expect(mockAddFile).not.toHaveBeenCalled();
+
+    attach(file({ embedded: true, llmDeliveryPath: 'provider' }));
+    expect(mockAddFile).toHaveBeenCalledTimes(1);
+    expect(mockSetEphemeralAgent).not.toHaveBeenCalled();
+  });
+
+  it('leaves file search alone for a saved agent or a plain file', () => {
     mockConversation = { endpoint: EModelEndpoint.agents, agent_id: 'agent_saved' };
     attach(file({ embedded: true }), { endpoint: EModelEndpoint.openAI });
     mockConversation = { endpoint: EModelEndpoint.openAI };
     attach(file({ embedded: false }));
-    mockFileSearchEnabled = false;
-    attach(file({ embedded: true }));
     expect(mockSetEphemeralAgent).not.toHaveBeenCalled();
-    expect(mockAddFile).toHaveBeenCalledTimes(3);
+    expect(mockAddFile).toHaveBeenCalledTimes(2);
   });
 
   it('stages the file it was given, marked as already uploaded', () => {

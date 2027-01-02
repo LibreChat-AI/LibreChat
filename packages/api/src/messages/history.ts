@@ -3,6 +3,7 @@ import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
+import type { ThreadMessage } from '../utils/message';
 import { beforeBlockedTurn, blockedSummary } from '../agents/intervention';
 import { getSafeErrorMetadata } from '../utils/errors';
 
@@ -26,9 +27,7 @@ const MIN_SKIPPED_SHARE = 0.1;
 export const TURN_CONTEXT_SELECT = ' +contextUpdates +contextAnchor';
 
 /** One message reduced to the fields the branch walks read. */
-export interface BranchLinkRow {
-  messageId: string;
-  parentMessageId?: string | null;
+export interface BranchLinkRow extends ThreadMessage {
   isCreatedByUser?: boolean;
   reasoningOverride?: unknown;
 }
@@ -262,18 +261,21 @@ export function walkBranch(rows: readonly BranchLinkRow[], head: string): Branch
   return branch;
 }
 
-/** Save only complete branches worth narrowing. A missing ancestor can appear after admission. */
+/** Whether the walk reached the first message. A missing ancestor can appear after admission. */
+export function isWholeBranch(branch: readonly BranchLinkRow[]): boolean {
+  const root = branch[branch.length - 1];
+  return (
+    root != null && (root.parentMessageId == null || root.parentMessageId === Constants.NO_PARENT)
+  );
+}
+
+/** Save only complete branches worth narrowing. */
 export function prepareHistoryBranch(
   scope: Omit<HistoryBranch, 'parents'>,
   branch: readonly BranchLinkRow[],
   total: number,
 ): HistoryBranch | undefined {
-  const root = branch[branch.length - 1];
-  if (
-    root == null ||
-    (root.parentMessageId != null && root.parentMessageId !== Constants.NO_PARENT) ||
-    total - branch.length < total * MIN_SKIPPED_SHARE
-  ) {
+  if (!isWholeBranch(branch) || total - branch.length < total * MIN_SKIPPED_SHARE) {
     return undefined;
   }
   const parents = new Map<string, string>();

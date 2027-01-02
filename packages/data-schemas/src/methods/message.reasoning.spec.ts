@@ -77,6 +77,16 @@ describe('getBranchLinks', () => {
     });
   });
 
+  it('reads which files a message carries, by id alone', async () => {
+    const files = [{ file_id: 'report', filename: 'report.pdf' }];
+    await Message.insertMany([{ ...turn('u1', root, true), files, attachments: files }]);
+
+    const [row] = await getBranchLinks({ user, conversationId });
+
+    expect(row.files).toEqual([{ file_id: 'report' }]);
+    expect(row.attachments).toEqual([{ file_id: 'report' }]);
+  });
+
   it('projects to the link fields: no id, text or ownership leaves the read', async () => {
     await Message.insertMany([turn('u1', root, true), turn('a1', 'u1', false)]);
 

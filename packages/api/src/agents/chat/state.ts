@@ -1,4 +1,8 @@
-import type { SubagentTriggerProjection, ConversationMethods } from '@librechat/data-schemas';
+import type {
+  IMongoFile,
+  ConversationMethods,
+  SubagentTriggerProjection,
+} from '@librechat/data-schemas';
 import type { PluginNote, TMessageTrigger } from 'librechat-data-provider';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { BalanceHold } from '~/middleware/checkBalance';
@@ -9,6 +13,15 @@ type WriteContext = NonNullable<Parameters<ConversationMethods['saveConvo']>[0]>
 export type EventProjectFence = NonNullable<WriteContext['initialProject']> & {
   revision: number;
 };
+
+/** The files that the branch ending at one message carries, read once for the whole turn. */
+export interface BranchFiles {
+  readonly conversationId: string;
+  readonly parentMessageId: string;
+  readonly ids: readonly string[];
+  /** The person's own among them and those sent now, without their text, newest first. */
+  readonly records?: readonly IMongoFile[];
+}
 
 /** Who a run answers: the person whose memories it could read, or whoever holds their API key. */
 export type MemoryReader = 'person' | 'key';
@@ -45,6 +58,7 @@ export interface ChatTurnState {
     /** The prompt gets the text of the files. */
     readonly fullContext: boolean;
   };
+  readonly branchFiles?: BranchFiles;
   /** Credits the turn holds against its owner's balance, which a pause records. */
   readonly heldCredits?: number;
   /** The reservation that holds them, which the turn's charges lower. */
@@ -63,6 +77,19 @@ const EMPTY: ChatTurnState = Object.freeze({});
 /** What the request's run has worked out so far. Empty for a request that runs none. */
 export function readChatTurnState(req: StateCarrier | object | null | undefined): ChatTurnState {
   return (req != null && STATE in req ? req[STATE] : undefined) ?? EMPTY;
+}
+
+/** What the turn has read of the files on the branch that ends at this message. */
+export function readBranchFiles(
+  req: object | null | undefined,
+  conversationId: string | null | undefined,
+  parentMessageId: string | null | undefined,
+): BranchFiles | undefined {
+  const { branchFiles } = readChatTurnState(req);
+  return branchFiles?.conversationId === conversationId &&
+    branchFiles?.parentMessageId === parentMessageId
+    ? branchFiles
+    : undefined;
 }
 
 /** Who a run of the chat route answers: the person, unless an API key started it. */

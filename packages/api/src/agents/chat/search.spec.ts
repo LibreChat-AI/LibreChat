@@ -8,6 +8,7 @@ import type { ThreadMessage } from '~/utils/message';
 import type { TurnScope } from '~/agents/scope';
 import { createFileSearch, usesFullContext, withOfferedSearch } from './search';
 import { config, makeAgent, user as person } from './__tests__/helpers/agents';
+import { readBranchFiles, updateChatTurnState } from './state';
 
 const user = { ...person, id: new mongoose.Types.ObjectId().toString() };
 const NO_PARENT = String(Constants.NO_PARENT);
@@ -81,6 +82,8 @@ interface Case {
   projectFiles?: object[];
   capabilities?: AgentCapabilities[];
   outputProtection?: TCustomConfig['outputProtection'];
+  /** The ids an earlier step of the turn read off the branch. */
+  known?: string[];
 }
 
 /** Runs the rule as agent setup does, on an agent loaded with the tool if it was asked for. */
@@ -92,6 +95,7 @@ async function decide({
   fullContext,
   url = rag.url,
   parent = 'reply',
+  known,
   outputProtection,
   sent = [],
   excluded,
@@ -105,6 +109,10 @@ async function decide({
     endpoints: { agents: { capabilities } },
   };
   const scope: TurnScope = { user, config: appConfig, body: {} };
+  if (known) {
+    const branchFiles = { conversationId, parentMessageId: parent, ids: known };
+    updateChatTurnState(scope, { branchFiles });
+  }
   const getMessages = jest.fn((filter: object, select: string) =>
     mongoose.models.Message.find(filter).select(select).lean<ThreadMessage[]>(),
   );
@@ -129,7 +137,13 @@ async function decide({
   const agent = makeAgent('ephemeral');
   agent.tools = toggle === true ? [Tools.file_search] : [];
   search.settle(agent, found, available);
-  return { scope, tools: agent.tools, whole: usesFullContext(scope), reads: getMessages };
+  return {
+    scope,
+    tools: agent.tools,
+    whole: usesFullContext(scope),
+    reads: getMessages,
+    branch: readBranchFiles(scope, conversationId, parent),
+  };
 }
 
 const tool = [Tools.file_search];
@@ -173,6 +187,17 @@ describe('createFileSearch', () => {
     const { reads, tools } = await decide(input);
     expect(reads).not.toHaveBeenCalled();
     if (input.toggle == null && input.modelSpec == null) expect(tools).toEqual([]);
+  });
+
+  it.each([
+    ['not read yet', undefined, 1],
+    ['known from an earlier step', ['indexed'], 0],
+  ])('keeps the files of the branch for the rest of the turn: %s', async (_label, known, times) => {
+    const { tools, reads, branch } = await decide({ known });
+    expect(tools).toEqual(tool);
+    expect(reads).toHaveBeenCalledTimes(times);
+    expect(branch?.ids).toEqual(['indexed']);
+    expect(branch?.records).toEqual([expect.objectContaining({ file_id: 'indexed' })]);
   });
 
   it('offers the tool to a second model whose spec says nothing, not to one that is off', async () => {

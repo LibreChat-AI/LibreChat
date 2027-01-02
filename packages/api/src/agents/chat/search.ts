@@ -14,7 +14,7 @@ import type { FileMethods } from '@librechat/data-schemas';
 import type { createRagContextHandlers } from '~/files/rag/context';
 import type { TurnCaller, TurnScope } from '../scope';
 import type { ThreadMessage } from '~/utils/message';
-import { readChatTurnState, updateChatTurnState } from './state';
+import { readBranchFiles, readChatTurnState, updateChatTurnState } from './state';
 import { getOwnerHistoricalFiles } from '~/files/owner';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getThreadData } from '~/utils/message';
@@ -93,27 +93,35 @@ export function createFileSearch({
     async find({ project, conversation, requestFiles, conversationId, parentMessageId }, db) {
       if (!reads) return false;
       const { user } = scope;
-      const answers = parentMessageId != null && parentMessageId !== Constants.NO_PARENT;
-      const [holder, stored, messages] = await Promise.all([
+      const readBranch = async () => {
+        if (!conversationId || !parentMessageId || parentMessageId === Constants.NO_PARENT) return;
+        const known = readBranchFiles(scope, conversationId, parentMessageId);
+        if (known) return known;
+        const messages = await db.getMessages(
+          { conversationId, user: user.id },
+          'messageId parentMessageId files attachments',
+        );
+        const { fileIds } = getThreadData(messages, parentMessageId);
+        const branchFiles = { conversationId, parentMessageId, ids: fileIds };
+        updateChatTurnState(scope, { branchFiles });
+        return branchFiles;
+      };
+      const [holder, stored, branchFiles] = await Promise.all([
         project,
         conversation,
-        answers && conversationId
-          ? db.getMessages(
-              { conversationId, user: user.id },
-              'messageId parentMessageId files attachments',
-            )
-          : [],
+        readBranch(),
       ]);
       if (holder?.files.length) return true;
-      const ids = new Set(getThreadData(messages, parentMessageId).fileIds);
+      const ids = new Set(branchFiles?.ids);
       for (const { file_id } of requestFiles) {
         if (file_id) ids.add(file_id);
       }
       for (const id of stored?.excludedFiles ?? []) ids.delete(id);
-      const files = await getOwnerHistoricalFiles([...ids], user, (filter) =>
+      const records = await getOwnerHistoricalFiles([...ids], user, (filter) =>
         db.getFiles(filter, {}, { text: 0 }),
       );
-      return files.some((file) => hasToolResourceDestination(file, EToolResources.file_search));
+      if (branchFiles) updateChatTurnState(scope, { branchFiles: { ...branchFiles, records } });
+      return records.some((file) => hasToolResourceDestination(file, EToolResources.file_search));
     },
     settle(agent, found, available) {
       if (!direct) return;

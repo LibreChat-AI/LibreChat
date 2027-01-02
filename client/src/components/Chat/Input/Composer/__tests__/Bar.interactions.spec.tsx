@@ -27,6 +27,11 @@ import { ChatContext } from '~/Providers';
 import Bar, { ChipModes } from '../Bar';
 
 /* AutoSizer measures its parent, which is zero in jsdom and renders no palette rows. */
+jest.mock('~/hooks/Files/useSearchableFiles', () => ({
+  __esModule: true,
+  default: () => false,
+}));
+
 jest.mock('react-virtualized', () => {
   const actual = jest.requireActual('react-virtualized');
   return {

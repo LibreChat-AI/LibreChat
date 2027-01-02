@@ -44,6 +44,11 @@ jest.mock('@librechat/client', () => ({
 const mockTranslate = (key: string) => key;
 const mockToolAuth = { authenticated: false };
 let mockCachedFiles: object[] = [];
+let mockSearchable = false;
+jest.mock('~/hooks/Files/useSearchableFiles', () => ({
+  __esModule: true,
+  default: () => mockSearchable,
+}));
 jest.mock('react-i18next', () => ({
   ...jest.requireActual('react-i18next'),
   useTranslation: () => ({ t: mockTranslate, i18n: { changeLanguage: jest.fn() } }),
@@ -121,6 +126,25 @@ function renderProvider(initialId = 'convo-badge-row', restoreDraft = false, ini
     files: () => restoredFiles,
   };
 }
+
+describe('a File Search switch nobody has touched', () => {
+  it('shows that files are searched, and one click turns that off', () => {
+    localStorage.clear();
+    mockSearchable = true;
+    const { getValue, unmount } = renderProvider('untouched');
+    expect(getValue()?.fileSearch.toggleState).toBe(true);
+    expect(getValue()?.fileSearch.ephemeralAgent?.file_search).toBeUndefined();
+    expect(
+      localStorage.getItem(`${LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_}untouched`),
+    ).toBeNull();
+
+    act(() => getValue()?.fileSearch.handleChange({ value: !getValue()?.fileSearch.toggleState }));
+    expect(getValue()?.fileSearch.toggleState).toBe(false);
+    expect(getValue()?.fileSearch.ephemeralAgent?.file_search).toBe(false);
+    mockSearchable = false;
+    unmount();
+  });
+});
 
 describe('File Search deferred upload effects', () => {
   beforeEach(() => {

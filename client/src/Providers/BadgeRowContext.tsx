@@ -8,6 +8,7 @@ import {
   useGetAgentsConfig,
   useToolToggle,
 } from '~/hooks';
+import useSearchableFiles from '~/hooks/Files/useSearchableFiles';
 import { getTimestampedValue } from '~/utils/timestamps';
 import { useGetStartupConfig } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
@@ -211,6 +212,7 @@ export default function BadgeRowProvider({
     conversationId,
     storageContextKey,
     toolKey: Tools.file_search,
+    unset: useSearchableFiles(),
     localStorageKey: LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_,
     isAuthenticated: true,
   });
