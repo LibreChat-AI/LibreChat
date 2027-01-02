@@ -103,9 +103,9 @@ import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from 
 import { claimConversationGeneration, conversationClaimUnavailable } from '../schedules/claim';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
 import { endLostProviders, LOST_PROVIDER_SWEEP_MS } from './internal/lostProvider';
+import { projectCreatedEvent, projectTerminalEvent } from './terminalProjection';
 import { getSafeErrorText, getSafeErrorMetadata } from '~/utils/errors';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
-import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
 import { terminalOutcome } from './terminalOutcome';
 
@@ -8371,7 +8371,7 @@ class GenerationJobManagerClass {
 
   async emitChunk(
     streamId: string,
-    event: t.ServerSentEvent,
+    rawEvent: t.ServerSentEvent,
     options?: {
       durable?: boolean;
       /** A copy for whoever follows the run. Failing to write it never stops the run. */
@@ -8381,6 +8381,7 @@ class GenerationJobManagerClass {
       deliveredSteer?: SteerQueueItem;
     },
   ): Promise<void> {
+    const event = projectCreatedEvent(rawEvent);
     const runtime = this.runtimeState.get(streamId);
     if (
       !runtime ||
