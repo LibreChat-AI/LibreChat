@@ -262,6 +262,7 @@ export function createImageSigner(
     if (index !== -1) {
       waiting.splice(index, 1);
       task.settle({ ok: false, code: 'queue_timeout' });
+      pump();
     }
   };
 

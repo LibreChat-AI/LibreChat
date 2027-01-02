@@ -81,6 +81,31 @@ describe('image signing queue', () => {
     expect(sibling).toEqual(expect.any(Number));
   });
 
+  it('starts a smaller waiting image once a blocking large image at the front expires', async () => {
+    const stamped = (image: number[], timeoutMs: number, original?: Buffer) =>
+      signer
+        .sign(
+          {
+            ...request(image[0]),
+            image: Buffer.from(image),
+            original,
+            timestampUrl: 'http://127.0.0.1:1',
+          },
+          timeoutMs,
+        )
+        .then((result) => (result.ok ? result.image[0] : result.code));
+    await stamped([QUICK], 5000);
+    const [running, large, small] = await Promise.all([
+      stamped([SLOW, 15], 5000),
+      stamped([QUICK], 300, Buffer.alloc(96 * 1024 * 1024)),
+      stamped([QUICK], 900),
+    ]);
+
+    expect(large).toBe('queue_timeout');
+    expect(small).toEqual(expect.any(Number));
+    expect(running).toEqual(expect.any(Number));
+  });
+
   it('replaces a worker that dies', async () => {
     await expect(thread(CRASH)).resolves.toBe('worker_stopped');
     await expect(thread(QUICK)).resolves.toEqual(expect.any(Number));
