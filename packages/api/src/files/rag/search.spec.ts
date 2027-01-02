@@ -341,3 +341,34 @@ describe('whose namespace a file is searched in', () => {
     expect(sent).toEqual([{ file_id: 'shared', query: 'q', k: 5, entity_id: 'agent_1' }]);
   });
 });
+
+describe('a stopped run', () => {
+  it('ends the requests of its search and logs no failure for them', async () => {
+    const controller = new AbortController();
+    const logAxiosError = jest.fn();
+    const post = jest.fn(
+      (_url: string, _body: object, { signal }: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason)),
+        ),
+    );
+    const searched = executeFileSearchQuery({
+      query: 'termination clause',
+      userId: 'user-1',
+      files: [{ file_id: 'file-a' }],
+      fileCitations: false,
+      ragApiUrl: 'http://rag',
+      signal: controller.signal,
+      httpClient: { post } as never,
+      generateToken: () => 'token',
+      logAxiosError,
+      selectFileCitationSources,
+      logger: { debug: jest.fn() },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(post).toHaveBeenCalledTimes(1);
+    controller.abort(new Error('stopped'));
+    await expect(searched).rejects.toThrow('stopped');
+    expect(logAxiosError).not.toHaveBeenCalled();
+  });
+});

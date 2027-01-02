@@ -29,7 +29,8 @@ interface RagContextOptions extends EntityResolverDeps {
   logAxiosError: typeof logAxiosError;
 }
 
-const footer = `Use the context as your learned knowledge to better answer the user.
+/** What a model is told about file text that its prompt holds. */
+export const RAG_GUIDELINES = `Use the context as your learned knowledge to better answer the user.
 
 In your response, remember to follow these guidelines:
 - If you don't know the answer, simply say that you don't know.
@@ -224,7 +225,7 @@ export function createRagContextHandlers({
       if (useFullContext) {
         const prompt = `${header}
           ${context}
-          ${footer}`;
+          ${RAG_GUIDELINES}`;
 
         return prompt;
       }
@@ -237,7 +238,7 @@ export function createRagContextHandlers({
         <context>${context}
         </context>
 
-        ${footer}`;
+        ${RAG_GUIDELINES}`;
 
       return prompt;
     } catch (error) {

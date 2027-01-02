@@ -38,7 +38,7 @@ describe('createRunLoop', () => {
 
     const start = jest.fn(async () => undefined);
     await loop.execute(start);
-    expect(start).toHaveBeenCalledWith(built);
+    expect(start).toHaveBeenCalledWith(built, undefined);
     expect(calls).toEqual(['agents finished']);
   });
 

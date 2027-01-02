@@ -47,6 +47,8 @@ interface SearchOptions {
     timeouts?: { ragMs?: number };
   };
   ragApiUrl?: string;
+  /** The run's stop, which also ends the requests. */
+  signal?: AbortSignal;
   httpClient: Pick<typeof axios, 'post'>;
   generateToken: RagTokenSigner;
   logAxiosError: typeof logAxiosError;
@@ -113,6 +115,7 @@ export async function executeFileSearchQuery({
   fileCitations,
   appConfig,
   ragApiUrl,
+  signal,
   httpClient,
   generateToken,
   logAxiosError,
@@ -162,7 +165,7 @@ export async function executeFileSearchQuery({
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        ...outboundRequestBudget(timeout, 'ragMs'),
+        ...outboundRequestBudget(timeout, 'ragMs', signal),
       })
       .then((result) => result.data);
   const search = async ({
@@ -187,6 +190,7 @@ export async function executeFileSearchQuery({
     search(request)
       .then((data) => ({ data, file_id: request.file.file_id }))
       .catch((error) => {
+        if (signal?.aborted) throw error;
         logAxiosError({
           message: 'Error encountered in `file_search` while querying file',
           error,
