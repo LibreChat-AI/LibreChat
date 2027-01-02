@@ -1,245 +1,222 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
+import axios, { AxiosError } from 'axios';
+import { MemoryRouter } from 'react-router-dom';
+import { ToastProvider } from '@librechat/client';
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { NavLink } from '~/common';
-import { ActivePanelProvider, useActivePanel } from '~/Providers/ActivePanelContext';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { ActivePanelProvider } from '~/Providers/ActivePanelContext';
+import { AuthContextProvider } from '~/hooks/AuthContext';
+import Notifications from '~/components/Notifications';
 import AgentPanelSwitch from '../AgentPanelSwitch';
-import Nav from '../../Nav';
 
-const mockRestored: number[] = [];
-const mockToasts: string[] = [];
-const mockSave: { fail?: () => void } = {};
-
-const mockAgents = {
-  agent_a: { id: 'agent_a', _id: 'a', name: 'Alpha', tools: [], version: 2, isEditable: true },
-  agent_b: { id: 'agent_b', _id: 'b', name: 'Beta', tools: [], version: 1, isEditable: true },
+const user = {
+  id: 'user-1',
+  role: 'USER',
+  name: 'Ada',
+  username: 'ada',
+  email: 'ada@example.test',
 };
-
-jest.mock('~/Providers', () => ({
-  ...jest.requireActual('~/Providers/ActivePanelContext'),
-  useAgentPanelContext: () =>
-    jest.requireMock('~/Providers/AgentPanelContext').useAgentPanelContext(),
-}));
-
-jest.mock('~/Providers/AgentPanelContext', () => {
-  const React = jest.requireActual('react');
-  const Context = React.createContext(null);
-  return {
-    AgentPanelProvider: ({ children }: { children: React.ReactNode }) => {
-      const [activePanel, setActivePanel] = React.useState('builder');
-      const [agent_id, setCurrentAgentId] = React.useState(undefined);
-      const value = { agent_id, activePanel, setActivePanel, setCurrentAgentId };
-      return <Context.Provider value={value}>{children}</Context.Provider>;
-    },
-    useAgentPanelContext: () => React.useContext(Context),
-  };
+const stored = (id: string, name: string) => ({
+  id,
+  _id: id,
+  name,
+  provider: 'openAI',
+  model: 'test-model',
+  tools: [],
+  version: 1,
+  author: user.id,
 });
 
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
-  useHasAccess: () => false,
-  useAuthContext: () => ({ user: { id: 'user-1', role: 'USER' } }),
-  useSelectAgent: () => ({ onSelect: jest.fn() }),
-  useAgentDefaultPermissionLevel: () => 1,
-}));
-
-jest.mock('~/hooks/useResourcePermissions', () => ({
-  useResourcePermissions: () => ({ hasPermission: () => true, isLoading: false }),
-}));
-
-jest.mock('~/data-provider', () => {
-  const idle = { data: undefined, isSuccess: false, isInitialLoading: false, isFetching: false };
-  const queries = new Map<string, object>();
-  const agentQuery = (id?: string) => {
-    const data = mockAgents[id as keyof typeof mockAgents];
-    if (data && !queries.has(data.id)) {
-      queries.set(data.id, { ...idle, data, isSuccess: true });
-    }
-    return queries.get(id ?? '') ?? idle;
-  };
-  const mutation = () => ({ mutate: jest.fn(), reset: jest.fn(), isLoading: false });
-  return {
-    useGetStartupConfig: () => ({ data: undefined }),
-    useListAgentsQuery: (_: unknown, options: { select: (res: object) => unknown }) => {
-      const React = jest.requireActual('react');
-      const [data] = React.useState(() => options.select({ data: Object.values(mockAgents) }));
-      return { data };
-    },
-    useGetAgentByIdQuery: agentQuery,
-    useGetExpandedAgentByIdQuery: agentQuery,
-    useGetAgentVersionsQuery: () => ({ data: [{ name: 'Older' }], isLoading: false }),
-    useRevertAgentVersionMutation: () => ({
-      mutate: ({ version_index }: { version_index: number }) => mockRestored.push(version_index),
-      isLoading: false,
-    }),
-    useCreateAgentMutation: mutation,
-    /** A save that stays in flight until the test fails it. */
-    useUpdateAgentMutation: (options: {
-      onMutate: (variables: object) => void;
-      onError: (error: Error, variables: object) => void;
-    }) => {
-      const React = jest.requireActual('react');
-      const [isLoading, setLoading] = React.useState(false);
-      const mutateAsync = (variables: object) => {
-        options.onMutate(variables);
-        mockSave.fail = () => options.onError(new Error('offline'), variables);
-        setLoading(true);
-        return new Promise(() => undefined);
-      };
-      return { ...mutation(), mutateAsync, isLoading };
-    },
-    useUploadAgentAvatarMutation: mutation,
-  };
-});
-
-jest.mock('~/data-provider/Endpoints/models', () => ({
-  useModelCatalog: () => ({ data: {}, endpointQueries: {} }),
-}));
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({
-    showToast: ({ message }: { message: string }) => mockToasts.push(message),
-  }),
-  ControlCombobox: ({
-    items,
-    setValue,
-  }: {
-    items: { label: string; value: string }[];
-    setValue: (value: string) => void;
-  }) => (
-    <>
-      {items.map((item) => (
-        <button key={item.value} type="button" onClick={() => setValue(item.value)}>
-          {`Pick ${item.label}`}
-        </button>
-      ))}
-    </>
-  ),
-}));
-
-jest.mock('../AgentConfig', () => ({
-  __esModule: true,
-  default: function Config() {
-    const { register } = jest.requireActual('react-hook-form').useFormContext();
-    return <input aria-label="Name" {...register('name')} />;
-  },
-}));
-jest.mock('../AgentFooter', () => ({
-  __esModule: true,
-  default: ({ setActivePanel }: { setActivePanel: (panel: string) => void }) => (
-    <button type="button" onClick={() => setActivePanel('version')}>
-      {'Version history'}
-    </button>
-  ),
-}));
-jest.mock('../Version/VersionContent', () => ({
-  __esModule: true,
-  default: ({ onRestore }: { onRestore: (index: number) => void }) => (
-    <button type="button" onClick={() => onRestore(0)}>
-      {'Restore older version'}
-    </button>
-  ),
-}));
-jest.mock('../Automations', () => ({ __esModule: true, default: () => null }));
-jest.mock('../Channels', () => ({ __esModule: true, default: () => null }));
-
-const links = [{ id: 'agents', Component: AgentPanelSwitch }] as unknown as NavLink[];
-
-function Rail() {
-  const { setActive } = useActivePanel();
-  return (
-    <button type="button" onClick={() => setActive('agents')}>
-      {'Agents'}
-    </button>
-  );
+interface HeldSave {
+  land: () => void;
+  fail: () => void;
 }
 
-const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
-const name = () => screen.getByRole('textbox', { name: 'Name' });
+/** The server as the builder sees it over HTTP. A save stays pending until the test ends it,
+ *  and a request the builder does not need here is never answered. */
+function serve() {
+  const agents: Record<string, ReturnType<typeof stored>> = {
+    agent_a: stored('agent_a', 'Alpha'),
+    agent_b: stored('agent_b', 'Beta'),
+  };
+  const saves: HeldSave[] = [];
+  const restores: unknown[] = [];
+
+  const answer = (config: InternalAxiosRequestConfig, data: unknown, status = 200) =>
+    ({ config, data, status, statusText: '', headers: {} }) as AxiosResponse;
+
+  const adapter: AxiosAdapter = (config) => {
+    const { pathname } = new URL(config.url ?? '', window.location.origin);
+    const [, , resource, id, part] = pathname.split('/');
+    const reply = (data: unknown) => Promise.resolve(answer(config, data));
+
+    if (resource === 'auth') return reply({ token: 'token', user });
+    if (resource === 'user' && id == null) return reply(user);
+    if (resource === 'roles') {
+      return reply({ name: 'USER', permissions: { AGENTS: { USE: true, CREATE: true } } });
+    }
+    if (resource === 'endpoints') return reply({ agents: {}, openAI: {} });
+    if (resource === 'models') return reply({ openAI: ['test-model'] });
+    if (resource === 'config') return reply({});
+    if (resource === 'permissions') return reply({ permissionBits: 15 });
+    const modelled = [undefined, 'expanded', 'versions', 'revert'].includes(part);
+    if (resource !== 'agents' || (id != null && !(id in agents)) || !modelled) {
+      return new Promise(() => undefined);
+    }
+    if (id == null) return reply({ data: Object.values(agents), has_more: false });
+    if (part === 'versions') return reply([{ ...agents[id], name: 'Older' }]);
+    if (part === 'revert') {
+      restores.push(JSON.parse(config.data));
+      return reply(agents[id]);
+    }
+    if (config.method !== 'patch') return reply(agents[id]);
+
+    return new Promise((resolve, reject) => {
+      saves.push({
+        land: () => {
+          agents[id] = { ...agents[id], ...JSON.parse(config.data), version: 2 };
+          resolve(answer(config, agents[id]));
+        },
+        fail: () => {
+          const response = answer(config, {}, 500);
+          reject(new AxiosError('Server error', undefined, config, undefined, response));
+        },
+      });
+    });
+  };
+
+  axios.defaults.adapter = adapter;
+  return { saves, restores };
+}
+
+const name = () => screen.getByRole('textbox', { name: 'Agent name' });
 const type = (value: string) => fireEvent.change(name(), { target: { value } });
-const asked = () => screen.queryByRole('dialog');
+const press = (button: string) => fireEvent.click(screen.getByRole('button', { name: button }));
+const leaving = () => screen.queryByRole('dialog', { name: 'Leave without saving?' });
+const shows = (value: string) => screen.findByDisplayValue(value);
+
+const reloadAsks = () => {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
+async function pick(agent: string) {
+  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }));
+  fireEvent.click(await screen.findByRole('option', { name: agent }));
+}
+
+async function keepEditing() {
+  press('Keep editing');
+  await waitFor(() => expect(leaving()).not.toBeInTheDocument());
+}
 
 async function openAlpha() {
   render(
-    <JotaiProvider store={createStore()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <RecoilRoot>
-        <ActivePanelProvider>
-          <Rail />
-          <Nav links={links} />
-        </ActivePanelProvider>
+        <JotaiProvider store={createStore()}>
+          <ToastProvider>
+            <MemoryRouter>
+              <AuthContextProvider authConfig={{ loginRedirect: '/login' }}>
+                <ActivePanelProvider>
+                  <AgentPanelSwitch />
+                </ActivePanelProvider>
+              </AuthContextProvider>
+              <Notifications />
+            </MemoryRouter>
+          </ToastProvider>
+        </JotaiProvider>
       </RecoilRoot>
-    </JotaiProvider>,
+    </QueryClientProvider>,
   );
-  click('Agents');
-  click('Pick Alpha');
-  expect(await screen.findByDisplayValue('Alpha')).toBeInTheDocument();
+  await pick('Alpha');
+  await shows('Alpha');
 }
 
 describe('agent builder replacing unsaved edits', () => {
-  it('asks first, keeps the edits on staying and opens the chosen agent on discard', async () => {
-    await openAlpha();
-    type('Renamed');
+  const { adapter } = axios.defaults;
+  let server: ReturnType<typeof serve>;
 
-    click('Pick Beta');
-    click('com_agents_editor_leave_keep');
+  beforeEach(() => {
+    localStorage.clear();
+    server = serve();
+  });
+
+  afterAll(() => {
+    axios.defaults.adapter = adapter;
+  });
+
+  it('asks before switching agents or reloading only while something is changed', async () => {
+    await openAlpha();
+    expect(reloadAsks()).toBe(false);
+    await pick('Beta');
+    await shows('Beta');
+    expect(leaving()).not.toBeInTheDocument();
+
+    type('Renamed');
+    expect(reloadAsks()).toBe(true);
+    await pick('Alpha');
+    await keepEditing();
     expect(name()).toHaveValue('Renamed');
 
-    click('Pick Beta');
-    click('com_agents_editor_leave_discard');
-    expect(await screen.findByDisplayValue('Beta')).toBeInTheDocument();
+    await pick('Alpha');
+    press('Discard changes');
+    await shows('Alpha');
   });
 
-  it('asks only about what was typed after a running save, and still reports its failure', async () => {
+  it('asks about what was typed after a save was sent, also once that save has landed', async () => {
     await openAlpha();
     type('Sent');
-    await act(async () => {
-      fireEvent.submit(screen.getByRole('form', { name: 'Agent configuration form' }));
-    });
+    press('Save');
+    await waitFor(() => expect(server.saves).toHaveLength(1));
 
     type('Sent!');
-    click('Pick Beta');
-    click('com_agents_editor_leave_keep');
+    await pick('Beta');
+    await keepEditing();
+
+    act(() => server.saves[0].land());
+    await screen.findAllByText(/Successfully updated/);
     expect(name()).toHaveValue('Sent!');
 
+    await pick('Beta');
+    expect(leaving()).toBeInTheDocument();
+  });
+
+  it('switches freely while a save holds every edit, and reports its failure', async () => {
+    await openAlpha();
     type('Sent');
-    click('Pick Beta');
-    expect(await screen.findByDisplayValue('Beta')).toBeInTheDocument();
-    expect(asked()).not.toBeInTheDocument();
+    press('Save');
+    await waitFor(() => expect(server.saves).toHaveLength(1));
 
-    mockToasts.length = 0;
-    act(() => mockSave.fail?.());
-    expect(mockToasts).toEqual([expect.stringContaining('com_agents_update_error')]);
+    await pick('Beta');
+    await shows('Beta');
+    expect(leaving()).not.toBeInTheDocument();
+
+    act(() => server.saves[0].fail());
+    await screen.findAllByText(/There was an error updating your agent/);
     expect(name()).toHaveValue('Beta');
+    expect(reloadAsks()).toBe(false);
   });
 
-  it('asks before a restored version replaces them', async () => {
+  it('asks before a restored version replaces the edits', async () => {
     await openAlpha();
     type('Renamed');
-    click('Version history');
+    press('Version');
 
-    click('Restore older version');
-    expect(asked()).toHaveTextContent('com_agents_editor_restore_title');
-    expect(mockRestored).toEqual([]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Restore' }));
+    press('Restore');
+    expect(
+      await screen.findByRole('dialog', { name: 'Restore without saving?' }),
+    ).toBeInTheDocument();
+    expect(server.restores).toEqual([]);
 
-    click('com_agents_editor_leave_discard');
-    expect(mockRestored).toEqual([0]);
-  });
-
-  it('asks nothing while nothing is changed, not even the browser on a reload', async () => {
-    const reload = () => {
-      const event = new Event('beforeunload', { cancelable: true });
-      window.dispatchEvent(event);
-      return event.defaultPrevented;
-    };
-    await openAlpha();
-    expect(reload()).toBe(false);
-    click('Pick Beta');
-    expect(await screen.findByDisplayValue('Beta')).toBeInTheDocument();
-    expect(asked()).not.toBeInTheDocument();
-
-    type('Renamed');
-    expect(reload()).toBe(true);
+    press('Discard changes');
+    await waitFor(() => expect(server.restores).toEqual([{ version_index: 0 }]));
   });
 });
