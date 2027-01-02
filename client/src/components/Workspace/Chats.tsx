@@ -30,7 +30,8 @@ export default function Chats() {
   const canSearch = useSearchEnabledStatus() !== 'disabled';
   const searchId = useId();
   const [search, setSearch] = useState('');
-  const query = useDebounce(search.trim(), 250);
+  const typed = canSearch ? search.trim() : '';
+  const query = useDebounce(typed, 250);
   const sort = useAtomValue(chatSortAtom);
   const archived = useAtomValue(chatFilterStatusAtom) === 'archived';
   const setStatus = useSetAtom(setChatFilterStatusAtom);
@@ -60,7 +61,7 @@ export default function Chats() {
     },
     [setStatus, setView],
   );
-  const suspended = search.trim() !== query || listing.isPreviousData === true;
+  const suspended = typed !== query || listing.isPreviousData === true;
   /** A cursor page that failed has to be requested again. Refetching the pages
    *  already on screen would drop that cursor and can loop. The fetching flag
    *  is already clear on the render that reports the error, so the kind of
