@@ -267,6 +267,7 @@ const {
   settleAssistantPrefix,
   assistantFailureNotice,
   createRunLoop,
+  createPromptSearch,
   createChatRater,
   processAssistantStream,
   isTriggered,
@@ -4305,7 +4306,7 @@ class AgentClient extends BaseClient {
         const activityHandlers =
           activityPhase?.handlers(offsetHandlers) ??
           (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
-        const loopPromise = createRunLoop({
+        const graph = {
           rater: createChatRater(this, abortController.signal, db),
           agentUsage: this.options.agentUsage,
           sessionSpend,
@@ -4433,6 +4434,13 @@ class AgentClient extends BaseClient {
           sessionReads: this.options.sessionReads,
           sessionStart: this.options.sessionStart,
           sessionSend: this.options.sessionSend,
+        };
+        const loopPromise = createRunLoop(graph, {
+          revise: createPromptSearch(this.options.req, {
+            rows: this.branchRows,
+            content: this.contentParts,
+            getModelError: terminalRunError.getUpstreamModelError,
+          }),
         }).then((created) => {
           this.options.startupTelemetry?.mark('run_created');
           return created;
@@ -4449,16 +4457,17 @@ class AgentClient extends BaseClient {
           throw checkpointPruneResult.reason;
         }
         const loop = loopResult.value;
-        run = loop.run;
-
-        this.run = run;
+        const follow = (built) => {
+          run = built;
+          this.run = built;
+          if (streamId && built.Graph) {
+            GenerationJobManager.setGraph(streamId, built.Graph, this.jobCreatedAt);
+          }
+        };
+        follow(loop.run);
         if (this._resolveRun) {
           this._resolveRun(run);
           this._resolveRun = null;
-        }
-
-        if (streamId && run.Graph) {
-          GenerationJobManager.setGraph(streamId, run.Graph, this.jobCreatedAt);
         }
 
         if (userMCPAuthMap != null) {
@@ -4484,13 +4493,14 @@ class AgentClient extends BaseClient {
             this.eventActorContinuation === 'warm',
             () => run.graphRunnable.getState(config),
           );
-          await loop.execute((built) =>
-            processAssistantStream(built, { messages: invocationMessages }, config, {
+          await loop.execute((built) => {
+            follow(built);
+            return processAssistantStream(built, { messages: invocationMessages }, config, {
               callbacks: {
                 [Callback.TOOL_ERROR]: logToolError,
               },
-            }),
-          );
+            });
+          });
         } finally {
           reasoningLabel?.complete();
         }

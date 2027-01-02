@@ -226,6 +226,42 @@ export function isReasoningToolsRefusal(error: unknown): boolean {
     : param === 'reasoning_effort' && /\btools?\b/i.test(message) && message.includes('/responses');
 }
 
+/**
+ * How providers and gateways say that a model, or the server that runs it, takes no tools at all.
+ * Each holds a whole statement: a refusal of one tool, of `tool_choice` or of tools together with
+ * something else is another error.
+ */
+const TOOLS_REFUSALS = [
+  /** Ollama, Bedrock, DeepSeek */
+  /\bdoes(?: not|n't) support (?:tools|tool use|function calling)(?: in streaming mode)?\.?\s*(?:$|\n|["}])/i,
+  /** LiteLLM */
+  /\bdoes not support parameters: \[[^\]]*'tools'/i,
+  /** llama.cpp */
+  /\btools param requires --jinja flag\b/i,
+  /** vLLM */
+  /"auto" tool choice requires --enable-auto-tool-choice\b/i,
+  /** OpenRouter */
+  /\bno endpoints found that support tool use\b/i,
+  /** OpenAI, Groq */
+  /(?:^|[\s'"`])(?:tools|tool calling)['"`]? is not supported (?:in|with) this model\b/i,
+  /** Gemini, which says the same of an API version */
+  /\bfunction calling is not enabled for (?!api version)/i,
+];
+const TOOLS_REFUSAL_STATUSES = new Set([400, 404, 422, 500]);
+
+/** Whether the provider refused a request because its model takes no tools. */
+export function isToolsRefusal(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') {
+    return false;
+  }
+  const message = readErrorProperty(error, 'message');
+  return (
+    TOOLS_REFUSAL_STATUSES.has(getProviderStatus(error) ?? 0) &&
+    typeof message === 'string' &&
+    TOOLS_REFUSALS.some((refusal) => refusal.test(message))
+  );
+}
+
 export interface LangChainErrorOptions {
   /**
    * Whether the provider's own message may ride along as `info`. A gateway in front of the provider

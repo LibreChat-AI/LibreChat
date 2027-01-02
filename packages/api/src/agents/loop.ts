@@ -1,14 +1,25 @@
 import { isRunStopError } from '~/insights/stop';
 import { createRun } from './run';
 
-type Graph = Parameters<typeof createRun>[0];
+export type RunGraph = Parameters<typeof createRun>[0];
 type Run = Awaited<ReturnType<typeof createRun>>;
+
+/**
+ * Another graph for the same run. It is asked before the start, and once more with the error if
+ * the run fails. Undefined keeps the graph, or the error.
+ */
+export type ReviseRun = (graph: RunGraph, error?: unknown) => Promise<RunGraph | undefined>;
+
+interface RunHelpers {
+  createRun?: typeof createRun;
+  revise?: ReviseRun;
+}
 
 /** How a run ended. One that paused for an approval counts as completed. */
 export type RunOutcome = 'completed' | 'failed' | 'stopped';
 
 export interface RunLoop {
-  /** The built graph, before anything has run. */
+  /** The built graph, before anything has run. `start` gets another if this one was revised. */
   run: Run;
   /**
    * Starts or resumes the run and waits for its end. `settle` is called once, however it ended,
@@ -25,19 +36,28 @@ export interface RunLoop {
  * do with its answer is up to the caller.
  */
 export async function createRunLoop(
-  graph: Graph,
-  helpers: { createRun: typeof createRun } = { createRun },
+  graph: RunGraph,
+  { createRun: create = createRun, revise }: RunHelpers = {},
 ): Promise<RunLoop> {
-  const run = await helpers.createRun(graph);
-  if (!run) {
-    throw new Error('Failed to create agent run');
-  }
+  const build = async (input: RunGraph): Promise<Run> => {
+    const built = await create(input);
+    if (!built) {
+      throw new Error('Failed to create agent run');
+    }
+    return built;
+  };
+  const revised = revise && (await revise(graph));
+  const run = await build(revised ?? graph);
   return {
     run,
     execute: async (start, settle) => {
       let outcome: RunOutcome = 'failed';
       try {
-        await start(run);
+        await start(run).catch(async (error: unknown) => {
+          const second = revised ? undefined : await revise?.(graph, error);
+          if (!second) throw error;
+          await start(await build(second));
+        });
         outcome = 'completed';
       } catch (error) {
         if (isRunStopError(error, graph.signal)) {

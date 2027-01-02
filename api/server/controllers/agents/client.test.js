@@ -33,6 +33,7 @@ const {
   setPluginHookSource,
   ATTACHMENT_ONLY_TEXT,
   buildSkillPrimeMessage,
+  updateChatTurnState,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
 const { disposeClient } = require('~/server/cleanup');
@@ -294,8 +295,10 @@ jest.mock('@librechat/api', () => ({
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   checkAccess: jest.fn(),
   createRun: (...args) => mockCreateRun(...args),
-  createRunLoop: (graph) =>
-    jest.requireActual('@librechat/api').createRunLoop(graph, { createRun: mockCreateRun }),
+  createRunLoop: (graph, helpers) =>
+    jest
+      .requireActual('@librechat/api')
+      .createRunLoop(graph, { ...helpers, createRun: mockCreateRun }),
   countFormattedMessageTokens: jest.fn(() => 42),
   countTokens: jest.fn((text) => Math.ceil(String(text ?? '').length / 4)),
   createCachedTokenCounter: jest.fn(async () => jest.fn(() => 0)),
@@ -3033,6 +3036,67 @@ describe('AgentClient - startup telemetry', () => {
       }
     },
   );
+
+  it('answers with a second run when the model of a direct chat refuses tools', async () => {
+    const refusal = Object.assign(new Error('gemma3:4b does not support tools'), { status: 400 });
+    const built = (processStream) => ({
+      Graph: {},
+      processStream,
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    });
+    const first = built(
+      jest.fn(async () => {
+        const { modelCallbacks } = mockCreateRun.mock.lastCall[0];
+        modelCallbacks.forEach((callback) => callback.handleLLMError?.(refusal));
+        throw refusal;
+      }),
+    );
+    const second = built(jest.fn().mockResolvedValue());
+    mockCreateRun.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const setGraph = jest.spyOn(GenerationJobManager, 'setGraph').mockImplementation(() => {});
+    const search = jest.fn(async () => '40 days');
+    const req = {
+      user: { id: 'user-123' },
+      body: {},
+      config: {},
+      ...asTurn({ streamId: 'refused-tools' }),
+    };
+    updateChatTurnState(req, { fileSearch: { offered: true, fullContext: false, search } });
+    const contentParts = [];
+    const client = new AgentClient({
+      req,
+      res: {},
+      agent: {
+        id: 'ephemeral',
+        endpoint: 'Ollama',
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gemma3:4b' },
+        toolDefinitions: [{ name: 'file_search' }],
+      },
+      endpointTokenConfig: {},
+      eventHandlers: {},
+      contentParts,
+      collectedUsage: [],
+      artifactPromises: [],
+    });
+    client.conversationId = 'refused-tools';
+    client.responseMessageId = 'refused-tools-response';
+    client.branchRows = [{ text: 'How long is the notice period?' }];
+
+    await client.chatCompletion({ payload: [] });
+
+    expect(search).toHaveBeenCalledWith('How long is the notice period?', expect.any(AbortSignal));
+    expect(second.processStream).toHaveBeenCalledTimes(1);
+    expect(mockCreateRun.mock.lastCall[0].agents[0]).toMatchObject({
+      toolDefinitions: [],
+      additional_instructions: expect.stringContaining('40 days'),
+    });
+    expect(client.run).toBe(second);
+    expect(setGraph.mock.lastCall[1]).toBe(second.Graph);
+    expect(contentParts).toEqual([]);
+    setGraph.mockRestore();
+  });
 
   it.each([
     {

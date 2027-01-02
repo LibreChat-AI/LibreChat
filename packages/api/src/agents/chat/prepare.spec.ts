@@ -181,6 +181,19 @@ describe('File Search in a chat without a saved agent', () => {
     await prepareChatRun({ ...run, fileSearchToggle }, deps);
     expect(jest.mocked(deps.initializeAgent).mock.calls[0][0].agent.tools ?? []).toEqual(tools);
   });
+
+  it('can be done without the tool once every agent is ready', async () => {
+    const { run, deps, scope } = setup();
+    run.endpointOption.endpoint = EModelEndpoint.openAI;
+    const initialize = jest.mocked(deps.initializeAgent).getMockImplementation()!;
+    jest.mocked(deps.initializeAgent).mockImplementation(async (...args) => ({
+      ...(await initialize(...args)),
+      tools: [],
+      toolDefinitions: [{ name: 'file_search' }],
+    }));
+    await prepareChatRun(run, deps);
+    expect(readChatTurnState(scope).fileSearch?.search).toEqual(expect.any(Function));
+  });
 });
 
 describe('visuals in the answer of a chat run', () => {

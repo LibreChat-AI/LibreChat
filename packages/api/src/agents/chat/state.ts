@@ -57,6 +57,8 @@ export interface ChatTurnState {
     readonly offered: boolean;
     /** The prompt gets the text of the files. */
     readonly fullContext: boolean;
+    /** Searches as the tool would, for a model that refuses tools (`preparePromptSearch`). */
+    readonly search?: (query: string, signal?: AbortSignal) => Promise<string>;
   };
   readonly branchFiles?: BranchFiles;
   /** Credits the turn holds against its owner's balance, which a pause records. */

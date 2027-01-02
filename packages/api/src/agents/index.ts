@@ -12,6 +12,7 @@ export * from './chat/late';
 export * from './chat/memories';
 export * from './chat/origin';
 export * from './chat/rating';
+export { createPromptSearch } from './chat/refusal';
 export * from './chat/state';
 export * from './chat/steer';
 export * from './charger';
