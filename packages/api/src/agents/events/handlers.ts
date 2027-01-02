@@ -76,8 +76,9 @@ export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
  * is gone or the owner may not run it. `connection_not_found`: no connection of the caller's
  * tenant by that id. `subscription_placeholder`: the instructions place a text field, which
  * its author outside the deployment would then be writing (`refusedPlaceholders`).
- * `subscription_repositories`: a subscription on a token connection names no repository as
- * `owner/name` or `owner/*`, so there is nowhere to make its webhook. `subscription_hooks`:
+ * `subscription_repositories`: a GitHub subscription is created without repositories, an update
+ * drops its stored repository list, or a token connection names no hookable `owner/name` or
+ * `owner/*` target. `subscription_hooks`:
  * the connection's token may not manage the webhooks of a repository or organization it names.
  * `connection_unavailable`: the connection's provider could not be asked; try again.
  * `subscription_only`: no chat can follow the connection's events, so a subscription limited to
@@ -505,6 +506,10 @@ function grouping(connection: Connection): SubscriptionGroup | undefined {
   return by == null ? undefined : { by };
 }
 
+/** Whether a filters object names at least one repository. */
+const hasRepositories = (filters?: SubscriptionFilters | null): boolean =>
+  (filters?.repositories?.length ?? 0) > 0;
+
 /**
  * Whether an edit changes anything whose meaning depends on the connection's provider:
  * instructions only when they place a field, since which fields are text is the provider's.
@@ -866,6 +871,9 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       fits(input, target);
       fitsOnly(input.group, target);
       if (input.when != null) conditions(input.when, input.events, await rules());
+      if (target.provider === 'github' && !hasRepositories(input.filters)) {
+        throw new Refusal('subscription_repositories');
+      }
       const actors =
         input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
       await hookable(target, input.filters, actors);
@@ -960,6 +968,15 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
           const filters = patch.filters === undefined ? current.filters : patch.filters;
           const actors = patch.actors ?? current.actors;
           const following = current.madeBy === 'agent' && current.group?.only === true;
+          if (
+            target.provider === 'github' &&
+            !following &&
+            patch.filters !== undefined &&
+            hasRepositories(current.filters) &&
+            !hasRepositories(filters)
+          ) {
+            throw new Refusal('subscription_repositories');
+          }
           if (target.kind === 'github_token' && (patch.replacement != null || following)) {
             // Live watches can still point at repositories removed from the current filters.
             const labels = await deps.subscriptions.watched(current.id, req.user.id);
