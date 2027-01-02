@@ -16,6 +16,7 @@ import {
   PermissionBits,
 } from 'librechat-data-provider';
 import type { AppConfig, UsageMethods } from '@librechat/data-schemas';
+import { recordTurnFallbackUsage, turnUsage } from '../agents/chat/usage';
 import { usageServer, record } from './server.helper';
 import { createUsageHandler } from './usage';
 
@@ -673,4 +674,124 @@ describe('selected usage', () => {
       child.kill();
     }
   }, 30000);
+
+  it.each(['agent_root', null])(
+    'counts an estimated answer once with initial agent %s',
+    async (initial) => {
+      await Promise.all([
+        mongoose.models.Conversation.deleteMany({}),
+        mongoose.models.Message.deleteMany({}),
+        mongoose.models.Transaction.deleteMany({}),
+      ]);
+      const db = createMethods(mongoose);
+      const payer = new Types.ObjectId().toString();
+      const conversationId = 'estimate-' + payer;
+      const messageId = 'response-' + payer;
+      const createdAt = new Date();
+      const row = { tenantId, user: payer, conversationId, createdAt };
+      const { insertedId } = await mongoose.models.Message.collection.insertOne({
+        ...row,
+        messageId,
+        model: 'agent_a',
+        tokenCount: 5,
+        isCreatedByUser: false,
+      });
+      await mongoose.models.Conversation.collection.insertOne({
+        ...row,
+        initial_agent_id: initial,
+        agent_id: 'agent_a',
+        messages: [insertedId],
+      });
+      const outsider = new Types.ObjectId();
+      for (const [id, principalId] of [
+        ['agent_root', basic],
+        ['agent_other', outsider],
+      ] as const) {
+        const agent = await mongoose.models.Agent.create({
+          id,
+          tenantId,
+          author: owner,
+          name: id,
+          provider: 'openai',
+          model: 'test',
+        });
+        await mongoose.models.AclEntry.create({
+          tenantId,
+          principalId,
+          principalType: PrincipalType.USER,
+          principalModel: PrincipalModel.USER,
+          resourceType: ResourceType.AGENT,
+          resourceId: agent._id,
+          grantedBy: owner,
+          permBits: bits,
+        });
+      }
+      const turn = turnUsage({
+        user: payer,
+        conversationId,
+        responseMessageId: messageId,
+        options: {
+          agent: { id: 'agent_a' },
+          req: {
+            user: {
+              ...user,
+              _id: user.id,
+              provider: 'local',
+              email: 'demo@example.com',
+              emailVerified: true,
+            },
+            config: { interfaceConfig: { usageStats: true } },
+          },
+          endpointTokenConfig: { example: { prompt: 1, completion: 2 } },
+        },
+      });
+      await tenantStorage.run({ tenantId }, () =>
+        recordTurnFallbackUsage(db, turn, {
+          model: 'example',
+          promptTokens: 10,
+          completionTokens: 5,
+        }),
+      );
+      const read = async (principal: Types.ObjectId, agent?: string, status = 200) =>
+        (
+          await request(usageServer({ ...user, id: String(principal) }))
+            .get('/dashboard?scope=agents' + (agent ? '&agentIds=' + agent : ''))
+            .expect(status)
+        ).body;
+      const selected = await read(viewer, 'agent_a');
+      expect(selected.summary).toMatchObject({
+        totalCost: 0.00002,
+        totalTokens: 15,
+        totalConversations: 0,
+      });
+      expect(selected.models).toEqual([{ model: 'example', messages: 1, cost: 0.00002 }]);
+      const combined = await db.getInsights({
+        tenantId,
+        scope: 'agents',
+        agentIds: ['agent_root', 'agent_a'],
+      });
+      expect(combined.summary.totalCost).toBe(0.00002);
+      const root = await read(basic);
+      const other = await read(outsider);
+      expect(root.summary.totalCost).toBe(initial ? 0.00002 : null);
+      expect(other.summary.totalCost).toBeNull();
+      expect(other.models).toEqual([]);
+      await read(basic, 'agent_a', 403);
+      await read(outsider, 'agent_a', 403);
+      // Compare the same bill without executor metadata, as stored before attribution.
+      await mongoose.models.Transaction.collection.updateMany(
+        { tenantId, messageId },
+        { $unset: { agentId: 1 } },
+      );
+      for (const [principal, tagged] of [
+        [basic, root],
+        [outsider, other],
+      ] as const) {
+        const legacy = await read(principal);
+        expect(tagged.summary).toEqual(legacy.summary);
+        expect(tagged.models).toEqual(legacy.models);
+        expect(tagged.topAgents).toEqual(legacy.topAgents);
+      }
+    },
+  );
 });

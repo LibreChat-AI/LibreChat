@@ -1230,7 +1230,13 @@ export function getAgentPromptTokenEstimate(
     : promptTokens;
 }
 
+function attribution(usageStats?: boolean, id?: string): Pick<TxMetadata, 'agentId'> {
+  const agentId = usageStats === true ? savedAgent(id) : undefined;
+  return agentId ? { agentId } : {};
+}
+
 export interface FallbackTokenUsageParams {
+  usageStats?: boolean;
   /** Usage the run already recorded for this response, when it recorded any. */
   usage?:
     | (Pick<UsageMetadata, 'input_tokens' | 'output_tokens'> & { reasoning_tokens?: number })
@@ -1269,7 +1275,8 @@ export async function recordFallbackTokenUsage(
     contentParts,
     aborted = false,
     context = resolveRunUsageContext(aborted),
-    txMetadata,
+    usageStats,
+    txMetadata: { agentId, ...metadata },
   }: FallbackTokenUsageParams,
 ): Promise<void> {
   if (
@@ -1280,6 +1287,7 @@ export async function recordFallbackTokenUsage(
     return;
   }
   try {
+    const txMetadata = { ...metadata, ...attribution(usageStats, agentId) };
     await deps.spendTokens(
       { ...txMetadata, context },
       {
@@ -1436,9 +1444,8 @@ export async function recordCollectedUsage(
         completion,
       } = splitUsage(usage);
 
-      const agentId = params.usageStats === true ? savedAgent(usage.agentId) : undefined;
       const txMetadata: TxMetadata = {
-        ...(agentId && { agentId }),
+        ...attribution(params.usageStats, usage.agentId),
         user,
         balance,
         messageId,

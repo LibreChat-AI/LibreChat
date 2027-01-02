@@ -66,6 +66,8 @@ export interface TurnUsage {
   user?: string | null;
   conversationId: string;
   messageId?: string;
+  /** The sole possible responder for a turn-wide estimate. */
+  agentId?: string;
   /** The model a usage entry names when it names none itself. */
   model?: string;
   rates: TurnRates;
@@ -73,9 +75,10 @@ export interface TurnUsage {
 
 /** What a chat client holds that its usage is charged with. */
 export interface UsageClient {
+  agentConfigs?: { readonly size: number };
   options: TurnRates & {
     req: TurnUsage['caller'];
-    agent?: { model_parameters?: { model?: string } } | null;
+    agent?: { id?: string; model_parameters?: { model?: string } } | null;
   };
   user?: string | null;
   conversationId: string;
@@ -94,6 +97,7 @@ export function turnUsage(client: UsageClient): TurnUsage {
     user: client.user,
     conversationId: client.conversationId,
     messageId: client.responseMessageId,
+    agentId: client.agentConfigs?.size ? undefined : options.agent?.id,
     model: client.model ?? options.agent?.model_parameters?.model,
     rates: {
       endpointTokenConfig: options.endpointTokenConfig,
@@ -352,7 +356,7 @@ export function detachedUsageParams(
   };
 }
 
-export type FallbackCharge = Omit<FallbackTokenUsageParams, 'txMetadata'> & {
+export type FallbackCharge = Omit<FallbackTokenUsageParams, 'txMetadata' | 'usageStats'> & {
   model?: string;
   balance?: Balance;
   transactions?: Transactions;
@@ -368,7 +372,9 @@ export function recordTurnFallbackUsage(
     { spendTokens: methods.spendTokens },
     {
       ...charge,
+      usageStats: turn.caller.config?.interfaceConfig?.usageStats,
       txMetadata: {
+        agentId: turn.agentId,
         model,
         balance,
         transactions,

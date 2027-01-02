@@ -883,7 +883,12 @@ describe('createRemoteUsageSettlement', () => {
     });
   const estimate = jest.fn(() => ({ promptTokens: 40, completionTokens: 4 }));
 
-  it('stores the executor only when API run collection is enabled', async () => {
+  async function withLedger(
+    check: (
+      db: RemoteAgentDeps['db'],
+      transactions: ReturnType<typeof createModels>['Transaction'],
+    ) => Promise<void>,
+  ) {
     const mongo = await MongoMemoryServer.create();
     try {
       await mongoose.connect(mongo.getUri());
@@ -898,6 +903,15 @@ describe('createRemoteUsageSettlement', () => {
             : null;
         },
       };
+      await check(db, Transaction);
+    } finally {
+      await mongoose.disconnect();
+      await mongo.stop();
+    }
+  }
+
+  it('stores the executor only when API run collection is enabled', async () => {
+    await withLedger(async (db, Transaction) => {
       for (const usageStats of [false, true]) {
         const step = createStep();
         const userId = new mongoose.Types.ObjectId().toString();
@@ -916,10 +930,45 @@ describe('createRemoteUsageSettlement', () => {
           else expect(row).not.toHaveProperty('agentId');
         }
       }
-    } finally {
-      await mongoose.disconnect();
-      await mongo.stop();
-    }
+    });
+  }, 60_000);
+
+  it('attributes estimated API answers to a single saved agent', async () => {
+    await withLedger(async (db, Transaction) => {
+      for (const [usageStats, id, team, expected] of [
+        [false, 'agent_remote', false, undefined],
+        [undefined, 'agent_remote', false, undefined],
+        [true, 'temporary-model', false, undefined],
+        [true, 'agent_remote', true, undefined],
+        [true, 'agent_remote____1', false, 'agent_remote'],
+      ] as const) {
+        const step = createStep();
+        const userId = new mongoose.Types.ObjectId().toString();
+        step.principal = { ...step.principal, userId };
+        const primary = { ...step.setup.primaryConfig, id };
+        step.setup.primaryConfig = primary;
+        step.setup.runAgents = team ? [primary, { ...primary, id: 'agent_other' }] : [primary];
+        const services = createServices();
+        if (!services.appConfig) throw new Error('Missing test config');
+        services.appConfig.interfaceConfig = { usageStats };
+        const fresh = createRemoteUsageSettlement(step, services, { db }, []);
+        await fresh.settle('completed', () => ({ promptTokens: 10, completionTokens: 5 }));
+        const resumed = createRemoteUsageSettlement(step, services, { db }, []);
+        await resumed.settle('stopped', () => ({ completionTokens: 3 }));
+        const rows = await Transaction.find({ user: userId })
+          .sort({ context: 1, tokenType: 1 })
+          .lean();
+        expect(rows).toMatchObject([
+          { context: 'abort', tokenType: 'completion', rawAmount: -3 },
+          { context: 'message', tokenType: 'completion', rawAmount: -5 },
+          { context: 'message', tokenType: 'prompt', rawAmount: -10 },
+        ]);
+        for (const row of rows) {
+          if (expected) expect(row.agentId).toBe(expected);
+          else expect(row).not.toHaveProperty('agentId');
+        }
+      }
+    });
   }, 60_000);
 
   beforeEach(() => {

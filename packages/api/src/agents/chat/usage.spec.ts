@@ -423,3 +423,68 @@ it('stores the executor on standard, cached, stopped and detached charges', asyn
     await mongo.stop();
   }
 }, 60_000);
+
+it('attributes estimated web answers and resumed text to a single saved agent', async () => {
+  const mongo = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(mongo.getUri());
+    const { Transaction } = createModels(mongoose);
+    const db = createMethods(mongoose);
+    await Tokenizer.initEncoding('o200k_base');
+    const before = { type: ContentTypes.TEXT, text: 'Before' };
+    const after = { type: ContentTypes.TEXT, text: 'After' };
+    for (const [usageStats, id, team, expected] of [
+      [false, 'agent_worker', false, undefined],
+      [undefined, 'agent_worker', false, undefined],
+      [true, 'temporary-model', false, undefined],
+      [true, 'agent_worker', true, undefined],
+      [true, 'agent_worker____2', false, 'agent_worker'],
+    ] as const) {
+      const user = new mongoose.Types.ObjectId().toString();
+      const client = {
+        user,
+        conversationId: 'continued',
+        responseMessageId: 'response',
+        options: {
+          req: { user: requestUser, config: { interfaceConfig: { usageStats } } },
+          agent: { id, model_parameters: { model: 'gpt-4' } },
+        },
+        agentConfigs: team ? new Map([['agent_other', {}]]) : new Map(),
+      };
+      await recordTurnFallbackUsage(db, turnUsage(client), {
+        model: 'gpt-4',
+        promptTokens: 10,
+        completionTokens: 5,
+        usage: { reasoning_tokens: 2 },
+      });
+      await recordResumedFallbackUsage(db, turnUsage(client), {
+        seeded: 1,
+        encoding: 'o200k_base',
+        contentParts: [before, after] as TMessageContentParts[],
+        collectedUsage: [],
+        aborted: true,
+      });
+      const rows = await Transaction.find({ user }).sort({ context: 1, tokenType: 1 }).lean();
+      expect(rows).toMatchObject([
+        {
+          context: 'abort',
+          tokenType: 'completion',
+          rawAmount: -countFormattedMessageTokens(
+            { role: 'assistant', content: [after] },
+            'o200k_base',
+          ),
+        },
+        { context: 'message', tokenType: 'completion', rawAmount: -5 },
+        { context: 'message', tokenType: 'prompt', rawAmount: -10 },
+        { context: 'reasoning', tokenType: 'completion', rawAmount: -2 },
+      ]);
+      for (const row of rows) {
+        if (expected) expect(row.agentId).toBe(expected);
+        else expect(row).not.toHaveProperty('agentId');
+      }
+    }
+  } finally {
+    await mongoose.disconnect();
+    await mongo.stop();
+  }
+}, 60_000);
