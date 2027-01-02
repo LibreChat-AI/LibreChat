@@ -295,6 +295,34 @@ describe('local images outside publicPath', () => {
     expect(fs.existsSync(other)).toBe(true);
   });
 
+  it('finds an image that exists only under publicPath, inside the owner directory', async () => {
+    writeImage(legacyImage('user-1', 'only.png'));
+    writeImage(legacyImage('user-2', 'other.png'));
+    const req = { user: { id: 'user-1' }, config: { paths } };
+
+    await expect(hasLocalFile(req, { filepath: '/images/user-1/only.png' })).resolves.toBe(true);
+    await expect(hasLocalFile(req, { filepath: '/images/user-2/other.png' })).resolves.toBe(false);
+  });
+
+  it('fails the delete when the copy under publicPath cannot be checked', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const legacy = legacyImage('user-1', 'locked.png');
+    writeImage(legacy);
+    const dir = path.dirname(legacy);
+    fs.chmodSync(dir, 0o000);
+    try {
+      await expect(
+        remove(
+          { user: { id: 'user-1' }, config: { paths } },
+          { file_id: 'file-1', filepath: '/images/user-1/locked.png' },
+        ),
+      ).rejects.toMatchObject({ code: 'EACCES' });
+    } finally {
+      fs.chmodSync(dir, 0o755);
+    }
+    expect(fs.existsSync(legacy)).toBe(true);
+  });
+
   it('finds an image where /images is served from', async () => {
     const served = path.join(paths.imageOutput, 'user-1', 'a.png');
     fs.mkdirSync(path.dirname(served), { recursive: true });

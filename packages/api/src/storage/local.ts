@@ -58,7 +58,7 @@ async function findLegacyImage(
   if (image === undefined || path.resolve(legacyDir) === path.resolve(getImageDir(paths))) return;
   const legacy = await resolveLocalFile(legacyDir, image);
   const root = ownerId ? path.join(legacyDir, ownerId) : legacyDir;
-  return isStrictlyWithin(root, legacy) && (await exists(legacy)) ? legacy : undefined;
+  return isStrictlyWithin(root, legacy) && (await isFilePresent(legacy)) ? legacy : undefined;
 }
 
 /**
@@ -182,7 +182,7 @@ export function createLocalFileDeleter({
     }
     const legacy = await findLegacyImage(req.config.paths, cleanFilepath, ownerId);
     if (legacy) await unlinkStoredFile(legacy);
-    if (!legacy || (await exists(filePath))) await unlinkStoredFile(filePath);
+    if (!legacy || (await isFilePresent(filePath))) await unlinkStoredFile(filePath);
   };
 }
 
@@ -217,6 +217,12 @@ export async function hasLocalFile(
     filePath = await resolvePublicFile(paths, clean);
   }
   if (!isStrictlyWithin(root, filePath)) return false;
+  if (await isFilePresent(filePath)) return true;
+  return (await findLegacyImage(paths, clean, ownerId)) !== undefined;
+}
+
+/** Whether a regular file exists. Only a missing path counts as absent, other errors propagate. */
+async function isFilePresent(filePath: string): Promise<boolean> {
   try {
     return (await stat(filePath)).isFile();
   } catch (error) {
