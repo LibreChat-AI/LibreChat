@@ -17,13 +17,13 @@ import {
   persistRedirectToSession,
   requiresManualSignIn,
 } from '~/utils';
+import { manualLoginHref, peekPostLoginRedirect } from '~/utils/redirect';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { useResendVerificationEmail } from '~/data-provider';
 import SocialButton from '~/components/Auth/SocialButton';
 import { useAuthContext } from '~/hooks/AuthContext';
 import AuthStatus, { AuthSkeleton } from './Status';
 import SocialLoginRender from './SocialLoginRender';
-import { withBasePath } from '~/utils/redirect';
 import { useAuthImage } from './image';
 import { useLocalize } from '~/hooks';
 import LoginForm from './LoginForm';
@@ -144,10 +144,20 @@ function Login() {
     startupConfig?.openidLoginEnabled &&
     startupConfig?.openidAutoRedirect &&
     startupConfig?.serverDomain;
-  const shouldAutoRedirect = autoOpenId && !disableAutoRedirect && !manual;
+  const shouldAutoRedirect =
+    autoOpenId &&
+    !disableAutoRedirect &&
+    !manual &&
+    !state?.manualLogin &&
+    !isLogoutPending() &&
+    !requiresManualSignIn();
 
   useEffect(() => {
     if (shouldAutoRedirect) {
+      if (isLogoutPending() || requiresManualSignIn()) {
+        setManual(true);
+        return;
+      }
       console.log('Auto-redirecting to OpenID provider...');
       window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
     } else if (startupConfig != null) {
@@ -176,7 +186,7 @@ function Login() {
             label={startupConfig.openidLabel}
             id="openid"
           />
-          <a href={withBasePath('/login?redirect=false')} className={linkClassName}>
+          <a href={manualLoginHref(peekPostLoginRedirect(searchParams))} className={linkClassName}>
             {localize('com_auth_other_ways')}
           </a>
         </div>

@@ -1,5 +1,5 @@
-import { MemoryRouter } from 'react-router-dom';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
 import type { TConfirmEmailChange } from 'librechat-data-provider';
 import VerifyEmail from '~/components/Auth/VerifyEmail';
 import * as dataProvider from '~/data-provider';
@@ -84,6 +84,43 @@ describe('VerifyEmail', () => {
       await screen.findByRole('heading', { name: 'Email change verification failed' }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Redirecting in/i)).not.toBeInTheDocument();
+  });
+
+  it('redirects to the manual sign-in page after email-change confirmation so a signed-out browser waits', () => {
+    jest.useFakeTimers();
+    try {
+      mockUseConfirmEmailChangeMutation.mockImplementation((options) => ({
+        ...idleMutationState(),
+        mutate: jest.fn((variables: TConfirmEmailChange) => {
+          options?.onSuccess?.({ message: 'ok' }, variables, undefined);
+        }),
+        mutateAsync: jest.fn(),
+      }));
+      const router = createMemoryRouter(
+        [
+          { path: '/verify', element: <VerifyEmail /> },
+          { path: '/login', element: <div data-testid="login-page" /> },
+          { path: '/c/new', element: <div data-testid="chat-page" /> },
+        ],
+        { initialEntries: [emailChangeUrl] },
+      );
+
+      render(<RouterProvider router={router} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm email change' }));
+      expect(
+        screen.getByRole('heading', { name: /Email address changed successfully/ }),
+      ).toBeInTheDocument();
+
+      act(() => {
+        jest.advanceTimersByTime(3000);
+      });
+
+      expect(router.state.location.pathname).toBe('/login');
+      expect(router.state.location.search).toBe('?redirect=false');
+      expect(screen.getByTestId('login-page')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('announces the email-change verification result in a live region', async () => {

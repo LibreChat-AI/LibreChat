@@ -7,9 +7,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ErrorTypes, TWO_FACTOR_SIGN_IN_EXPIRED_CODE } from 'librechat-data-provider';
 import { Button, InputOTP, InputOTPSlot, FieldMessage, InputOTPGroup } from '@librechat/client';
 import { useVerifyTwoFactorTempMutation } from '~/data-provider';
+import { manualLoginPath, waitForLogoutRetry } from '~/utils';
 import { useAuthContext } from '~/hooks/AuthContext';
 import BackupCodeInput from './BackupCodeInput';
-import { waitForLogoutRetry } from '~/utils';
 import { useLocalize } from '~/hooks';
 import AuthStatus from './Status';
 
@@ -76,7 +76,7 @@ const TwoFactorScreen: React.FC<TwoFactorScreenProps> = React.memo(({ go = leave
       }
       if (data?.code === TWO_FACTOR_SIGN_IN_EXPIRED_CODE) {
         showToast({ message: localize('com_auth_two_factor_sign_in_expired'), status: 'warning' });
-        navigate('/login?redirect=false', { replace: true });
+        navigate(manualLoginPath(), { replace: true });
         return;
       }
       if (data?.message === REJECTED_CODE) {

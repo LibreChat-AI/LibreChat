@@ -320,7 +320,7 @@ describe('TwoFactorSetupScreen', () => {
       act(() => mockCancelMutate.mock.calls[0][1].onSuccess({ message: 'cancelled' }));
 
       expect(router.state.location.pathname).toBe('/login');
-      expect(router.state.location.search).toBe('?redirect_to=%2Fc%2Fabc');
+      expect(router.state.location.search).toBe('?redirect=false&redirect_to=%2Fc%2Fabc');
     });
 
     it('stays on the screen with an actionable error when the sign-out fails', () => {

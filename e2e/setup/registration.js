@@ -6,8 +6,7 @@
  * account exists: callers must not sign in, clean up or register again because of it.
  *
  * With `landing`, it also waits until the page has been at that address. Registering opens no
- * session, so the app shows `/c/new` only until it sends the page on to the login: a wait that
- * starts after the answer can miss it.
+ * session, so without email verification the app moves on to the sign-in page.
  */
 async function sendRegistration(page, timeout, landing) {
   const landed = landing == null ? undefined : page.waitForURL(landing, { timeout });

@@ -4,6 +4,8 @@ import {
   clearPostLoginRedirect,
   getPostLoginRedirect,
   peekPostLoginRedirect,
+  manualLoginHref,
+  manualLoginPath,
   isSafeRedirect,
   withBasePath,
   SESSION_KEY,
@@ -51,6 +53,44 @@ describe('withBasePath', () => {
     document.querySelector('base')?.remove();
     setBaseHref('/login/');
     expect(withBasePath('/login?redirect=false')).toBe('/login/login?redirect=false');
+  });
+});
+
+describe('manualLoginPath and manualLoginHref', () => {
+  afterEach(() => {
+    sessionStorage.clear();
+    document.querySelector('base')?.remove();
+  });
+
+  it('builds the manual sign-in path with or without a safe return address', () => {
+    expect(manualLoginPath()).toBe('/login?redirect=false');
+    expect(manualLoginPath('/c/abc?tab=1')).toBe(
+      '/login?redirect=false&redirect_to=%2Fc%2Fabc%3Ftab%3D1',
+    );
+  });
+
+  it.each(['https://evil.com', '//evil.com', '/login', '/\\evil.com', '/\t/evil.com'])(
+    'drops unsafe return address %s from the manual sign-in path',
+    (unsafe) => {
+      expect(manualLoginPath(unsafe)).toBe('/login?redirect=false');
+    },
+  );
+
+  it('prefixes the deployment base path and carries a safe stored return address for links', () => {
+    const base = document.createElement('base');
+    base.setAttribute('href', '/librechat/');
+    document.head.appendChild(base);
+
+    expect(manualLoginHref()).toBe('/librechat/login?redirect=false');
+
+    sessionStorage.setItem(SESSION_KEY, '/workspace/projects');
+    expect(manualLoginHref()).toBe(
+      '/librechat/login?redirect=false&redirect_to=%2Fworkspace%2Fprojects',
+    );
+    expect(manualLoginHref(null)).toBe('/librechat/login?redirect=false');
+
+    sessionStorage.setItem(SESSION_KEY, 'https://evil.com');
+    expect(manualLoginHref()).toBe('/librechat/login?redirect=false');
   });
 });
 
