@@ -85,42 +85,518 @@ SAFE="" REPLY=""      # set by safe and ask_line
 WITHOUT_SAFETY=0
 YES=0
 JOURNAL_LIVE=0        # 1 while this command carries out the recorded work
+COMMAND="" ARGS=()    # what the user called
+TOUCHED=0             # 1 after this command started a container or replaced data
+WHY=""                # log of a LibreChat that did not start, for the choice at the end
 
-# ---------------------------------------------------------------- messages
+# ---------------------------------------------------------------- drawing
 #
-# Names, labels, logs and files can come from outside and hold codes that a terminal takes as a command. So every
-# message goes through safe(), and the output of other programs through plain_text() or scrub_secrets().
+# Everything that knows about the screen is in this block, and nothing here decides what happens. The rest of the
+# script says what happened, with the same calls in every mode:
+#
+#   log_info, log_err        always shown
+#   detail TEXT              one part of the work. The new look keeps it in the log file only
+#   brief LONG SHORT...      shown, in the new look as the short lines
+#   caution LONG [SHORT]     the same for a warning
+#   cause TEXT               why something failed that the caller is about to report
+#   step, step_ok, step_bad  one line for each step. Plain mode prints nothing for these,
+#   title, address, hint     and nothing for these
+#   offer LABEL INTRO LINE   the next command: text, or in the new look a choice at the end
+#
+# Plain mode is for everything that is no terminal, for CI, NO_COLOR and TERM=dumb, and for every command that
+# does not call ui_start. In the new look stream 4 is the screen and 3 the keys. 1 and 2 go to a private file that
+# has no name any more, so no other program can write into the drawing and a kill leaves nothing. 6 and 7 read it.
 
-CODES=($'s;\033\\[[0-?]*[ -/]*[@-~];;g' $'s;\033[]P^_X][^\007\033]*(\007|\033\\\\)?;;g'
-  $'s;\302[\200-\237];;g' $'s;(^|[^\200-\377])[\200-\237]+;\\1;g' $'s;[^\011\040-\176\200-\377];;g')
-plain_text() { LC_ALL=C sed -E "$(printf '%s\n' "${CODES[@]}")"; }
+UI=plain              # or "rich"
+VERBOSE=0
+UI_KEYS=0             # 1 when somebody can answer
+UI_TTY=""             # the settings of the terminal from before
+UI_STEP="" UI_COUNT=0 # the open step, and whether Docker reports numbers for it
+UI_HELPER=""          # process that draws the moving sign, or with --verbose the details
+UI_SAID=0 UI_SHOWN="" # 1 after an error was shown, and all text that was shown
+UI_CAUSE=""
+UI_LOG="" UI_HELD="" UI_SECRETS="" UI_OUTPUT=""
+UI_THEN="Unpacking"   # shown when everything is here and Docker is not finished yet
+UI_COLS=80 UI_ROWS=24 UI_CHANGED=0 UI_GUARD=""
+MENU=() NOTE=() CHOICE=0 REPLY=""
+UI_MARK=$'\035'       # begins a line of the private file that is on the screen already
+LEAVE="Leave it"
+OFFERS=0 OFFER_LABEL=() OFFER_INTRO=() OFFER_LINE=()
+C_BOLD="" C_DIM="" C_GOOD="" C_WARN="" C_LINE="" C_END=""
+S_OK="" S_WARN="" S_HERE="" S_TO="" S_FULL="" S_REST="" S_HINT="" S_MOVE=()
 
-# safe TEXT: sets SAFE to TEXT without such codes.
-safe() {
-  SAFE="$1"
-  case "$1" in *[![:print:]]*) SAFE="$(printf '%s\n' "$1" | plain_text)" || SAFE="${1//[[:cntrl:]]/ }" ;; esac
+# A subshell can be there only to catch the text, so it always gets the plain one.
+is_plain() { [ "$UI" = plain ] || [ "$BASH_SUBSHELL" -gt 0 ]; }
+
+log_info() { if is_plain; then printf '%s\n' "$*"; else ui_show "" "" "$*"; fi; }
+detail() { if is_plain; then printf '%s\n' "$*"; else ui_note "$*"; fi; }
+log_err() {
+  if is_plain; then printf 'Error: %s\n' "$*" >&2; return; fi
+  UI_STEP="" UI_SAID=1
+  ui_show "$S_WARN" "" "$*"
+  ui_cause
 }
-
-log_info() { safe "$*"; printf '%s\n' "$SAFE"; }
-log_err() { log_info "Error: $*" >&2; }
 die() { log_err "$*"; exit 1; }
 
-# What was typed before a question was there is no answer to it. Only for a terminal on stdin.
-forget_keys() {
-  local was
-  was="$(stty -g 2>/dev/null)" || return 0
-  stty -icanon -echo min 0 time 0 2>/dev/null || true
-  while [ -n "$(dd bs=1024 count=1 2>/dev/null | LC_ALL=C tr '\n' .)" ]; do :; done
-  stty "$was" 2>/dev/null || true
+brief() {
+  local line
+  if is_plain; then printf '%s\n' "$1"; return; fi
+  ui_note "$1"
+  shift
+  for line in "$@"; do ui_show "" "" "$line"; done
+}
+caution() {
+  if is_plain; then printf '%s\n' "$1"; return; fi
+  ui_note "$1"
+  ui_show "$S_WARN" "" "${2:-${1#Warning: }}"
+}
+# cause TEXT [output]: with "output" also the last line that the failed program printed.
+cause() {
+  if is_plain; then log_err "$1"; return; fi
+  ui_note "Error: $1"
+  UI_CAUSE="$1"
+  if [ "${2:-}" = output ]; then ui_save; UI_CAUSE="$1 ${UI_OUTPUT##*"$NL"}"; fi
+}
+ui_cause() {
+  [ -z "$UI_CAUSE" ] || ui_show "  " "$C_DIM" "$UI_CAUSE"
+  UI_CAUSE=""
 }
 
-# ask_line QUESTION: sets REPLY. The keys are dropped before the question is shown, so an answer to it always counts.
+# step TEXT [count]
+step() {
+  if is_plain; then return 0; fi
+  ui_pause
+  UI_STEP="$1" UI_COUNT=0
+  [ "${2:-}" != count ] || UI_COUNT=1
+  ui_note "== $1"
+  ui_go
+}
+step_ok() {
+  if is_plain; then return 0; fi
+  UI_STEP="" UI_CAUSE=""
+  ui_show "$S_OK" "" "$1" "${2:-}"
+  ui_save
+}
+step_bad() {
+  if is_plain; then return 0; fi
+  UI_STEP="" UI_SAID=1
+  ui_show "$S_WARN" "" "$1"
+  ui_cause
+  ui_save
+}
+step_end() { if is_plain; then return 0; fi; ui_pause; UI_STEP=""; ui_go; }
+
+# title VERSION [OLD_VERSION]
+title() {
+  if is_plain; then return 0; fi
+  ui_raw ""
+  ui_raw "${C_BOLD}LibreChat$C_END $C_DIM${2:+${2#v} $S_TO$C_END }${1#v}$C_END${3:-}"
+  ui_raw ""
+}
+address() { if is_plain; then return 0; fi; ui_raw ""; ui_raw "$C_LINE$1$C_END"; }
+hint() { if is_plain; then return 0; fi; ui_show "" "$C_DIM" "$1"; }
+blank() { if is_plain; then return 0; fi; ui_raw ""; }
+
+# offer LABEL INTRO LINE: in plain mode LINE is on a line of its own, or behind an INTRO that ends with a space.
+offer() {
+  if is_plain; then
+    case "$2" in '') ;; *' ') printf '%s%s\n' "$2" "$3" ;; *) printf '%s\n  %s\n' "$2" "$3" ;; esac
+    return
+  fi
+  OFFER_LABEL[OFFERS]="$1" OFFER_INTRO[OFFERS]="$2" OFFER_LINE[OFFERS]="$3"
+  OFFERS=$((OFFERS + 1))
+  [ -z "$2" ] || ui_note "$2 $3"
+}
+
+# A path as people write it. Never for a command line.
+short_path() { case "$1" in "${HOME:-/}"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
+
+# ui_start NAME [piped]: "piped" when stdin can be something else than the terminal (curl | bash).
+ui_start() {
+  local file where=""
+  { [ -t 1 ] && [ -t 2 ] && [ -z "${CI:-}${NO_COLOR:-}" ]; } || return 0
+  case "${TERM:-dumb}" in dumb) return 0 ;; esac
+  if { : < /dev/tty; } 2>/dev/null && command -v stty >/dev/null 2>&1; then
+    # A command in the background must not draw over the work of its user.
+    where="$(ps -o stat= -p "$$" 2>/dev/null)" || where=""
+    case "$where" in ''|*+*) where=front ;; *) return 0 ;; esac
+  fi
+  file="$(mktemp "${TMPDIR:-/tmp}/librechat-text.XXXXXX" 2>/dev/null)" || return 0
+  if [ "$where" = front ] && [ "$YES" != 1 ] && { [ -t 0 ] || [ "${2:-}" = piped ]; }; then
+    exec 3</dev/tty
+    UI_TTY="$(stty -g <&3 2>/dev/null)" || UI_TTY=""
+    [ -z "$UI_TTY" ] || UI_KEYS=1
+  fi
+  # Nothing may wait for an answer to a question that nobody sees, so stdin is empty.
+  exec 4>&1 6<"$file" 7<"$file" >>"$file" 2>&1 </dev/null
+  rm -f "$file"
+  UI=rich
+  C_BOLD=$'\033[1m' C_DIM=$'\033[2m' C_GOOD=$'\033[32m' C_WARN=$'\033[33m' C_LINE=$'\033[4m' C_END=$'\033[0m'
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
+      S_OK="$C_GOOD✓$C_END " S_WARN="$C_WARN!$C_END " S_HERE="❯" S_TO="→" S_FULL="━" S_REST="━"
+      S_HINT="↑↓ move   ↵ select   q quit" S_MOVE=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+      ;;
+    *)
+      S_OK="$C_GOOD+$C_END " S_WARN="$C_WARN!$C_END " S_HERE=">" S_TO="->" S_FULL="#" S_REST="-"
+      S_HINT="up/down move   enter select   q quit" S_MOVE=('|' / - "\\")
+      ;;
+  esac
+  ui_tty work
+  ui_note "---- $(date -u '+%Y-%m-%d %H:%M:%S') UTC, $1"
+  ui_go
+}
+
+# The terminal: "work" without echo, "keys" key by key, "before" as it was.
+ui_tty() {
+  [ -n "$UI_TTY" ] || return 0
+  stty "$UI_TTY" <&3 2>/dev/null || true
+  case "$1" in
+    work) stty -echo susp undef <&3 2>/dev/null || true ;;
+    keys) stty -echo -icanon min 0 time 5 susp undef <&3 2>/dev/null || true ;;
+  esac
+}
+
+# Gives the terminal back. Can be called at any time and more than once.
+ui_reset() {
+  [ "$UI" = rich ] || return 0
+  ui_pause
+  UI_STEP=""
+  if [ -n "$UI_GUARD" ]; then { kill -9 "$UI_GUARD" && wait "$UI_GUARD"; } 2>/dev/null || true; UI_GUARD=""; fi
+  ui_tty before
+  printf '\033[0m\033[?25h' >&4 2>/dev/null || true
+}
+
+ui_size() {
+  local size
+  size="$(stty size <&4 2>/dev/null)" || size=""
+  UI_ROWS="${size%% *}" UI_COLS="${size##* }"
+  case "$size" in [1-9]*' '[1-9]*) ;; *) UI_ROWS=24 UI_COLS=80 ;; esac
+  [ "$UI_COLS" -ge 10 ] || UI_COLS=10
+}
+
+# A full disk must not end the work, so a failed write is ignored here.
+ui_raw() { ui_pause; printf '%s\n' "$1" >&4 2>/dev/null || true; ui_go; }
+ui_note() { printf '%s%s\n' "$UI_MARK" "$1" 2>/dev/null || true; [ "$VERBOSE" -eq 0 ] || ui_raw "$C_DIM$1$C_END"; }
+
+# ui_show SIGN STYLE TEXT [NOTE]: breaks the line between words. A command line (it begins with two spaces) stays whole.
+ui_show() {
+  local sign="$1" style="$2" text="$3" note="${4:-}" line="" word width
+  printf '%s%s\n' "$UI_MARK" "$text${note:+ ($note)}" 2>/dev/null || true
+  UI_SHOWN="$UI_SHOWN$text$NL"
+  ui_pause
+  ui_size
+  width=$((UI_COLS - 1))
+  [ -z "$sign" ] || width=$((width - 2))
+  if [ "${#text}" -gt "$width" ]; then
+    case "$text" in
+      *'  '*) ;;
+      *)
+        set -f
+        for word in $text; do
+          if [ -z "$line" ]; then line="$word"
+          elif [ $((${#line} + 1 + ${#word})) -le "$width" ]; then line="$line $word"
+          else
+            printf '%s\n' "$sign$style$line$C_END" >&4 2>/dev/null || true
+            [ -z "$sign" ] || sign="  "
+            line="$word"
+          fi
+        done
+        set +f
+        text="$line"
+        ;;
+    esac
+  fi
+  [ -z "$note" ] || note="  $C_DIM$note"
+  printf '%s\n' "$sign$style$text$note$C_END" >&4 2>/dev/null || true
+  ui_go
+}
+
+# The helper process must have ended before anything else is written.
+ui_pause() {
+  [ -n "$UI_HELPER" ] || return 0
+  if [ "$VERBOSE" -eq 1 ]; then
+    # It prints what is left first.
+    { kill "$UI_HELPER" && wait "$UI_HELPER"; } 2>/dev/null || true
+  else
+    { kill -9 "$UI_HELPER" && wait "$UI_HELPER"; } 2>/dev/null || true
+    printf '\r\033[K\033[?25h' >&4 2>/dev/null || true
+  fi
+  UI_HELPER=""
+}
+ui_go() {
+  [ -z "$UI_HELPER" ] || return 0
+  if [ "$VERBOSE" -eq 1 ]; then ui_follow &
+  elif [ -n "$UI_STEP" ]; then ui_move &
+  else return 0; fi
+  UI_HELPER=$!
+}
+
+# When the command is gone without a word (kill -9), the helper gives the terminal back.
+ui_gone() {
+  printf '\r\033[K\033[?25h' >&4
+  [ -z "$UI_TTY" ] || stty "$UI_TTY" <&3
+}
+
+ui_follow() {
+  local line part="" last=0
+  set +e
+  trap 'last=1' TERM
+  while :; do
+    while IFS= read -r line <&7; do
+      line="$part$line" part=""
+      case "$line" in "$UI_MARK"*) ;; *) printf '%s\n' "$C_DIM$line$C_END" >&4 ;; esac
+    done
+    part="$part$line"
+    [ "$last" -eq 0 ] || exit 0
+    kill -0 "$$" || exit 0
+    sleep 0.1 || exit 0
+  done 2>/dev/null
+}
+
+ui_move() {
+  local n=0 part="" text width bar pad label i N_IMAGES N_PERCENT N_PARTS N_ODD N_SUM N_STATE N_NOW N_SIZE
+  set +e
+  trap - EXIT INT TERM HUP
+  trap ui_size WINCH
+  N_IMAGES="$NL" N_PERCENT=-1 N_PARTS=0 N_ODD=0 N_SUM=0 N_STATE=() N_NOW=() N_SIZE=()
+  ui_size
+  while kill -0 "$$"; do
+    text="$UI_STEP" label=""
+    [ "$UI_COUNT" -eq 0 ] || ui_numbers
+    width=$((UI_COLS - 3)) bar=""
+    text="${text:0:$width}" pad=" "
+    if [ -n "$label" ]; then
+      [ "$UI_COLS" -lt 62 ] || printf -v pad '%*s' $((30 - ${#text})) ''
+      i=$((width - ${#text} - ${#pad} - 5))
+      [ "$i" -le 22 ] || i=22
+      if [ "$N_PERCENT" -ge 0 ] && [ "$i" -ge 4 ]; then ui_bar "$N_PERCENT" "$i"; fi
+      if [ $((${#text} + ${#pad} + ${#label})) -gt "$width" ]; then pad="" label=""; fi
+    fi
+    printf '\r\033[?25l%s' "$C_DIM${S_MOVE[n % ${#S_MOVE[@]}]}$C_END $text$pad$bar$C_DIM$label$C_END"$'\033[K' >&4
+    n=$((n + 1))
+    sleep 0.1 || exit 0
+  done 2>/dev/null
+  ui_gone 2>/dev/null
+}
+
+# ui_bar PERCENT WIDTH
+ui_bar() {
+  local i full=$(($1 * $2 / 100))
+  for ((i = 0; i < $2; i++)); do
+    [ "$i" -ne "$full" ] || bar="$bar$C_DIM"
+    if [ "$i" -lt "$full" ]; then bar="$bar$S_FULL"; else bar="$bar$S_REST"; fi
+  done
+  bar="$bar$C_END "
+}
+
+# Reads what "docker compose --progress json pull" wrote since the last time. A percentage exists only while Docker
+# has named the size of every part that is not finished. Before that the amount that is here already is shown. Both
+# never go back. Anything that is not understood leaves only the moving sign.
+ui_numbers() {
+  local line id parent state now size key sum=0 all=0 open=0 busy=0 re_id='^[{]"id":"([^"]*)"' re_hex='^[0-9a-f]{12}$'
+  local re_parent='"parent_id":"([^"]*)"' re_text='"text":"([^"]*)"' re_now='"current":([0-9]+)' re_size='"total":([0-9]+)'
+  while IFS= read -r line <&7; do
+    line="$part$line" part=""
+    [[ "$line" =~ $re_id ]] || continue
+    id="${BASH_REMATCH[1]}" parent="" state="" now=0 size=0
+    if [[ "$line" =~ $re_text ]]; then state="${BASH_REMATCH[1]}"; fi
+    if [[ "$line" =~ $re_parent ]]; then parent="${BASH_REMATCH[1]}"; fi
+    if [ -z "$parent" ]; then
+      # An image. Until it names its parts, nothing is known about its size.
+      N_IMAGES="${N_IMAGES//"$NL$id$NL"/$NL}"
+      [ "$state" != Pulling ] || N_IMAGES="$N_IMAGES$id$NL"
+      continue
+    fi
+    N_IMAGES="${N_IMAGES//"$NL$parent$NL"/$NL}"
+    if ! [[ "$id" =~ $re_hex ]]; then N_ODD=1; continue; fi
+    key=$((16#$id))
+    if [[ "$line" =~ $re_now ]]; then now="${BASH_REMATCH[1]}"; fi
+    if [[ "$line" =~ $re_size ]]; then size="${BASH_REMATCH[1]}"; fi
+    # N_STATE: 1 waits, 2 is coming, 3 is here. Two images can share a part.
+    case "$state" in
+      Downloading)
+        [ "${N_STATE[key]:-0}" -ne 3 ] || continue
+        if [ "$size" -gt 0 ]; then N_STATE[key]=2 N_NOW[key]="$now" N_SIZE[key]="$size"; else N_STATE[key]=1; fi
+        ;;
+      'Verifying Checksum'|'Download complete'|'Already exists'|'Pull complete'|Extracting)
+        N_STATE[key]=3 N_NOW[key]="${N_SIZE[key]:-0}"
+        ;;
+      *) [ "${N_STATE[key]:-0}" -ne 0 ] || N_STATE[key]=1 ;;
+    esac
+    N_PARTS=1
+  done
+  part="$part$line"
+  if [ "$N_PARTS" -eq 0 ] || [ "$N_ODD" -eq 1 ]; then return 0; fi
+  for key in "${!N_STATE[@]}"; do
+    sum=$((sum + ${N_NOW[key]:-0})) all=$((all + ${N_SIZE[key]:-0}))
+    case "${N_STATE[key]}" in 1) open=1 ;; 2) busy=1 ;; esac
+  done
+  [ "$sum" -gt "$N_SUM" ] || sum="$N_SUM"
+  N_SUM="$sum"
+  [ "$N_IMAGES" = "$NL" ] || open=1
+  if [ "$open" -eq 0 ] && [ "$busy" -eq 0 ]; then text="$UI_THEN"; return 0; fi
+  if [ "$open" -eq 0 ] && [ "$all" -gt 0 ]; then
+    size=$((sum * 100 / all))
+    [ "$size" -le 99 ] || size=99
+    [ "$size" -le "$N_PERCENT" ] || N_PERCENT="$size"
+  fi
+  if [ "$N_PERCENT" -ge 0 ]; then label="$N_PERCENT%"
+  elif [ "$sum" -ge 1000000000 ]; then label="$((sum / 1000000000)).$((sum / 100000000 % 10)) GB"
+  elif [ "$sum" -ge 1000000 ]; then label="$((sum / 1000000)) MB"; fi
+}
+
+# Puts the private text into the log file, without numbers for the bar and without secrets. Keeps the last lines
+# of other programs in UI_OUTPUT.
+ui_save() {
+  local text
+  text="$(cat <&6 | awk '/^[{]"error":true,"message":"/ { sub(/^[^:]*:[^:]*:"/, ""); sub(/"[}]$/, ""); sub(/\\n.*/, "") } !/^[{]"/' | tr -d '\000-\010\013-\034\036\037')" || true
+  [ -n "$text" ] || return 0
+  # .env can be replaced while a command runs, so the old values stay known. The longest one is taken out first.
+  UI_SECRETS="$({ printf '%s\n' "$UI_SECRETS"; [ ! -f "$INSTALL_DIR/.env" ] || secret_values; } | awk 'NF && !seen[$0]++ { print length($0), $0 }' | sort -rn | cut -d' ' -f2-)" || true
+  text="$(printf '%s\n' "$text" | scrub_secrets)" || text="(left out, because it could not be searched for secrets)"
+  UI_OUTPUT="$(printf '%s\n' "$text" | awk -v mark="$UI_MARK" 'NF && index($0, mark) != 1' | tail -n 20)" || true
+  UI_HELD="$UI_HELD$(printf '%s' "$text" | tr -d "$UI_MARK")$NL"
+  ui_write
+}
+
+# The file is replaced as a whole. It keeps the newest part, at most 1 MB.
+ui_write() {
+  local size=1000000
+  if [ -z "$UI_LOG" ] || [ -z "$UI_HELD" ]; then return 0; fi
+  if { { [ ! -f "$UI_LOG" ] || cat "$UI_LOG"; printf '%s' "$UI_HELD"; } | tail -c "$size" > "$SPOOL/log.new" \
+    && chmod 600 "$SPOOL/log.new" && mv -f "$SPOOL/log.new" "$UI_LOG"; } 2>/dev/null; then UI_HELD=""; else UI_LOG=""; fi
+}
+
+# From here on the install folder is known to be ours and can hold the log file.
+open_log() {
+  if is_plain; then return 0; fi
+  UI_LOG="$INSTALL_DIR/librechat-command.log"
+  if [ -L "$UI_LOG" ] || { [ -e "$UI_LOG" ] && { [ ! -f "$UI_LOG" ] || [ ! -O "$UI_LOG" ]; }; }; then UI_LOG=""; fi
+}
+
+# ui_menu [FIRST] [TICK]: asks for one line of MENU, with the small text of NOTE behind it. Sets CHOICE. False for q,
+# and when nobody can answer. The function TICK runs while nothing is pressed; when it is true the menu is drawn again.
+ui_menu() {
+  local at="${1:-0}" tick="${2:-}" top=0 shown=0 first=1 state="" byte last="$SECONDS" quick=0 rc=0
+  [ "$UI_KEYS" -eq 1 ] || return 1
+  ui_pause
+  ui_tty keys
+  # What was typed during the work is not an answer.
+  dd bs=1024 count=1 <&3 >/dev/null 2>&1 || true
+  # Gives the terminal back when this command is gone without a word.
+  (trap - EXIT INT TERM HUP WINCH; set +e; while kill -0 "$$"; do sleep 1; done; ui_gone) 2>/dev/null &
+  UI_GUARD=$!
+  UI_CHANGED=1
+  trap 'UI_CHANGED=1' WINCH
+  while :; do
+    if [ "$UI_CHANGED" -eq 1 ]; then ui_menu_draw; fi
+    # One byte, or nothing after half a second. The byte behind it is only there to keep a line end.
+    byte="$(dd bs=1 count=1 <&3 2>/dev/null; printf .)"
+    byte="${byte%.}"
+    if [ -z "$byte" ]; then
+      # A terminal that is gone answers at once, again and again.
+      if [ "$SECONDS" = "$last" ]; then quick=$((quick + 1)); else quick=0 last="$SECONDS"; fi
+      if [ "$quick" -gt 20 ]; then rc=1; break; fi
+      if [ -n "$tick" ] && "$tick"; then UI_CHANGED=1; fi
+      continue
+    fi
+    # The bytes of an arrow key can come one by one, so there is no time limit between them.
+    case "$state$byte" in
+      *$'\033') state=esc; continue ;;
+      esc\[|escO) state=arrow; continue ;;
+      arrow[0-9\;]) continue ;;
+      arrowA) byte=k ;;
+      arrowB) byte=j ;;
+      arrow?) state=""; continue ;;
+    esac
+    state=""
+    case "$byte" in
+      k) at=$(((at + ${#MENU[@]} - 1) % ${#MENU[@]})) UI_CHANGED=1 ;;
+      j) at=$(((at + 1) % ${#MENU[@]})) UI_CHANGED=1 ;;
+      $'\n'|$'\r') break ;;
+      q|Q|$'\004') rc=1; break ;;
+    esac
+  done
+  trap - WINCH
+  { kill -9 "$UI_GUARD" && wait "$UI_GUARD"; } 2>/dev/null || true
+  UI_GUARD=""
+  [ "$first" -eq 1 ] || printf '\r\033[%dA\033[J' "$((shown + 1))" >&4 || true
+  printf '\033[?25h' >&4 || true
+  ui_tty work
+  # shellcheck disable=SC2034
+  CHOICE="$at"
+  return "$rc"
+}
+
+ui_menu_draw() {
+  local i width out="" line note pad was="$shown"
+  ui_size
+  UI_CHANGED=0
+  width=$((UI_COLS - 3)) shown=$((UI_ROWS - 3))
+  [ "$shown" -ge 1 ] || shown=1
+  [ "$shown" -le "${#MENU[@]}" ] || shown="${#MENU[@]}"
+  [ "$at" -ge "$top" ] || top="$at"
+  [ "$at" -lt $((top + shown)) ] || top=$((at - shown + 1))
+  [ $((top + shown)) -le "${#MENU[@]}" ] || top=$((${#MENU[@]} - shown))
+  for ((i = top; i < top + shown; i++)); do
+    line="${MENU[i]}" note="${NOTE[i]:-}"
+    line="${line:0:$width}" pad=""
+    if [ -n "$note" ]; then
+      [ "${#line}" -ge 22 ] || printf -v pad '%*s' $((22 - ${#line})) ''
+      note="${note:0:$((width > ${#line} + ${#pad} + 2 ? width - ${#line} - ${#pad} - 2 : 0))}"
+    fi
+    if [ "$i" -eq "$at" ]; then line="$C_BOLD$S_HERE $line$C_END"; else line="  $line"; fi
+    out="$out$line$pad  $C_DIM$note$C_END"$'\033[K\n'
+  done
+  line="$S_HINT"
+  out="$out"$'\033[K\n'"$C_DIM${line:0:$((UI_COLS - 1))}$C_END"$'\033[J'
+  if [ "$first" -eq 1 ]; then out=$'\033[?25l'"$out"; else printf '\r\033[%dA' "$((was + 1))" >&4 || true; fi
+  printf '%s' "$out" >&4 || true
+  first=0
+}
+
+# ui_ask QUESTION YES NO: true only when YES is chosen. NO is marked at the start.
+ui_ask() {
+  ui_raw ""
+  ui_show "" "$C_BOLD" "$1"
+  ui_raw ""
+  MENU=("$2" "$3") NOTE=()
+  ui_menu 1 && [ "$CHOICE" -eq 0 ]
+}
+
+# Whether a question can be answered, and the answer to one that needs typing (sets REPLY).
+can_ask() { if is_plain; then [ -t 0 ]; else [ "$UI_KEYS" -eq 1 ]; fi; }
 ask_line() {
   REPLY=""
-  safe "$1"
-  forget_keys
-  printf '%s' "$SAFE"
-  IFS= read -r REPLY || true
+  if is_plain; then
+    printf '%s' "$1"
+    IFS= read -r REPLY || true
+    return
+  fi
+  ui_pause
+  ui_tty before
+  printf '%s' "$1" >&4
+  IFS= read -r REPLY <&3 || true
+  ui_tty work
+}
+
+# relay TEXT: the messages of a check that ran in a subshell.
+relay() {
+  local line
+  if is_plain; then printf '%s\n' "$1" >&2; return; fi
+  while IFS= read -r line; do
+    case "$line" in 'Error: '*) log_err "${line#Error: }" ;; *) log_info "$line" ;; esac
+  done <<<"$1"
+}
+
+# ui_run COMMAND...: a command with the whole terminal for itself.
+ui_run() {
+  local rc=0
+  ui_reset
+  "$@" <&3 >&4 2>&4 3<&- 4>&- 6<&- 7<&- || rc=$?
+  [ "$UI" = plain ] || ui_tty work
+  return "$rc"
 }
 
 # ---------------------------------------------------------------- text and paths
@@ -647,6 +1123,7 @@ stop_services() {
 
 start_services() {
   local svc id ids="" missing=""
+  TOUCHED=1
   for svc in "$@"; do
     id="$(container_ids -a "$svc")" || return 1
     # After a move a container still names folders in the old place. Compose makes it again.
@@ -729,18 +1206,18 @@ wait_for_databases() {
 images_match() {
   local used svc want id image digests
   load_pin "$INSTALL_DIR/pin.env"
-  used="$(compose config --images 2>/dev/null)" || { log_err "Docker Compose cannot read the installation files."; return 1; }
+  used="$(compose config --images 2>/dev/null)" || { cause "Docker Compose cannot read the installation files."; return 1; }
   for svc in $ALL_SERVICES; do
     want="$(pin_image "$svc")"
     if ! list_contains "$(printf '%s' "$used" | tr '\n' ' ')" "$want"; then
       [ "$svc" = "api" ] || continue
-      log_err "Your override file replaces the LibreChat image, so its version cannot be confirmed (expected $want)."
+      cause "Your override file replaces the LibreChat image, so its version cannot be confirmed (expected $want)."
       return 1
     fi
     id="$(container_ids "$svc")" || return 1
     if [ -z "$id" ]; then
       [ "$svc" = "api" ] || continue
-      log_err "The LibreChat container is not running."
+      cause "The LibreChat container is not running."
       return 1
     fi
     image="$(docker inspect --format '{{.Config.Image}}' "$id" 2>/dev/null || true)"
@@ -748,7 +1225,7 @@ images_match() {
     digests="$(docker inspect --format '{{.Image}}' "$id" 2>/dev/null || true)"
     digests="$(docker image inspect --format '{{range .RepoDigests}}{{.}} {{end}}' "$digests" 2>/dev/null || true)"
     case "$digests" in *"${want##*@}"*) continue ;; esac
-    log_err "The running image of $svc (${image:-unknown}) does not match the pinned image ($want)."
+    cause "The running image of $svc (${image:-unknown}) does not match the pinned image ($want)."
     return 1
   done
 }
@@ -767,20 +1244,20 @@ is_ready() {
 
 wait_for_ready() {
   local port url elapsed=0 step="${LIBRECHAT_POLL_INTERVAL:-2}" code
-  port="$(get_port)" || { log_err "PORT in $INSTALL_DIR/.env is not a port number."; return 1; }
+  port="$(get_port)" || { cause "PORT in $INSTALL_DIR/.env is not a port number."; return 1; }
   url="${LIBRECHAT_HEALTH_URL:-http://127.0.0.1:${port}/readyz}"
-  log_info "Waiting for LibreChat readiness at $url (limit: ${TIMEOUT}s)..."
+  detail "Waiting for LibreChat readiness at $url (limit: ${TIMEOUT}s)..."
   while [ "$elapsed" -lt "$TIMEOUT" ]; do
     code="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 4 "$url" 2>/dev/null || true)"
     [ "$code" != "200" ] || return 0
     if [ "$elapsed" -ge 4 ] && [ -z "$(container_ids api)" ]; then
-      log_err "The LibreChat container stopped during startup."
+      cause "The LibreChat container stopped during startup."
       return 1
     fi
     sleep "$step"
     elapsed=$((elapsed + step))
   done
-  log_err "Timed out waiting for LibreChat readiness after ${TIMEOUT}s."
+  cause "Timed out waiting for LibreChat readiness after ${TIMEOUT}s."
   return 1
 }
 
@@ -789,15 +1266,22 @@ start_and_check() {
   local expected="${1:-}"
   check_files
   if [ -n "$expected" ] && [ "$(pin_id "$INSTALL_DIR/pin.env")" != "$expected" ]; then
-    log_err "pin.env does not belong to the version that must be started here."
+    cause "pin.env does not belong to the version that must be started here."
     return 1
   fi
+  TOUCHED=1
   # shellcheck disable=SC2046
-  compose up -d $([ -z "$OLD_DIRS" ] || printf '%s' --force-recreate) || { log_err "docker compose up failed."; return 1; }
+  compose up -d $([ -z "$OLD_DIRS" ] || printf '%s' --force-recreate) || { cause "docker compose up failed." output; return 1; }
   images_match && wait_for_ready
 }
 
 show_failure_hint() {
+  if ! is_plain; then
+    WHY="$(compose logs --no-color --tail 40 api 2>&1 | scrub_secrets | tr -d '\000-\010\013-\037')" || true
+    detail "Recent LibreChat API logs:"
+    printf '%s\n' "$WHY" 2>/dev/null || true
+    return 0
+  fi
   log_info ""
   log_info "Recent LibreChat API logs (known secrets removed, check before sharing):"
   compose logs --no-color --tail 40 api 2>&1 | scrub_secrets || true
@@ -914,8 +1398,8 @@ secret_rules() {
 # Takes the control codes and the known secrets out of text of other programs. Known are those of the installed .env
 # and of an unpacked backup. Never for our own sentences.
 scrub_secrets() {
-  local values words quote='["'\'']'
-  values="$(secret_values "$INSTALL_DIR/.env" ${STAGE:+"$STAGE/env"})" || return 1
+  local values="$UI_SECRETS" line val words quote='["'\'']'
+  [ ! -f "$INSTALL_DIR/.env" ] || values="$values$NL$(secret_values)"
   words="$(any_case '(api[_-]?key|access[_-]?key|master[_-]?key|private[_-]?key|creds[_-]?(key|iv)|secret([_-]?key)?|token|password|passwd|passphrase|credentials?)')"
   # One script in the order of its lines: the sed of busybox runs every "-e" before a "-f".
   LC_ALL=C sed -E -f <(
@@ -1062,12 +1546,12 @@ say_update_backup() {
 
 # Says what is unfinished, where the safety copy is and which command goes on.
 explain_journal() {
-  local next change=0
+  local next change=0 label="Continue the $J_OP"
   log_info ""
   case "$J_OP:$J_PHASE" in
     backup:dump|restore:save|update:pull|update:backup)
       log_info "Unfinished $J_OP: nothing was changed yet, but services may be stopped."
-      next="$(cmd_line start)"
+      next="$(cmd_line start)" label="Start LibreChat"
       ;;
     update:switch)
       log_info "Unfinished update from $J_FROM_VERSION to $J_TARGET_VERSION: the new version never ran and your data was not changed." ;;
@@ -1089,6 +1573,7 @@ explain_journal() {
         :
       elif safety_ok; then
         log_info "The archive $J_BACKUP_PATH is gone or was changed. The safety copy is complete and brings back LibreChat $(safety_version)."
+        label="Bring back the safety copy"
         next="$(restore_line "$J_SAFETY_BACKUP" 1 "$J_BACKUP_OVERRIDE" "$@")"
       else
         log_info "The archive is gone or was changed. Put the original back first: $J_BACKUP_PATH"
@@ -1101,8 +1586,7 @@ explain_journal() {
   elif [ -z "${next:-}" ]; then
     next="$(restore_line "$J_BACKUP_PATH" "$change" "$J_BACKUP_OVERRIDE" "$@")"
   fi
-  log_info "To continue, run:"
-  log_info "  $next"
+  offer "$label" "To continue, run:" "$next"
 }
 
 # Unfinished work that leaves no doubt about the installed version, or none at all.
@@ -1146,13 +1630,22 @@ on_exit() {
   local rc=$? dir now
   trap - EXIT INT TERM HUP
   set +e
+  if [ "$UI" = rich ]; then
+    # Somebody can press Ctrl+C once more while the services start again.
+    trap 'ui_reset; exit 129' HUP
+    trap 'ui_reset; exit 130' INT
+    trap 'ui_reset; exit 143' TERM
+    ui_reset
+    say_end "$rc"
+  fi
   if [ "$rc" -ne 0 ] && [ "$JOURNAL_LIVE" -eq 1 ]; then
     case "$J_OP:$J_PHASE" in
       backup:dump|restore:save|update:pull|update:backup)
+        step "Starting what ran before"
         if go_back; then
           now="$(query_running 2>/dev/null; keep_known "$RUNNING" "$ALL_SERVICES")" || now="not known"
           if [ "$now" = "$(keep_known "$J_ORIG_RUNNING" "$ALL_SERVICES")" ]; then
-            log_info "Your data was not changed. Running again as before: ${now:-nothing was running}."
+            brief "Your data was not changed. Running again as before: ${now:-nothing was running}." "Your data was not changed. ${now:+Everything runs again as before.}"
           else
             log_info "Your data was not changed. Running now: ${now:-nothing}."
           fi
@@ -1163,13 +1656,84 @@ on_exit() {
       *) explain_journal ;;
     esac
   fi
+  step_end
+  [ "$UI" = plain ] || say_data "$rc"
   if [ -n "$UPDATE_LOCK_HELD" ]; then
     # Refused before remove_old_work: the old lock file comes back as it was.
     if [ -n "$OLD_LOCK" ]; then printf '%s\n' "$OLD_LOCK" > "$SPOOL/lock" && mv -f "$SPOOL/lock" "$UPDATE_LOCK_HELD"
     else rm -f "$UPDATE_LOCK_HELD"; fi
   fi
   for dir in "$WORK" "$SPOOL" "$TEMP_WORK"; do [ -z "$dir" ] || rm -rf "$dir"; done
+  if [ "$UI" = rich ]; then
+    choose_next "$rc"
+    rc=$?
+    ui_reset
+  fi
   exit "$rc"
+}
+
+# The new look: an error that was not shown yet, for example of a program that ended the script.
+say_end() {
+  case "$1" in
+    0) ;;
+    129|130|143) log_info ""; log_info "Stopped." ;;
+    *)
+      ui_save
+      [ "$UI_SAID" -eq 1 ] || { UI_CAUSE="$(tail -n 3 <<<"$UI_OUTPUT")"; log_err "This did not work."; }
+      ;;
+  esac
+}
+
+# The new look: every failure says what it means for the data, and where the details are. Only what is certain: a
+# command that started nothing and replaced nothing did not change data. Unfinished work has its own text.
+say_data() {
+  local rc=0
+  [ "$1" -ne 0 ] || { ui_save; return 0; }
+  case "$COMMAND" in doctor|home) ui_save; return 0 ;; esac
+  journal_read || rc=$?
+  case "$rc:$UI_SHOWN" in
+    1:*othing" was changed"*|1:*"o data was changed"*|1:*"data was not changed"*) ;;
+    1:*)
+      if [ ! -e "$INSTALL_DIR/.librechat-managed" ]; then [ -n "$UPDATE_LOCK_HELD" ] || log_info "Nothing was changed."
+      elif [ "$TOUCHED" -eq 0 ]; then log_info "Your data was not changed."
+      else log_info "No data was deleted."; fi
+      ;;
+  esac
+  ui_save
+  [ -z "$UI_LOG" ] || hint "Details: $(short_path "$UI_LOG")"
+}
+
+# choose_next RC: the next step as a choice, after the lock and the work folders are gone. The chosen command is a new
+# one, and its exit code counts. Without an answer the commands stay there as text.
+choose_next() {
+  local rc="$1" i line arg again keep="$OFFERS" action
+  if [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] && [ "$COMMAND" != home ]; then
+    if [ "$OFFERS" -eq 0 ] && [ "$COMMAND" != doctor ]; then
+      again="$(sh_quote "$BASH") $(sh_quote "$0")"
+      for arg in "${ARGS[@]}"; do again="$again $(sh_quote "$arg")"; done
+      offer "Try again" "" "$again"
+    fi
+    if [ "$COMMAND" != doctor ] && [ -z "$WHY" ] && [ -e "$INSTALL_DIR/.librechat-managed" ]; then offer "Check for problems" "" "$(cmd_line doctor)"; fi
+  fi
+  while [ "$OFFERS" -gt 0 ] && [ "$rc" -lt 128 ] && [ "$UI_KEYS" -eq 1 ]; do
+    MENU=() NOTE=() action=()
+    [ -z "$WHY" ] || { MENU[0]="See what went wrong" action[0]=why; }
+    for ((i = 0; i < OFFERS; i++)); do MENU[${#MENU[@]}]="${OFFER_LABEL[i]}" action[${#action[@]}]="${OFFER_LINE[i]}"; done
+    MENU[${#MENU[@]}]="$LEAVE" action[${#action[@]}]=""
+    log_info ""
+    ui_menu || break
+    line="${action[CHOICE]}"
+    case "$line" in
+      '') break ;;
+      why) printf '%s\n' "$WHY" | tail -n 20 >&4; WHY="" ;;
+      '@'*) "${line#@}"; return "$rc" ;;
+      *) ui_run "$BASH" -c "$line"; return ;;
+    esac
+  done
+  for ((i = 0; i < keep; i++)); do
+    [ -z "${OFFER_INTRO[i]}" ] || { hint "${OFFER_INTRO[i]}"; log_info "  ${OFFER_LINE[i]}"; }
+  done
+  return "$rc"
 }
 
 # new_work FOLDER: a private folder in FOLDER. The lock file names it before it exists, so that the
@@ -1199,7 +1763,7 @@ recorded_work() {
 remove_old_work() {
   local dir
   [ -n "$OLD_LOCK" ] || return 0
-  log_info "Removing the temporary files of a command that no longer runs."
+  detail "Removing the temporary files of a command that no longer runs."
   while IFS= read -r dir; do [ -z "$dir" ] || [ "$dir" = "$SPOOL" ] || rm -rf "$dir"; done <<EOF
 $(recorded_work)
 EOF
@@ -1365,7 +1929,7 @@ check_files() {
   [ -f "$dir/.env" ] || needs_repair "$dir/.env is missing." archive
   [ -f "$dir/pin.env" ] || needs_repair "$dir/pin.env is missing." archive
   if ! out="$(load_pin "$dir/pin.env" 2>&1)"; then
-    printf '%s\n' "$out" >&2
+    relay "$out"
     case "$out" in *"newer librechat command"*) exit 1 ;; esac
     needs_repair "$dir/pin.env cannot be used." archive
   fi
@@ -1662,8 +2226,8 @@ confirm_extra() {
   log_info "Warning: these services come from your own override file and keep running: $EXTRA"
   log_info "If one of them writes to LibreChat's databases or folders now, that data can be lost or the copy can be mixed."
   [ "$YES" != "1" ] || return 0
-  [ -t 0 ] || die "Stop these services first, or add --yes to go on. Nothing was changed."
-  ask_line "Go on? [y/N] "
+  can_ask || die "Stop these services first, or add --yes to go on. Nothing was changed."
+  ask_line 'Go on? [y/N] '
   case "$REPLY" in y|Y|yes|YES) YES=1 ;; *) die "Cancelled. Nothing was changed." ;; esac
 }
 
@@ -1744,14 +2308,14 @@ make_archive() {
   mkdir "$payload"
   load_pin "$INSTALL_DIR/pin.env"
 
-  log_info "Saving MongoDB..."
+  detail "Saving MongoDB..."
   compose exec -T mongodb mongodump --archive --gzip > "$payload/mongodb.archive.gz" 2> "$WORK/mongodump.log" \
     || { tail -n 20 "$WORK/mongodump.log" >&2; die "Saving MongoDB failed."; }
-  log_info "Saving pgvector..."
+  detail "Saving pgvector..."
   # shellcheck disable=SC2016
   compose exec -T vectordb sh -c 'pg_dump -U "${POSTGRES_USER:-myuser}" -d "${POSTGRES_DB:-mydatabase}" --clean --if-exists --no-owner --no-privileges' \
     | gzip -c > "$payload/vectordb.sql.gz" || die "Saving pgvector failed."
-  log_info "Saving files..."
+  detail "Saving files..."
   run_job 'tar -C /app/data -czf - .' > "$payload/librechat-data.tar.gz" \
     || die "Saving the librechat-data volume failed."
   mkdir -p "$INSTALL_DIR/images" "$INSTALL_DIR/uploads"
@@ -1774,7 +2338,7 @@ make_archive() {
   tar -C "$payload" -czf "$WORK/archive.tar.gz" . || die "Writing the archive failed. Check the free disk space."
   rm -rf "$payload"
 
-  log_info "Checking the archive..."
+  detail "Checking the archive..."
   open_archive "$WORK/archive.tar.gz"
   rm -rf "$STAGE"
   flush_path "$WORK/archive.tar.gz"
@@ -1797,7 +2361,7 @@ make_archive() {
 # removes the writers, so that nothing can write in between. Sets SAFE_PATH; changes no data.
 safety_copy() {
   SAFE_PATH="$INSTALL_DIR/backups/$1-$(timestamp).tar.gz"
-  log_info "Saving a safety copy of the current data..."
+  detail "Saving a safety copy of the current data..."
   pause_writers
   make_archive "$SAFE_PATH"
   check_paused
@@ -1822,6 +2386,7 @@ copy_settings() {
 import_archive() {
   local phase="import" base="$INSTALL_DIR/docker-compose.yml" ids d
   [ "$J_OP" != "update" ] || phase="rollback_import"
+  TOUCHED=1
   refuse_foreign_runs
   enter "$phase" config
   [ ! -f "$base" ] || mv -f "$base" "$base.next" || die "Could not move $base."
@@ -1838,7 +2403,7 @@ import_archive() {
   stop_services $APP_SERVICES $DB_SERVICES || die "Could not stop the databases."
   end_jobs || die "Could not end a container of an earlier command."
 
-  log_info "Replacing the configuration..."
+  detail "Replacing the configuration..."
   load_pin "$STAGE/pin.env"
   # Before .env, which names the override file.
   if [ "$J_BACKUP_OVERRIDE" = "1" ]; then
@@ -1862,7 +2427,7 @@ import_archive() {
   wait_for_databases
 
   enter "$phase" mongodb
-  log_info "Replacing MongoDB..."
+  detail "Replacing MongoDB..."
   compose exec -T mongodb mongosh --quiet --eval '
     const names = () => db.getMongo().getDBNames().filter((n) => !["admin", "config", "local"].includes(n));
     names().forEach((n) => db.getSiblingDB(n).dropDatabase());
@@ -1877,7 +2442,7 @@ import_archive() {
     || die "The search index could not be reset."
 
   enter "$phase" pgvector
-  log_info "Replacing pgvector..."
+  detail "Replacing pgvector..."
   # One transaction: either the old content or the complete new content.
   # shellcheck disable=SC2016
   { empty_postgres_sql && gzip -dc "$STAGE/vectordb.sql.gz"; } \
@@ -1885,7 +2450,7 @@ import_archive() {
     || die "The pgvector import failed."
 
   enter "$phase" volume
-  log_info "Replacing files..."
+  detail "Replacing files..."
   # The archive brings the content, not who may read or run it. The volume itself keeps its mode.
   # shellcheck disable=SC2016
   run_job 'm=$(stat -c %a /app/data 2>/dev/null || stat -f %Lp /app/data) && find /app/data -mindepth 1 -delete && tar -C /app/data -xzf - || exit 1
@@ -1926,7 +2491,7 @@ SQL
 start_imported() {
   local version="$J_TARGET_VERSION" pin="$J_TARGET_PIN" apart
   if [ "$J_OP" = "update" ]; then version="$J_FROM_VERSION" pin="$J_FROM_PIN"; fi
-  log_info "Starting LibreChat $version..."
+  detail "Starting LibreChat $version..."
   if ! start_and_check "$pin"; then
     show_failure_hint
     die "The data of LibreChat $version is in place, but LibreChat is not confirmed as running."
@@ -2189,7 +2754,7 @@ EOF
 run_start() {
   local url
   check_files
-  log_info "Starting LibreChat $RELEASE_VERSION..."
+  detail "Starting LibreChat $RELEASE_VERSION..."
   if ! start_and_check; then
     show_failure_hint
     log_info "Run $(cmd_line doctor) to look for common problems."
@@ -2230,7 +2795,7 @@ cmd_stop() {
   local services left rc=0
   only_dir_option stop "$@"
   open_install
-  log_info "Stopping LibreChat (all data is kept)..."
+  detail "Stopping LibreChat (all data is kept)..."
   # shellcheck disable=SC2086
   stop_services $APP_SERVICES || die "Could not stop LibreChat."
   # "start" also starts the services of the override file, so they belong to this install.
@@ -2435,7 +3000,7 @@ cmd_backup() {
   journal_reset
   J_OP="backup" J_FROM_VERSION="$version" J_BACKUP_PATH="$dest" J_ORIG_RUNNING="$RUNNING" J_YES="$YES"
   enter dump
-  log_info "Pausing LibreChat for the backup..."
+  detail "Pausing LibreChat for the backup..."
   pause_writers
   make_archive "$dest"
   go_back || die "The backup is complete, but the services did not start again."
@@ -2474,7 +3039,7 @@ cmd_restore() {
 
   open_archive "$archive"
   sha="$ARCHIVE_SHA" version="$RELEASE_VERSION" pin="$(pin_id "$STAGE/pin.env")"
-  log_info "Archive is complete (LibreChat $version)."
+  detail "Archive is complete (LibreChat $version)."
   installed="$(read_env_value "$INSTALL_DIR/pin.env" RELEASE_VERSION)"
   installed_pin="$(pin_id "$INSTALL_DIR/pin.env")"
   if [ "$RESTORE_MODE" = "import" ] && [ "$sha" = "$J_BACKUP_SHA256" ]; then
@@ -2521,7 +3086,7 @@ cmd_restore() {
       fi
     fi
     if [ "$YES" -ne 1 ]; then
-      if [ ! -t 0 ]; then
+      if ! can_ask; then
         log_err "A restore needs a confirmation. Nothing was changed. To go on, run:"
         log_info "  $(restore_line "$archive" "$([ "$expected" = "RESTORE" ] || printf 1)" "$override")"
         exit 1
@@ -2534,7 +3099,7 @@ cmd_restore() {
     fi
   fi
   confirm_extra
-  log_info "Getting the images of LibreChat $version..."
+  detail "Getting the images of LibreChat $version..."
   compose_with "$STAGE/.env" "$STAGE/docker-compose.yml" "$STAGE/docker-compose.pin.yml" "" pull --quiet --policy missing \
     || die "Could not download the images of LibreChat $version. Nothing was changed."
 
@@ -2579,7 +3144,7 @@ fetch_pin() {
     [ -f "$1" ] || die "Pin file not found: $1. Nothing was changed."
     cp "$1" "$2"
   else
-    log_info "Looking for a reviewed release at $url..."
+    detail "Looking for a reviewed release at $url..."
     fetch_url "$url" "$2" || die "The reviewed release is not available right now. Nothing was changed."
   fi
 }
@@ -2659,12 +3224,12 @@ cmd_update() {
   render_pin_compose "$INSTALL_DIR/docker-compose.pin.yml.next"
   put_file "$WORK/pin.env" "$INSTALL_DIR/pin.env.next"
   check_images "$INSTALL_DIR/.env" "$next" "$INSTALL_DIR/docker-compose.pin.yml.next"
-  log_info "Downloading the images of $J_TARGET_VERSION while $J_FROM_VERSION keeps running..."
+  detail "Downloading the images of $J_TARGET_VERSION while $J_FROM_VERSION keeps running..."
   pull_images "$next" "$INSTALL_DIR/docker-compose.pin.yml.next" || die "Could not download the images of $J_TARGET_VERSION."
 
   # 2. Back up. The writers stay stopped until the new version starts.
   enter backup
-  log_info "Pausing LibreChat for the backup before the update..."
+  detail "Pausing LibreChat for the backup before the update..."
   pause_writers
   backup="$INSTALL_DIR/backups/pre-update-$J_FROM_VERSION-to-$J_TARGET_VERSION-$(timestamp).tar.gz"
   make_archive "$backup"
@@ -2679,7 +3244,7 @@ cmd_update() {
 
   # 4. Start. From here on the new version can write data.
   enter start
-  log_info "Starting LibreChat $J_TARGET_VERSION..."
+  detail "Starting LibreChat $J_TARGET_VERSION..."
   if start_and_check "$J_TARGET_PIN"; then
     finish_update
     return 0
@@ -2691,7 +3256,7 @@ cmd_update() {
 
 pull_images() {
   compose_with "$INSTALL_DIR/.env" "$1" "$2" "" pull && return 0
-  log_info "The download failed. Trying once more..."
+  detail "The download failed. Trying once more..."
   sleep "${LIBRECHAT_POLL_INTERVAL:-2}"
   compose_with "$INSTALL_DIR/.env" "$1" "$2" "" pull
 }
@@ -2810,7 +3375,7 @@ install_command() {
   rm -rf "$WORK"
   WORK="$SPOOL"
   DEFAULT_INSTALL_DIR="$INSTALL_DIR"
-  log_info "Installed the command: $CLI_INSTALLED_PATH"
+  detail "Installed the command: $CLI_INSTALLED_PATH"
   case ":$PATH:" in
     *":$(dirname "$CLI_INSTALLED_PATH"):"*) ;;
     *)
@@ -2888,7 +3453,7 @@ cmd_install() {
     LIBRECHAT_BACKUP_MIN_FREE_MB="" space_for "$INSTALL_DIR" "${LIBRECHAT_MIN_DISK_MB:-6144}"
     check_port_free "$port" --port
     check_port_free "$admin_port" --admin-port
-    log_info "Installing LibreChat $RELEASE_VERSION into $INSTALL_DIR..."
+    detail "Installing LibreChat $RELEASE_VERSION into $INSTALL_DIR..."
     fetch_verified_file docker-compose.yml "$COMPOSE_SHA256" "$TEMP_WORK/docker-compose.yml"
     fetch_verified_file .env.example "$ENV_EXAMPLE_SHA256" "$TEMP_WORK/env.example"
 
@@ -2936,7 +3501,7 @@ EOF
   install_command
 
   if [ "$managed" -eq 1 ]; then
-    log_info "Found an existing install in $INSTALL_DIR. Checking its files, your data and keys stay..."
+    detail "Found an existing install in $INSTALL_DIR. Checking its files, your data and keys stay..."
     resume install
     repair_files
     have="$(read_env_value "$INSTALL_DIR/.env" PORT)"
@@ -2949,7 +3514,7 @@ EOF
     write_override_if_missing
   else
     check_files
-    log_info "Downloading the images of LibreChat $RELEASE_VERSION..."
+    detail "Downloading the images of LibreChat $RELEASE_VERSION..."
     pull_images "$INSTALL_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.pin.yml" \
       || die "Could not download the images. Run the installer again when the network is available."
   fi
@@ -2989,6 +3554,7 @@ cli_main() {
   local cmd="${1:-help}" arg
   for arg in "$@" "${LIBRECHAT_DIR:-}" "${LIBRECHAT_BIN_DIR:-}" "${HOME:-}" "$PWD"; do refuse_line_break "$arg"; done
   [ "$#" -eq 0 ] || shift
+  COMMAND="$cmd" ARGS=("$cmd" "$@")
   INSTALL_DIR="${LIBRECHAT_DIR:-$DEFAULT_INSTALL_DIR}"
   trap on_exit EXIT
   trap 'exit 129' HUP
