@@ -48,6 +48,10 @@ describe('resolveProviderId', () => {
     expect(resolveProviderId('Lemonade Server')).toBe(ProviderId.lemonade);
     expect(resolveProviderId('Scaleway')).toBe(ProviderId.scaleway);
     expect(resolveProviderId('Scaleway AI')).toBe(ProviderId.scaleway);
+    expect(resolveProviderId('SiliconFlow')).toBe(ProviderId.siliconflow);
+    expect(resolveProviderId('SiliconFlow CN')).toBe(ProviderId.siliconflow);
+    expect(resolveProviderId('SiliconCloud')).toBe(ProviderId.siliconflow);
+    expect(resolveProviderId('硅基流动')).toBe(ProviderId.siliconflow);
   });
 
   it('returns null for empty and unknown input', () => {

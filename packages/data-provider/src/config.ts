@@ -8301,6 +8301,7 @@ export enum KnownEndpoints {
   perplexity = 'perplexity',
   scaleway = 'scaleway',
   shuttleai = 'shuttleai',
+  siliconflow = 'siliconflow',
   'together.ai' = 'together.ai',
   unify = 'unify',
   vercel = 'vercel',
@@ -8338,6 +8339,7 @@ export const alternateName = {
   [KnownEndpoints.vercel]: 'Vercel',
   [KnownEndpoints.helicone]: 'Helicone',
   [KnownEndpoints.scaleway]: 'Scaleway',
+  [KnownEndpoints.siliconflow]: 'SiliconFlow',
 };
 
 /** Tool calls with Astra, Sol, Luna and Terra require the Responses API. */
