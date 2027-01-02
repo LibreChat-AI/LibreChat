@@ -155,10 +155,114 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
 
     const { container } = renderDialog();
 
-    expect(
-      screen.getByRole('button', { name: /com_ui_permissions_failed_load/ }),
-    ).toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: /com_ui_permissions_failed_load/ });
+    expect(retry).toBeDisabled();
+    expect(retry).toHaveAttribute('aria-busy', 'true');
     expect(container.querySelector('.spinner')).toBeInTheDocument();
+  });
+
+  it('keeps custom triggers lazy and shows permissions load errors inside the dialog instead of duplicating Retry buttons', () => {
+    mockLocalize.mockImplementation((key: string, values?: Record<string, string>) =>
+      values?.['0'] ? `${key}:${values['0']}` : key,
+    );
+    let remoteState = baseState({
+      permissionsError: new Error('boom'),
+      permissionsData: undefined,
+    });
+    mockUseResourcePermissionState.mockImplementation((type: ResourceType) =>
+      type === ResourceType.REMOTE_AGENT
+        ? remoteState
+        : baseState({ permissionsError: new Error('boom'), permissionsData: undefined }),
+    );
+    const pair = () => (
+      <>
+        <GenericGrantAccessDialog
+          resourceDbId="agent-db-1"
+          resourceId="agent-1"
+          resourceName="Packing Helper"
+          resourceType={ResourceType.AGENT}
+        />
+        <GenericGrantAccessDialog
+          resourceDbId="agent-db-1"
+          resourceId="agent-1"
+          resourceName="Packing Helper"
+          resourceType={ResourceType.REMOTE_AGENT}
+        >
+          <button type="button" aria-label="API Access">
+            {'API Access'}
+          </button>
+        </GenericGrantAccessDialog>
+      </>
+    );
+
+    const view = render(pair());
+    const remoteCall = mockUseResourcePermissionState.mock.calls.find(
+      ([type]) => type === ResourceType.REMOTE_AGENT,
+    );
+    expect(remoteCall?.[3]).toBe(false);
+    expect(screen.getAllByRole('button', { name: /com_ui_permissions_failed_load/ })).toHaveLength(
+      1,
+    );
+    expect(screen.getByRole('button', { name: /Share Agent/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'API Access' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRefetchPermissions).toHaveBeenCalled();
+
+    remoteState = baseState({
+      permissionsError: new Error('still failing'),
+      permissionsData: undefined,
+      isFetchingPermissions: true,
+    });
+    view.rerender(pair());
+    const busyRetry = screen.getByRole('button', { busy: true });
+    expect(busyRetry).toHaveAttribute('aria-disabled', 'true');
+
+    remoteState = baseState({
+      permissionsError: new Error('still failing'),
+      permissionsData: undefined,
+      isFetchingPermissions: false,
+    });
+    view.rerender(pair());
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeEnabled();
+
+    remoteState = baseState();
+    view.rerender(pair());
+    expect(screen.getByTestId('unified-people-search')).toBeInTheDocument();
+  });
+
+  it('does not render a stray Retry button for a closed controlled dialog and keeps an open one mounted on error', () => {
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({ permissionsError: new Error('boom'), permissionsData: undefined }),
+    );
+
+    const view = render(
+      <GenericGrantAccessDialog
+        open={false}
+        onOpenChange={jest.fn()}
+        resourceDbId="agent-db-1"
+        resourceName="Packing Helper"
+        resourceType={ResourceType.REMOTE_AGENT}
+      />,
+    );
+    expect(mockUseResourcePermissionState.mock.lastCall?.[3]).toBe(false);
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+
+    view.rerender(
+      <GenericGrantAccessDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        resourceDbId="agent-db-1"
+        resourceName="Packing Helper"
+        resourceType={ResourceType.REMOTE_AGENT}
+      />,
+    );
+    expect(mockUseResourcePermissionState.mock.lastCall?.[3]).toBe(true);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
   });
 
   it('renders the normal share trigger and dialog body when permissions load successfully', () => {

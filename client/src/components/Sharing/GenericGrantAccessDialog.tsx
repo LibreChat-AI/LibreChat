@@ -8,6 +8,7 @@ import {
   Spinner,
   Skeleton,
   OGDialog,
+  ErrorCard,
   MorphIcon,
   OGDialogHeader,
   OGDialogFooter,
@@ -31,6 +32,7 @@ import { computeShareChanges, dedupeNewShares, principalKey } from './shareChang
 import UnifiedPeopleSearch from './PeoplePicker/UnifiedPeopleSearch';
 import PublicSharingToggle from './PublicSharingToggle';
 import { SelectedPrincipalsList } from './PeoplePicker';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { MenuContainerContext } from './container';
 import { permissionErrorKey } from './errors';
 import { getAudience } from './audience';
@@ -104,6 +106,9 @@ export default function GenericGrantAccessDialog({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const controlled = open !== undefined;
   const isModalOpen = controlled ? open : uncontrolledOpen;
+  /** Only the default audience-naming trigger reads permissions while closed. Custom triggers,
+   *  controlled dialogs, and callers supplying a share count wait until the dialog opens. */
+  const eagerPermissions = !controlled && !children && sharedWith == null;
   const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const ownerErrorId = React.useId();
   const scopes = useShareScopes(scopeType ?? resourceType);
@@ -121,6 +126,7 @@ export default function GenericGrantAccessDialog({
     isLoadingPermissions,
     isFetchingPermissions,
     permissionsError,
+    permissionsFailure,
     refetchPermissions,
     updatePermissionsMutation,
     currentShares,
@@ -134,7 +140,7 @@ export default function GenericGrantAccessDialog({
     resourceType,
     resourceDbId,
     isModalOpen,
-    sharedWith == null || isModalOpen,
+    eagerPermissions || isModalOpen,
   );
   /** Until the list is there, the count stands in for it. */
   const knownShares = permissionsData == null ? sharedWith : undefined;
@@ -316,23 +322,40 @@ export default function GenericGrantAccessDialog({
   const hasPublicChanges = isPublic !== currentIsPublic || publicRole !== currentPublicRole;
   const submitButtonActive = hasChanges || hasPublicChanges;
 
-  /** Without the permissions the button names no audience: it says so and reads them again. */
-  if (permissionsError) {
+  const shareTitle = localize('com_ui_share_var', {
+    0: config?.getShareMessage(resourceName, localize),
+  });
+  /** Keep the failure visible while retrying so focus stays on Retry instead of flashing a skeleton. */
+  const failure =
+    permissionsFailure ??
+    (permissionsError
+      ? {
+          error: permissionsError,
+          isRetrying: isFetchingPermissions,
+          retry: () => void refetchPermissions(),
+        }
+      : null);
+
+  /** Without the permissions the audience button names no audience: it says so and reads them again. */
+  if (eagerPermissions && !isModalOpen && failure != null) {
+    const loadError = localize('com_ui_permissions_failed_load');
+    const busy = failure.isRetrying;
     return (
       <TooltipAnchor
-        description={localize('com_ui_permissions_failed_load')}
+        description={`${shareTitle}: ${loadError}`}
         render={
           <Button
             size="sm"
             type="button"
             variant={compact ? 'ghost' : 'outline'}
-            disabled={disabled || isFetchingPermissions}
-            onClick={() => refetchPermissions()}
-            aria-label={`${localize('com_ui_retry')}: ${localize('com_ui_permissions_failed_load')}`}
+            disabled={disabled || busy}
+            aria-busy={busy}
+            onClick={failure.retry}
+            aria-label={`${localize('com_ui_retry')}: ${shareTitle}, ${loadError}`}
             className={cn(!compact && 'h-9', buttonClassName)}
           >
-            {isFetchingPermissions ? (
-              <Spinner className="size-4" />
+            {busy ? (
+              <Spinner className="size-4" aria-hidden="true" />
             ) : (
               <AlertCircle className="text-text-destructive size-4" aria-hidden="true" />
             )}
@@ -342,10 +365,6 @@ export default function GenericGrantAccessDialog({
       />
     );
   }
-
-  const shareTitle = localize('com_ui_share_var', {
-    0: config?.getShareMessage(resourceName, localize),
-  });
   let audience: Audience | undefined;
   if (permissionsData) {
     audience = getAudience({
@@ -466,61 +485,71 @@ export default function GenericGrantAccessDialog({
         {/* A scrolling area clips focus rings at its edge: room for them, with nothing moved. */}
         <div
           className="-mx-1 -mt-1 min-h-0 flex-1 space-y-4 overflow-y-auto px-1 pt-1 pb-2"
-          aria-busy={isLoadingPermissions}
+          aria-busy={isLoadingPermissions || (failure?.isRetrying ?? false)}
         >
           {notice}
-          {showPrincipals &&
-            (isLoadingPermissions ? (
-              <div className="space-y-2" aria-live="polite">
-                <span className="sr-only">{localize('com_ui_loading')}</span>
-                <Skeleton className="h-10 w-full rounded-lg" />
-                <Skeleton className="h-10 w-full rounded-lg" />
-              </div>
-            ) : (
-              <>
-                {canSearch && (
-                  <UnifiedPeopleSearch
-                    onAddPeople={handleAddFromSearch}
-                    label={searchPlaceholder}
-                    placeholder={searchPlaceholder}
-                    typeFilter={typeFilter}
-                    excludeIds={allShares.map((s) => s.idOnTheSource)}
-                  />
-                )}
-                {!hasAtLeastOneOwner && hasChanges && (
-                  <Alert id={ownerErrorId} variant="error">
-                    {localize('com_ui_at_least_one_owner_required')}
-                  </Alert>
-                )}
-                {listed.length === 0 ? (
-                  !isPublic && (
-                    <p className="text-text-secondary py-4 text-center text-sm">
-                      {alone ?? localize('com_ui_share_only_you')}
-                    </p>
-                  )
-                ) : (
-                  <SelectedPrincipalsList
-                    principles={listed}
-                    onRemoveHandler={handleRemoveShare}
-                    resourceType={resourceType}
-                    onRoleChange={(id, newRole) => handleRoleChange(id, newRole)}
-                    canGrant={canGrant}
-                    roleAction={makeOwner}
-                    showInsightsAccess={canEditAgentInsights}
-                    onInsightsAccessChange={handleInsightsChange}
-                  />
-                )}
-              </>
-            ))}
-          {!isLoadingPermissions && (canSharePublic || (hasRevocable && currentIsPublic)) && (
-            <PublicSharingToggle
-              isPublic={isPublic}
-              publicRole={publicRole}
-              onPublicToggle={handlePublicToggle}
-              onPublicRoleChange={handlePublicRoleChange}
-              resourceType={resourceType}
-              className={showPrincipals ? 'pt-2' : undefined}
+          {failure != null ? (
+            <ErrorCard
+              message={localize('com_ui_permissions_failed_load')}
+              manualRetryFailed={failure.manualRetryFailed}
+              action={retryAction(failure, localize('com_ui_retry'), { disabled })}
             />
+          ) : (
+            <>
+              {showPrincipals &&
+                (isLoadingPermissions ? (
+                  <div className="space-y-2" aria-live="polite">
+                    <span className="sr-only">{localize('com_ui_loading')}</span>
+                    <Skeleton className="h-10 w-full rounded-lg" />
+                    <Skeleton className="h-10 w-full rounded-lg" />
+                  </div>
+                ) : (
+                  <>
+                    {canSearch && (
+                      <UnifiedPeopleSearch
+                        onAddPeople={handleAddFromSearch}
+                        label={searchPlaceholder}
+                        placeholder={searchPlaceholder}
+                        typeFilter={typeFilter}
+                        excludeIds={allShares.map((s) => s.idOnTheSource)}
+                      />
+                    )}
+                    {!hasAtLeastOneOwner && hasChanges && (
+                      <Alert id={ownerErrorId} variant="error">
+                        {localize('com_ui_at_least_one_owner_required')}
+                      </Alert>
+                    )}
+                    {listed.length === 0 ? (
+                      !isPublic && (
+                        <p className="text-text-secondary py-4 text-center text-sm">
+                          {alone ?? localize('com_ui_share_only_you')}
+                        </p>
+                      )
+                    ) : (
+                      <SelectedPrincipalsList
+                        principles={listed}
+                        onRemoveHandler={handleRemoveShare}
+                        resourceType={resourceType}
+                        onRoleChange={(id, newRole) => handleRoleChange(id, newRole)}
+                        canGrant={canGrant}
+                        roleAction={makeOwner}
+                        showInsightsAccess={canEditAgentInsights}
+                        onInsightsAccessChange={handleInsightsChange}
+                      />
+                    )}
+                  </>
+                ))}
+              {!isLoadingPermissions && (canSharePublic || (hasRevocable && currentIsPublic)) && (
+                <PublicSharingToggle
+                  isPublic={isPublic}
+                  publicRole={publicRole}
+                  onPublicToggle={handlePublicToggle}
+                  onPublicRoleChange={handlePublicRoleChange}
+                  resourceType={resourceType}
+                  className={showPrincipals ? 'pt-2' : undefined}
+                />
+              )}
+            </>
           )}
           {extra}
         </div>
@@ -554,6 +583,7 @@ export default function GenericGrantAccessDialog({
             onClick={handleSave}
             disabled={
               isLoadingPermissions ||
+              failure != null ||
               updatePermissionsMutation.isLoading ||
               !submitButtonActive ||
               (hasChanges && !hasAtLeastOneOwner)
