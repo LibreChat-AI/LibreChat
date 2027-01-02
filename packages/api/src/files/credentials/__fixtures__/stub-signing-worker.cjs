@@ -6,7 +6,7 @@ const CRASH = 2;
 const SLOW = 3;
 
 parentPort.on('message', (job) => {
-  const [mode] = job.image;
+  const [mode, ticks] = job.image;
   if (mode === HANG) {
     return;
   }
@@ -15,5 +15,6 @@ parentPort.on('message', (job) => {
   }
   const reply = () =>
     parentPort.postMessage({ id: job.id, ok: true, image: new Uint8Array([threadId]) });
-  setTimeout(reply, mode === SLOW ? 600 : 0);
+  const slowMs = ticks ? ticks * 100 : 600;
+  setTimeout(reply, mode === SLOW ? slowMs : 0);
 });
