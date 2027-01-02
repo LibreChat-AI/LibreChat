@@ -1492,7 +1492,8 @@ export class MCPConnection extends EventEmitter {
     this.serverName = params.serverName;
     this.startProgram =
       params.startProgram ??
-      ((server) => createStdioTransport(server, (message) => logger.info(message)));
+      ((server) =>
+        createStdioTransport(this.serverName, server, (message) => logger.info(message)));
     this.capabilityProfile = params.capabilityProfile ?? STANDARD_MCP_CAPABILITY_PROFILE;
     this.operationLimits = params.operationLimits;
     this.userId = params.userId;

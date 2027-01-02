@@ -126,6 +126,7 @@ export function createProgramServer<T extends { server: string; maxBufferSize?: 
 
     const { server, maxBufferSize } = request;
     const transport = createStdioTransport(
+      server,
       {
         ...parameters,
         ...(maxBufferSize != null && { maxBufferSize }),

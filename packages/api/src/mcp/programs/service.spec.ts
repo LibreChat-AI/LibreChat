@@ -110,10 +110,9 @@ describe('a program in the service', () => {
       args: [script, '--verbose'],
       stderr: 'pipe' as const,
     };
-    const seen = await ask(url, { server });
+    const seen = await ask(url, { serverName: 'inventory', server });
     expect(seen.args).toEqual(['--verbose']);
-    expect(warnings.join('\n')).toContain('stderr');
-    expect(warnings.join('\n')).not.toContain('private diagnostic');
+    expect(warnings).toEqual(['MCP server "inventory" wrote to stderr']);
   });
 
   it('gets the command, its own variables, and nothing of the process that asks', async () => {

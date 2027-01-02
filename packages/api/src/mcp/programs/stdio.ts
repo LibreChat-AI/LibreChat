@@ -3,6 +3,7 @@ import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 
 /** The SDK exposes its pipe before start, so even startup output can be drained. */
 export function createStdioTransport(
+  serverName: string,
   parameters: StdioServerParameters,
   log: (message: string) => void,
 ): StdioClientTransport {
@@ -10,8 +11,8 @@ export function createStdioTransport(
   const stream = transport.stderr;
   if (stream) {
     // A data listener starts flowing mode. It keeps flowing after the first chunk.
-    // Log only that there was output, since even a single line can contain secrets.
-    const report = () => log('An MCP program wrote to stderr');
+    // Quote the configured name so it stays on one line. The output can contain secrets.
+    const report = () => log(`MCP server ${JSON.stringify(serverName)} wrote to stderr`);
     stream.once('data', report);
     stream.once('close', () => stream.off('data', report));
   }
