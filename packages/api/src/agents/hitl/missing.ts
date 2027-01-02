@@ -3,17 +3,26 @@ import { logger } from '@librechat/data-schemas';
 import { ErrorTypes, ContentTypes } from 'librechat-data-provider';
 import type { Agents, TMessageContentParts } from 'librechat-data-provider';
 import { isAttachmentObjectNotFoundError } from '~/files/encode/utils';
+import { isAgentAttachmentLimitError } from '../attachments';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 /**
- * Ends the answer of a turn that waited and lacks a file it needs. The calls that waited count as
- * refused, which the chat shows as not run and the next turn reads the same way. Returns whether
- * `error` was about such a file.
+ * Settles a resumed turn that failed over its files, and returns whether it did. One that lacks a
+ * file it needs ends here: the calls that waited count as refused, which the chat shows as not run
+ * and the next turn reads the same way. One over a limit is thrown on, for the caller to report.
  */
-export function endWithoutFile(error: unknown, content: TMessageContentParts[]): boolean {
-  if (!isAttachmentObjectNotFoundError(error)) return false;
-  logger.warn('[endWithoutFile] A run that waited needs a file that is no longer available', {
-    fileId: error.fileId,
+export function settleAttachmentError(
+  error: unknown,
+  content: TMessageContentParts[],
+  conversationId?: string,
+): boolean {
+  const isGone = isAttachmentObjectNotFoundError(error);
+  if (!isGone && !isAgentAttachmentLimitError(error)) return false;
+  logger.warn('[settleAttachmentError] Attachment rejected', {
+    conversationId,
+    ...getSafeErrorMetadata(error),
   });
+  if (!isGone) throw error;
   for (const part of content) {
     if (part?.type !== 'tool_call' || !part.tool_call || !('name' in part.tool_call)) continue;
     const call = part.tool_call;

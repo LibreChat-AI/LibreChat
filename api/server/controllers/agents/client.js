@@ -109,7 +109,7 @@ const {
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
   stampPausedCalls,
-  endWithoutFile,
+  settleAttachmentError,
   listRunFiles,
   locateToolInputs,
   prepareRetainedAnswers,
@@ -5318,17 +5318,7 @@ class AgentClient extends BaseClient {
       });
       settleA2AAnswer(this.run, this.contentParts);
     } catch (err) {
-      if (endWithoutFile(err, this.contentParts)) return;
-      if (isAgentAttachmentLimitError(err)) {
-        logger.warn(
-          '[api/server/controllers/agents/client.js #resumeCompletion] Attachment rejected',
-          {
-            conversationId: this.conversationId,
-            ...getSafeErrorMetadata(err),
-          },
-        );
-        throw err;
-      }
+      if (settleAttachmentError(err, this.contentParts, this.conversationId)) return;
       if (isContentFilterError(err)) {
         logger.warn(
           '[api/server/controllers/agents/client.js #resumeCompletion] Blocked by content policy',

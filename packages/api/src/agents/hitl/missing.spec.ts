@@ -1,11 +1,12 @@
 import { ContentTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import { applyResumeContext, buildPendingAction, toClientPendingAction } from './policy';
-import { endWithoutFile, listRunFiles, readPausedFiles } from './missing';
+import { settleAttachmentError, listRunFiles, readPausedFiles } from './missing';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { buildToolApprovalPayload } from './__fixtures__/approval';
+import { AgentAttachmentLimitError } from '../attachments';
 
-describe('endWithoutFile', () => {
+describe('settleAttachmentError', () => {
   const turn = (): TMessageContentParts[] => [
     {
       type: ContentTypes.TOOL_CALL,
@@ -19,7 +20,7 @@ describe('endWithoutFile', () => {
 
   it('says that a file is gone, and that only the call that waited did not run', () => {
     const content = turn();
-    expect(endWithoutFile(new AttachmentObjectNotFoundError('file-1'), content)).toBe(true);
+    expect(settleAttachmentError(new AttachmentObjectNotFoundError('file-1'), content)).toBe(true);
     expect(content).toEqual([
       turn()[0],
       {
@@ -36,9 +37,16 @@ describe('endWithoutFile', () => {
     ]);
   });
 
+  it('throws on what is over a limit, and leaves the answer as it was', () => {
+    const content = turn();
+    const error = new AgentAttachmentLimitError('count', 3, 2);
+    expect(() => settleAttachmentError(error, content)).toThrow(error);
+    expect(content).toEqual(turn());
+  });
+
   it('leaves the turn to others for any other error', () => {
     const content = turn();
-    expect(endWithoutFile(new Error('down'), content)).toBe(false);
+    expect(settleAttachmentError(new Error('down'), content)).toBe(false);
     expect(content).toEqual(turn());
   });
 });
