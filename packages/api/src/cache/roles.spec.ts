@@ -1,6 +1,7 @@
 import { Keyv } from 'keyv';
+import { logger } from '@librechat/data-schemas';
 import type { RoleChangeCursor, RoleChangeToken } from '@librechat/data-schemas';
-import { createRegionalRoleCache, startRoleCacheInvalidation } from './roles';
+import { reportRoleCacheError, createRegionalRoleCache, startRoleCacheInvalidation } from './roles';
 
 const config = { enabled: true, ttlMs: 60_000, retryDelayMs: 100, maxAwaitTimeMs: 100 };
 
@@ -230,5 +231,134 @@ describe('role change consumer recovery', () => {
     expect((await cache.snapshot!()).primaryReads).toBe(true);
     expect(await cache.get('USER:tenant')).toBeUndefined();
     await stop();
+  });
+
+  it.each([
+    [
+      'standalone server',
+      Object.assign(new Error('The $changeStream stage is only supported on replica sets'), {
+        name: 'MongoServerError',
+        code: 40573,
+        codeName: 'Location40573',
+      }),
+      'replica set',
+    ],
+    [
+      'unauthorized database user',
+      Object.assign(new Error('not authorized on test to execute command { aggregate: "roles" }'), {
+        name: 'MongoServerError',
+        code: 13,
+        codeName: 'Unauthorized',
+      }),
+      'authorized',
+    ],
+  ])(
+    'stops the watcher after logging once with the reason on %s and keeps TTL caching active',
+    async (_case, permanentError, expectedReason) => {
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const { cache, advance } = fixture();
+      const open = jest.fn(() => {
+        const cursor = new Cursor();
+        cursor.tryNext = () => Promise.reject(permanentError);
+        return cursor;
+      });
+      const stop = await startRoleCacheInvalidation({
+        config: { ...config, ttlMs: 5_000, retryDelayMs: 100 },
+        cache,
+        open,
+        onError: reportRoleCacheError,
+      });
+
+      await until(async () => warn.mock.calls.length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(expectedReason),
+        expect.objectContaining({
+          code: permanentError.code,
+          codeName: permanentError.codeName,
+          reason: expect.stringContaining(permanentError.message),
+        }),
+      );
+      expect(String(warn.mock.calls[0][0])).toContain('5000ms');
+
+      // Cache still operates with bounded TTL and primary reads, as with changeStreamsEnabled: false.
+      const snapshot = await cache.snapshot!();
+      expect(snapshot.primaryReads).toBe(true);
+      await snapshot.set('USER:tenant', { allowed: true });
+      expect(await cache.get('USER:tenant')).toEqual({ allowed: true });
+      advance(5_000);
+      await snapshot.set('USER:tenant', { allowed: false });
+      expect(await cache.get('USER:tenant')).toEqual({ allowed: true });
+
+      await stop();
+    },
+  );
+
+  it('retries transient primary loss with growing waits and resets after recovery', async () => {
+    const delays: number[] = [];
+    const realSetTimeout = global.setTimeout;
+    const timeoutSpy = jest.spyOn(global, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+    ) => {
+      if (typeof ms === 'number' && ms >= 100) {
+        delays.push(ms);
+        return realSetTimeout(fn, 1);
+      }
+      return realSetTimeout(fn, ms);
+    }) as typeof setTimeout);
+    const { cache } = fixture();
+    const primaryLost = Object.assign(new Error('primary stepped down'), {
+      name: 'MongoServerError',
+      code: 189,
+      codeName: 'PrimarySteppedDown',
+    });
+    const recovered = new Cursor();
+    const open = jest
+      .fn()
+      .mockImplementationOnce(() => ({
+        tryNext: () => Promise.reject(primaryLost),
+        close: async () => undefined,
+      }))
+      .mockImplementationOnce(() => ({
+        tryNext: () => Promise.reject(primaryLost),
+        close: async () => undefined,
+      }))
+      .mockImplementationOnce(() => ({
+        tryNext: () => Promise.reject(primaryLost),
+        close: async () => undefined,
+      }))
+      .mockReturnValue(recovered);
+    const onError = jest.fn();
+
+    try {
+      const stop = await startRoleCacheInvalidation({
+        config: { ...config, retryDelayMs: 1_000 },
+        cache,
+        open,
+        onError,
+      });
+
+      await until(async () => recovered.calls === 1);
+      expect(delays).toEqual([1_000, 2_000, 4_000]);
+      expect(onError).toHaveBeenCalledTimes(3);
+
+      // Recovery establishes the stream, rotates cache, and resets backoff for a future outage.
+      await (await cache.snapshot!()).set('USER:tenant', { stale: true });
+      recovered.resolve?.(null);
+      await until(async () => recovered.calls === 2);
+      expect(await cache.get('USER:tenant')).toBeUndefined();
+
+      recovered.reject?.(primaryLost);
+      await until(async () => delays.length === 4);
+      expect(delays[3]).toBe(1_000);
+
+      await stop();
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 });
