@@ -109,6 +109,8 @@ describe('resolveEndpointProviderId', () => {
     ['https://api.together.xyz/v1', ProviderId.together],
     ['https://api.shuttleai.com/v1', ProviderId.shuttleai],
     ['https://api.shuttleai.app/v1', ProviderId.shuttleai],
+    ['https://api.siliconflow.cn/v1', ProviderId.siliconflow],
+    ['https://api.siliconflow.com/v1', ProviderId.siliconflow],
   ])('brands %s from its host alone', (baseURL, expected) => {
     expect(resolveEndpointProviderId({ name: 'Team Gateway', baseURL })).toBe(expected);
   });

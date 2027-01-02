@@ -112,6 +112,7 @@ export const providerIcons: Record<ProviderId, ProviderIconDef> = {
   [ProviderId.lemonade]: { art: mark('lemonade'), label: 'AMD Lemonade', mono: true },
   [ProviderId.mlx]: { art: mark('mlx'), label: 'MLX', mono: true },
   [ProviderId.shuttleai]: { art: mark('shuttleai'), label: 'ShuttleAI', mono: true },
+  [ProviderId.siliconflow]: { art: mark('siliconflow'), label: 'SiliconFlow', mono: true },
   [ProviderId.unify]: { art: mark('unify'), label: 'Unify', mono: true },
 };
 

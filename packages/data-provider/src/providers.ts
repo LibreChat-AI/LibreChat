@@ -27,6 +27,7 @@ export enum ProviderId {
   qwen = 'qwen',
   scaleway = 'scaleway',
   shuttleai = 'shuttleai',
+  siliconflow = 'siliconflow',
   together = 'together',
   unify = 'unify',
   vercel = 'vercel',
@@ -58,6 +59,9 @@ const providerAliases: Record<string, ProviderId> = {
   lemonadeserver: ProviderId.lemonade,
   mistralai: ProviderId.mistral,
   scalewayai: ProviderId.scaleway,
+  siliconcloud: ProviderId.siliconflow,
+  siliconflowcn: ProviderId.siliconflow,
+  硅基流动: ProviderId.siliconflow,
   togetherai: ProviderId.together,
 };
 

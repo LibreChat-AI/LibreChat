@@ -29,6 +29,8 @@ export const providerHosts: ReadonlyArray<readonly [string, ProviderId]> = [
   ['api.scaleway.ai', ProviderId.scaleway],
   ['api.shuttleai.app', ProviderId.shuttleai],
   ['api.shuttleai.com', ProviderId.shuttleai],
+  ['api.siliconflow.cn', ProviderId.siliconflow],
+  ['api.siliconflow.com', ProviderId.siliconflow],
   ['api.unify.ai', ProviderId.unify],
   ['helicone.ai', ProviderId.helicone],
   ['ai-gateway.vercel.sh', ProviderId.vercel],
