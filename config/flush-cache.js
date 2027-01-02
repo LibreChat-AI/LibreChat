@@ -24,8 +24,6 @@ const {
   REDIS_USERNAME,
   REDIS_PASSWORD,
   REDIS_CA,
-  REDIS_KEY_PREFIX,
-  REDIS_KEY_PREFIX_VAR,
   USE_REDIS_CLUSTER,
   REDIS_USE_ALTERNATIVE_DNS_LOOKUP,
 } = process.env;
@@ -33,14 +31,43 @@ const {
 // Simple utility function
 const isEnabled = (value) => value === 'true' || value === true;
 
-/** The prefix the app puts before `::` on every key, resolved as its cache configuration does. */
-const keyPrefix = process.env[REDIS_KEY_PREFIX_VAR ?? ''] || REDIS_KEY_PREFIX || '';
-/** Matches the prefixed keys only: pattern characters in the prefix are taken literally. */
-const keyPattern = `${keyPrefix.replace(/[*?[\]\\]/g, '\\$&')}::*`;
 const SCAN_COUNT = 500;
 
+/**
+ * Resolves the Redis key prefix, matching cacheConfig.ts while failing closed
+ * when REDIS_KEY_PREFIX_VAR names a missing, empty, or whitespace-only variable
+ * so the script never falls through to FLUSHDB on a shared Redis instance.
+ */
+function resolveKeyPrefix(env = process.env) {
+  const prefixVar = env.REDIS_KEY_PREFIX_VAR;
+  const directPrefix = env.REDIS_KEY_PREFIX;
+
+  if (prefixVar && directPrefix) {
+    throw new Error('Only either REDIS_KEY_PREFIX_VAR or REDIS_KEY_PREFIX can be set.');
+  }
+
+  if (prefixVar) {
+    if (prefixVar.trim() === '') {
+      throw new Error(
+        'REDIS_KEY_PREFIX_VAR is set to a blank variable name. Refusing to flush cache without a Redis key prefix.',
+      );
+    }
+
+    const resolved = Object.hasOwn(env, prefixVar) ? env[prefixVar] : undefined;
+    if (typeof resolved !== 'string' || resolved.trim() === '') {
+      throw new Error(
+        `REDIS_KEY_PREFIX_VAR is set to ${JSON.stringify(prefixVar)}, but ${JSON.stringify(prefixVar)} is missing or empty. Refusing to flush cache without a Redis key prefix.`,
+      );
+    }
+
+    return resolved;
+  }
+
+  return directPrefix || '';
+}
+
 /** Hands every prefixed key on each node to `onPage`, one SCAN page at a time. */
-async function scanPrefixedKeys(nodes, onPage) {
+async function scanPrefixedKeys(nodes, keyPattern, onPage) {
   for (const node of nodes) {
     let cursor = '0';
     do {
@@ -108,6 +135,16 @@ NOTE: This will log out all users and may require them to re-authenticate.
 }
 
 async function flushRedisCache(dryRun = false, verbose = false) {
+  let keyPrefix;
+  try {
+    keyPrefix = resolveKeyPrefix();
+  } catch (error) {
+    console.error(`❌ ${error.message}`);
+    return false;
+  }
+  /** Matches the prefixed keys only: pattern characters in the prefix are taken literally. */
+  const keyPattern = `${keyPrefix.replace(/[*?[\]\\]/g, '\\$&')}::*`;
+
   try {
     console.log('🔍 Redis cache detected');
 
@@ -189,7 +226,7 @@ async function flushRedisCache(dryRun = false, verbose = false) {
           console.log(`   Cluster detected: ${targets.length} master nodes`);
         }
         if (keyPrefix) {
-          await scanPrefixedKeys(targets, (keys) => {
+          await scanPrefixedKeys(targets, keyPattern, (keys) => {
             totalKeys += keys.length;
             if (verbose) {
               sampleKeys = sampleKeys.concat(keys).slice(0, 10);
@@ -219,7 +256,7 @@ async function flushRedisCache(dryRun = false, verbose = false) {
     if (keyPrefix) {
       const targets = useCluster ? redis.nodes('master') : [redis];
       let deleted = 0;
-      await scanPrefixedKeys(targets, async (keys) => {
+      await scanPrefixedKeys(targets, keyPattern, async (keys) => {
         /** One key per command: keys in a page can belong to different cluster slots. */
         const counts = await Promise.all(keys.map((key) => redis.del(key)));
         deleted += counts.reduce((sum, count) => sum + count, 0);
@@ -339,6 +376,14 @@ async function main() {
     return;
   }
 
+  try {
+    resolveKeyPrefix();
+  } catch (error) {
+    console.error(`❌ ${error.message}`);
+    process.exitCode = 1;
+    return;
+  }
+
   console.log('🧹 LibreChat Cache Flush Utility');
   console.log('================================');
 
@@ -399,4 +444,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { flushRedisCache, flushFileCache };
+module.exports = { flushRedisCache, flushFileCache, resolveKeyPrefix };
