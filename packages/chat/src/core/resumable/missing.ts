@@ -12,6 +12,7 @@ import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../pr
 import { completedResponseMessageId, isInitialNewConversation } from './messages';
 import { readTerminalHistory, showHistory } from './history';
 import { getRecoverySteerId } from './start';
+import { isOlderStatus } from './host';
 
 /**
  * A 404 from the stream route: the job completed and was cleaned up, and its messages are
@@ -54,8 +55,9 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
       return;
     }
     if (
-      generationProtocolVersion === GENERATION_PROTOCOL_VERSION &&
-      !supportsGenerationProtocolV2(status)
+      isOlderStatus(status, generationCreatedAt) ||
+      (generationProtocolVersion === GENERATION_PROTOCOL_VERSION &&
+        !supportsGenerationProtocolV2(status))
     ) {
       sub.scheduleReattach(1_000);
       return;

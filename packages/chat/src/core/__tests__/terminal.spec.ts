@@ -6,6 +6,8 @@ import {
   withStatusDeadline,
   handoffToReplacement,
   recoverMissingStream,
+  handleTransportFailure,
+  settleAfterRetryCeiling,
   ResumableSubscription,
   STATUS_READ_TIMEOUT_MS,
   StatusReadTimeoutError,
@@ -46,6 +48,90 @@ const replacement: StreamStatusResponse = {
   generationProtocolVersion: 2,
   resumeState: { pendingSteers: [] } as unknown as StreamStatusResponse['resumeState'],
 };
+
+describe('terminal status generation', () => {
+  it.each(['FINAL', '404', '409', 'retry ceiling'])(
+    'keeps the current run on an older %s read',
+    async (path) => {
+      const { ctx, fetchStatus, run } = setup();
+      fetchStatus.mockResolvedValue({
+        active: false,
+        generationProtocolVersion: 2,
+        terminalOutcome: {
+          createdAt: 1000,
+          status: 'complete',
+          userMessageId: 'old',
+          responseMessageId: 'reply',
+        },
+      });
+      if (path === 'FINAL') {
+        expect(await authorizeTerminalTeardown(ctx, 'c-1', 'FINAL')).toBe(false);
+      } else if (path === 'retry ceiling') {
+        await settleAfterRetryCeiling(ctx);
+      } else {
+        await handleTransportFailure(ctx, { status: Number(path) });
+      }
+      expect(ctx.sub.retired).toBe(false);
+      expect(run.submission).toBe(submission);
+    },
+  );
+
+  it.each([1000, 3000])(
+    'checks an apparently open stream against foreground outcome %i',
+    async (createdAt) => {
+      const { ctx, host, fetchStatus } = setup();
+      let foreground = () => {};
+      host.visibility.subscribe = (listener) => {
+        foreground = listener;
+        return () => {};
+      };
+      ctx.sub.watchForeground();
+      fetchStatus.mockResolvedValue({
+        active: false,
+        createdAt,
+        generationProtocolVersion: 2,
+        terminalOutcome: {
+          createdAt,
+          status: 'complete',
+          userMessageId: 'u',
+          responseMessageId: 'r',
+        },
+      });
+      foreground();
+      await Promise.resolve();
+      expect(ctx.sub.controller.signal.aborted).toBe(createdAt === 3000);
+    },
+  );
+
+  it('hands Stop to a replacement waiting for approval', async () => {
+    const { ctx, host, fetchStatus } = setup();
+    let epoch: number | null = 2000;
+    host.pane.setGenerationEpoch = (_id, next) => {
+      epoch = next;
+      return true;
+    };
+    fetchStatus.mockResolvedValue({ ...replacement, status: 'requires_action' });
+    await handleTransportFailure(ctx, { status: 409 });
+    expect(epoch).toBe(3000);
+    expect(ctx.sub.run.replacementHandoff).toBe(true);
+  });
+
+  it('settles a 409 when status confirms the very same generation ended', async () => {
+    const { ctx, fetchStatus } = setup();
+    fetchStatus.mockResolvedValue({
+      active: false,
+      generationProtocolVersion: 2,
+      terminalOutcome: {
+        createdAt: 2000,
+        status: 'complete',
+        userMessageId: 'u-1',
+        responseMessageId: 'r',
+      },
+    });
+    await handleTransportFailure(ctx, { status: 409 });
+    expect(ctx.sub.retired).toBe(true);
+  });
+});
 
 describe('authorizeTerminalTeardown', () => {
   it('allows teardown once the status proves the run inactive', async () => {

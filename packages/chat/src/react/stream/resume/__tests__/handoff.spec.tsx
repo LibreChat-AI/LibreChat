@@ -45,13 +45,16 @@ type StreamConnection = {
   signal?: AbortSignal;
 };
 
-function setupNewChatPane() {
+function setupNewChatPane(initial?: StreamStatusResponse) {
+  const route = initial?.streamId ?? String(Constants.NEW_CONVO);
+  let loaded = true;
   const jotaiStore = createStore();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const connections: StreamConnection[] = [];
   const fetchStatus = jest.fn<Promise<StreamStatusResponse>, [string]>();
+  if (initial) fetchStatus.mockResolvedValueOnce(initial);
   const startStream = jest.fn();
   const finalHandler = jest.fn();
   let messages: TMessage[] = [];
@@ -110,7 +113,7 @@ function setupNewChatPane() {
 
   function Pane({ routeConversationId }: { routeConversationId: string }) {
     const [conversation, setConversation] = useState<TConversation | null>(
-      () => ({ conversationId: Constants.NEW_CONVO, endpoint: 'agents' }) as TConversation,
+      () => ({ conversationId: route, endpoint: 'agents' }) as TConversation,
     );
     setPaneConversation = setConversation;
 
@@ -252,7 +255,7 @@ function setupNewChatPane() {
     ]);
 
     const getMessages = useMemo(() => () => messages, []);
-    useResumeOnLoad(routeConversationId, getMessages, 0, true);
+    useResumeOnLoad(routeConversationId, getMessages, 0, loaded);
 
     useEffect(() => {
       if (!submission || Object.keys(submission).length === 0) {
@@ -294,8 +297,7 @@ function setupNewChatPane() {
     }),
     {
       initialProps: { routeConversationId: String(Constants.NEW_CONVO) },
-      wrapper: ({ children }) =>
-        wrapper({ children, routeConversationId: String(Constants.NEW_CONVO) }),
+      wrapper: ({ children }) => wrapper({ children, routeConversationId: route }),
     },
   );
 
@@ -308,6 +310,10 @@ function setupNewChatPane() {
     finalHandler,
     getMessages: () => messages,
     setPaneConversation: (next: TConversation | null) => setPaneConversation(next),
+    setLoaded: (ready: boolean) => {
+      loaded = ready;
+      hook.rerender();
+    },
     getRun: () => run,
     hook,
   };
@@ -575,6 +581,76 @@ describe('new-chat replacement generation handoff', () => {
     await waitFor(() => expect(ctx.connections).toHaveLength(3));
     expect(ctx.connections[2].url).toContain('generationCreatedAt=3000');
   });
+
+  it.each([
+    { createdAt: 3000, status: 'receipt' },
+    { createdAt: 4000, status: 'receipt' },
+    { createdAt: 3000, status: 'complete' },
+    { createdAt: 4000, status: 'complete' },
+    { createdAt: 3000, status: 'aborted' },
+    { createdAt: 3000, status: 'error' },
+  ] as const)(
+    'releases a handoff overtaken by $status for generation $createdAt during history load',
+    async ({ createdAt, status }) => {
+      const active: StreamStatusResponse = {
+        active: true,
+        status: 'running',
+        streamId: SAVED_ID,
+        createdAt: 2000,
+        generationProtocolVersion: 2,
+      };
+      const ctx = setupNewChatPane(active);
+      ctx.fetchStatus.mockResolvedValue({ ...active, createdAt: 3000 });
+      await waitFor(() => expect(ctx.connections[0]?.url).toContain('generationCreatedAt=2000'));
+      act(() => ctx.setLoaded(false));
+      await act(async () => ctx.connections[0].emit({ type: 'error', status: 409 }));
+      const epoch = activeGenerationCreatedAtByConvoId(SAVED_ID);
+      expect(ctx.jotaiStore.get(epoch)).toBe(3000);
+      expect(ctx.hook.result.current.submission).toBeNull();
+      expect(ctx.hook.result.current.showStopButton).toBe(true);
+
+      const finish = (at: number): StreamStatusResponse => {
+        if (status !== 'receipt') {
+          return { active: false, generationProtocolVersion: 2, createdAt: at, status };
+        }
+        return {
+          active: false,
+          generationProtocolVersion: 2,
+          terminalOutcome: {
+            createdAt: at,
+            status: 'complete',
+            userMessageId: 'u',
+            responseMessageId: 'r',
+          },
+        };
+      };
+      const inconclusive: StreamStatusResponse[] = [
+        finish(2000),
+        { active: false, generationProtocolVersion: 2 },
+        { active: false, generationProtocolVersion: 1, createdAt, status: 'complete' },
+        { active: false, generationProtocolVersion: 2, createdAt, status: 'requires_action' },
+      ];
+      if (createdAt > 3000) {
+        for (const snapshot of inconclusive) {
+          act(() => {
+            ctx.queryClient.setQueryData(['streamStatus', SAVED_ID], snapshot);
+            ctx.setLoaded(true);
+          });
+          expect(ctx.hook.result.current.showStopButton).toBe(true);
+        }
+      }
+      expect(ctx.jotaiStore.get(epoch)).toBe(3000);
+      expect(ctx.hook.result.current.isSubmitting).toBe(true);
+      await act(async () => {
+        ctx.queryClient.setQueryData(['streamStatus', SAVED_ID], finish(createdAt));
+        ctx.setLoaded(true);
+      });
+      await waitFor(() => expect(ctx.hook.result.current.isSubmitting).toBe(false));
+      expect(ctx.hook.result.current.showStopButton).toBe(false);
+      expect(ctx.jotaiStore.get(epoch)).toBeNull();
+      expect(ctx.connections).toHaveLength(1);
+    },
+  );
 
   it('frees the pane when the run it attached to was replaced by one that is already over', async () => {
     const ctx = setupNewChatPane();

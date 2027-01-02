@@ -8,6 +8,7 @@ import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../pr
 import { hasConcreteConversationId, keepLocalCodeApprovalMode } from './messages';
 import { toStartGenerationError } from './start';
 import { placeFinalTurn } from './placement';
+import { isOlderStatus } from './host';
 
 /** One subscription's terminal handling: the attachment, the app around it, and how a pending
  *  action lands on the response it streams. */
@@ -188,7 +189,7 @@ export async function handoffToReplacement(
     replacementStatus.active !== true ||
     !replacementStatus.streamId ||
     replacementStatus.createdAt == null ||
-    replacementStatus.createdAt === generationCreatedAt
+    (generationCreatedAt != null && replacementStatus.createdAt <= generationCreatedAt)
   ) {
     return false;
   }
@@ -340,7 +341,7 @@ export async function authorizeTerminalTeardown(
     return false;
   }
 
-  if (status.active !== false) {
+  if (status.active !== false || isOlderStatus(status, generationCreatedAt)) {
     retryFencedTerminalAttachment(ctx, `${terminalKind.toLowerCase()} status was inconclusive`);
     return false;
   }

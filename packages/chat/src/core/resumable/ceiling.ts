@@ -11,6 +11,7 @@ import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../pr
 import { readTerminalHistory, showHistory } from './history';
 import { completedResponseMessageId } from './messages';
 import { getRecoverySteerId } from './start';
+import { isOlderStatus } from './host';
 
 /**
  * The connection failed past the last retry. The transport gave up, not necessarily the
@@ -43,10 +44,11 @@ export async function settleAfterRetryCeiling(ctx: TerminalContext): Promise<voi
 
   if (
     status != null &&
-    generationProtocolVersion === GENERATION_PROTOCOL_VERSION &&
-    !supportsGenerationProtocolV2(status)
+    (isOlderStatus(status, generationCreatedAt) ||
+      (generationProtocolVersion === GENERATION_PROTOCOL_VERSION &&
+        !supportsGenerationProtocolV2(status)))
   ) {
-    // A legacy responder cannot adjudicate a v2 job during rollout.
+    // Neither an older snapshot nor a legacy responder can settle this generation.
     status = undefined;
   }
 
@@ -112,7 +114,7 @@ export async function settleTerminalRun(
   const history = await readTerminalHistory(ctx, recoveryConvoId, {
     fallback: true,
     retry: status.status === 'complete' || status.terminalOutcome?.status === 'complete',
-    epoch: status.createdAt ?? status.terminalOutcome?.createdAt ?? generationCreatedAt,
+    epoch: status.terminalOutcome?.createdAt ?? status.createdAt ?? generationCreatedAt,
   });
   if (history.deferred || !sub.isCurrent()) return;
   const persistedMessages = history.messages;
@@ -164,24 +166,28 @@ export async function settleTerminalRun(
   host.pane.setIsSubmitting(false);
   host.pane.setShowStopButton(false);
   let recoveryOutcome: 'completed' | 'aborted' | 'error' = 'error';
-  if (status.status === 'complete' && persistedMessages != null) {
+  const outcome = status.terminalOutcome?.status ?? status.status;
+  if (outcome === 'complete' && persistedMessages != null) {
     recoveryOutcome = 'completed';
-  } else if (status.status === 'aborted') {
+  } else if (outcome === 'aborted') {
     recoveryOutcome = 'aborted';
   }
   const recoveredResponseMessageId =
     recoveryOutcome === 'completed'
       ? completedResponseMessageId(
           persistedMessages,
-          sub.userMessage?.messageId,
-          status?.resumeState?.responseMessageId ?? sub.submission.initialResponse?.messageId,
+          status.terminalOutcome?.userMessageId ?? sub.userMessage?.messageId,
+          status.terminalOutcome?.responseMessageId ??
+            status.resumeState?.responseMessageId ??
+            sub.submission.initialResponse?.messageId,
         )
       : undefined;
   host.pane.publishRunEnd({
     conversationId: recoveryConvoId,
     outcome: recoveryOutcome,
     endedAt: run.scheduler.now(),
-    generationCreatedAt: status.createdAt ?? generationCreatedAt,
+    generationCreatedAt:
+      status.terminalOutcome?.createdAt ?? status.createdAt ?? generationCreatedAt,
     ...(recoveredResponseMessageId != null && {
       responseMessageId: recoveredResponseMessageId,
     }),
