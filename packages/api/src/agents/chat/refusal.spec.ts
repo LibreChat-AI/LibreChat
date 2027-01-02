@@ -2,20 +2,27 @@
  * Models that refuse tools, against the real graph and a local OpenAI-compatible provider that
  * answers a request with tools as Ollama does (`server/routes.go`, `scheduleError`).
  */
+import mongoose from 'mongoose';
 import { createServer } from 'http';
-import { HumanMessage } from '@langchain/core/messages';
 import { tool } from '@librechat/agents/langchain/tools';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Providers, GraphEvents } from '@librechat/agents';
 import { EModelEndpoint, Tools } from 'librechat-data-provider';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import type { BaseMessage } from '@langchain/core/messages';
 import type { AddressInfo } from 'net';
+import type { ContextUsageSink } from '~/agents/meter';
 import type { TurnScope } from '~/agents/scope';
 import { createPromptSearch, createRefusals, preparePromptSearch } from './refusal';
+import { LazyMongoSaver, __resetCheckpointerForTests } from '~/agents/checkpointer';
 import { createTerminalRunErrorObserver } from '~/agents/failures';
+import { recordContextUsage } from '~/agents/meter';
 import { isToolsRefusal } from '~/agents/errors';
 import { createRunLoop } from '~/agents/loop';
 import { updateChatTurnState } from './state';
 
 const REFUSAL = 'registry.ollama.ai/library/gemma3:4b does not support tools';
+const QUESTION = 'How long is the notice period?';
 const definition = {
   name: Tools.file_search,
   description: 'Searches files',
@@ -73,6 +80,7 @@ function setup({
   compares = false,
   direct = true,
   outputProtection = false,
+  pauses = false,
   refusals = createRefusals(),
   find = async () =>
     'File: terms.pdf\nAnchor: \\ue202turn0file0 (terms.pdf)\nRelevance: 0.9\nContent: 40 days\n',
@@ -81,6 +89,8 @@ function setup({
   compares?: boolean;
   direct?: boolean;
   outputProtection?: boolean;
+  /** Tools may wait for an approval, so the run gets a checkpointer. */
+  pauses?: boolean;
   refusals?: ReturnType<typeof createRefusals>;
   find?: (query: string) => Promise<string>;
 } = {}) {
@@ -135,20 +145,36 @@ function setup({
     protectionEnabled: false,
     logger: { error: jest.fn() },
   });
-  const turn = async () => {
+  const sink: ContextUsageSink = { latest: null, count: 0 };
+  const toolCounts: number[] = [];
+  const turn = async (messages: BaseMessage[] = [new HumanMessage(QUESTION)]) => {
     const loop = await createRunLoop(
       {
         runId: 'response-1',
         signal: controller.signal,
         agents: [agent],
         hitlCapable: true,
-        appConfig: { endpoints: { [EModelEndpoint.agents]: {} } },
+        conversationId: 'conversation-1',
+        tokenCounter: (message: BaseMessage) => String(message.content).length,
+        appConfig: {
+          endpoints: {
+            [EModelEndpoint.agents]: pauses
+              ? { toolApproval: { enabled: true }, checkpointer: { type: 'mongo' } }
+              : {},
+          },
+        },
         modelCallbacks: [observer.modelCallback],
         rater: { rate: jest.fn(), finish },
         customHandlers: {
           [GraphEvents.ON_MESSAGE_DELTA]: {
             handle: (_event: string, data: { delta: { content: { text: string }[] } }) => {
               text.push(...data.delta.content.map((part) => part.text));
+            },
+          },
+          [GraphEvents.ON_CONTEXT_USAGE]: {
+            handle: (_event: string, data: NonNullable<ContextUsageSink['latest']>) => {
+              toolCounts.push(data.breakdown.toolCount);
+              recordContextUsage(sink, data, {});
             },
           },
           [GraphEvents.CHAT_MODEL_END]: {
@@ -162,21 +188,33 @@ function setup({
         revise: createPromptSearch(scope, {
           content,
           refusals,
-          rows: [{ text: 'older' }, { text: 'How long is the notice period?' }],
+          rows: [{ text: 'older' }, { text: QUESTION }],
           getModelError: observer.getUpstreamModelError,
         }),
       },
     );
     await loop.execute(
       (run) =>
-        run.processStream({ messages: [new HumanMessage('How long is the notice period?')] }, {
+        run.processStream({ messages: [...messages] }, {
           configurable: { thread_id: 'conversation-1' },
           version: 'v2',
         } as never),
       (outcome) => settled.push(outcome),
     );
   };
-  return { turn, text, usage, query, finish, settled, content, controller, provisionFiles };
+  return {
+    sink,
+    toolCounts,
+    turn,
+    text,
+    usage,
+    query,
+    finish,
+    settled,
+    content,
+    controller,
+    provisionFiles,
+  };
 }
 
 const offered = () => requests.map(({ tools }) => tools?.map((entry) => entry.function.name) ?? []);
@@ -257,6 +295,75 @@ describe('a direct chat whose model refuses tools', () => {
     };
     await expect(started.turn()).rejects.toThrow();
     expect(requests).toHaveLength(1);
+  });
+});
+
+describe('what a refused run leaves behind', () => {
+  jest.setTimeout(60_000);
+  let mongo: MongoMemoryServer;
+
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    __resetCheckpointerForTests();
+  });
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo.stop();
+  });
+
+  it('is no checkpoint, so every message reaches the model once, also in the next turns', async () => {
+    const loads = jest.spyOn(LazyMongoSaver.prototype, 'getTuple');
+    const stored = async () => {
+      const names = ['agent_checkpoints', 'agent_checkpoint_writes'];
+      const counts = names.map((name) => mongoose.connection.collection(name).countDocuments());
+      return Promise.all(counts);
+    };
+    const said = ['First question', 'Second question', 'Third question'];
+    const counted = () =>
+      requests.map(({ messages }) =>
+        said.map((text) => JSON.stringify(messages).split(text).length - 1),
+      );
+    const history: BaseMessage[] = [];
+    const ask = async (text: string, refusals: ReturnType<typeof createRefusals>) => {
+      requests.length = 0;
+      loads.mockClear();
+      history.push(new HumanMessage(text));
+      const started = setup({ pauses: true, refusals });
+      await started.turn(history);
+      history.push(new AIMessage(started.text.join('')));
+      expect(started.text.join('')).toBe('Forty days.');
+      expect(await stored()).toEqual([0, 0]);
+    };
+
+    await ask(said[0], createRefusals());
+    expect(loads).toHaveBeenCalled();
+    expect(offered()).toEqual([[Tools.file_search], []]);
+    expect(counted()).toEqual([
+      [1, 0, 0],
+      [1, 0, 0],
+    ]);
+
+    /** As in another server process, which has to learn about the model and can pause again. */
+    const refusals = createRefusals();
+    await ask(said[1], refusals);
+    expect(loads).toHaveBeenCalled();
+    expect(counted()).toEqual([
+      [1, 1, 0],
+      [1, 1, 0],
+    ]);
+
+    await ask(said[2], refusals);
+    expect(loads).not.toHaveBeenCalled();
+    expect(counted()).toEqual([[1, 1, 1]]);
+    loads.mockRestore();
+  });
+
+  it('is not the count of context that the message box shows', async () => {
+    const { turn, sink, toolCounts } = setup();
+    await turn();
+    expect(toolCounts).toEqual([1, 0]);
+    expect(sink.latest?.breakdown).toMatchObject({ toolCount: 0, toolSchemaTokens: 0 });
   });
 });
 

@@ -4495,7 +4495,9 @@ class AgentClient extends BaseClient {
           );
           await loop.execute((built) => {
             follow(built);
-            return processAssistantStream(built, { messages: invocationMessages }, config, {
+            /** A copy, because the run adds to it what plugins say as it starts. */
+            const input = { messages: [...invocationMessages] };
+            return processAssistantStream(built, input, config, {
               callbacks: {
                 [Callback.TOOL_ERROR]: logToolError,
               },

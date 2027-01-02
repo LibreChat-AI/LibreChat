@@ -3046,7 +3046,9 @@ describe('AgentClient - startup telemetry', () => {
       getInterrupt: jest.fn(() => undefined),
     });
     const first = built(
-      jest.fn(async () => {
+      jest.fn(async ({ messages }) => {
+        /** What plugins say at the start of a run is added to the list itself. */
+        messages.push('plugin text');
         const { modelCallbacks } = mockCreateRun.mock.lastCall[0];
         modelCallbacks.forEach((callback) => callback.handleLLMError?.(refusal));
         throw refusal;
@@ -3088,6 +3090,7 @@ describe('AgentClient - startup telemetry', () => {
 
     expect(search).toHaveBeenCalledWith('How long is the notice period?', expect.any(AbortSignal));
     expect(second.processStream).toHaveBeenCalledTimes(1);
+    expect(second.processStream.mock.calls[0][0].messages).toEqual([]);
     expect(mockCreateRun.mock.lastCall[0].agents[0]).toMatchObject({
       toolDefinitions: [],
       additional_instructions: expect.stringContaining('40 days'),
