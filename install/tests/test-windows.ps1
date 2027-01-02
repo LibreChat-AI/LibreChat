@@ -226,7 +226,7 @@ function New-Repack { # unpack, change, write the manifest again, pack
     Remove-Any @($dir, $Path)
     [System.IO.Compression.ZipFile]::ExtractToDirectory($A, $dir)
     & $Change $dir
-    $names = @{ ENV = 'env'; PIN = 'pin.env'; COMPOSE = 'docker-compose.yml'; OVERRIDE = 'docker-compose.override.yml'; LIBRECHAT_YAML = 'librechat.yaml'; UPLOADS = 'uploads.zip'; DATA = 'librechat-data.tar.gz' }
+    $names = @{ ENV = 'env'; PIN = 'pin.env'; COMPOSE = 'docker-compose.yml'; OVERRIDE = 'docker-compose.override.yml'; OVERRIDE_YAML = 'docker-compose.override.yaml'; LIBRECHAT_YAML = 'librechat.yaml'; UPLOADS = 'uploads.zip'; DATA = 'librechat-data.tar.gz' }
     foreach ($k in $names.Keys) {
         Edit-Text "$dir/manifest.env" "^SHA256_$k=.*\n" ''
         if (Test-Path -LiteralPath "$dir/$($names[$k])") { [System.IO.File]::AppendAllText("$dir/manifest.env", "SHA256_$k=$(Get-Sha "$dir/$($names[$k])")`n") }
@@ -500,6 +500,17 @@ $Tests.override_of_backup = {
     Invoke-Killed '*mongorestore*' @('restore', $x, '--yes')
     Invoke-Lc @('restore', $x, '--yes', '--use-backup-override'); Assert-Exit 0 'option added on the retry'
     Assert-True (Read-Text "$D/docker-compose.override.yml").Contains('privileged') 'the one of the backup after a retry'
+    # The backup has the file under the other name. Plain docker compose must find the one that is there.
+    $files = @('docker-compose.yml', 'docker-compose.pin.yml', 'docker-compose.override') -join [System.IO.Path]::PathSeparator
+    New-Repack $x { param($Dir)
+        Move-Item -LiteralPath "$Dir/docker-compose.override.yml" "$Dir/docker-compose.override.yaml"
+        Edit-Text "$Dir/env" 'override.yml' 'override.yaml'
+    }
+    Use-Fresh
+    Invoke-Lc @('restore', $x, '--yes'); Assert-Exit 0; Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') "$files.yml" 'the installed file stays'
+    Invoke-Lc @('restore', $x, '--yes', '--use-backup-override'); Assert-Exit 0; Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') "$files.yaml" 'the file of the backup'
+    Invoke-Lc @('restore', $A, '--yes'); Assert-Exit 0; Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') "$files.yaml" 'the other file stays'
+    Invoke-Lc @('restore', $A, '--yes', '--use-backup-override'); Assert-Exit 0; Assert-Equal (Get-Value "$D/.env" 'COMPOSE_FILE') "$files.yml" 'the file of the first backup'
 }
 function Set-ApiSetting { param([string]$Text) Write-Text "$D/docker-compose.override.yml" "services:`n  api:`n$Text`n" } # lines of the service api
 $External = "    environment:`n      `"MONGO\x5fURI`": mongodb://user:hidden@db.example.com/LibreChat"

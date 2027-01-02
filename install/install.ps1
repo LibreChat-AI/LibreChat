@@ -1167,11 +1167,18 @@ function Assert-InstalledFile {
     return $pin
 }
 
-# Installs an .env and keeps the values that belong to this computer and install.
+# Installs an .env and keeps the values that belong to this computer and install. The override file can
+# have another name than in Source, and plain "docker compose" reads COMPOSE_FILE.
 function Install-EnvFile {
     param([string]$Source)
     $keep = [ordered]@{ COMPOSE_PROJECT_NAME = $Lc.Project }
     foreach ($k in @('UID', 'GID')) { $val = Read-EnvValue (InFolder '.env') $k; $keep[$k] = if ($val) { $val } else { '1000' } }
+    $have = Get-OverrideFile
+    $was = Read-EnvValue $Source 'COMPOSE_FILE'
+    if ($have -and $was) {
+        $files = $was -creplace 'docker-compose\.override\.ya?ml', (Split-Path -Leaf $have)
+        if ($files -cne $was) { $keep.COMPOSE_FILE = $files }
+    }
     Set-EnvValue $Source (InFolder '.env') $keep
 }
 
@@ -1662,17 +1669,18 @@ function Import-Archive {
     Remove-OwnJob
 
     Write-Info 'Replacing the configuration...'
-    Install-EnvFile (Join-Path $Backup.Stage 'env')
-    Save-ArchiveNote $J.BACKUP_PATH $J.BACKUP_SHA256
-    Copy-File (Join-Path $Backup.Stage 'pin.env') (InFolder 'pin.env')
-    Copy-File (Join-Path $Backup.Stage 'docker-compose.yml') "$base.next"
-    Write-PinCompose $Backup.Pin (InFolder 'docker-compose.pin.yml')
+    # Before .env, which names the override file.
     foreach ($name in $ArchiveOptional.Values) {
         if ($name -ne 'librechat.yaml' -and $J.BACKUP_OVERRIDE -ne '1') { continue }
         $file = Join-Path $Backup.Stage $name
         if (Test-File $file) { Copy-File $file (InFolder $name) }
         elseif ($name -ne 'librechat.yaml' -or $J.EMPTY_TARGET -ne '1') { Remove-File (InFolder $name) }
     }
+    Install-EnvFile (Join-Path $Backup.Stage 'env')
+    Save-ArchiveNote $J.BACKUP_PATH $J.BACKUP_SHA256
+    Copy-File (Join-Path $Backup.Stage 'pin.env') (InFolder 'pin.env')
+    Copy-File (Join-Path $Backup.Stage 'docker-compose.yml') "$base.next"
+    Write-PinCompose $Backup.Pin (InFolder 'docker-compose.pin.yml')
     New-DataFolder
     [void](Invoke-Docker (Get-ComposeArgument (@('up', '-d') + $DbServices)) -Must 'The databases did not start.')
     Wait-Database
