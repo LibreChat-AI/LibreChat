@@ -3280,6 +3280,59 @@ describe('useSteering', () => {
       expect(result.current.queue[0].server).toEqual(item.server);
     });
 
+    it('surfaces plugin refusals, error notices, and quiet busy restores on server-row Send now', () => {
+      const { result } = setupWithState({});
+      const item: QueuedMessage = {
+        id: 'server-row-refusal',
+        text: 'check policy',
+        createdAt: 1,
+        clientRequestId: 'client-refusal',
+        server: { id: 'queued-turn-2', status: 'queued' },
+      };
+      act(() => result.current.setQueue([item]));
+
+      // Plugin check failed (canSend: true) attaches refusal to the restored row.
+      mockMutate.mockImplementationOnce((_params, opts) => {
+        opts?.onError?.({
+          response: {
+            status: 400,
+            data: { code: 'plugin_check_failed', plugin: 'guard', canSend: true },
+          },
+        });
+      });
+      act(() => result.current.steering.sendQueuedNow(item));
+      expect(result.current.queue[0]).toMatchObject({
+        id: item.id,
+        server: item.server,
+        refusal: { plugin: 'guard', failed: true, canSend: true },
+      });
+
+      // Resending unchecked steers the same server row with sendUnchecked: true.
+      let sentParams: Record<string, unknown> | undefined;
+      mockMutate.mockImplementationOnce((params, opts) => {
+        sentParams = params as Record<string, unknown>;
+        opts?.onError?.({ response: { status: 403, data: { code: 'FORBIDDEN' } } });
+      });
+      mockShowToast.mockClear();
+      act(() =>
+        result.current.steering.resendQueued(result.current.queue[0], { sendUnchecked: true }),
+      );
+      expect(sentParams).toMatchObject({ queuedTurnId: 'queued-turn-2', sendUnchecked: true });
+      expect(result.current.queue[0]).toMatchObject({ id: item.id, server: item.server });
+      expect(mockShowToast).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'error', message: expect.stringContaining('add') }),
+      );
+
+      // QUEUED_TURN_BUSY restores quietly without the paused-run toast.
+      mockShowToast.mockClear();
+      mockMutate.mockImplementationOnce((_params, opts) => {
+        opts?.onError?.({ response: { status: 409, data: { code: 'QUEUED_TURN_BUSY' } } });
+      });
+      act(() => result.current.steering.sendQueuedNow(result.current.queue[0]));
+      expect(result.current.queue[0]).toMatchObject({ id: item.id, server: item.server });
+      expect(mockShowToast).not.toHaveBeenCalled();
+    });
+
     it('sends a row the server held as an ordinary message, whatever ran since', async () => {
       mockCancelQueuedTurn.mockResolvedValueOnce({ status: 'cancelled' });
       const { result, sendNow } = setupWithState({ isSubmitting: false });

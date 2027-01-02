@@ -196,6 +196,7 @@ export function reconcileServerQueuedTurns(
           reasoningOverride: receipt.reasoningOverride,
         }),
         ...(receipt.priority === true && { priority: true }),
+        ...(optimistic?.refusal != null && { refusal: optimistic.refusal }),
         server: {
           id: receipt.queuedTurnId,
           status,

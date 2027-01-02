@@ -5491,13 +5491,14 @@ export class RedisJobStore implements IJobStoreV2 {
       return result;
     }
     if (typeof result !== 'string') {
-      return STEER_ENQUEUE_NOT_RUNNING;
+      logger.warn(`[RedisJobStore] Unreadable atomic steer enqueue result for ${streamId}`);
+      throw new Error('Unreadable steer enqueue result');
     }
     try {
       return JSON.parse(result) as Exclude<SteerEnqueueVersionedResult, number>;
     } catch {
       logger.warn(`[RedisJobStore] Malformed atomic steer enqueue result for ${streamId}`);
-      return STEER_ENQUEUE_NOT_RUNNING;
+      throw new Error('Malformed steer enqueue result');
     }
   }
 
@@ -5550,13 +5551,14 @@ export class RedisJobStore implements IJobStoreV2 {
       return result;
     }
     if (typeof result !== 'string') {
-      return STEER_ENQUEUE_NOT_RUNNING;
+      logger.warn(`[RedisJobStore] Unreadable atomic steer receipt for ${streamId}`);
+      throw new Error('Unreadable steer enqueue receipt');
     }
     try {
       return JSON.parse(result) as Exclude<SteerEnqueueReceiptResult, number>;
     } catch {
       logger.warn(`[RedisJobStore] Malformed atomic steer receipt for ${streamId}`);
-      return STEER_ENQUEUE_NOT_RUNNING;
+      throw new Error('Malformed steer enqueue receipt');
     }
   }
 

@@ -6,7 +6,7 @@ import { useResumeOnLoad } from '@librechat/chat/react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useChat, resumeRequestsAtom } from '@librechat/chat/react';
 import { useChatHelpers, useResumableSSE } from '@librechat/chat/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { Tools, QueryKeys, ContentTypes, EModelEndpoint, request } from 'librechat-data-provider';
 import {
   activeGenerationCreatedAtByConvoId,
@@ -26,6 +26,7 @@ import {
 } from '@librechat/chat/react';
 import type {
   TEnqueueAgentQueuedTurnRequest,
+  TAgentQueuedTurnReceipt,
   TSubmission,
   TConversation,
   ChatTransportOptions,
@@ -773,7 +774,8 @@ describe('chat transport boundary', () => {
         stopGenerating: helpers.stopGenerating,
       });
       const queue = useAtomValue(queuedMessagesByConvoId('convo-1'));
-      return { chat: useChat(), submission, steering, queue };
+      const queryClient = useQueryClient();
+      return { chat: useChat(), submission, steering, queue, queryClient };
     };
 
     const seedConversation = ({ set }: MutableSnapshot) =>
@@ -1121,6 +1123,102 @@ describe('chat transport boundary', () => {
           queuedTurnId: 'qt-1',
         }),
       );
+    });
+
+    it('keeps a leftover steer when a server-loaded row is polled during an in-flight Send now', async () => {
+      const queuedRow = {
+        queuedTurnId: 'qt-leftover',
+        clientRequestId: 'req-leftover',
+        conversationId: 'convo-1',
+        parentMessageId: 'msg-parent',
+        text: 'Leftover from server row',
+        status: 'queued' as const,
+        revision: 1,
+        createdAt: new Date(1000).toISOString(),
+        updatedAt: new Date(1000).toISOString(),
+      };
+      let receipts: TAgentQueuedTurnReceipt[] = [queuedRow];
+      let resolveSteer!: (res: Awaited<ReturnType<Transport['steer']>>) => void;
+      let sentClientSteerId = '';
+      const fake = createFakeTransport({
+        listQueued: jest.fn(async () => receipts),
+        steer: jest.fn(
+          (req) =>
+            new Promise((resolve) => {
+              sentClientSteerId = req.clientSteerId ?? '';
+              resolveSteer = resolve;
+            }),
+        ),
+      });
+      const { result } = renderPane(fake.transport);
+      const { onEvent, userMessageId, responseMessageId } = await sendTurn(result, fake);
+      await waitFor(() => expect(result.current.queue).toHaveLength(1));
+      expect(result.current.queue[0].id).toBe('req-leftover');
+
+      act(() => result.current.steering.sendQueuedNow(result.current.queue[0]));
+      await waitFor(() => expect(sentClientSteerId).not.toBe(''));
+
+      // 202 arrives while a poll started during the claim resolves with the claimed server row.
+      await act(async () => {
+        resolveSteer({
+          status: 'queued',
+          steerId: 'srv-leftover',
+          position: 1,
+          conversationId: 'convo-1',
+          generationProtocolVersion: 2,
+          queuedTurnHandled: true,
+        });
+      });
+      receipts = [{ ...queuedRow, status: 'claimed' as const }];
+      await act(async () => {
+        await result.current.queryClient.refetchQueries([QueryKeys.agentQueuedTurns, 'convo-1']);
+      });
+      expect(result.current.queue).toHaveLength(0);
+
+      // Run ends before the steer is applied (leftover).
+      await act(async () => {
+        await onEvent({
+          type: 'final',
+          data: {
+            final: true,
+            aborted: true,
+            generationProtocolVersion: 2,
+            pendingSteers: [
+              {
+                steerId: 'srv-leftover',
+                clientSteerId: sentClientSteerId,
+                text: queuedRow.text,
+                createdAt: 1000,
+              },
+            ],
+            conversation: { conversationId: 'convo-1' },
+            requestMessage: {
+              messageId: userMessageId,
+              conversationId: 'convo-1',
+              text: 'Hello',
+              isCreatedByUser: true,
+            },
+            responseMessage: {
+              messageId: responseMessageId,
+              conversationId: 'convo-1',
+              parentMessageId: userMessageId,
+              isCreatedByUser: false,
+              sender: 'Assistant',
+              text: 'Stopped',
+              unfinished: true,
+            },
+          },
+        });
+      });
+
+      // Next server poll returns [] because the server cancelled the row.
+      receipts = [];
+      await act(async () => {
+        await result.current.queryClient.refetchQueries([QueryKeys.agentQueuedTurns, 'convo-1']);
+      });
+      expect(result.current.queue).toEqual([
+        expect.objectContaining({ text: queuedRow.text, server: undefined }),
+      ]);
     });
   });
 });

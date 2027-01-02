@@ -368,6 +368,7 @@ export interface AgentQueuedTurnMethods {
       conversationId?: string;
       settledAt?: Date;
       resend?: boolean;
+      steerClaimId?: string;
     },
   ) => Promise<CancelAgentQueuedTurnResult>;
   getAgentQueuedTurnResentAt: (input: AgentQueuedTurnConversationScope) => Promise<Date | null>;
@@ -1731,6 +1732,8 @@ export function createAgentQueuedTurnMethods(
       settledAt?: Date;
       /** The sender takes the turn out of the queue to send it at once. */
       resend?: boolean;
+      /** Steer handoff fence: only this claim may cancel while `steer:enqueuing` is active. */
+      steerClaimId?: string;
     },
   ): Promise<CancelAgentQueuedTurnResult> {
     const settledAt = input.settledAt ?? new Date();
@@ -1741,6 +1744,17 @@ export function createAgentQueuedTurnMethods(
         conversationId: requireBoundedString(input.conversationId, 256),
       }),
     };
+    const steerFence =
+      input.steerClaimId != null
+        ? [
+            { claimBy: { $ne: STEER_ENQUEUING_BY } },
+            { claimId: requireBoundedString(input.steerClaimId, 128) },
+          ]
+        : [
+            { claimBy: { $ne: STEER_ENQUEUING_BY } },
+            { claimUntil: { $lte: settledAt } },
+            { claimUntil: { $exists: false } },
+          ];
     const turn = await Turn()
       .findOneAndUpdate(
         {
@@ -1748,6 +1762,7 @@ export function createAgentQueuedTurnMethods(
           _id: input.queuedTurnId,
           status: { $in: ['queued', 'claimed', 'dead'] },
           admissionStartedAt: { $exists: false },
+          $or: steerFence,
         },
         {
           $set: {
@@ -2264,9 +2279,6 @@ export function createAgentQueuedTurnMethods(
       .lean<IAgentQueuedTurn>();
     if (expected?.status === 'claimed' && isExpiredSteerClaim(expected, input.now)) {
       await recoverExpiredSteerClaims(scope, input.now);
-      if (expected.claimBy === STEER_ENQUEUING_BY) {
-        return { outcome: 'missing', claim: null };
-      }
       expected = await Turn()
         .findOne({ ...scope, _id: input.queuedTurnId })
         .lean<IAgentQueuedTurn>();
@@ -2514,50 +2526,52 @@ export function createAgentQueuedTurnMethods(
     if (!mongoose.Types.ObjectId.isValid(input.queuedTurnId)) return { outcome: 'invalid' };
     if (!mongoose.Types.ObjectId.isValid(input.user)) return { outcome: 'not_found' };
     const scope = conversationScope({ ...input, user: new mongoose.Types.ObjectId(input.user) });
-    const isQueued = { $eq: ['$status', 'queued'] };
-    const before = await Turn()
+    const lease = {
+      claimId: requireBoundedString(input.claimId, 128),
+      claimBy: requireBoundedString(input.claimBy, 256),
+      claimUntil: input.leaseUntil,
+    };
+    const queued = await Turn()
       .findOneAndUpdate(
         {
           ...scope,
           _id: input.queuedTurnId,
+          status: 'queued',
           admissionSlot: { $exists: false },
           admissionStartedAt: { $exists: false },
-          $or: [
-            { status: 'queued' },
-            {
-              status: 'dead',
-              claimBy: { $ne: STEER_ENQUEUING_BY },
-              'terminalReceipt.failure': { $exists: true },
-              'terminalReceipt.failure.code': { $ne: 'ADMISSION_INDETERMINATE' },
-              $or: [{ claimUntil: { $exists: false } }, { claimUntil: { $lte: new Date() } }],
-            },
-          ],
         },
-        [
-          {
-            $set: {
-              claimId: { $literal: requireBoundedString(input.claimId, 128) },
-              claimBy: { $literal: requireBoundedString(input.claimBy, 256) },
-              claimUntil: input.leaseUntil,
-              status: { $cond: [isQueued, 'claimed', '$status'] },
-              admissionSlot: { $cond: [isQueued, true, '$$REMOVE'] },
-            },
-          },
-        ],
-        { returnDocument: 'before', updatePipeline: true },
+        { $set: { status: 'claimed', admissionSlot: true, ...lease } },
+        { returnDocument: 'before' },
       )
       .lean<IAgentQueuedTurn>()
       .catch((e: unknown) =>
         (e as DuplicateKeyError).code === DUPLICATE_KEY ? null : Promise.reject(e),
       );
-    if (before != null) {
-      const receipt = before.status === 'dead' ? before.terminalReceipt : undefined;
+    if (queued != null) {
+      return { outcome: 'claimed', availableAt: queued.availableAt };
+    }
+    const now = new Date();
+    const dead = await Turn()
+      .findOneAndUpdate(
+        {
+          ...scope,
+          _id: input.queuedTurnId,
+          status: 'dead',
+          claimBy: { $ne: STEER_ENQUEUING_BY },
+          admissionStartedAt: { $exists: false },
+          'terminalReceipt.failure': { $exists: true },
+          'terminalReceipt.failure.code': { $ne: 'ADMISSION_INDETERMINATE' },
+          $or: [{ claimUntil: { $exists: false } }, { claimUntil: { $lte: now } }],
+        },
+        { $set: lease },
+        { returnDocument: 'before' },
+      )
+      .lean<IAgentQueuedTurn>();
+    if (dead != null && dead.terminalReceipt?.failure != null) {
       return {
         outcome: 'claimed',
-        availableAt: before.availableAt,
-        ...(receipt?.failure && {
-          held: { settledAt: receipt.settledAt, failure: receipt.failure },
-        }),
+        availableAt: dead.availableAt,
+        held: { settledAt: dead.terminalReceipt.settledAt, failure: dead.terminalReceipt.failure },
       };
     }
     const cur = await Turn()
@@ -2576,17 +2590,22 @@ export function createAgentQueuedTurnMethods(
         >
       >();
     if (!cur) return { outcome: 'not_found' };
-    const now = new Date();
-    if (isExpiredSteerClaim(cur, now)) {
-      await recoverExpiredSteerClaims(scope, now);
+    const checkNow = new Date();
+    if (isExpiredSteerClaim(cur, checkNow)) {
+      await recoverExpiredSteerClaims(scope, checkNow);
       return { outcome: 'blocked' };
     }
     if (cur.status === 'queued') return { outcome: 'blocked' };
-    const heldDead =
+    if (
       cur.status === 'dead' &&
       cur.admissionStartedAt == null &&
-      cur.terminalReceipt?.failure?.code !== 'ADMISSION_INDETERMINATE';
-    return ['claimed', 'cancelled', 'admitted'].includes(cur.status) || heldDead
+      cur.terminalReceipt?.failure?.code !== 'ADMISSION_INDETERMINATE'
+    ) {
+      return cur.claimUntil != null && cur.claimUntil.getTime() > checkNow.getTime()
+        ? { outcome: 'already_handled' }
+        : { outcome: 'blocked' };
+    }
+    return ['claimed', 'cancelled', 'admitted'].includes(cur.status)
       ? { outcome: 'already_handled' }
       : { outcome: 'not_steerable' };
   }

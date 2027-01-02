@@ -1224,20 +1224,23 @@ describe('Queue', () => {
       expect(screen.getByLabelText('Remove message')).toBeDisabled();
     });
 
-    it('lets the owner remove an admission the server gave up confirming', () => {
-      renderQueue([
-        queued({
-          server: { id: 'server-q1', status: 'rejected', errorCode: 'ADMISSION_UNCONFIRMED' },
-        }),
-      ]);
+    it.each(['ADMISSION_UNCONFIRMED', 'STEER_DELIVERY_UNCERTAIN'] as const)(
+      'lets the owner remove a %s row with the unconfirmed-delivery label and hint',
+      (errorCode) => {
+        renderQueue([
+          queued({
+            server: { id: 'server-q1', status: 'rejected', errorCode },
+          }),
+        ]);
 
-      expect(screen.getByText('Delivery unconfirmed')).toHaveAttribute(
-        'title',
-        expect.stringContaining('Check the conversation before sending it again'),
-      );
-      expect(screen.queryByText('Awaiting reconciliation')).not.toBeInTheDocument();
-      expect(screen.getByLabelText('Remove message')).toBeEnabled();
-    });
+        expect(screen.getByText('Delivery unconfirmed')).toHaveAttribute(
+          'title',
+          expect.stringContaining('Check the conversation before sending it again'),
+        );
+        expect(screen.queryByText('Awaiting reconciliation')).not.toBeInTheDocument();
+        expect(screen.getByLabelText('Remove message')).toBeEnabled();
+      },
+    );
 
     it.each(['PARENT_NOT_FOUND', 'PREDECESSOR_ABORTED', 'PREDECESSOR_FAILED'])(
       'explains a promoted steer held after its run was interrupted (%s)',

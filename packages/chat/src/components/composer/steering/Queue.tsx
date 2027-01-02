@@ -242,7 +242,11 @@ function QueueRow({
     statusHint = 'com_ui_queued_turn_reconciliation_hint';
   } else if (isUnconfirmed) {
     statusLabel = 'com_ui_steer_delivery_unconfirmed';
-  } else if (isRejected && message.server?.errorCode === 'ADMISSION_UNCONFIRMED') {
+  } else if (
+    isRejected &&
+    (message.server?.errorCode === 'ADMISSION_UNCONFIRMED' ||
+      message.server?.errorCode === 'STEER_DELIVERY_UNCERTAIN')
+  ) {
     /* Gave up waiting to confirm an admission: the words may or may not have
        reached the agent, so the owner checks the conversation before resending. */
     statusLabel = 'com_ui_steer_delivery_unconfirmed';

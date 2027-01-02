@@ -4,6 +4,14 @@ import { DEFAULT_QUEUED_TURN_RECONCILIATION_TIMEOUT_MS } from 'librechat-data-pr
 import type { TAgentQueuedTurnReceipt as AgentQueuedTurnReceipt } from 'librechat-data-provider';
 import type { QueuedTurnReceiptSource } from '../../core';
 import {
+  queuedMessagesByConvoId,
+  settledQueuedTurnReceiptsByConvoId,
+  detachedRunByConvoId,
+  requestDetachedResume,
+  pendingQueuedTurnEnqueueIdsByConvoId,
+  suppressedSteerQueuedTurnIdsByConvoId,
+} from '../steer/queue';
+import {
   queuedTurnLookupIds,
   removePendingSteers,
   ownedPromotedSteerIds,
@@ -12,13 +20,6 @@ import {
   reconcileServerQueuedTurns,
   mergeSettledQueuedTurnEvidence,
 } from '../../core';
-import {
-  queuedMessagesByConvoId,
-  settledQueuedTurnReceiptsByConvoId,
-  detachedRunByConvoId,
-  requestDetachedResume,
-  pendingQueuedTurnEnqueueIdsByConvoId,
-} from '../steer/queue';
 import { pendingSteersByConvoId, appliedSteerIdsByConvoId } from '../steer/atoms';
 import { useSteerHost } from '../steer/host';
 
@@ -106,16 +107,21 @@ export default function useQueuedTurnReceipts({
 
   const applyQueuedTurnReceipts = useCallback(
     (receipts: AgentQueuedTurnReceipt[], source: QueuedTurnReceiptSource = 'snapshot') => {
+      const suppressed = jotaiStore.get(suppressedSteerQueuedTurnIdsByConvoId(queueKey));
+      const visibleReceipts =
+        suppressed.length === 0
+          ? receipts
+          : receipts.filter((receipt) => !suppressed.includes(receipt.queuedTurnId));
       const previousSettled = jotaiStore.get(settledQueuedTurnReceiptsByConvoId(queueKey));
       const previousPending = jotaiStore.get(pendingQueuedTurnEnqueueIdsByConvoId(queueKey));
       const completedRequestIds = new Set(
-        source === 'enqueue' ? receipts.map((receipt) => receipt.clientRequestId) : [],
+        source === 'enqueue' ? visibleReceipts.map((receipt) => receipt.clientRequestId) : [],
       );
       const nextPending = previousPending.filter((id) => !completedRequestIds.has(id));
       const settledByRequestId = new Map(
         previousSettled.map((receipt) => [receipt.clientRequestId, receipt]),
       );
-      for (const receipt of receipts) {
+      for (const receipt of visibleReceipts) {
         const existing = settledByRequestId.get(receipt.clientRequestId);
         const settled = mergeSettledQueuedTurnEvidence(existing, receipt, source);
         if (settled == null) {
@@ -146,7 +152,7 @@ export default function useQueuedTurnReceipts({
       }
       /** The receipt list is the durable steer-to-turn mapping: whatever FINAL
        *  this pane missed, a promoted turn retires its steer's local copies. */
-      const promotedIds = ownedPromotedSteerIds(receipts);
+      const promotedIds = ownedPromotedSteerIds(visibleReceipts);
       if (promotedIds.length > 0) {
         jotaiStore.set(appliedSteerIdsByConvoId(queueKey), (prev) =>
           appendAppliedSteerIds(prev, promotedIds),
@@ -159,7 +165,7 @@ export default function useQueuedTurnReceipts({
         jotaiStore.set(queuedMessagesByConvoId(queueKey), (previous) =>
           reconcileServerQueuedTurns(
             withoutPromotedSteers(previous, promotedIds),
-            receipts,
+            visibleReceipts,
             terminalForReconciliation,
             source === 'snapshot',
             fileMap,

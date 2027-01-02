@@ -448,7 +448,7 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
   const resendQueued = useCallback(
     (message: QueuedMessage, options?: { sendUnchecked?: boolean }) => {
       const item = releaseRefused(message, options?.sendUnchecked);
-      if (!duringRunActive) {
+      if (!duringRunActive || item.server != null) {
         updateQueuedMessage(item.id, () => item);
         sendQueuedNow(item);
         return;

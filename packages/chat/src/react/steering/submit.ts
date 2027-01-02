@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react';
 import { v4 } from 'uuid';
+import { useStore } from 'jotai';
 import type { TMessage, CodeApprovalMode } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
 import type {
@@ -23,6 +24,7 @@ import {
   createSteerDispatch,
   supportsGenerationProtocolV2,
 } from '../../core';
+import { suppressedSteerQueuedTurnIdsByConvoId } from '../steer/queue';
 import { useSteerRehome } from './useSteerCancel';
 import useSteerConvert from './useSteerConvert';
 import { useSteerHost } from '../steer/host';
@@ -66,6 +68,7 @@ export default function useSubmitSteer({
   codeApprovalMode?: CodeApprovalMode;
 }): SubmitSteer {
   const host = useSteerHost();
+  const jotaiStore = useStore();
   const localize = host.useLocalize();
   const notify = host.useNotify();
   const convertSteersToQueued = useSteerConvert();
@@ -220,6 +223,17 @@ export default function useSubmitSteer({
           restoreRejectedSteer();
         }
       };
+      const unsuppressQueuedTurn = () => {
+        if (queuedTurnId == null) return;
+        jotaiStore.set(suppressedSteerQueuedTurnIdsByConvoId(conversationId), (prev) =>
+          prev.filter((id) => id !== queuedTurnId),
+        );
+      };
+      if (queuedTurnId != null) {
+        jotaiStore.set(suppressedSteerQueuedTurnIdsByConvoId(conversationId), (prev) =>
+          prev.includes(queuedTurnId) ? prev : [...prev, queuedTurnId],
+        );
+      }
       if (steerOrigin != null) {
         registerQueuedOrigin(steerOrigin);
       }
@@ -245,15 +259,16 @@ export default function useSubmitSteer({
               ...(codeApprovalMode != null && { codeApprovalMode }),
             }),
             ...(queuedTurnId != null && { queuedTurnId }),
+            ...(opts?.sendUnchecked === true && { sendUnchecked: true }),
             generationCreatedAt: targetGenerationCreatedAt,
           },
           {
             onSuccess: (response) => {
               try {
                 if (queuedTurnId != null && response.queuedTurnHandled !== true) {
-                  void cancelQueuedTurn({ conversationId, queuedTurnId }).catch(() =>
-                    cancelQueuedTurn({ conversationId, queuedTurnId }).catch(() => undefined),
-                  );
+                  void cancelQueuedTurn({ conversationId, queuedTurnId })
+                    .catch(() => cancelQueuedTurn({ conversationId, queuedTurnId }))
+                    .catch(() => unsuppressQueuedTurn());
                 }
                 /** The server's own record of this steer, as every later state names it. */
                 const accepted = (extra?: Partial<PendingSteer>) =>
@@ -360,6 +375,7 @@ export default function useSubmitSteer({
             },
             onError: (error) => {
               try {
+                unsuppressQueuedTurn();
                 clearPendingSteerCancel(conversationId, localId);
                 if (isSteerAcceptedOrSettled(conversationId, localId)) {
                   replaceSteerChip(conversationId, localId, null);
@@ -368,36 +384,18 @@ export default function useSubmitSteer({
                 const originStillVisible = visibleConversationRef.current === conversationId;
                 const route = routeSteerFailure(error, generationProtocolVersion);
                 const refusal = readPluginRefusalError(error);
-                if (queuedTurnId != null) {
-                  replaceSteerChip(conversationId, localId, null);
+                const serverBacked = queuedTurnId != null;
+                if (serverBacked) {
                   const code = getSteerErrorCode(error);
-                  const origin = opts?.queuedOrigin;
-                  if (
-                    code !== 'QUEUED_TURN_ALREADY_HANDLED' &&
-                    code !== 'QUEUED_TURN_NOT_FOUND' &&
-                    origin != null
-                  ) {
-                    const server = origin.item.server;
-                    restoreQueued(
-                      route === 'uncertain' && server != null
-                        ? {
-                            ...origin,
-                            item: {
-                              ...origin.item,
-                              server: {
-                                ...server,
-                                status: 'uncertain',
-                                uncertainSince: Date.now(),
-                              },
-                            },
-                          }
-                        : origin,
-                    );
-                    if (route === 'send-when-idle' || route === 'requeue') {
-                      notify({ message: localize('com_ui_steer_paused_queued'), status: 'info' });
-                    }
+                  if (code === 'QUEUED_TURN_ALREADY_HANDLED' || code === 'QUEUED_TURN_NOT_FOUND') {
+                    replaceSteerChip(conversationId, localId, null);
+                    return;
                   }
-                  return;
+                  if (code === 'QUEUED_TURN_BUSY') {
+                    replaceSteerChip(conversationId, localId, null);
+                    restoreRejectedSteer();
+                    return;
+                  }
                 }
                 if (route === 'send-after-run') {
                   // The run finished before the steer landed. While the final SSE
@@ -408,7 +406,7 @@ export default function useSubmitSteer({
                   // falls back to the queue too: the chip is already gone, so
                   // dropping the text here would lose it silently.
                   replaceSteerChip(conversationId, localId, null);
-                  if (!originStillVisible || isSubmittingRef.current) {
+                  if (serverBacked || !originStillVisible || isSubmittingRef.current) {
                     restoreRejectedSteer();
                     return;
                   }
@@ -422,7 +420,7 @@ export default function useSubmitSteer({
                   // queueing then has nothing left to drain it, so mirror the
                   // NO_ACTIVE_RUN fallback and send once submission settled:
                   // queueing the refusal instead of dropping the text.
-                  if (originStillVisible && !isSubmittingRef.current) {
+                  if (!serverBacked && originStillVisible && !isSubmittingRef.current) {
                     sendOrRestore();
                     return;
                   }
@@ -444,6 +442,30 @@ export default function useSubmitSteer({
                     message: localize('com_ui_steer_paused_queued'),
                     status: 'info',
                   });
+                  return;
+                }
+                if (serverBacked) {
+                  replaceSteerChip(conversationId, localId, null);
+                  const origin = opts?.queuedOrigin;
+                  if (origin != null) {
+                    const server = origin.item.server;
+                    if (route === 'uncertain' && server != null) {
+                      restoreQueued({
+                        ...origin,
+                        item: {
+                          ...origin.item,
+                          server: { ...server, status: 'uncertain', uncertainSince: Date.now() },
+                        },
+                      });
+                    } else if (refusal != null) {
+                      restoreQueued({ ...origin, item: { ...origin.item, refusal } });
+                    } else {
+                      restoreQueued(origin);
+                    }
+                  }
+                  if (route === 'failed' && refusal == null) {
+                    notify({ message: localize('com_ui_steer_failed_inline'), status: 'error' });
+                  }
                   return;
                 }
                 // A concrete origin 4xx proves the steer was rejected and keeps
@@ -472,6 +494,7 @@ export default function useSubmitSteer({
     [
       hasRealConvoId,
       conversationId,
+      jotaiStore,
       upsertSteerChip,
       replaceSteerChip,
       acknowledgeSteer,

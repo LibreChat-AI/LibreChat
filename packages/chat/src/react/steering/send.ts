@@ -126,6 +126,7 @@ export default function useQueuedSend({
             ...(opts?.preempt === true && { preempt: true }),
             queuedOrigin: origin,
             ...(queuedTurnId != null && { queuedTurnId }),
+            ...(taken.sendUnchecked === true && { sendUnchecked: true }),
           },
         );
         if (!consumed) {
