@@ -165,8 +165,7 @@ jest.mock('@librechat/api', () => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
-  encryptV3: jest.requireActual('@librechat/data-schemas').encryptV3,
-  decryptV3: jest.requireActual('@librechat/data-schemas').decryptV3,
+  ...jest.requireActual('@librechat/data-schemas'),
   getTenantId: jest.fn(),
   tenantStorage: {
     run: jest.fn((store, fn) => fn()),

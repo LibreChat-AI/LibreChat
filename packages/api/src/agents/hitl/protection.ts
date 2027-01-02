@@ -73,6 +73,7 @@ import { getRunRefusal } from '~/stream/admission';
 import { isSkillPrimeMessage } from '../skills';
 
 const GENERIC_RESUME_ERROR = 'Resume failed';
+export const PAUSE_SAVE_ERROR = 'The reply could not be saved while it was waiting for your answer';
 
 interface ResumeToolCall {
   readonly id?: string;

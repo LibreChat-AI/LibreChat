@@ -326,6 +326,7 @@ jest.mock('@librechat/api', () => ({
   getUserFacingGenerationError: (...args) =>
     jest.requireActual('@librechat/api').getUserFacingGenerationError(...args),
   markChatSentence: (...args) => jest.requireActual('@librechat/api').markChatSentence(...args),
+  PAUSE_SAVE_ERROR: jest.requireActual('@librechat/api').PAUSE_SAVE_ERROR,
   stampPreliminaryPrivateTextMessage: (_req, message) => message,
   getSteerRecoveryFailure: jest.requireActual(
     '../../../../../packages/api/src/stream/SteerRecovery',
@@ -4305,7 +4306,10 @@ describe('ResumableAgentController resume metadata', () => {
     expect(failArgs).toEqual([
       'conversation-123',
       'action-paused-save-fails',
-      JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
+      JSON.stringify({
+        type: 'host_error',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
       1000,
     ]);
     expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();
@@ -4373,7 +4377,10 @@ describe('ResumableAgentController resume metadata', () => {
     expect(failArgs).toEqual([
       'conversation-123',
       'action-paused-save-raw-error',
-      JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
+      JSON.stringify({
+        type: 'host_error',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
       1000,
     ]);
     expect(failArgs[2]).not.toContain('ECONNREFUSED');
@@ -4439,7 +4446,10 @@ describe('ResumableAgentController resume metadata', () => {
     expect(failArgs).toEqual([
       'conversation-123',
       'action-normal-user-falsy',
-      JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
+      JSON.stringify({
+        type: 'host_error',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
       1000,
     ]);
     expect(mockSaveMessage).toHaveBeenCalledTimes(1);
@@ -4512,7 +4522,10 @@ describe('ResumableAgentController resume metadata', () => {
     expect(failArgs).toEqual([
       'conversation-123',
       'action-base-client-retry-falsy',
-      JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
+      JSON.stringify({
+        type: 'host_error',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
       1000,
     ]);
     expect(mockSaveMessage).not.toHaveBeenCalled();
@@ -4632,7 +4645,10 @@ describe('ResumableAgentController resume metadata', () => {
     expect(failArgs).toEqual([
       'conversation-123',
       'action-replaced-before-pause-save',
-      JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
+      JSON.stringify({
+        type: 'host_error',
+        message: 'The reply could not be saved while it was waiting for your answer',
+      }),
       1000,
     ]);
     expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();

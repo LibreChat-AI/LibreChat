@@ -50,6 +50,7 @@ const {
   stampToolInputs,
   getUserFacingResumeError,
   markChatSentence,
+  PAUSE_SAVE_ERROR,
   decrementPendingRequest,
   checkAndIncrementPendingRequest,
   isSteerPreemptSupported,
@@ -2075,7 +2076,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
                 (await GenerationJobManager.failPausePersistence(
                   streamId,
                   pauseActionId,
-                  markChatSentence('Pause persistence failed'),
+                  markChatSentence(PAUSE_SAVE_ERROR),
                   pauseCreatedAt,
                   ...execution.provider,
                 )) === true;

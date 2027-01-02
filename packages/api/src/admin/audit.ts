@@ -61,6 +61,14 @@ export function getAuditActor(
   return { type: 'user', id: userId, name: user.name || user.username || user.email || userId };
 }
 
+/** Thrown when a fail-closed audit write cannot be recorded. Its message is fixed for callers. */
+export class AuditEntryError extends Error {
+  constructor() {
+    super('Failed to record audit entry');
+    this.name = 'AuditEntryError';
+  }
+}
+
 /**
  * Builds the audit writer shared by the admin handler factories. The caller is
  * the actor and the request supplies forensic context; `tenantId` defaults to
@@ -71,14 +79,6 @@ export function getAuditActor(
  * mutation stands. With `failClosed`, the write error propagates so the
  * handler's catch turns it into a 5xx.
  */
-/** Thrown when a fail-closed audit write cannot be recorded. Its message is fixed for callers. */
-export class AuditEntryError extends Error {
-  constructor() {
-    super('Failed to record audit entry');
-    this.name = 'AuditEntryError';
-  }
-}
-
 export function createAdminAuditEmitter(options: {
   recordAuditEntry?: RecordAuditEntry;
   failClosed?: boolean;

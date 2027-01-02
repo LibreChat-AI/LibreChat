@@ -5893,7 +5893,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockGenerationJobManager.failPausePersistence).toHaveBeenCalledWith(
         CONVO_ID,
         NEXT_ACTION_ID,
-        JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
+        JSON.stringify({
+          type: 'host_error',
+          message: 'The reply could not be saved while it was waiting for your answer',
+        }),
         1000,
       );
       expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();
@@ -5956,7 +5959,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockGenerationJobManager.failPausePersistence).toHaveBeenCalledWith(
         CONVO_ID,
         NEXT_ACTION_ID,
-        JSON.stringify({ type: 'host_error', message: 'Pause persistence failed' }),
+        JSON.stringify({
+          type: 'host_error',
+          message: 'The reply could not be saved while it was waiting for your answer',
+        }),
         1000,
       );
       expect(mockGenerationJobManager.approvals.finishPausePersistence).not.toHaveBeenCalled();
