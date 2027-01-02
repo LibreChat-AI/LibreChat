@@ -620,29 +620,44 @@ const alertFills = {
   success: 'bg-status-success/15 hover:bg-status-success/21 hover:active:bg-status-success/25',
 };
 
+const alertGhost = {
+  error:
+    'hover:bg-status-error/15 active:bg-status-error/25 hover:active:bg-status-error/25 focus-visible:bg-status-error/15 focus-visible:ring-status-error focus-visible:ring-offset-0 hover:text-[color:color-mix(in_srgb,rgb(var(--status-error))_62%,rgb(var(--text-primary)))] focus-visible:text-[color:color-mix(in_srgb,rgb(var(--status-error))_62%,rgb(var(--text-primary)))]',
+  warning:
+    'hover:bg-status-warning/15 active:bg-status-warning/25 hover:active:bg-status-warning/25 focus-visible:bg-status-warning/15 focus-visible:ring-status-warning focus-visible:ring-offset-0 hover:text-[color:color-mix(in_srgb,rgb(var(--status-warning))_62%,rgb(var(--text-primary)))] focus-visible:text-[color:color-mix(in_srgb,rgb(var(--status-warning))_62%,rgb(var(--text-primary)))]',
+  info: 'hover:bg-status-info/15 active:bg-status-info/25 hover:active:bg-status-info/25 focus-visible:bg-status-info/15 focus-visible:ring-status-info focus-visible:ring-offset-0 hover:text-[color:color-mix(in_srgb,rgb(var(--status-info))_62%,rgb(var(--text-primary)))] focus-visible:text-[color:color-mix(in_srgb,rgb(var(--status-info))_62%,rgb(var(--text-primary)))]',
+  success:
+    'hover:bg-status-success/15 active:bg-status-success/25 hover:active:bg-status-success/25 focus-visible:bg-status-success/15 focus-visible:ring-status-success focus-visible:ring-offset-0 hover:text-[color:color-mix(in_srgb,rgb(var(--status-success))_62%,rgb(var(--text-primary)))] focus-visible:text-[color:color-mix(in_srgb,rgb(var(--status-success))_62%,rgb(var(--text-primary)))]',
+};
+
 const Button: React.ForwardRefExoticComponent<
   ButtonProps & React.RefAttributes<HTMLButtonElement>
 > = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant, size, shape, asChild = false, type = 'button', ...props }, ref) => {
     const tone = React.useContext(AlertTone);
+    const tinted = tone && tone !== 'neutral' && tone !== 'error-quiet' ? tone : null;
     const soft =
-      tone &&
-      tone !== 'neutral' &&
-      tone !== 'error-quiet' &&
+      tinted != null &&
       (variant === 'outline' ||
         variant === 'secondary' ||
         variant === 'alert-action' ||
         (variant === 'ghost' && (size === 'xs' || size === 'sm')));
+    const ghostIcon = tinted != null && variant === 'ghost' && size === 'icon-sm';
     const Comp = asChild ? Slot : 'button';
     return (
       <Comp
         type={asChild ? undefined : type}
         data-activity-card={variant === 'activity-card' || undefined}
         className={cn(
-          buttonVariants({ variant: soft ? null : variant, size: soft ? 'sm-touch' : size, shape }),
-          soft && alertFills[tone],
+          buttonVariants({
+            variant: soft || ghostIcon ? null : variant,
+            size: soft ? 'sm-touch' : size,
+            shape,
+          }),
+          soft && alertFills[tinted],
           soft &&
             'text-[color:color-mix(in_srgb,currentColor_62%,rgb(var(--text-primary)))] forced-colors:border',
+          ghostIcon && alertGhost[tinted],
           className,
         )}
         ref={ref}

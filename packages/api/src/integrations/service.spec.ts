@@ -424,7 +424,14 @@ describe('integration service', () => {
         createAccountRemoval(deps).recover(5),
       ]);
       expect(await accounts.get(user, account.id)).toBeNull();
-      expect(await accounts.hasNotice(user)).toBe(true);
+      const firstNotice = await svc.noticeId(user);
+      expect(firstNotice).toBeTruthy();
+      await accounts.notice(user, new Date(Date.now() + 60_000));
+      const newerNotice = await svc.noticeId(user);
+      expect(newerNotice).not.toBe(firstNotice);
+      expect(await svc.clearNotice(user, firstNotice!)).toBe(newerNotice);
+      expect(await svc.clearNotice(user, newerNotice!)).toBeNull();
+      expect(await accounts.hasNotice(user)).toBe(false);
       expect(await mongoose.models.Token.exists({ userId: user })).toBeNull();
     }));
 
@@ -665,5 +672,65 @@ describe('integration service', () => {
       expect(await accounts.readToken(user, erin.id)).toBeNull();
       expect(await accounts.get(user, finn.id)).toMatchObject({ defaults: { pulls: true } });
       expect(await svc.disconnect(user, erin.id, gh)).toBeNull();
+    }));
+
+  it('revokes only the token for a cross-tenant active peer, and the grant once expired', async () => {
+    const github = fakeGitHub({ sam: { id: 502, login: 'sam' } });
+    const svc = service(github);
+    const [user, peer] = [userId(), userId()];
+    const { account } = await inTenant(() => signIn(svc, user, 'sam', ['pulls']));
+    const other = await tenantStorage.run({ tenantId: 'tenant-b' }, async () => {
+      const started = await svc.authorizationUrl({ id: peer, tenantId: 'tenant-b' }, gh, {
+        features: ['pulls'],
+      });
+      return svc.complete(
+        svc.verifyState(new URL(started!.url).searchParams.get('state')!)!,
+        'sam',
+        gh,
+      );
+    });
+    expect(await inTenant(() => accounts.shared(account))).toBe(true);
+    await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+      accounts.update(peer, other.id, { status: 'expired', reason: 'invalid_grant' }),
+    );
+    expect(await inTenant(() => svc.disconnect(user, account.id, gh))).toEqual({ revoked: true });
+    expect(github.calls.find((c) => c.method === 'DELETE')?.url).toBe(
+      'https://api.github.com/applications/client-1/grant',
+    );
+  });
+
+  it('reports a mismatch when reconnecting while signed in to GitHub as someone else', () =>
+    inTenant(async () => {
+      const github = fakeGitHub({
+        octo: { id: 101, login: 'octo-dev' },
+        mona: { id: 102, login: 'mona-lisa' },
+      });
+      const svc = service(github);
+      const user = userId();
+      const { account } = await signIn(svc, user, 'octo', ['pulls']);
+      await expect(signIn(svc, user, 'mona', ['pulls'], gh, account.id)).rejects.toMatchObject({
+        code: 'account_mismatch',
+        accountId: account.id,
+      });
+      expect(github.calls.find((c) => c.method === 'DELETE')?.url).toBe(
+        'https://api.github.com/applications/client-1/token',
+      );
+      expect((await accounts.list(user)).map((a) => a.account.login)).toEqual(['octo-dev']);
+    }));
+
+  it('keeps a refreshable GitHub App peer active when its access token has expired', () =>
+    inTenant(async () => {
+      let time = Date.now();
+      const github = fakeGitHub({ sam: { id: 503, login: 'sam' } });
+      const svc = service(github, () => time);
+      const [user, peer] = [userId(), userId()];
+      const { account } = await signIn(svc, user, 'sam', ['pulls'], app);
+      const { account: other } = await signIn(svc, peer, 'sam', ['pulls'], app);
+      time += 60_000;
+      expect(await svc.disconnect(user, account.id, app)).toEqual({ revoked: true });
+      expect(github.calls.find((c) => c.method === 'DELETE')?.url).toBe(
+        'https://api.github.com/applications/app-1/token',
+      );
+      expect(await svc.token(peer, other.id, app)).toMatchObject({ ok: true });
     }));
 });

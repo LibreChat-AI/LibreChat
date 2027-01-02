@@ -37,6 +37,7 @@ export interface ErrorCardProps {
   action?: ErrorCardAction;
   actions?: ReactNode;
   onDismiss?: () => void;
+  dismissBusy?: boolean;
   className?: string;
 }
 
@@ -99,6 +100,7 @@ export function ErrorCard({
   quiet,
   manualRetryFailed,
   onDismiss,
+  dismissBusy,
   className,
 }: ErrorCardProps): ReactElement {
   const localize = useLocalize();
@@ -121,7 +123,15 @@ export function ErrorCard({
             description={dismiss}
             aria-label={dismiss}
             render={
-              <Button type="button" variant="ghost" size="icon-sm" onClick={onDismiss}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={cn(dismissBusy && 'pointer-events-none opacity-50')}
+                aria-disabled={dismissBusy || undefined}
+                aria-busy={dismissBusy || undefined}
+                onClick={(event) => (dismissBusy ? event.preventDefault() : onDismiss())}
+              >
                 <X className="size-4" aria-hidden="true" />
               </Button>
             }

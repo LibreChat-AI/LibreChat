@@ -27,7 +27,22 @@ import { isHeld } from './Follow';
 import Confirm from './Confirm';
 import { Paused } from './Item';
 
-type SignInError = 'com_ui_pr_account_connect_error' | 'com_ui_pr_account_popup_blocked';
+export type SignInError =
+  | 'com_ui_pr_account_connect_error'
+  | 'com_ui_pr_account_popup_blocked'
+  | 'com_ui_oauth_error_account_mismatch';
+
+export function signInErrorText(
+  localize: ReturnType<typeof useLocalize>,
+  error: SignInError,
+  account?: IntegrationAccountView,
+): string {
+  if (error !== 'com_ui_oauth_error_account_mismatch') return localize(error);
+  const expected = account?.account.login ?? account?.account.name;
+  return expected
+    ? localize('com_ui_oauth_error_account_mismatch_named', { 0: expected })
+    : localize('com_ui_oauth_error_account_mismatch');
+}
 
 const STATUS: Record<Exclude<IntegrationAccountView['status'], 'active'>, TranslationKeys> = {
   expired: 'com_ui_integrations_sign_in_expired',
@@ -159,6 +174,8 @@ export function useIntegrationSignIn(onConnected?: () => void) {
               } else if (result.error === 'access_denied') {
                 popup.close();
                 setTarget(null);
+              } else if (result.error === 'account_mismatch') {
+                setError('com_ui_oauth_error_account_mismatch');
               } else setError('com_ui_pr_account_connect_error');
             });
             const timer = setInterval(() => {
@@ -322,7 +339,7 @@ export function AccountRow(props: RowProps) {
     );
   else if (!active) action = <Reconnect account={account} features={again} signIn={signIn} />;
   let message: string | undefined;
-  if (forAccount && signIn.error) message = localize(signIn.error);
+  if (forAccount && signIn.error) message = signInErrorText(localize, signIn.error, account);
   else if (create.isError) message = localize('com_ui_events_error');
   const status =
     forAccount && !signIn.error && signIn.waiting ? localize('com_ui_github_waiting') : undefined;

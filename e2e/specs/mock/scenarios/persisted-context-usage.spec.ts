@@ -168,8 +168,11 @@ test.describe('persisted context usage', () => {
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('message-turn-usage')).toBeHidden();
       await page.locator('#export-menu-button:visible, #header-menu-button:visible').click();
-      const infoItem = page.getByTestId('conversation-info-menu-item');
+      const headerMenu = page.getByRole('menu');
+      const infoItem = headerMenu.getByTestId('conversation-info-menu-item');
       await expect(infoItem).toBeVisible();
+      /** The menu takes the focus once it is open. A key pressed on a row before that is lost. */
+      await expect(headerMenu).toBeFocused();
       await infoItem.press('Enter');
       const info = page.getByRole('dialog', { name: 'Conversation info' });
       await expect(info.getByText(conversationId, { exact: true })).toBeVisible();

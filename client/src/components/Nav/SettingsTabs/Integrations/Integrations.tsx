@@ -31,18 +31,21 @@ import {
   useGetStartupConfig,
   usePullRequestConnectionQuery,
 } from '~/data-provider';
+import ConnectedAccounts, {
+  focusLost,
+  PROVIDERS,
+} from '~/components/Nav/Settings/ConnectedAccounts';
 import {
   useDiscordApplications,
   useDiscordServerless,
 } from '~/components/Channels/discord/queries';
-import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
+import { signInUse, accountName, signInErrorText, useIntegrationSignIn } from './Accounts';
 import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
 import LangfuseConnection, { LangfuseTile, getListStatus } from './LangfuseConnection';
 import { joinFailures, retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
-import { signInUse, accountName, useIntegrationSignIn } from './Accounts';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { useLinksSummary } from '~/components/Channels/links/queries';
 import DiscordSettings from '~/components/Channels/discord/Settings';
@@ -136,6 +139,7 @@ export default function Integrations() {
   const signIn = useBackgroundSignInQuery(user?.provider === 'openid');
   const [request, setRequest] = useAtom(eventConnectionsDialogAtom);
   const [open, setOpen] = useState<Key | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const langfuseRef = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<Key, HTMLButtonElement | null>());
 
@@ -429,7 +433,13 @@ export default function Integrations() {
   const pullFailed = pullFailure != null;
   const visible = entries.filter(({ key }) => {
     if (key === 'github') {
-      if (githubAccounts.length || named('github').length || githubGrant) return true;
+      if (
+        githubAccounts.length ||
+        named('github').length ||
+        githubGrant ||
+        integrations.data?.cleanupFailed
+      )
+        return true;
       if (integrations.isInitialLoading || (accountsFailed && !integrations.data)) return false;
       if (signsIn || (canList && githubOffered)) return true;
     }
@@ -538,6 +548,23 @@ export default function Integrations() {
       setOpen(null);
     }
   };
+  const openMissing = open != null && !entries.some((entry) => entry.key === open);
+  useEffect(() => {
+    if (openMissing) setOpen(null);
+  }, [openMissing]);
+  const prevOpen = useRef<Key | null>(null);
+  useEffect(() => {
+    const previous = prevOpen.current;
+    prevOpen.current = open;
+    if (previous == null || open != null) return;
+    if (triggers.current.get(previous)?.isConnected) return;
+    const fallback =
+      containerRef.current?.closest<HTMLElement>('[role="tabpanel"], [role="dialog"]') ??
+      containerRef.current;
+    setTimeout(() => {
+      if (focusLost(fallback)) fallback?.focus();
+    }, 0);
+  }, [open]);
 
   /** Keep the retry action alongside any usable results. */
   const linkStatus = !hasSlackLinks && !hasDiscordLinks && accounts;
@@ -569,7 +596,7 @@ export default function Integrations() {
 
   if (visible.length === 0 && open == null) {
     return (
-      <div className="flex flex-col gap-4">
+      <div ref={containerRef} tabIndex={-1} className="flex flex-col gap-4 focus:outline-hidden">
         {linkStatus}
         {failed ||
           (loading ? (
@@ -588,10 +615,22 @@ export default function Integrations() {
   }
 
   return (
-    <div className="flex flex-col gap-4 max-md:pe-1">
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      className="flex flex-col gap-4 focus:outline-hidden max-md:pe-1"
+    >
       {linkStatus}
       {failed}
-      {reconnect.error && <ErrorCard message={localize(reconnect.error)} />}
+      {reconnect.error && (
+        <ErrorCard
+          message={signInErrorText(
+            localize,
+            reconnect.error,
+            githubAccounts.find((one) => one.id === reconnect.target),
+          )}
+        />
+      )}
       {[
         ...group('connected', localize('com_ui_integrations_connected'), connected),
         ...group(

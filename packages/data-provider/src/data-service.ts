@@ -2298,6 +2298,20 @@ export function disconnectIntegration(id: string): Promise<TIntegrationDisconnec
   return request.delete(endpoints.integrationAccount(id));
 }
 
+export function clearIntegrationNotice(
+  id?: string,
+): Promise<{ cleanupFailed?: boolean; cleanupNotice?: string } | void> {
+  return request.delete(endpoints.integrationNotice(id));
+}
+
+export async function getIntegrationMismatch(flow: string): Promise<{ expected?: string }> {
+  const data = await request.get<{ expected?: string } | string>(
+    endpoints.integrationMismatch(flow),
+    { withCredentials: true },
+  );
+  return typeof data === 'object' && data != null ? data : {};
+}
+
 export function getPrompt(id: string): Promise<{ prompt: t.TPrompt }> {
   return request.get(endpoints.getPrompt(id));
 }
