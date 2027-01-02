@@ -123,16 +123,25 @@ describe('Recents', () => {
 
   it('has no heading over nothing when every chat is pinned', async () => {
     const pinned = [chat(1, { pinned: true }), chat(2, { pinned: true })];
-    mockList.mockReset().mockImplementation(async (params: ConversationListParams = {}) => ({
-      conversations: pinned,
-      nextCursor: params.pinned ? null : 'more',
-    }));
+    answer(() => pinned, pinned);
     mount();
 
     expect(await screen.findByText('Chat 1')).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.queryByRole('region', { name: 'Recents' })).not.toBeInTheDocument(),
     );
+  });
+
+  it('still leads to older chats when only pinned ones were loaded', async () => {
+    const pinned = [chat(1, { pinned: true }), chat(2, { pinned: true })];
+    mockList.mockReset().mockImplementation(async (params: ConversationListParams = {}) => ({
+      conversations: pinned,
+      nextCursor: params.pinned ? null : 'more',
+    }));
+    mount();
+
+    expect(await screen.findByRole('link', { name: 'View all' })).toBeInTheDocument();
+    expect(titles()).toHaveLength(0);
   });
 
   it('asks a filter to the end before it says that no chat matches', async () => {

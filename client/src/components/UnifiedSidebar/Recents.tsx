@@ -164,8 +164,8 @@ function Recents() {
     });
   };
 
-  /** Without a row there is nothing to head, unless a filter is what hides them. */
-  const isHidden = !isPending && !failure && isEmpty && !isNarrowed;
+  /** Without a row there is nothing to head, unless a filter hides them or older ones are left. */
+  const isHidden = !isPending && !failure && isEmpty && !isNarrowed && !hasMore;
 
   return (
     <div data-sidebar-recents="" className="flex flex-col">
