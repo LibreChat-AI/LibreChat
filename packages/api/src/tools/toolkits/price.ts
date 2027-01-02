@@ -32,6 +32,12 @@ export interface Order {
   references: number;
 }
 
+const firstGeneration = new Map([
+  ['gpt-image-1', { text: 5, image: 10, output: 40, cache: 0.25 }],
+  ['gpt-image-1-mini', { text: 2, image: 2.5, output: 8, cache: 0.1 }],
+  ['gpt-image-1.5', { text: 5, image: 8, output: 32, cache: 0.25 }],
+]);
+
 // https://developers.openai.com/api/docs/guides/image-generation/#calculating-costs
 function outputTokens(model: string, quality: string, size: string) {
   const tier = ['low', 'medium', 'high', 'xhigh', 'max'].indexOf(quality);
@@ -75,9 +81,8 @@ export function imagePrice(
   endpoints?: Partial<TEndpoint>[],
 ): Price {
   const model = order.model.replace(/^(azure|openai)\//, '').replace(/-\d{4}-\d{2}-\d{2}$/, '');
-  const mini = model === 'gpt-image-1-mini';
-  const legacy = model === 'gpt-image-1.5';
-  const known = mini || legacy || /^gpt-image-2(?:\.[56]-(flare|sunburst))?$/.test(model);
+  const legacy = firstGeneration.get(model);
+  const known = legacy != null || /^gpt-image-2(?:\.[56]-(flare|sunburst))?$/.test(model);
   const address = baseUrl.replace(/\/$/, '');
   const matches = (endpoints ?? []).filter(
     (e) => extractBaseURL(extractEnvVariable(e.baseURL ?? ''))?.replace(/\/$/, '') === address,
@@ -104,19 +109,23 @@ export function imagePrice(
   const free = rates.length > 0 && !paid.length;
   const exact = paid.find((entry) => entry.exact)?.exact;
   const admin = exact ?? (!known ? paid.find((entry) => entry.fallback)?.fallback : undefined);
-  const text = Math.abs(admin?.prompt ?? (mini ? 2 : 5));
-  const image = Math.abs(admin?.prompt ?? (mini ? 2.5 : 8));
-  const cache = mini ? 0.1 : 0.25;
+  const text = Math.abs(admin?.prompt ?? legacy?.text ?? 5);
+  const image = Math.abs(admin?.prompt ?? legacy?.image ?? 8);
+  const cache = legacy?.cache ?? 0.25;
   const read = Math.abs(admin?.cacheRead ?? text * cache);
   const cachedImage = admin ? read : image * cache;
-  const standard = legacy ? 32 : 30;
-  const output = Math.abs(admin?.completion ?? (mini ? 8 : standard));
+  const output = Math.abs(admin?.completion ?? legacy?.output ?? 30);
+  const textOutput = !admin && model === 'gpt-image-1.5' ? 10 : output;
   const priced = known || admin != null;
 
   function picture(quality = order.quality, size = order.size) {
     const tokens = outputTokens(model, quality, size);
     const cost = tokens * output;
-    return !admin && (legacy || mini) ? Math.round(cost / 1000) * 1000 : cost;
+    if (admin || !legacy) return cost;
+    // The published high tier differs from rounding the output token cost.
+    if (model === 'gpt-image-1' && quality !== 'low' && quality !== 'medium')
+      return size === '1024x1024' ? 167000 : 250000;
+    return Math.round(cost / 1000) * 1000;
   }
 
   function estimate(quality = order.quality) {
@@ -183,7 +192,7 @@ export function imagePrice(
     const result = generated
       ? completion(
           generated * fraction,
-          ((generated - textOut) * output + textOut * (legacy && !admin ? 10 : output)) * fraction,
+          ((generated - textOut) * output + textOut * textOutput) * fraction,
         )
       : completion(delivered, delivered * picture(answer.quality, answer.size));
     return total

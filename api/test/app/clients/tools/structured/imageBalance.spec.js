@@ -83,9 +83,9 @@ function generate(options = {}, signal, fields) {
   });
 }
 
-async function expectCost(amount) {
+async function expectCost(amount, recorded = amount) {
   const rows = await mongoose.models.Transaction.find({ user });
-  expect(rows.reduce((sum, row) => sum - row.tokenValue, 0)).toBe(amount);
+  expect(rows.reduce((sum, row) => sum - row.tokenValue, 0)).toBe(recorded);
   expect(
     await mongoose.models.Balance.findOne({ user }).select('+reservedCredits').lean(),
   ).toMatchObject({
@@ -94,10 +94,14 @@ async function expectCost(amount) {
   });
 }
 
-it('records input and output usage for a stored image', async () => {
+it.each([
+  ['gpt-image-1.5', 33842],
+  ['gpt-image-1', 42290],
+])('records input and output usage for a stored %s image', async (model, cost) => {
+  process.env.IMAGE_GEN_OAI_MODEL = model;
   const [, artifact] = await generate();
   expect(artifact.file_ids).toHaveLength(1);
-  await expectCost(33842);
+  await expectCost(cost);
 });
 
 it('uses a gateway total for an edit of a stored picture', async () => {
@@ -267,13 +271,16 @@ it('settles the original hold when additional credits cannot be reserved', async
   }
 });
 
-it('delivers the stored picture when the transaction write fails', async () => {
-  const collMod = mongoose.models.Transaction.collection.name;
-  await mongoose.connection.db.command({ collMod, validator: { user: { $exists: false } } });
+it.each([
+  ['Transaction', { user: { $exists: false } }, 0],
+  ['Balance', { tokenCredits: 1000000 }, 33842],
+])('delivers the stored picture when the %s write fails', async (model, validator, recorded) => {
+  const collMod = mongoose.models[model].collection.name;
+  await mongoose.connection.db.command({ collMod, validator });
   try {
     const [, artifact] = await generate();
     expect(artifact.file_ids).toHaveLength(1);
-    await expectCost(0);
+    await expectCost(0, recorded);
   } finally {
     await mongoose.connection.db.command({ collMod, validator: {} });
   }
