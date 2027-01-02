@@ -23,11 +23,11 @@ import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { markdownElements, markdownPreviewElements } from '../elements';
 import { CodeBlockProvider } from '../../../react/parts/codeIndex';
 import { MessagePartsHostProvider } from '../../../react/host';
+import { SCHEME_OPTIONS, sandboxUrlTransform } from '../url';
 import { resetImageCaches } from '../../../core/dimensions';
 import { triggerDownload } from '../../../core/download';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import MarkdownErrorBoundary from '../Boundary';
-import { sandboxUrlTransform } from '../url';
 import MarkdownLite from '../Lite';
 
 beforeAll(initEnglish);
@@ -59,7 +59,11 @@ function drawSandboxLink(
     <MessagePartsHostProvider host={createMessagePartsHost(overrides)}>
       <ConversationFilesContext.Provider value={conversation}>
         <MediaContext.Provider value={{ filesByName: buildFilesByName(turnFiles) }}>
-          <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+          <ReactMarkdown
+            components={markdownElements}
+            urlTransform={sandboxUrlTransform}
+            remarkRehypeOptions={SCHEME_OPTIONS}
+          >
             {`[link text](${href})`}
           </ReactMarkdown>
         </MediaContext.Provider>
@@ -720,7 +724,11 @@ describe('markdown sandbox links', () => {
       >
         <ConversationFilesProvider messages={messages}>
           <MediaContext.Provider value={{ filesByName: buildFilesByName([]) }}>
-            <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+            <ReactMarkdown
+              components={markdownElements}
+              urlTransform={sandboxUrlTransform}
+              remarkRehypeOptions={SCHEME_OPTIONS}
+            >
               {'[earlier deck](/mnt/data/deck.pptx)'}
             </ReactMarkdown>
           </MediaContext.Provider>
@@ -740,7 +748,11 @@ describe('markdown sandbox links', () => {
     render(
       <MessagePartsHostProvider host={createMessagePartsHost()}>
         <MediaContext.Provider value={{ attachmentsByName: buildAttachmentsByName([chart]) }}>
-          <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+          <ReactMarkdown
+            components={markdownElements}
+            urlTransform={sandboxUrlTransform}
+            remarkRehypeOptions={SCHEME_OPTIONS}
+          >
             {'![Chart](sandbox:/mnt/data/chart.png)'}
           </ReactMarkdown>
         </MediaContext.Provider>
