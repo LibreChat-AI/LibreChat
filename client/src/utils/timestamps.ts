@@ -39,6 +39,17 @@ export function getTimestamp(key: string): number | null {
   return Number.isFinite(timestamp) ? timestamp : null;
 }
 
+/** A File Search choice lasts as long as the switch it was made with. */
+function removeFileSearchChoice(key: string): void {
+  if (
+    key.startsWith(LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_) &&
+    !key.endsWith(TIMESTAMP_SUFFIX)
+  ) {
+    const conversationId = key.slice(LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_.length);
+    localStorage.removeItem(`${FILE_SEARCH_CHOICE_PREFIX}${conversationId}`);
+  }
+}
+
 /**
  * Get a value from localStorage, checking if it has a valid timestamp
  * Returns null if the value is too old or has no timestamp
@@ -57,6 +68,7 @@ export function getTimestampedValue(key: string): string | null {
     // Value is too old, clean it up
     localStorage.removeItem(key);
     localStorage.removeItem(timestampKey);
+    removeFileSearchChoice(key);
     return null;
   }
 
@@ -124,13 +136,7 @@ export function cleanupTimestampedStorage(): void {
 
     keysToRemove.forEach((key) => {
       localStorage.removeItem(key);
-      if (
-        key.startsWith(LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_) &&
-        !key.endsWith(TIMESTAMP_SUFFIX)
-      ) {
-        const conversationId = key.slice(LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_.length);
-        localStorage.removeItem(`${FILE_SEARCH_CHOICE_PREFIX}${conversationId}`);
-      }
+      removeFileSearchChoice(key);
     });
   } catch (error) {
     console.error('Error during cleanup of timestamped storage:', error);

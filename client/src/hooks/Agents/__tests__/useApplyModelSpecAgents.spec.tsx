@@ -206,6 +206,23 @@ describe('useApplyAgentTemplate spec merge (#15277)', () => {
     expect(result.current.ephemeralAgent?.mcp).toEqual(['clickhouse']);
   });
 
+  it('leaves File Search unset after the send when nobody chose', () => {
+    const { result } = renderHook(() => useTemplateHarness(targetId), { wrapper: Wrapper });
+
+    act(() => {
+      result.current.applyAgentTemplate({
+        targetId,
+        sourceId: NEW_CONVO,
+        ephemeralAgent: {},
+        specName: 'test-spec',
+        startupConfig: specWithTools({ webSearch: true }),
+      });
+    });
+
+    expect(result.current.ephemeralAgent?.web_search).toBe(true);
+    expect(result.current.ephemeralAgent?.file_search).toBeUndefined();
+  });
+
   it("re-pins a hidden spec's capabilities rather than trusting what was submitted", () => {
     const { result } = renderHook(() => useTemplateHarness(targetId), { wrapper: Wrapper });
 

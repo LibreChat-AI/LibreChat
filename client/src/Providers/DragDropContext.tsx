@@ -6,6 +6,7 @@ import { useChatContext } from './ChatContext';
 interface DragDropContextValue {
   conversationId: string | null | undefined;
   agentId: string | null | undefined;
+  specName?: string | null;
   endpoint: string | null | undefined;
   endpointType?: EModelEndpoint | string | undefined;
   useResponsesApi?: boolean;
@@ -22,6 +23,7 @@ export function DragDropProvider({ children }: { children: React.ReactNode }) {
     () => ({
       conversationId: conversation?.conversationId,
       agentId: conversation?.agent_id,
+      specName: conversation?.spec,
       endpoint: conversation?.endpoint,
       endpointType: endpointType,
       useResponsesApi: useResponsesApi,
@@ -29,6 +31,7 @@ export function DragDropProvider({ children }: { children: React.ReactNode }) {
     [
       conversation?.conversationId,
       conversation?.agent_id,
+      conversation?.spec,
       conversation?.endpoint,
       useResponsesApi,
       endpointType,

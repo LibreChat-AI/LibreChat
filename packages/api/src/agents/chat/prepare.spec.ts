@@ -2,8 +2,13 @@ import { Readable } from 'stream';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels, logger } from '@librechat/data-schemas';
-import { AgentCapabilities, exhibitsConfigSchema, PermissionBits } from 'librechat-data-provider';
-import type { AppConfig } from '@librechat/data-schemas';
+import {
+  EModelEndpoint,
+  PermissionBits,
+  AgentCapabilities,
+  exhibitsConfigSchema,
+} from 'librechat-data-provider';
+import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
 import type { ChatAgentContext, ChatRunDeps, ChatRun } from './prepare';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunTrigger } from '~/agents/authority/trigger';
@@ -68,6 +73,8 @@ function setup({ strict = false }: { strict?: boolean } = {}) {
   const deps: ChatRunDeps = {
     db: {
       getConvo: jest.fn(note('conversation', null)),
+      getFiles: jest.fn(async () => []),
+      getMessages: jest.fn(async () => []),
       getUserById: jest.fn(note('skill states', null)),
       getRoleByName: jest.fn(note('projects role', null)),
       getProjectFiles: jest.fn(note('project files', [])),
@@ -76,6 +83,7 @@ function setup({ strict = false }: { strict?: boolean } = {}) {
       readScheduleRetryCodeEnvironmentDecision: jest.fn(async () => null),
       readAdmittedConvoCodeEnvironmentDecision: jest.fn(async () => null),
     },
+    rag: {},
     tools: {
       createArtifactToolEnd: () => jest.fn(async () => undefined),
       keptCalls: undefined,
@@ -155,6 +163,38 @@ const toolLoad = {
   tool_resources: undefined,
   codeExecutionContext: makeConfig(makeAgent(PRIMARY_ID)).codeExecutionContext,
 };
+
+describe('File Search in a chat without a saved agent', () => {
+  it.each<[string, boolean | undefined, string[]]>([
+    ['not chosen', undefined, ['file_search']],
+    ['switched off', false, []],
+  ])('is settled before the tools load: %s', async (_label, fileSearchToggle, tools) => {
+    const { run, deps, scope } = setup();
+    scope.config.endpoints!.agents!.capabilities = [AgentCapabilities.file_search];
+    scope.body.parentMessageId = 'first';
+    run.endpointOption.endpoint = EModelEndpoint.openAI;
+    deps.rag.url = 'http://rag.test';
+    deps.db.getMessages = async () => [{ messageId: 'first', files: [{ file_id: 'indexed' }] }];
+    jest
+      .mocked(deps.db.getFiles)
+      .mockResolvedValue([{ file_id: 'indexed', embedded: true } as IMongoFile]);
+    await prepareChatRun({ ...run, fileSearchToggle }, deps);
+    expect(jest.mocked(deps.initializeAgent).mock.calls[0][0].agent.tools ?? []).toEqual(tools);
+  });
+
+  it('asks the role before it reads a file', async () => {
+    const { run, deps, scope } = setup();
+    scope.config.endpoints!.agents!.capabilities = [AgentCapabilities.file_search];
+    scope.body.parentMessageId = 'first';
+    run.endpointOption.endpoint = EModelEndpoint.openAI;
+    deps.rag.url = 'http://rag.test';
+    const denied = { runCode: true, fileSearch: false, webSearch: true, skills: true };
+    jest.mocked(deps.resolveToolRoleGrants).mockResolvedValue(denied);
+    await prepareChatRun(run, deps);
+    expect(deps.db.getMessages).not.toHaveBeenCalled();
+    expect(deps.db.getFiles).not.toHaveBeenCalled();
+  });
+});
 
 describe('visuals in the answer of a chat run', () => {
   const event = (type: string, source: object) => ({

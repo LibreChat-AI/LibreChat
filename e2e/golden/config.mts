@@ -142,6 +142,7 @@ export function createConfig(
     bounded,
     personal,
     priced,
+    search,
     programs,
   }: Setup,
   runHost?: {
@@ -348,6 +349,7 @@ export function createConfig(
           'run_in_background',
           'skills',
           ...(labelled ? ['tool_intents'] : []),
+          ...(search ? ['file_search'] : []),
           ...(filtered || bounded ? ['memory'] : []),
           ...(code || personal ? ['execute_code'] : []),
           ...(personal ? ['stateful_code_sessions'] : []),

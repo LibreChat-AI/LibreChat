@@ -197,6 +197,7 @@ import { normalizeAdditionalInstructions } from '../systemParts';
 import { formatChatProjectInstructions } from '../../projects/context';
 import { getProjectFileOwner, markProjectFile } from '~/files/rag/owner';
 import { primeResources } from '../resources';
+import { setTurn } from '../chat/turn.helper';
 import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
 import { ContentFilterError } from '~/middleware/contentFilter';
@@ -3117,6 +3118,88 @@ describe('initializeAgent — attachment scoping', () => {
         db,
       ),
     ).resolves.toBeDefined();
+  });
+
+  it.each<[string, Partial<IMongoFile>, boolean, number]>([
+    ['are all indexed', {}, false, 0],
+    ['wait for their index', { embedded: false }, false, 1],
+    ['are needed for code too', {}, true, 1],
+  ])('reads files the turn has read only if they %s', async (_case, fields, code, reads) => {
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
+      filterFilesByEndpointRuntimeConfig: jest.Mock;
+    };
+    const file = {
+      file_id: 'report',
+      user: 'user-1',
+      filename: 'report.pdf',
+      filepath: '/uploads/report.pdf',
+      source: FileSources.local,
+      type: 'application/pdf',
+      bytes: 1,
+      context: FileContext.message_attachment,
+      embedded: true,
+      llmDeliveryPath: 'none',
+      metadata: { searchDestination: true },
+      ...fields,
+    } as IMongoFile;
+    const tools = [Tools.file_search, ...(code ? [Tools.execute_code] : [])];
+    const { agent, req, res, loadTools, db } = createMocks({
+      loadedToolDefinitions: tools.map((name) => ({ name })),
+    });
+    agent.tools = tools;
+    req.resolvedConversation = { conversationId: 'conv-1', files: [] };
+    setTurn(req, {
+      branchFiles: {
+        conversationId: 'conv-1',
+        parentMessageId: 'reply',
+        ids: ['report'],
+        records: [file],
+      },
+    });
+    mockExtractLibreChatParams.mockReturnValueOnce({
+      resendFiles: true,
+      modelOptions: { model: agent.model },
+    });
+    mockGetThreadData.mockImplementation(realUtils.getThreadData);
+    filterFilesByEndpointRuntimeConfig.mockImplementation((_config, { files }) => files ?? []);
+    primeResources.mockImplementationOnce(
+      jest.requireActual<typeof import('../resources')>('../resources').primeResources,
+    );
+    const getMessages = jest.fn(async () => [
+      { messageId: 'reply', files: [{ file_id: 'report' }] },
+    ]);
+    const getToolFilesByIds = jest.fn(async () => [file]);
+    const getDeferredProvisionFiles = jest.fn(async () => (file.embedded ? [] : [file]));
+    const { tool_resources, provisionState } = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        conversationId: 'conv-1',
+        parentMessageId: 'reply',
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        fileSearchAvailable: true,
+        codeEnvAvailable: code,
+      },
+      {
+        ...db,
+        getMessages,
+        getToolFilesByIds,
+        getDeferredProvisionFiles,
+        getFiles: jest.fn(async () => [file]),
+      },
+    );
+    const searched = file.embedded
+      ? tool_resources?.file_search?.files
+      : provisionState?.vectorDBFiles;
+    expect(searched).toEqual([expect.objectContaining({ file_id: 'report' })]);
+    expect(getMessages).toHaveBeenCalledTimes(code ? 1 : 0);
+    expect(getToolFilesByIds).toHaveBeenCalledTimes(code ? 1 : 0);
+    expect(getDeferredProvisionFiles).toHaveBeenCalledTimes(reads);
   });
 
   it.each([

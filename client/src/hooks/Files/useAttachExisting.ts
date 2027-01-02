@@ -10,6 +10,7 @@ import {
   isEphemeralAgentId,
   getEndpointFileConfig,
   defaultAgentCapabilities,
+  hasToolResourceDestination,
   fileConfig as defaultFileConfig,
 } from 'librechat-data-provider';
 import type {
@@ -19,7 +20,9 @@ import type {
   EndpointFileConfig,
 } from 'librechat-data-provider';
 import type { ExtendedFile, FileSetter } from '~/common';
+import { getFileSearchChoice, acceptFileSearchChoice } from '~/utils/choices';
 import { useAgentCapabilities, useGetAgentsConfig } from '~/hooks/Agents';
+import useFileSearchAccess from './useFileSearchAccess';
 import { useGetFileConfig } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
 import useLocalize from '~/hooks/useLocalize';
@@ -68,6 +71,9 @@ export default function useAttachExisting(context: AttachExistingContext): (file
   const { fileSearchEnabled } = useAgentCapabilities(
     agentsConfig?.capabilities ?? defaultAgentCapabilities,
   );
+
+  const canSearchFiles =
+    useFileSearchAccess(conversation?.agent_id, conversation?.spec) && fileSearchEnabled;
 
   return useCallback(
     (file: TFile) => {
@@ -156,15 +162,28 @@ export default function useAttachExisting(context: AttachExistingContext): (file
         }
       }
 
-      /* An embedded file is unreadable unless file search is on, so attaching one
-         turns it on, as the attach menu does. The ephemeral flag governs direct
-         chats only: a saved agent's own tools decide, and writing it there would
-         be dead state the chips still reflect. */
+      /* A file kept for file search is unreadable unless that is on, so attaching one
+         turns it on, as the attach menu does, even after it was switched off, and is refused
+         where it cannot be on. The ephemeral flag governs direct chats only: a saved agent's
+         own tools decide, and writing it there would be dead state the chips still reflect. */
+      const isForSearch =
+        isEphemeralAgentId(conversation?.agent_id) &&
+        hasToolResourceDestination(fileData, EToolResources.file_search);
       if (
-        fileData.embedded === true &&
-        fileSearchEnabled &&
-        isEphemeralAgentId(conversation?.agent_id)
+        isForSearch &&
+        !canSearchFiles &&
+        (fileData.llmDeliveryPath ?? 'none') === 'none' &&
+        !hasToolResourceDestination(fileData, EToolResources.execute_code)
       ) {
+        showToast({ message: localize('com_ui_attach_error_file_search'), status: 'error' });
+        return;
+      }
+      if (isForSearch && canSearchFiles) {
+        const conversationId = conversation?.conversationId ?? Constants.NEW_CONVO;
+        acceptFileSearchChoice(
+          conversationId,
+          getFileSearchChoice(conversationId)?.revision ?? null,
+        );
         setEphemeralAgent((prev) => ({ ...prev, [EToolResources.file_search]: true }));
       }
 
@@ -198,7 +217,7 @@ export default function useAttachExisting(context: AttachExistingContext): (file
       localize,
       showToast,
       fileConfig,
-      fileSearchEnabled,
+      canSearchFiles,
       setEphemeralAgent,
     ],
   );

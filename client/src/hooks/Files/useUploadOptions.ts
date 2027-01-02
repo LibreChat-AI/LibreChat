@@ -13,6 +13,7 @@ import { getViableUploadOptions, getUploadToolAllowances, isUnifiedUploadMode } 
 import useAgentToolPermissions from '~/hooks/Agents/useAgentToolPermissions';
 import useAgentCapabilities from '~/hooks/Agents/useAgentCapabilities';
 import useGetAgentsConfig from '~/hooks/Agents/useGetAgentsConfig';
+import useFileSearchAccess from './useFileSearchAccess';
 import { useGetFileConfig } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
 import { useDragDropContext } from '~/Providers';
@@ -23,7 +24,9 @@ import { useDragDropContext } from '~/Providers';
  * consistently from one source.
  */
 export default function useUploadOptions() {
-  const { conversationId, agentId, endpoint, endpointType, useResponsesApi } = useDragDropContext();
+  const { conversationId, agentId, specName, endpoint, endpointType, useResponsesApi } =
+    useDragDropContext();
+  const canUseFileSearch = useFileSearchAccess(agentId, specName);
   const { agentsConfig } = useGetAgentsConfig();
   const capabilities = useAgentCapabilities(agentsConfig?.capabilities ?? defaultAgentCapabilities);
   const ephemeralAgent = useRecoilValue(
@@ -72,7 +75,7 @@ export default function useUploadOptions() {
         endpoint,
         endpointType,
         useResponsesApi,
-        fileSearchEnabled: capabilities.fileSearchEnabled,
+        fileSearchEnabled: capabilities.fileSearchEnabled && canUseFileSearch,
         codeEnabled: capabilities.codeEnabled,
         contextEnabled: capabilities.contextEnabled,
         fileSearchAllowedByAgent,
@@ -86,6 +89,7 @@ export default function useUploadOptions() {
       endpointType,
       useResponsesApi,
       capabilities.fileSearchEnabled,
+      canUseFileSearch,
       capabilities.codeEnabled,
       capabilities.contextEnabled,
       fileSearchAllowedByAgent,

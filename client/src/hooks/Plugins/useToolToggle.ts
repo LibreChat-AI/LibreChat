@@ -17,6 +17,8 @@ interface UseToolToggleOptions {
   conversationId?: string | null;
   storageContextKey?: string;
   toolKey: string;
+  /** What the switch shows while nobody has chosen. Never stored. */
+  unset?: boolean;
   localStorageKey: LocalStorageKeys;
   isAuthenticated?: boolean;
   setIsDialogOpen?: (open: boolean) => void;
@@ -31,6 +33,7 @@ export function useToolToggle({
   conversationId,
   storageContextKey,
   toolKey: _toolKey,
+  unset = false,
   localStorageKey,
   isAuthenticated: externalIsAuthenticated,
   setIsDialogOpen,
@@ -59,8 +62,8 @@ export function useToolToggle({
 
   // The actual current value comes from ephemeralAgent
   const toolValue = useMemo(() => {
-    return ephemeralAgent?.[toolKey] ?? false;
-  }, [ephemeralAgent, toolKey]);
+    return ephemeralAgent?.[toolKey] ?? unset;
+  }, [ephemeralAgent, toolKey, unset]);
 
   const isToolEnabled = useMemo(() => {
     // For backward compatibility, treat truthy string values as enabled

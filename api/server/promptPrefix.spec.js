@@ -584,22 +584,71 @@ describe('prompt prefix of a chat with Claude', () => {
     },
   );
 
-  it('keeps the passages found for each message, and sends none of a file that was left out', async () => {
-    const chat = { model: 'claude-opus-5-6' };
+  describe('of a model chosen directly', () => {
     const passage = 'Either party may terminate';
-    const plan = await upload('plan.txt', { endpoint: 'Claude', tool_resource: 'file_search' });
-    await send(chat, 'First rag-hit', [{ text: 'One' }], { files: [plan] });
-    await send(chat, 'Second', [{ text: 'Two' }]);
-    const more = await upload('offer.txt', { endpoint: 'Claude', tool_resource: 'file_search' });
-    await send(chat, 'Third rag-hit', [{ text: 'Three' }], { files: [more] });
-    await send(chat, 'Fourth', [{ text: 'Four' }]);
-    const count = (request) => JSON.stringify(request).split(passage).length - 1;
-    expect(requests.map(count)).toEqual([1, 1, 2, 2]);
-    expect(findRewrites()).toEqual([]);
-    const change = { fileIds: [plan.file_id], excluded: true };
-    await api('POST', `/api/convos/${chat.id}/files/exclusion`, change);
-    await send(chat, 'Fifth', [{ text: 'Five' }]);
-    expect(count(requests[4])).toBe(1);
+    const count = (text) =>
+      requests.map((request) => JSON.stringify(request).split(text).length - 1);
+    const uploadPlan = () =>
+      upload('plan.txt', { endpoint: 'Claude', tool_resource: 'file_search' });
+    const switched = (file_search, mcp) => ({
+      ephemeralAgent: { ...(mcp && { mcp }), ...(file_search != null && { file_search }) },
+    });
+
+    it('sends passages that an older version found once, and starts over once for the tool', async () => {
+      const chat = { model: 'claude-opus-5-6' };
+      const plan = await uploadPlan();
+      await send(chat, 'First', [{ text: 'One' }], { files: [plan], ...switched(false) });
+      /** What the search of an older version left with the message. */
+      const value = JSON.stringify({ owners: [plan.file_id], text: `${passage} at any time.` });
+      const first = { conversationId: chat.id, text: 'First' };
+      const found = { $push: { contextUpdates: { key: 'rag', value } } };
+      await db.db().collection('messages').updateOne(first, found);
+      await send(chat, 'Second', [{ text: 'Two' }]);
+      await send(chat, 'Third', [{ text: 'Three' }]);
+      await send(chat, 'Fourth', [{ text: 'Four' }]);
+      expect(count(passage)).toEqual([0, 1, 1, 1]);
+      expect(count('`file_search` are now available')).toEqual([0, 1, 1, 1]);
+      expect(findRewrites().map(({ request }) => request)).toEqual([1]);
+
+      const change = { fileIds: [plan.file_id], excluded: true };
+      await api('POST', `/api/convos/${chat.id}/files/exclusion`, change);
+      await send(chat, 'Fifth', [{ text: 'Five' }]);
+      await send(chat, 'Sixth', [{ text: 'Six' }]);
+      expect(count(passage).slice(4)).toEqual([0, 0]);
+      expect(findRewrites().map(({ request }) => request)).toEqual([1, 4]);
+    });
+
+    /** Without any tool, `call_tool` is new in the tools too, which the provider reads first. */
+    it.each([
+      ['with other tools', ['facts'], [4]],
+      ['without tools', undefined, [1, 4]],
+    ])(
+      'tells of File Search with the first file, and of nothing once it is off: %s',
+      async (_, mcp, rewrites) => {
+        const chat = { model: 'claude-opus-5-6' };
+        const readStart = async () => {
+          const query = { conversationId: chat.id };
+          return (await db.db().collection('conversations').findOne(query)).contextAnchor;
+        };
+        await send(chat, 'First', [{ text: 'One' }], switched(undefined, mcp));
+        const start = await readStart();
+        const search = { name: 'file_search', arguments: JSON.stringify({ query: 'rag-hit' }) };
+        await send(chat, 'Second', [{ call: ['call_tool', search] }, { text: 'Two' }], {
+          files: [await uploadPlan()],
+          ...switched(undefined, mcp),
+        });
+        await send(chat, 'Third', [{ text: 'Three' }], switched(undefined, mcp));
+        expect(await readStart()).toEqual(start);
+        expect(count('`file_search` are now available')).toEqual([0, 1, 1, 1]);
+        expect(count(passage)).toEqual([0, 0, 1, 1]);
+
+        await send(chat, 'Fourth', [{ text: 'Four' }], switched(false, mcp));
+        await send(chat, 'Fifth', [{ text: 'Five' }], switched(false, mcp));
+        expect(count('now available').slice(4)).toEqual([0, 0]);
+        expect(count('\\t- plan.txt').slice(4)).toEqual([0, 0]);
+        expect(findRewrites().map(({ request }) => request)).toEqual(rewrites);
+      },
+    );
   });
 
   describe.each(['the web chat', 'the Responses API'])('with %s', (way) => {

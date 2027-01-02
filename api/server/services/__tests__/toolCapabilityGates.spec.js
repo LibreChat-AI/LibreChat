@@ -33,6 +33,11 @@ const CLASSIFIED = {
    *  and the Responses routes, both paired after the startup batch from the one
    *  grant read that batch joins. */
   'packages/api/src/agents/prepare.ts': 2,
+  /** What a direct chat with files is offered while nobody chose. `find` reads no file before
+   *  `resolveToolRoleGrants` allows it, and `settle` takes `fileSearchAvailable`. The startup
+   *  config carries the capability alone; the page pairs it with the role in
+   *  `useSearchableFiles`. */
+  'packages/api/src/agents/chat/search.ts': 1,
   /** `codeEnvAvailable` for the memory-agent initializer. */
   'api/server/controllers/agents/client.js': 1,
   /** Upload processing: code-environment and file-search branches paired with

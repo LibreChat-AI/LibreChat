@@ -16,6 +16,7 @@ import {
   type ReasoningOverrideInput,
   type ReasoningOverrideResult,
 } from './reasoningOverride';
+import { readBranchFiles } from '~/agents/chat/state';
 import { asTurn } from '~/agents/chat/turn.helper';
 
 const baseInput: ReasoningOverrideInput = {
@@ -374,6 +375,18 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
       revision: 'r1',
       parents: new Map(links.slice(0, 2).map((row) => [row.messageId, row.parentMessageId])),
     });
+  });
+
+  it('keeps which files the branch carries, unless a message of it is missing', async () => {
+    const carried = links.map((row) => ({ ...row, files: [{ file_id: `${row.messageId}.pdf` }] }));
+    const read = async (rows: typeof carried) => {
+      const req = request();
+      const getBranchLinks = jest.fn().mockResolvedValue(rows);
+      await applyRequestReasoningOverride(req, { ...withoutPick, getBranchLinks });
+      return readBranchFiles(req, 'convo-1', 'assistant-1')?.ids;
+    };
+    expect(await read(carried)).toEqual(['assistant-1.pdf', 'user-1.pdf']);
+    expect(await read(carried.filter((row) => row.messageId !== 'user-1'))).toBeUndefined();
   });
 
   it('keeps a useful hint when no level is found on the branch', async () => {

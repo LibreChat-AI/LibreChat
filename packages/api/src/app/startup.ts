@@ -23,6 +23,7 @@ import { resolveTitleTiming } from '~/endpoints/config/providers';
 import { isFileSnapshotEnabled } from '~/shared-links/config';
 import { isLangfuseFanoutEnabled } from '~/langfuse/policy';
 import { eventsCapabilities } from '~/agents/events/setup';
+import { isFileSearchOffered } from '~/agents/chat/search';
 import { publicLinkCapabilities } from '~/exhibit/public';
 import { exhibitCapabilities } from '~/exhibit/service';
 import { getClientLimits } from '~/clientlimits/client';
@@ -144,6 +145,10 @@ export function buildStartupSettings(
     ...(codeEnvironmentTransitionVersion != null ? { codeEnvironmentTransitionVersion } : {}),
     ...resolveCloudFront(cloudFront),
     clientLimits: getClientLimits(config.config?.clientLimits),
+    fileSearchOffered: isFileSearchOffered(config, {
+      url: env.RAG_API_URL,
+      fullContext: env.RAG_USE_FULL_CONTEXT,
+    }),
     fileUploadSseEnabled: isEnabled(env.FILE_UPLOAD_SSE_ENABLED),
     endpointsDropParamsMap: getEndpointsDropParamsMap(config.endpoints),
     ...resolveWebSearch(config),
