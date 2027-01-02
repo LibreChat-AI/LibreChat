@@ -1,83 +1,63 @@
-import { memo } from 'react';
-import { Link } from 'react-router-dom';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useLocation } from 'react-router-dom';
+import { Chip, SectionIcons } from '@librechat/client';
 import {
-  Chip,
-  Table,
-  TableRow,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  SectionIcons,
-} from '@librechat/client';
+  QueryKeys,
+  Permissions,
+  LISTING_SORTS,
+  PermissionTypes,
+  ListingCursorErrorCodes,
+} from 'librechat-data-provider';
 import type { ListingKind, TListingSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { Origin } from './meta';
+import type { Entry, EntryGroup, Show } from '~/components/Agents/List';
+import {
+  List,
+  Problem,
+  usePlace,
+  useAgentRows,
+  useOffline,
+  useCategoryLabels,
+} from '~/components/Agents/List';
+import useLoadFailure, { joinFailures, useStaleFailure } from '~/hooks/useLoadFailure';
+import { useListingsInfiniteQuery, usePromotedListingsQuery } from '~/data-provider';
+import { useDetails } from '~/components/Agents/VirtualizedAgentGrid';
+import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
+import { TileSkeletons } from '~/components/Workspace/Skeletons';
+import { KINDS, STATES, errorCode, formatCount } from './meta';
 import { listingPath } from '~/components/Workspace/paths';
-import { useAuthContext, useLocalize } from '~/hooks';
-import { KINDS, STATES, formatCount } from './meta';
+import { TITLE } from '~/components/Workspace/rows';
 import { Tile } from '~/components/Workspace/Tile';
+import LoadError from '~/components/ui/LoadError';
 import { insertUserName } from '~/utils/name';
-import { cn, formatTimeAgo } from '~/utils';
+import Picture from '~/components/ui/Picture';
+import useRetryDelays from './delays';
+import useFilters from './Filters';
+import { cn } from '~/utils';
 
-/** An agent listing's summary comes from its description, so it may address the reader. */
 export function viewerSummary({ kind, card }: TListingSummary, name?: string): string | undefined {
   return kind === 'agent' && card.summary ? insertUserName(card.summary, name) : card.summary;
 }
 
-/** The promoted listings, as one row of compact tiles above the list. */
-export function Featured({ items, origin }: { items: TListingSummary[]; origin: Origin }) {
-  const localize = useLocalize();
-  const { user } = useAuthContext();
-  return (
-    /** List roles on divs: the global `li a` rule would underline and recolor each title. */
-    <div role="list" className="grid grid-cols-1 gap-3 md:grid-cols-3">
-      {items.map((listing) => (
-        <div role="listitem" key={listing.id} className="min-w-0">
-          <Tile
-            icon={SectionIcons[KINDS[listing.kind].section]}
-            title={listing.card.name}
-            /* A listing without a summary still says what it is. */
-            description={viewerSummary(listing, user?.name) || localize(KINDS[listing.kind].one)}
-            badge={
-              listing.installed === true ? (
-                <Chip tone="success">{localize('com_marketplace_installed')}</Chip>
-              ) : undefined
-            }
-            singleLine
-            to={listingPath(listing.slug)}
-            state={origin}
-          />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** A secondary cell's text, clipped to one line. */
 export const MUTED = 'text-text-secondary block truncate text-sm';
 
-/** A list row's first cell: the kind's icon, then the name (and any marks beside it) over a
- *  one-line summary. */
 export function Title({
+  listing = false,
   kind,
   summary,
   meta,
   children,
 }: {
+  listing?: boolean;
   kind: ListingKind;
   summary?: string;
-  /** Facts whose columns fold away on a narrow screen, shown under the summary there. */
   meta?: ReactNode;
   children: ReactNode;
 }) {
-  const Icon = SectionIcons[KINDS[kind].section];
   return (
-    <div className="flex min-w-0 items-center gap-3">
-      <span className="border-border-light text-text-secondary flex size-9 shrink-0 items-center justify-center rounded-lg border">
-        <Icon className="size-4" aria-hidden="true" />
-      </span>
+    <div className={cn(TITLE, listing ? 'sm:-ms-2' : 'sm:items-center')}>
+      <Picture icon={SectionIcons[KINDS[kind].section]} size="sm" />
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-2">{children}</div>
         {summary ? <p className="text-text-secondary truncate text-xs">{summary}</p> : null}
@@ -91,132 +71,287 @@ export function Title({
   );
 }
 
-const Row = memo(function Row({
-  listing,
-  now,
-  mine,
-  origin,
-  viewerName,
-}: {
-  listing: TListingSummary;
-  viewerName?: string;
-  now: number;
-  mine: boolean;
-  origin: Origin;
-}) {
-  const localize = useLocalize();
-  const { i18n } = useTranslation();
-  const { one } = KINDS[listing.kind];
-  const author = listing.author?.name;
-  const date = listing.updatedAt ?? listing.publishedAt;
-  const state = STATES[listing.state];
-  const kind = <Chip tone="surface">{localize(one)}</Chip>;
-  const status = state != null ? <Chip tone="warning">{localize(state)}</Chip> : null;
-  const installed =
-    listing.installed === true ? (
-      <Chip tone="success">{localize('com_marketplace_installed')}</Chip>
-    ) : null;
+export type Update = (changes: Record<string, string | undefined>, replace?: boolean) => void;
 
-  return (
-    /** `relative` on the row lets the name's link cover it, so the whole row opens the listing. */
-    <TableRow className="relative">
-      <TableCell size="compact">
-        <Title
-          kind={listing.kind}
-          summary={viewerSummary(listing, viewerName)}
-          meta={
-            <span className="flex flex-wrap items-center gap-1.5 sm:hidden">
-              {kind}
-              {installed}
-              {mine && status}
-            </span>
-          }
-        >
-          <Link
-            to={listingPath(listing.slug)}
-            state={origin}
-            className="text-text-primary focus-visible:ring-text-primary truncate rounded-sm text-sm font-medium after:absolute after:inset-0 focus-visible:ring-2 focus-visible:outline-hidden"
-          >
-            {listing.card.name}
-          </Link>
-          {installed != null && <span className="hidden shrink-0 sm:inline-flex">{installed}</span>}
-        </Title>
-      </TableCell>
-      <TableCell size="compact" className="hidden sm:table-cell">
-        {kind}
-      </TableCell>
-      <TableCell size="compact" className="hidden lg:table-cell">
-        <span className={MUTED}>{listing.card.category}</span>
-      </TableCell>
-      <TableCell size="compact" className="hidden lg:table-cell">
-        {/* Mine lists the caller's own listings, so where each stands replaces who wrote it. */}
-        {mine ? (
-          (status ?? <span className={MUTED}>{localize('com_marketplace_state_published')}</span>)
-        ) : (
-          <span className={MUTED}>{author}</span>
-        )}
-      </TableCell>
-      <TableCell size="compact" className="hidden md:table-cell">
-        <span className={cn(MUTED, 'tabular-nums')}>{formatCount(listing.installs)}</span>
-      </TableCell>
-      <TableCell size="compact" className="hidden sm:table-cell">
-        <span className={cn(MUTED, 'whitespace-nowrap')}>
-          {date != null && formatTimeAgo(new Date(date), now, i18n.language)}
-        </span>
-      </TableCell>
-    </TableRow>
-  );
-});
-
-/** Every listing a page has loaded, one row each on the page background; the theme draws the rules. */
+const VIEWS = new Set(['all', 'promoted']);
+/** One row of three promoted cards, independent of the filters. */
+const FEATURED = 3;
 export default function Listings({
-  items,
-  mine = false,
-  origin,
+  params,
+  update,
+  kind,
 }: {
-  items: TListingSummary[];
-  /** The caller's own listings: a status column takes the author's place. */
-  mine?: boolean;
-  origin: Origin;
+  params: URLSearchParams;
+  update: Update;
+  kind: ListingKind | 'all';
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  /** A minute bucket, so a row's memo holds between renders. */
-  const now = Math.floor(Date.now() / 60000) * 60000;
+  const { search } = useLocation();
+  const { language } = useTranslation().i18n;
+  const place = usePlace(search);
+  const agentsOnly = kind === 'agent';
+  const access = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
+  const [seen, setSeen] = useState<string[]>([]);
+
+  const q = params.get('q') ?? '';
+  const category = params.get('category') || undefined;
+  const mine = params.get('mine') === '1';
+  const shared = params.get('shared') === '1' && !mine;
+  const sort = LISTING_SORTS.find((value) => value === params.get('sort')) || 'newest';
+  let show: Show = 'all';
+  if (mine) {
+    show = 'mine';
+  } else if (shared) {
+    show = 'shared';
+  }
+
+  const filters = useMemo(
+    () => ({
+      kind: kind === 'all' ? undefined : kind,
+      category,
+      q: q || undefined,
+      sort,
+      mine,
+      shared,
+    }),
+    [kind, category, q, sort, mine, shared],
+  );
+  const filterKey = JSON.stringify(filters);
+  const listKey = useMemo(() => [QueryKeys.listings, filters] as const, [filters]);
+  const list = useListingsInfiniteQuery(filters);
+  const promoted = usePromotedListingsQuery();
+  const moreListings = list.hasNextPage === true && !list.isPreviousData;
+  const offered =
+    access && agentsOnly && !shared && !list.isPreviousData && list.hasNextPage === false;
+  const catalog = useAgentRows({ enabled: offered, q, show, sort, category, unlisted: true });
+  const { open, details } = useDetails({ agents: catalog.agents });
+  const labels = useCategoryLabels();
+  const failure = useLoadFailure(list, filterKey, listKey);
+  const promotedFailure = useLoadFailure(promoted);
+  const catalogFailure = useLoadFailure(catalog.query, filterKey);
+  const catalogStale = useStaleFailure(catalog.query, filterKey);
+  const delays = useRetryDelays();
+  const cursorMismatch =
+    list.isError && errorCode(list.error) === ListingCursorErrorCodes.ORDERING_MISMATCH;
+  const stale = useStaleFailure(
+    cursorMismatch ? { ...list, fetchNextPage: list.refetch } : list,
+    filterKey,
+    listKey,
+  );
+
+  const featured = useMemo(
+    () =>
+      promoted.data?.items
+        .filter((item) => kind === 'all' || item.kind === kind)
+        .slice(0, FEATURED),
+    [promoted.data, kind],
+  );
+  const listings = useMemo(
+    () =>
+      list.isPreviousData
+        ? []
+        : [
+            ...new Map(
+              list.data?.pages.flatMap((page) => page.items).map((item) => [item.id, item]),
+            ).values(),
+          ],
+    [list.data, list.isPreviousData],
+  );
+  const agents = useMemo(() => {
+    if (!offered) {
+      return [];
+    }
+    const listed = new Set(listings.flatMap(({ agentIds }) => agentIds ?? []));
+    const others = catalog.items?.filter(({ agent }) => !listed.has(agent._id ?? ''));
+    return others ?? [];
+  }, [offered, listings, catalog.items]);
+
+  const groups = useMemo((): EntryGroup[] => {
+    const origin = { from: search };
+    const published = listings.map((listing): Entry => {
+      const state = mine ? STATES[listing.state] : undefined;
+      return {
+        id: `listing-${listing.id}`,
+        icon: SectionIcons[KINDS[listing.kind].section],
+        name: listing.card.name,
+        description: viewerSummary(listing, user?.name),
+        author: listing.mine ? localize('com_ui_you') : listing.author?.name,
+        category: labels.get(listing.card.category) ?? listing.card.category,
+        updated: listing.updatedAt ?? listing.publishedAt,
+        kind: kind === 'all' ? localize(KINDS[listing.kind].one) : undefined,
+        installs: formatCount(listing.installs),
+        badge:
+          state != null || listing.installed === true ? (
+            <>
+              {state != null && <Chip tone="warning">{localize(state)}</Chip>}
+              {listing.installed === true && (
+                <Chip tone="success">{localize('com_marketplace_installed')}</Chip>
+              )}
+            </>
+          ) : undefined,
+        to: listingPath(listing.slug),
+        state: origin,
+      };
+    });
+    const others = agents.map(
+      ({ agent, ...item }): Entry => ({
+        ...item,
+        dialog: true,
+        onOpen: (event) => open(agent, event.currentTarget),
+      }),
+    );
+    return [
+      { id: 'listings', entries: published },
+      {
+        id: 'agents',
+        label: localize('com_marketplace_shared_with_you'),
+        entries: others,
+      },
+    ];
+  }, [listings, agents, labels, mine, kind, search, user?.name, localize, open]);
+
+  const categories = useMemo(() => {
+    const next = new Set(seen);
+    if (agentsOnly) {
+      labels.forEach((_, value) => !VIEWS.has(value) && next.add(value));
+    }
+    [...listings, ...(featured ?? [])].forEach(
+      (item) => item.card.category && next.add(item.card.category),
+    );
+    if (offered)
+      catalog.items?.forEach((item) => item.agent.category && next.add(item.agent.category));
+    if (category) {
+      next.add(category);
+    }
+    return [...next];
+  }, [listings, featured, catalog.items, labels, seen, category, agentsOnly, offered]);
+  if (categories.length !== seen.length) {
+    setSeen(categories);
+  }
+
+  const controls = useFilters({
+    sort,
+    mine,
+    shared,
+    category,
+    categories: [...categories].sort((a, b) =>
+      (labels.get(a) ?? a).localeCompare(labels.get(b) ?? b, language),
+    ),
+    labels,
+    update,
+  });
+  const narrowed = q !== '' || category != null || show !== 'all';
+  const nothing = listings.length === 0 && agents.length === 0;
+  const pending = offered && catalog.query.isInitialLoading;
+  const moreAgents = offered && catalog.query.hasNextPage === true;
+  const waiting = nothing && (list.isLoading || list.isPreviousData || pending);
+  const lost = joinFailures(
+    failure ?? stale,
+    failure && promotedFailure,
+    offered ? (catalogFailure ?? catalogStale) : null,
+  );
+  const kept = nothing ? null : lost;
+  const broken = nothing ? lost : null;
+  const offline = useOffline(list, nothing);
+  const truncated = list.data?.pages.some((page) => page.truncated) === true;
+
   return (
-    <Table unwrapped className="w-full table-fixed">
-      <TableHeader filled={false}>
-        <TableRow interactive={false}>
-          <TableHead size="compact">{localize('com_ui_name')}</TableHead>
-          <TableHead size="compact" className="hidden w-32 sm:table-cell">
-            {localize('com_marketplace_kind_filter')}
-          </TableHead>
-          <TableHead size="compact" className="hidden w-32 lg:table-cell">
-            {localize('com_ui_category')}
-          </TableHead>
-          <TableHead size="compact" className="hidden w-36 lg:table-cell">
-            {localize(mine ? 'com_marketplace_status' : 'com_marketplace_author')}
-          </TableHead>
-          <TableHead size="compact" className="hidden w-24 md:table-cell">
-            {localize('com_marketplace_installs_label')}
-          </TableHead>
-          <TableHead size="compact" className="hidden w-32 sm:table-cell">
-            {localize('com_ui_sort_updated')}
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((listing) => (
-          <Row
-            key={listing.id}
-            listing={listing}
-            now={now}
-            mine={mine}
-            origin={origin}
-            viewerName={user?.name}
-          />
-        ))}
-      </TableBody>
-    </Table>
+    <>
+      <List
+        label={localize(kind === 'all' ? 'com_marketplace_title' : KINDS[kind].many)}
+        groups={groups}
+        layout={kind === 'all' ? 'all' : 'listings'}
+        search={{
+          value: q,
+          onSearch: (value) => update({ q: value.trim() || undefined }, true),
+          label: localize(agentsOnly ? 'com_ui_workspace_search_agents' : 'com_marketplace_search'),
+          instructions: localize('com_marketplace_search_instructions'),
+        }}
+        filters={controls}
+        onClear={() =>
+          update({
+            q: undefined,
+            sort: undefined,
+            mine: undefined,
+            shared: undefined,
+            category: undefined,
+          })
+        }
+        filtered={narrowed}
+        lead={
+          featured?.length ? (
+            <section aria-label={localize('com_marketplace_promoted')}>
+              <div role="list" className="grid grid-cols-1 gap-3 @2xl:grid-cols-3">
+                {featured.map((listing) => (
+                  <div
+                    role="listitem"
+                    key={listing.id}
+                    data-card={listing.id}
+                    className="grid min-w-0 grid-cols-1"
+                  >
+                    <Tile
+                      icon={SectionIcons[KINDS[listing.kind].section]}
+                      title={listing.card.name}
+                      description={viewerSummary(listing, user?.name)}
+                      titleBadge={
+                        listing.installed ? (
+                          <Chip tone="success">{localize('com_marketplace_installed')}</Chip>
+                        ) : undefined
+                      }
+                      to={listingPath(listing.slug)}
+                      state={{ from: search }}
+                      onClick={(event) => {
+                        if (!event.metaKey && !event.ctrlKey && !event.shiftKey)
+                          place.current.opened = listing.id;
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : (
+            promoted.isLoading && !offline && !broken && <TileSkeletons count={FEATURED} />
+          )
+        }
+        loading={waiting && broken == null && offline == null}
+        problem={
+          (offline ?? broken) && (
+            <Problem
+              title={localize('com_marketplace_error_load')}
+              offline={offline}
+              failure={broken}
+              delays={delays}
+            />
+          )
+        }
+        alert={
+          kept && <LoadError beside title={localize('com_marketplace_error_load')} failure={kept} />
+        }
+        notice={
+          truncated &&
+          !list.hasNextPage && (
+            <p className="text-text-secondary text-xs">{localize('com_marketplace_truncated')}</p>
+          )
+        }
+        empty={{ icon: SectionIcons.marketplace, title: localize('com_marketplace_empty') }}
+        hasMore={moreListings || moreAgents || pending || list.isLoading || list.isPreviousData}
+        loadingMore={
+          list.isFetchingNextPage ||
+          (pending && !kept) ||
+          (offered && catalog.query.isFetchingNextPage)
+        }
+        held={!!kept || pending || list.isLoading || list.isPreviousData}
+        onLoadMore={() => {
+          if (moreListings) void list.fetchNextPage({ cancelRefetch: false });
+          else if (moreAgents) void catalog.query.fetchNextPage({ cancelRefetch: false });
+        }}
+        place={place}
+      />
+      {details}
+    </>
   );
 }

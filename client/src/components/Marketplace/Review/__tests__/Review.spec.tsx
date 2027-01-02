@@ -24,6 +24,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 jest.mock('~/data-provider', () => ({
+  useGetAgentCategoriesQuery: () => ({ data: [] }),
   useGetStartupConfig: () => ({ data: mockConfig.current, isLoading: false }),
 }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));

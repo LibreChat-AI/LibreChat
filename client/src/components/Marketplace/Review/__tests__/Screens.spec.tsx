@@ -14,6 +14,7 @@ jest.mock('~/hooks', () => ({
 }));
 jest.mock('~/data-provider', () => ({
   ...jest.requireActual('~/data-provider'),
+  useGetAgentCategoriesQuery: () => ({ data: [] }),
   useGetStartupConfig: () => ({
     data: { interface: { marketplace: { retryDelaysMs: mockDelays } } },
   }),

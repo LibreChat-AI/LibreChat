@@ -128,41 +128,41 @@ function Row({ item }: { item: TReportedListing }) {
   const kind = localize(KINDS[item.kind].one);
   const count = localize('com_marketplace_reports', { count: item.reports });
   return (
-    <TableRow className="relative">
+    <TableRow interactive={false} className="group/entry relative isolate">
       <TableCell size="compact">
         <Title
+          listing
           kind={item.kind}
           summary={item.card.summary}
           meta={<span className="sm:hidden">{count}</span>}
         >
-          <span className="text-text-primary truncate text-sm font-medium">{item.card.name}</span>
+          <Button
+            ref={ref}
+            variant="row-title"
+            size="bare"
+            aria-label={localize('com_marketplace_review_item', { 0: item.card.name })}
+            onClick={() => setOpen(true)}
+          >
+            {item.card.name}
+          </Button>
         </Title>
       </TableCell>
-      <TableCell size="compact" className="hidden md:table-cell">
+      <TableCell size="compact" className="hidden @xl:table-cell">
         <Chip tone="surface">{kind}</Chip>
       </TableCell>
       <TableCell size="compact" className="hidden sm:table-cell">
         <span className={MUTED}>{count}</span>
       </TableCell>
       <TableCell size="compact" className="text-end">
-        <Button
-          ref={ref}
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-label={localize('com_marketplace_review_item', { 0: item.card.name })}
-          /* Covers the whole row, so the row is the target; still one tab stop. */
-          className="after:absolute after:inset-0"
-          onClick={() => setOpen(true)}
-        >
-          {localize('com_marketplace_review_open')}
+        <Button asChild variant="outline" size="sm">
+          <span aria-hidden="true">{localize('com_marketplace_review_open')}</span>
         </Button>
         <OGDialog open={open} onOpenChange={setOpen} triggerRef={ref}>
           <Dialog
             width="reader"
             scroll
             title={item.card.name}
-            description={`${kind} · ${count}`}
+            description={`${kind}, ${count}`}
             showCloseButton
             showCancelButton={false}
             main={
@@ -249,7 +249,7 @@ export default function Reported() {
         <TableHeader filled={false}>
           <TableRow interactive={false}>
             <TableHead size="compact">
-              <span className="inline-flex items-center gap-1">
+              <span className="-ms-2 inline-flex items-center gap-1">
                 {localize('com_ui_name')}
                 {/* The reports column, and its hint, fold away on a phone. */}
                 <span className="sm:hidden">
@@ -257,7 +257,7 @@ export default function Reported() {
                 </span>
               </span>
             </TableHead>
-            <TableHead size="compact" className="hidden w-32 md:table-cell">
+            <TableHead size="compact" className="hidden w-32 @xl:table-cell">
               {localize('com_marketplace_kind_filter')}
             </TableHead>
             <TableHead size="compact" className="hidden w-40 sm:table-cell">

@@ -22,7 +22,7 @@ const AUDIENCES: Record<ListingAudience, TranslationKeys> = {
   tenant: 'com_marketplace_audience_tenant',
 };
 
-/** What sets a version apart at a glance: a self review, open reports or scan findings. */
+/** What sets a version apart at a glance: open reports or scan findings. */
 function Flags({ item, pending = true }: { item: TReviewQueueItem; pending?: boolean }) {
   const localize = useLocalize();
   const flags = [
@@ -34,11 +34,6 @@ function Flags({ item, pending = true }: { item: TReviewQueueItem; pending?: boo
     item.listing.reports > 0 && (
       <Chip key="reports" tone="warning">
         {localize('com_marketplace_reports', { count: item.listing.reports })}
-      </Chip>
-    ),
-    item.selfReview && (
-      <Chip key="self" tone="info">
-        {localize('com_marketplace_self_review')}
       </Chip>
     ),
   ].filter(Boolean);
@@ -126,6 +121,11 @@ function Panel({
               </div>
             )}
             <Flags item={item} pending={false} />
+            {item.selfApprovalDisabled && (
+              <p className="text-text-secondary text-sm">
+                {localize('com_marketplace_error_self_approval')}
+              </p>
+            )}
             {/* Scan findings come before anything the version asks for or contains. */}
             {item.scanWarnings.length > 0 && (
               <Alert variant="warning">
@@ -199,15 +199,17 @@ function Panel({
       }
       selection={
         reviewing ? (
-          <Button
-            ref={approveRef}
-            type="button"
-            variant="submit"
-            disabled={!ready}
-            onClick={() => decide('approve')}
-          >
-            {localize('com_ui_approve')}
-          </Button>
+          !item.selfApprovalDisabled && (
+            <Button
+              ref={approveRef}
+              type="button"
+              variant="submit"
+              disabled={!ready}
+              onClick={() => decide('approve')}
+            >
+              {localize('com_ui_approve')}
+            </Button>
+          )
         ) : (
           <Button
             type="button"
@@ -238,64 +240,62 @@ export default memo(function Item({ item, now }: { item: TReviewQueueItem; now: 
   const submitted = item.createdAt
     ? formatTimeAgo(new Date(item.createdAt), now, i18n.language)
     : undefined;
-  const meta = [kind, version, item.author?.name, submitted].filter(Boolean).join(' · ');
+  const author = item.selfReview ? localize('com_ui_you') : item.author?.name;
+  const meta = [kind, version, author, submitted].filter(Boolean).join(', ');
 
   return (
     <>
-      <TableRow className="relative">
+      <TableRow interactive={false} className="group/entry relative isolate">
         <TableCell size="compact">
           <Title
+            listing
             kind={listing.kind}
             summary={card.summary}
             meta={
-              <span className="flex flex-wrap items-center gap-1.5 lg:hidden">
+              <span className="flex flex-wrap items-center gap-1.5 @5xl:hidden">
                 <span>
-                  {[
-                    localize('com_marketplace_version_n', { 0: String(item.version) }),
-                    item.author?.name,
-                  ]
+                  {[localize('com_marketplace_version_n', { 0: String(item.version) }), author]
                     .filter(Boolean)
-                    .join(' · ')}
+                    .join(', ')}
                 </span>
                 <Flags item={item} pending={false} />
               </span>
             }
           >
-            <span className="text-text-primary truncate text-sm font-medium">{card.name}</span>
+            <Button
+              ref={openRef}
+              variant="row-title"
+              size="bare"
+              aria-label={localize('com_marketplace_review_item', { 0: card.name })}
+              onClick={() => {
+                setOpening((count) => count + 1);
+                setOpen(true);
+              }}
+            >
+              {card.name}
+            </Button>
           </Title>
         </TableCell>
-        <TableCell size="compact" className="hidden md:table-cell">
+        <TableCell size="compact" className="hidden @xl:table-cell">
           <Chip tone="surface">{kind}</Chip>
         </TableCell>
-        <TableCell size="compact" className="hidden lg:table-cell">
-          <span className={MUTED}>{item.author?.name}</span>
+        <TableCell size="compact" className="hidden @5xl:table-cell">
+          <span className={MUTED}>{author}</span>
         </TableCell>
-        <TableCell size="compact" className="hidden sm:table-cell">
+        <TableCell size="compact" className="hidden @5xl:table-cell">
           <span className={cn(MUTED, 'tabular-nums')}>
             {localize('com_marketplace_version_n', { 0: String(item.version) })}
           </span>
         </TableCell>
-        <TableCell size="compact" className="hidden md:table-cell">
+        <TableCell size="compact" className="hidden @xl:table-cell">
           <span className={cn(MUTED, 'whitespace-nowrap')}>{submitted}</span>
         </TableCell>
-        <TableCell size="compact" className="hidden lg:table-cell">
+        <TableCell size="compact" className="hidden @5xl:table-cell">
           <Flags item={item} />
         </TableCell>
         <TableCell size="compact" className="text-end">
-          <Button
-            ref={openRef}
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-label={localize('com_marketplace_review_item', { 0: card.name })}
-            /* Covers the whole row, so the row is the target; still one tab stop. */
-            className="after:absolute after:inset-0"
-            onClick={() => {
-              setOpening((count) => count + 1);
-              setOpen(true);
-            }}
-          >
-            {localize('com_marketplace_review_open')}
+          <Button asChild variant="outline" size="sm">
+            <span aria-hidden="true">{localize('com_marketplace_review_open')}</span>
           </Button>
         </TableCell>
       </TableRow>
