@@ -12,7 +12,16 @@ export function Metrics({
   const localize = useLocalize();
   const rows = rowsRead?.toLocaleString();
   return (
-    <Container orientation="horizontal" padding="none" gap="md" justifyContent="end">
+    <Container
+      orientation="horizontal"
+      padding="none"
+      gap="md"
+      justifyContent="end"
+      wrap="wrap"
+      grow="1"
+      fillWidth={false}
+      isResponsive={false}
+    >
       {elapsed !== undefined && (
         <Text color="muted" size="xs">
           {localize('com_ch_label_elapsed', { value: formatElapsed(elapsed) })}

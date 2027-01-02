@@ -40,6 +40,7 @@ export function ClickHouseToolCard({
   args,
   output,
   functionName = name,
+  failed,
   chart,
   queryActions,
 }: ClickHouseToolCardProps): ReactElement {
@@ -79,6 +80,7 @@ export function ClickHouseToolCard({
           input={input}
           output={output}
           functionName={functionName}
+          failed={failed}
           chart={chart}
           actions={actions}
         />

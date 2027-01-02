@@ -54,6 +54,8 @@ export type ToolInfoProps = {
   functionName?: string;
   /** The MCP server or the action's domain the tool belongs to, when it has one. */
   domain?: string;
+  /** Whether the tool call failed, such as when an MCP tool returned `isError: true`. */
+  failed?: boolean;
 };
 
 /**

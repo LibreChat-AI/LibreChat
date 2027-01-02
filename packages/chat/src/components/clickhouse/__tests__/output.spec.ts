@@ -94,6 +94,48 @@ describe('parseOutput', () => {
     expect(result.error).toBe(false);
   });
 
+  it('recognizes object, list, empty-object and empty-message errors without flagging query columns', () => {
+    expect(parseOutput('{"error":{"code":60,"message":"Table missing"}}')).toMatchObject({
+      error: true,
+      errorMessage: '60: Table missing',
+    });
+    expect(parseOutput('{"result":{"error":{"code":60,"message":"Table missing"}}}')).toMatchObject(
+      { error: true, errorMessage: '60: Table missing' },
+    );
+    expect(parseOutput('{"error":["bad column","bad type"]}')).toMatchObject({
+      error: true,
+      errorMessage: 'bad column\nbad type',
+    });
+    expect(parseOutput('{"error":{}}')).toMatchObject({ error: true, errorMessage: undefined });
+    expect(parseOutput('{"status":"error","message":""}')).toMatchObject({
+      error: true,
+      errorMessage: undefined,
+    });
+    for (const ok of [
+      '{"error":null,"data":[{"id":1}]}',
+      '{"error":[],"data":[{"id":1}]}',
+      '[{"error":"timeout","status":"error","message":"retrying"}]',
+      '{"id":1,"error":"timeout","status":"error","message":"retrying"}',
+      '{"status":"ok","error":"none","message":"done"}',
+    ]) {
+      expect(parseOutput(ok).error).toBe(false);
+    }
+    expect(parseOutput('{"code":497,"detail":"Denied"}', { failed: true })).toMatchObject({
+      error: true,
+      errorMessage: '497: Denied',
+    });
+    expect(parseOutput('Connection refused', { failed: true })).toMatchObject({
+      error: true,
+      errorMessage: 'Connection refused',
+    });
+  });
+
+  it('keeps 64-bit integer digits and avoids zero-column rows for empty objects', () => {
+    const big = parseOutput('[{"id":18446744073709551615,"signed":-9223372036854775808}]');
+    expect(big.rows).toEqual([{ id: '18446744073709551615', signed: '-9223372036854775808' }]);
+    expect(parseOutput('[{}]').rows).toBeUndefined();
+  });
+
   describe('text that is not JSON', () => {
     it('is unknown, not a success', () => {
       const result = parseOutput('not json but has error in it');

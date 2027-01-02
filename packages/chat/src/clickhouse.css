@@ -166,6 +166,14 @@
   text-align: start;
 }
 
+/* Click UI's Container turns vertical below 768px, which stacks Pagination's controls into a column
+   on phones. Keep the page bar on one row at every viewport width. */
+.ch-pagination [data-testid='container'] {
+  flex-direction: row;
+  width: var(--container-width, auto);
+  max-width: var(--container-max-width, none);
+}
+
 .ch-fade {
   background: linear-gradient(to bottom, var(--click-panel-color-background-default), transparent);
 }

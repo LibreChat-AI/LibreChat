@@ -700,6 +700,7 @@ export default function ToolCall({
                   output={output}
                   functionName={function_name}
                   domain={domain || undefined}
+                  failed={phase === 'failed'}
                 />
               ) : (
                 <ToolCallInfo
