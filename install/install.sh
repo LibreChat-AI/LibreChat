@@ -504,6 +504,16 @@ check_docker_ready() {
   fi
 }
 
+# Says so when other computers can reach LibreChat although its ports are published for this one only.
+old_engine() {
+  local version
+  [ "$(detect_os)" = "Linux" ] || return 0
+  version="$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)"
+  if older_than "$version" 28.0.0; then
+    printf '%s' "Docker Engine ${version:-unknown} is older than 28: computers in your network can reach ports that are published for this computer only. Update Docker Engine."
+  fi
+}
+
 override_file() {
   local f
   for f in "$INSTALL_DIR/docker-compose.override.yml" "$INSTALL_DIR/docker-compose.override.yaml"; do
@@ -2153,10 +2163,8 @@ cmd_doctor() {
   [ "$(id -u)" -ne 0 ] || warn "running as root: files that this command makes belong to root"
   if out="$(check_docker_ready 2>&1)"; then
     ok "Docker is reachable, Compose $(docker compose version --short)"
-    version="$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)"
-    if [ "$(detect_os)" = "Linux" ] && older_than "$version" 28.0.0; then
-      warn "Docker Engine ${version:-unknown} is older than 28: computers in your network can reach ports that are published for this computer only. Update Docker Engine."
-    fi
+    out="$(old_engine)"
+    [ -z "$out" ] || warn "$out"
   else
     fail "$out"
   fi
@@ -2693,6 +2701,8 @@ cmd_install() {
   fi
   load_pin "$TEMP_WORK/pin.env"
   check_docker_ready "$MIN_COMPOSE_VERSION"
+  have="$(old_engine)"
+  [ -z "$have" ] || log_info "Warning: $have"
   check_bin_dir "$bin_dir"
   CLI_INSTALLED_PATH="$bin_dir/librechat"
   if [ -e "$CLI_INSTALLED_PATH" ] && ! grep -q 'LibreChat local stack installer and CLI' "$CLI_INSTALLED_PATH" 2>/dev/null; then

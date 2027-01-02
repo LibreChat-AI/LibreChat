@@ -194,7 +194,13 @@ t_install() {
   eq "$(val "$D/.env" CREDS_KEY | wc -c | tr -d ' ')" 65 "generated secret"
   eq "$(grep -B1 '^SCHEDULES_SINGLE_PROCESS=' "$D/.env")" "# Only right while one LibreChat process uses this database."$'\n'"SCHEDULES_SINGLE_PROCESS=true" "scheduled chats"
   agrees "$NEW"
+  hasnt "older than 28"
   eq "$(find "${TMPDIR:-/tmp}/" -maxdepth 1 -name 'librechat-*.??????' -newer "$ROOT/before")" "" "temp files stay"
+}
+t_old_docker() {
+  reset_state
+  LIBRECHAT_OS_OVERRIDE=Linux STUB_ENGINE_VERSION=27.5.1 install --pin-file "$NEW_PIN"
+  eq "$RC" 0 "install"; has "Warning: Docker Engine 27.5.1 is older than 28"
 }
 NEXT_LINE_URI=$'MONGO_URI:\n        mongodb://db.example.com/LibreChat'
 t_schedules_setting_of_the_user() {
@@ -326,7 +332,7 @@ t_bad_port() {
 t_doctor() {
   fresh
   lc doctor; eq "$RC" 0 "healthy"
-  STUB_ENGINE_VERSION=27.5.1 lc doctor; has "older than 28"
+  LIBRECHAT_OS_OVERRIDE=Linux STUB_ENGINE_VERSION=27.5.1 lc doctor; has "older than 28"
   mkdir "$D/backups/.librechat-work.0123abcd"; lc doctor; hasnt "leftover"
   printf 'PID=999999\nWORK=backups/.librechat-work.0123abcd\n' > "$D/.librechat.lock"; lc doctor; has "leftover"
   lc stop; eq "$(find "$D" -name '.librechat-work*')" "" "the recorded leftover"; lc start
