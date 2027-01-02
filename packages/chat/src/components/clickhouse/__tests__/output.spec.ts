@@ -94,6 +94,79 @@ describe('parseOutput', () => {
     expect(result.error).toBe(false);
   });
 
+  it.each([
+    ['{"error":"boom","query":"SELECT 1"}', undefined, { error: true, errorMessage: 'boom' }],
+    ['{"error":"boom","query_id":"q"}', undefined, { error: true, errorMessage: 'boom' }],
+    ['{"error":"boom","data":[]}', undefined, { error: true, errorMessage: 'boom' }],
+    ['{"error":"boom","rows":0}', undefined, { error: true, errorMessage: 'boom' }],
+    [
+      '{"result":{"status":"error","message":"x","query_id":"q"}}',
+      undefined,
+      { error: true, errorMessage: 'x' },
+    ],
+    ['{"status":"error","message":"x","query":"q"}', undefined, { error: true, errorMessage: 'x' }],
+    ['{"data":[{"id":1}],"error":"partial"}', undefined, { error: true, errorMessage: 'partial' }],
+    ['{"error":"x","status":"ok"}', undefined, { error: true, errorMessage: 'x' }],
+    [
+      '{"id":1,"error":"timeout","status":"error","message":"retrying"}',
+      undefined,
+      { error: true, errorMessage: 'timeout' },
+    ],
+    [
+      '{"error":{"code":60,"message":"Table missing"}}',
+      undefined,
+      { error: true, errorMessage: '60: Table missing' },
+    ],
+    [
+      '{"result":{"error":{"code":60,"message":"Table missing"}}}',
+      undefined,
+      { error: true, errorMessage: '60: Table missing' },
+    ],
+    [
+      '{"error":["bad column","bad type"]}',
+      undefined,
+      { error: true, errorMessage: 'bad column\nbad type' },
+    ],
+    ['{"error":{}}', undefined, { error: true, errorMessage: undefined }],
+    ['{"status":"error","message":""}', undefined, { error: true, errorMessage: undefined }],
+    ['{"error":null,"data":[{"id":1}]}', undefined, { error: false }],
+    ['{"error":[],"data":[{"id":1}]}', undefined, { error: false }],
+    ['[{"error":"timeout","status":"error","message":"retrying"}]', undefined, { error: false }],
+    ['{"error":5}', undefined, { error: false, rows: [{ error: 5 }] }],
+    ['{"result":{"error":5}}', undefined, { error: false, rows: [{ error: 5 }] }],
+    ['{"id":1,"error":{"code":1,"message":"x"}}', undefined, { error: false }],
+    [
+      '[{"name":"a","n":1},{"name":"b","n":2}]',
+      { failed: true },
+      { error: true, errorMessage: undefined },
+    ],
+    [
+      '{"result":{"id":"s1","name":"prod","state":"running"}}',
+      { failed: true },
+      { error: true, errorMessage: undefined },
+    ],
+    [
+      '{"name":"prod","title":"Main","type":"service"}',
+      { failed: true },
+      { error: true, errorMessage: undefined },
+    ],
+    [
+      '{"code":497,"detail":"Denied"}',
+      { failed: true },
+      { error: true, errorMessage: '497: Denied' },
+    ],
+    ['{"error":5}', { failed: true }, { error: true, errorMessage: '5' }],
+    ['Connection refused', { failed: true }, { error: true, errorMessage: 'Connection refused' }],
+  ])('classifies error shapes and failed outputs: %s', (input, options, expected) => {
+    expect(parseOutput(input, options)).toMatchObject(expected);
+  });
+
+  it('keeps 64-bit integer digits and avoids zero-column rows for empty objects', () => {
+    const big = parseOutput('[{"id":18446744073709551615,"signed":-9223372036854775808}]');
+    expect(big.rows).toEqual([{ id: '18446744073709551615', signed: '-9223372036854775808' }]);
+    expect(parseOutput('[{}]').rows).toBeUndefined();
+  });
+
   describe('text that is not JSON', () => {
     it('is unknown, not a success', () => {
       const result = parseOutput('not json but has error in it');
@@ -151,6 +224,49 @@ describe('parseOutput', () => {
       expect(parseOutput(JSON.stringify(texts)).rows).toEqual(texts);
       const typed = [block('first', { id: 1 }), block('second', { id: 2 })];
       expect(parseOutput(JSON.stringify(typed)).rows).toEqual(typed);
+    });
+
+    it.each([
+      [
+        'empty content with structuredContent',
+        { isError: false, content: [], structuredContent: { data: [{ id: 1 }] } },
+        { error: false, rows: [{ id: 1 }] },
+      ],
+      [
+        'blank text block with structuredContent',
+        { isError: false, content: [block('')], structuredContent: { data: [{ id: 1 }] } },
+        { error: false, rows: [{ id: 1 }] },
+      ],
+      [
+        'whitespace text block with structuredContent',
+        { isError: false, content: [block('   \n ')], structuredContent: { data: [{ id: 1 }] } },
+        { error: false, rows: [{ id: 1 }] },
+      ],
+      [
+        'isError true with structured error',
+        {
+          isError: true,
+          content: [],
+          structuredContent: { error: { code: 60, message: 'Table missing' } },
+        },
+        { error: true, errorMessage: '60: Table missing' },
+      ],
+      [
+        'text and structuredContent both present (text wins)',
+        {
+          isError: false,
+          content: [block('[{"id":2}]')],
+          structuredContent: { data: [{ id: 1 }] },
+        },
+        { error: false, rows: [{ id: 2 }] },
+      ],
+      [
+        'neither text nor structuredContent',
+        { isError: false, content: [] },
+        { error: false, unknown: true, raw: '' },
+      ],
+    ])('handles MCP result envelopes: %s', (_label, payload, expected) => {
+      expect(parseOutput(JSON.stringify(payload))).toMatchObject(expected);
     });
   });
 });

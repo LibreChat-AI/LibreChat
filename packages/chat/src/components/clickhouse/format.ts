@@ -3,9 +3,37 @@ import type { Row } from './types';
 /** The two words `formatValue` shows for a boolean, in the reader's language. */
 export type BooleanLabels = { yes: string; no: string };
 
+type JsonReviver = (
+  this: unknown,
+  key: string,
+  value: unknown,
+  context?: { source?: string },
+) => unknown;
+
+const INTEGER = /^-?\d+$/;
+
+/**
+ * Parses JSON while keeping integers outside IEEE-754 safe range as their exact text, so 64-bit
+ * ClickHouse values do not lose digits.
+ */
+export function parseJson(text: string): unknown {
+  const reviver: JsonReviver = (_key, value, context) => {
+    if (
+      typeof value === 'number' &&
+      context?.source !== undefined &&
+      INTEGER.test(context.source) &&
+      !Number.isSafeInteger(value)
+    ) {
+      return context.source;
+    }
+    return value;
+  };
+  return JSON.parse(text, reviver as Parameters<typeof JSON.parse>[1]);
+}
+
 export function formatJson(text: string): string {
   try {
-    return JSON.stringify(JSON.parse(text), null, 2);
+    return JSON.stringify(parseJson(text), null, 2);
   } catch {
     return text;
   }
@@ -108,7 +136,11 @@ export function formatValue(value: unknown, labels: BooleanLabels): string {
     return formatTimestamp(value);
   }
   if (typeof value === 'object') {
-    return JSON.stringify(value);
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
   }
   return String(value);
 }

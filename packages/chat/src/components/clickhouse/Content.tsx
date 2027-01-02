@@ -23,6 +23,7 @@ export interface ContentProps {
   input: ParsedInput;
   output?: string | null;
   functionName: string;
+  failed?: boolean;
   chart?: ComponentType<ClickHouseChartProps>;
   /** The host's actions for the query, when it has any and the query is known. */
   actions?: ReactNode;
@@ -131,12 +132,18 @@ function Views({
   input: { query, params },
   output,
   functionName,
+  failed,
   chart,
   actions,
   mode,
 }: ContentProps & { mode: Mode }): ReactElement {
   const localize = useLocalize();
-  const parsed = useMemo(() => (output ? parseOutput(output) : null), [output]);
+  const parsed = useMemo(() => {
+    if (output) {
+      return parseOutput(output, { failed });
+    }
+    return failed ? { error: true, raw: '' } : null;
+  }, [output, failed]);
   const rows = parsed?.rows;
   const detected = useMemo(
     () =>
@@ -232,6 +239,8 @@ function Views({
           gap="md"
           justifyContent="end"
           alignItems="center"
+          wrap="wrap"
+          isResponsive={false}
         >
           <Badge
             text={localize(status.label)}

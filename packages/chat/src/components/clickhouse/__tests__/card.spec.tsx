@@ -202,6 +202,52 @@ describe('the result', () => {
     expect(screen.getByText('Succeeded')).toBeInTheDocument();
   });
 
+  it('shows object, empty-message, empty-object, HTML and MCP-failed errors as failures', async () => {
+    const update = await draw({ output: '{"error":{"code":60,"message":"Table missing"}}' });
+    expect(screen.getByText('Error')).toBeInTheDocument();
+    expect(screen.queryByText('Succeeded')).not.toBeInTheDocument();
+    expect(screen.getByText('60: Table missing')).toBeInTheDocument();
+
+    update({ output: '{"status":"error","message":""}' });
+    expect(screen.getByText('Error')).toBeInTheDocument();
+    expect(screen.getByText('Failed, see details for more information')).toBeInTheDocument();
+    expect(screen.queryByText(/"status"/)).not.toBeInTheDocument();
+
+    update({ output: '{"error":{}}' });
+    expect(screen.getByText('Error')).toBeInTheDocument();
+    expect(screen.getByText('Failed, see details for more information')).toBeInTheDocument();
+
+    update({ output: '{"error":"<img src=x onerror=alert(1)>"}' });
+    expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
+    expect(document.querySelector('img[src="x"]')).toBeNull();
+
+    update({ output: '{"code":497,"detail":"Denied"}', failed: true });
+    expect(screen.getByText('Error')).toBeInTheDocument();
+    expect(screen.getByText('497: Denied')).toBeInTheDocument();
+
+    update({ output: '', failed: true });
+    expect(screen.getByText('Error')).toBeInTheDocument();
+    expect(screen.getByText('Failed, see details for more information')).toBeInTheDocument();
+  });
+
+  it('renders nested key-value entries as a vertical list of terms and values', async () => {
+    await draw({
+      functionName: 'get_cluster_config',
+      args: '{}',
+      output: JSON.stringify({
+        result: { status: 'success', cluster: 'prod-eu', tier: { memory: 32 } },
+      }),
+    });
+    expect(screen.getAllByRole('term').map((el) => el.textContent)).toEqual([
+      'cluster',
+      'tier.memory',
+    ]);
+    expect(screen.getAllByRole('definition').map((el) => el.textContent)).toEqual([
+      'prod-eu',
+      '32',
+    ]);
+  });
+
   it('shows what the query read', async () => {
     const statistics = { elapsed: 0.15, rows_read: 2000, bytes_read: 1536 };
     await draw({ output: JSON.stringify({ result: { data: rows, statistics } }) });

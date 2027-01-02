@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The ClickHouse tool card now shows nested JSON, Map and Tuple columns in its table, reports object, list, empty-object and MCP-flagged failures as errors with fallback text when the message is empty instead of showing them as Succeeded or raw JSON, keeps paged tables to a scrollable height with continuous row numbers across pages and the last row visible above the page bar, and stacks key-value result entries vertically.
 - Download links and images that a reply writes as `sandbox:/mnt/data/...` work again when `mdast-util-to-hast` 13.3.0 is installed. It emptied their address, so the link did nothing.
 - Stopping the first message of a new chat in `ChatPanel` now cancels or fences that run by request ID. Leaving the chat keeps Stop in effect, including on older servers that need the stream ID from a late start. If Stop remains unconfirmed, sending retries Stop first and keeps the new draft in the box if that fails. The warning clears when the server refuses the start or the run ends. The panel checks for saved messages before returning the original text and offers Retry if it cannot read them.
 - Continuing a cut-off reply keeps the text, reasoning, tool calls, files and citations already written visible until the new reply starts streaming, in both `ChatPanel` and the main chat, and restores the prior branch if the server refuses the request.

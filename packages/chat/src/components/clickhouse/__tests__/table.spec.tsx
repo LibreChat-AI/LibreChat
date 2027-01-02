@@ -112,3 +112,59 @@ it('leaves the focus to the dialog around it', async () => {
   await userEvent.tab({ shift: true });
   expect(grid).toHaveFocus();
 });
+
+it('shows nested object columns, varying keys and empty-object fallback', async () => {
+  const { rerender } = show(
+    <Table
+      rows={[
+        { meta: { region: 'eu' }, tags: { env: 'prod' } },
+        { meta: { region: 'us' }, extra: 2 },
+      ]}
+    />,
+  );
+  expect(await screen.findByText('meta')).toBeInTheDocument();
+  expect(screen.getByText('{"region":"eu"}')).toBeInTheDocument();
+  expect(screen.getByText('{"env":"prod"}')).toBeInTheDocument();
+  expect(screen.getByText('extra')).toBeInTheDocument();
+
+  rerender(
+    <ThemeProvider initialTheme="dark">
+      <ClickUIProvider theme="dark">
+        <Table rows={[{}]} />
+      </ClickUIProvider>
+    </ThemeProvider>,
+  );
+  expect(screen.getByText('Query returned no rows.')).toBeInTheDocument();
+});
+
+it('caps height, numbers page 2 from 51, and keeps Tab/Arrow working on page 2', async () => {
+  const many = Array.from({ length: 52 }, (_, i) => ({ id: i + 1, meta: { row: i + 1 } }));
+  show(
+    <div>
+      <button type="button">Before</button>
+      <Table rows={many} />
+      <button type="button">After</button>
+    </div>,
+  );
+  await screen.findByText('{"row":1}');
+  const gridBox = screen
+    .getByTestId('grid-outer-element')
+    .closest('[style*="height"]') as HTMLElement;
+  expect(parseFloat(gridBox.style.height)).toBeLessThanOrEqual(400);
+
+  fireEvent.click(screen.getByTestId('next-btn'));
+  expect(await screen.findByTestId('header-cell-51-x')).toHaveTextContent('51');
+  expect(screen.getByTestId('header-cell-52-x')).toHaveTextContent('52');
+  expect(screen.getByText('{"row":51}')).toBeInTheDocument();
+  expect(screen.getByText('{"row":52}')).toBeInTheDocument();
+
+  screen.getByRole('button', { name: 'Before' }).focus();
+  await userEvent.tab();
+  expect(current()).toBe('51');
+  await userEvent.keyboard('{ArrowUp}');
+  expect(current()).toBe('51');
+  await userEvent.keyboard('{ArrowDown}{ArrowRight}');
+  expect(current()).toBe('{"row":52}');
+  await userEvent.tab();
+  expect(screen.getByTestId('prev-btn')).toHaveFocus();
+});
