@@ -214,7 +214,8 @@ function Clear-Container { Write-Text "$S/containers.json" '[]' }
 function Get-ChangeCount { return @([System.IO.File]::ReadAllLines("$S/docker.log") | Where-Object { $_ -match 'docker (stop|rm|start)|compose.* (up|exec|run) ' }).Count }
 function Get-Tree {
     param([string]$Path)
-    return (@(Get-ChildItem -LiteralPath $Path -Recurse -Force | Sort-Object FullName | ForEach-Object { "$($_.FullName) $($_.LastWriteTimeUtc.Ticks) $(if (-not $_.PSIsContainer) { Get-Sha $_.FullName })" }) -join "`n")
+    # A Windows folder list can show an old time for a file until somebody opens it, so the file itself is asked.
+    return (@(Get-ChildItem -LiteralPath $Path -Recurse -Force | Sort-Object FullName | ForEach-Object { "$($_.FullName) $(if (-not $_.PSIsContainer) { Get-Sha $_.FullName }) $([System.IO.File]::GetLastWriteTimeUtc($_.FullName).Ticks)" }) -join "`n")
 }
 function Get-Mode { param([string[]]$Path) return (@(& stat -c '%a' $Path) -join ' ') }
 function Get-Newest { param([string]$Name) return "$(Get-ChildItem -LiteralPath "$D/backups" -Filter "$Name*.zip" | Sort-Object LastWriteTimeUtc | Select-Object -Last 1 | ForEach-Object { $_.FullName })" }
@@ -987,7 +988,7 @@ $Tests.readers_change_nothing = {
         Use-Fresh
         Invoke-Killed $at[0] $at[1..($at.Count - 1)]
         $before = Get-Tree $D
-        foreach ($list in $readers) { Invoke-Lc @($list | Where-Object { $_ }); Assert-True ((Get-Tree $D) -ceq $before) "$list changed something" }
+        foreach ($list in $readers) { Invoke-Lc @($list | Where-Object { $_ }); $now = Get-Tree $D; Assert-True ($now -ceq $before) "$list changed: $(@(Compare-Object ($before -split "`n") ($now -split "`n") | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; ')" }
     }
     foreach ($list in $readers) {
         Use-Fresh
