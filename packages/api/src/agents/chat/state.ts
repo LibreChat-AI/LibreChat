@@ -4,6 +4,7 @@ import type {
   SubagentTriggerProjection,
 } from '@librechat/data-schemas';
 import type { PluginNote, TMessageTrigger } from 'librechat-data-provider';
+import type { EventHandler } from '@librechat/agents';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { BalanceHold } from '~/middleware/checkBalance';
 
@@ -57,6 +58,8 @@ export interface ChatTurnState {
     readonly offered: boolean;
     /** The prompt gets the text of the files. */
     readonly fullContext: boolean;
+    /** Runs the tool for a model that refuses tools (`preparePromptSearch`). */
+    readonly handler?: EventHandler;
   };
   readonly branchFiles?: BranchFiles;
   /** Credits the turn holds against its owner's balance, which a pause records. */

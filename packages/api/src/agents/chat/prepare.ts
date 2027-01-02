@@ -63,6 +63,7 @@ import { customVisualsOf } from '~/exhibit/visuals';
 import { joinSkillScopes } from '~/agents/plugins';
 import { findModelSpecByName } from '~/modelSpecs';
 import { resolveSender } from '~/agents/sender';
+import { preparePromptSearch } from './refusal';
 import { prepareSubagents } from './subagents';
 import { readEventBinding } from './origin';
 import { createFileSearch } from './search';
@@ -744,6 +745,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   });
 
   const { runFiles, eventChildActivity } = await bindRunFiles({ agents });
+  preparePromptSearch(scope, agents, toolExecuteOptions);
 
   return {
     sender,

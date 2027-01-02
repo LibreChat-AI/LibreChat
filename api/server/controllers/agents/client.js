@@ -272,6 +272,7 @@ const {
   settleAssistantPrefix,
   assistantFailureNotice,
   createRunLoop,
+  createPromptSearch,
   createChatRater,
   processAssistantStream,
   isTriggered,
@@ -4313,7 +4314,7 @@ class AgentClient extends BaseClient {
         const activityHandlers =
           activityPhase?.handlers(offsetHandlers) ??
           (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
-        const loopPromise = createRunLoop({
+        const graph = {
           rater: createChatRater(this, abortController.signal, db),
           agentUsage: this.options.agentUsage,
           sessionSpend,
@@ -4441,7 +4442,15 @@ class AgentClient extends BaseClient {
           sessionReads: this.options.sessionReads,
           sessionStart: this.options.sessionStart,
           sessionSend: this.options.sessionSend,
-        }).then((created) => {
+        };
+        const loopPromise = createRunLoop(
+          graph,
+          createPromptSearch(this.options.req, {
+            client: this,
+            jobs: GenerationJobManager,
+            getModelError: terminalRunError.getUpstreamModelError,
+          }),
+        ).then((created) => {
           this.options.startupTelemetry?.mark('run_created');
           return created;
         });
@@ -4492,14 +4501,16 @@ class AgentClient extends BaseClient {
             this.eventActorContinuation === 'warm',
             () => run.graphRunnable.getState(config),
           );
-          await loop.execute((built) =>
-            processAssistantStream(built, { messages: invocationMessages }, config, {
+          /** A copy for each start, which adds to it what plugins say. */
+          await loop.execute((built, own = invocationMessages) =>
+            processAssistantStream(built, { messages: [...own] }, config, {
               callbacks: {
                 [Callback.TOOL_ERROR]: logToolError,
               },
             }),
           );
         } finally {
+          run = loop.run;
           reasoningLabel?.complete();
         }
         this.completeActivityPhase(run, activityPhase);

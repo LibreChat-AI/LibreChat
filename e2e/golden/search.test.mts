@@ -81,6 +81,16 @@ async function pause(harness: Harness, file: Json, ...turns: Turn[]) {
 const remove = (harness: Harness, { file_id }: Json) =>
   harness.store.db.collection('files').deleteOne({ file_id });
 
+/** What the last answer ends with. */
+async function ending({ store }: Harness): Promise<unknown> {
+  const reply = await store.db
+    .collection('messages')
+    .findOne({ isCreatedByUser: false }, { sort: { createdAt: -1 } });
+  return at(reply, 'content', -1);
+}
+
+const GONE = { type: 'error', error: '{"type":"file_unavailable"}' };
+
 /** How often each request to the model held the text of the file. */
 const counts = ({ provider }: Harness, { file_id }: Json) =>
   provider.attempts.map(
@@ -105,13 +115,14 @@ test('the tool: it is offered, and what it found is there once after an approval
   assert.deepEqual(tool.search.asked, [{ file: file.file_id, query: 'paint' }]);
 });
 
-/* A run does not go on without a file of its chat, so the model is not asked again. */
+/* A run that lacks a file it paused with ends and says so. The model is not asked again. */
 test('whole files: the text of a file deleted during the pause does not come back', async () => {
   const file = await upload(whole);
   const approve = await pause(whole, file, GUARDED, DONE);
   await remove(whole, file);
   await approve();
   assert.deepEqual(counts(whole, file), [1]);
+  assert.deepEqual(await ending(whole), GONE);
   assert.equal(whole.search.asked.length, 1);
 });
 
@@ -121,5 +132,57 @@ test('the tool: nor does what it found in a file deleted during the pause', asyn
   await remove(tool, file);
   await approve();
   assert.deepEqual(counts(tool, file), [0, 1]);
+  assert.deepEqual(await ending(tool), GONE);
   assert.equal(tool.search.asked.length, 1);
+});
+
+/** The model of this case, which is known to take no tools once it has said so. */
+const plain: Json = { ...model, model: MODELS.other, ephemeralAgent: {} };
+const REFUSED: Turn = { refuse: { status: 400, message: 'golden-other does not support tools' } };
+
+test('no tools: what was found is in the newest message only, and nothing before it changes', async () => {
+  const { provider, search, store } = tool;
+  const chat = new Chat(tool);
+  provider.clear();
+  search.asked.length = 0;
+  new Case(tool).script('other', DONE, REFUSED, DONE, DONE, DONE);
+  const file = await upload(tool);
+  let extra: Json = {};
+  for (const question of ['Hello', 'Which paint?', 'Which wall?', 'Which door?']) {
+    const files = question === 'Which paint?' ? { files: [file] } : {};
+    const { agent_id: _saved, ...turn } = chat.turn('', question, { ...plain, ...extra, ...files });
+    const started = await chat.start(turn, `/api/agents/chat/${encodeURIComponent(PROVIDER)}`);
+    await (
+      await chat.follow(started)
+    ).ended;
+    const { reply } = await chat.last(started.conversation);
+    extra = { conversationId: started.conversation, parentMessageId: reply };
+  }
+
+  const [, refused, ...answered] = provider.attempts;
+  assert.deepEqual(provider.left(), []);
+  assert.ok(refused.tools.includes('call_tool'));
+  assert.deepEqual(
+    answered.map(({ tools }) => tools),
+    [[], [], []],
+  );
+  assert.equal(search.asked.length, 3, 'one search for each message');
+  const found = `Text of ${String(file.file_id)}`;
+  answered.forEach(({ messages }, i) => {
+    assert.ok(JSON.stringify(messages.at(-1)).includes(found));
+    assert.ok(!JSON.stringify(messages.slice(0, -1)).includes(found));
+    const before = (i === 0 ? refused : answered[i - 1]).messages.slice(0, -1);
+    assert.deepEqual(messages.slice(0, before.length), before);
+  });
+
+  const query = { conversationId: extra.conversationId };
+  const stored = [
+    await store.db.collection('conversations').findOne(query),
+    ...(await store.db.collection('messages').find(query).toArray()),
+  ];
+  assert.ok(!JSON.stringify(stored).includes(found), 'what was found is not stored');
+  assert.ok(
+    stored.every((row, i) => i === 0 || row?.contextAnchor == null),
+    'one start',
+  );
 });

@@ -20,7 +20,7 @@ const mockStripActivityLabelParts = jest.fn((payload) =>
   jest.requireActual('@librechat/api').stripActivityLabelParts(payload),
 );
 
-const { Providers } = require('@librechat/agents');
+const { Providers, HookRegistry } = require('@librechat/agents');
 const { getTenantId, tenantStorage } = require('@librechat/data-schemas');
 const { Constants, ContentTypes, EModelEndpoint, ErrorTypes } = require('librechat-data-provider');
 const {
@@ -33,6 +33,7 @@ const {
   setPluginHookSource,
   ATTACHMENT_ONLY_TEXT,
   buildSkillPrimeMessage,
+  updateChatTurnState,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
 const { disposeClient } = require('~/server/cleanup');
@@ -294,8 +295,10 @@ jest.mock('@librechat/api', () => ({
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   checkAccess: jest.fn(),
   createRun: (...args) => mockCreateRun(...args),
-  createRunLoop: (graph) =>
-    jest.requireActual('@librechat/api').createRunLoop(graph, { createRun: mockCreateRun }),
+  createRunLoop: (graph, helpers) =>
+    jest
+      .requireActual('@librechat/api')
+      .createRunLoop(graph, { ...helpers, createRun: mockCreateRun }),
   countFormattedMessageTokens: jest.fn(() => 42),
   countTokens: jest.fn((text) => Math.ceil(String(text ?? '').length / 4)),
   createCachedTokenCounter: jest.fn(async () => jest.fn(() => 0)),
@@ -3033,6 +3036,80 @@ describe('AgentClient - startup telemetry', () => {
       }
     },
   );
+
+  it('answers with a second run when the model of a direct chat refuses tools', async () => {
+    const refusal = Object.assign(new Error('gemma3:4b does not support tools'), { status: 400 });
+    const built = (processStream) => ({
+      Graph: { hookRegistry: new HookRegistry() },
+      processStream,
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    });
+    const first = built(
+      jest.fn(async ({ messages }) => {
+        /** What plugins say at the start of a run is added to the list itself. */
+        messages.push('plugin text');
+        const { modelCallbacks } = mockCreateRun.mock.lastCall[0];
+        modelCallbacks.forEach((callback) => callback.handleLLMError?.(refusal));
+        throw refusal;
+      }),
+    );
+    const second = built(jest.fn().mockResolvedValue());
+    mockCreateRun.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const setGraph = jest.spyOn(GenerationJobManager, 'setGraph').mockImplementation(() => {});
+    const handle = jest.fn(async (_event, { resolve }) =>
+      resolve([{ status: 'success', content: '40 days' }]),
+    );
+    const req = {
+      user: { id: 'user-123' },
+      body: {},
+      config: {},
+      ...asTurn({ streamId: 'refused-tools' }),
+    };
+    updateChatTurnState(req, {
+      fileSearch: { offered: true, fullContext: false, handler: { handle } },
+    });
+    const contentParts = [];
+    const client = new AgentClient({
+      req,
+      res: {},
+      agent: {
+        id: 'ephemeral',
+        endpoint: 'Ollama',
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gemma3:4b' },
+        toolDefinitions: [{ name: 'file_search' }],
+      },
+      endpointTokenConfig: {},
+      eventHandlers: {},
+      contentParts,
+      collectedUsage: [],
+      artifactPromises: [],
+    });
+    client.conversationId = 'refused-tools';
+    client.responseMessageId = 'refused-tools-response';
+    client.branchRows = [{ text: 'How long is the notice period?' }];
+    const { HumanMessage } = require('@librechat/agents/langchain/messages');
+    mockFormatAgentMessages.mockReturnValueOnce({
+      messages: [new HumanMessage('How long is the notice period?')],
+      indexTokenCountMap: { 0: 8 },
+    });
+
+    await client.chatCompletion({ payload: [] });
+
+    expect(handle.mock.calls[0][1].toolCalls[0].args).toEqual({
+      query: 'How long is the notice period?',
+    });
+    expect(second.processStream).toHaveBeenCalledTimes(1);
+    const { messages } = second.processStream.mock.calls[0][0];
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toMatch(/40 days[^]*How long is the notice period\?$/);
+    expect(mockCreateRun.mock.lastCall[0].agents[0]).toMatchObject({ toolDefinitions: [] });
+    expect(client.run).toBe(second);
+    expect(setGraph.mock.lastCall[1]).toBe(second.Graph);
+    expect(contentParts).toEqual([]);
+    setGraph.mockRestore();
+  });
 
   it.each([
     {
