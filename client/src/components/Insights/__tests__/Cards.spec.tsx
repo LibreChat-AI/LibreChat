@@ -51,19 +51,34 @@ function show(node: React.ReactElement) {
 
 describe('Insights cards', () => {
   it('omits Other for floating-point rounding noise, and keeps it for real sub-cent spend', () => {
+    const baseCosts = [0.0003, 0.0007, 0.0011];
+    let totalCost = 0;
+    const perModel = [0, 0, 0];
+    for (let i = 0; i < 20_000; i += 1) {
+      const slot = i % 3;
+      const charge = baseCosts[slot] + (i % 7) * 0.00001;
+      totalCost += charge;
+      perModel[slot] += charge;
+    }
+
     const view = show(
       <Models
         locale="en"
         data={{
           ...base,
-          summary: { ...quiet, totalCost: 0.07 },
-          models: [model('gpt-4.1', 0.06), model('gpt-4.1-mini', 0.01)],
+          summary: { ...quiet, totalCost },
+          models: [
+            model('gpt-4.1', perModel[0]),
+            model('gpt-4.1-mini', perModel[1]),
+            model('gpt-4.1-nano', perModel[2]),
+          ],
         }}
       />,
     );
     const card = () => screen.getByRole('region', { name: 'Spend by model' });
     expect(within(card()).getByText('gpt-4.1')).toBeInTheDocument();
     expect(within(card()).getByText('gpt-4.1-mini')).toBeInTheDocument();
+    expect(within(card()).getByText('gpt-4.1-nano')).toBeInTheDocument();
     expect(within(card()).queryByText('Other')).not.toBeInTheDocument();
 
     // More than four models with sub-cent spend in the fifth still shows Other.

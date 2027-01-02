@@ -23,8 +23,8 @@ const endpointSlots: Record<string, number> = {
   assistants: 7,
 };
 
-/** Relative tolerance for floating-point drift when summing shown values against a total. */
-const tolerance = 16 * Number.EPSILON;
+/** Relative tolerance for floating-point drift because the server adds the same costs in two orders. */
+const tolerance = 1e-10;
 
 /**
  * Where the period's spend went, by the model that ran; responses when no spend is recorded.
