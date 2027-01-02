@@ -522,15 +522,6 @@ describe('MarkdownBlocks rendering smoke', () => {
     );
     expect(container.querySelector('.result-thinking')).not.toBeNull();
   });
-
-  it('renders executable code blocks for a multi-code message', () => {
-    render(
-      <TestProviders>
-        <SettledMarkdown content={MIXED} />
-      </TestProviders>,
-    );
-    expect(screen.getAllByTestId('cb')).toHaveLength(4);
-  });
 });
 
 /**

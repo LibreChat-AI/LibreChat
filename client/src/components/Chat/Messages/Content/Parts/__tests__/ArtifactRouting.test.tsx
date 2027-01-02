@@ -897,8 +897,6 @@ describe('AttachmentGroup routing', () => {
       bytes: 0,
     } as Partial<TAttachment>);
     const { container } = renderWith(<AttachmentGroup attachments={[dirkeep, realFile]} />);
-    // No chip rendered for the dirkeep placeholder.
-    expect(screen.queryByText(/dirkeep/)).not.toBeInTheDocument();
     expect(container.textContent).not.toMatch(/dirkeep/);
     // Real file still renders.
     expect(container.textContent).toMatch(/test_file\.txt/);

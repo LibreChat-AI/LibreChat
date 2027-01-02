@@ -51,11 +51,12 @@ test.describe('vendor chunk rules', () => {
       (module) => `/home/sky/fetch-zod-mermaid-katex/LibreChat/node_modules/${module}`,
     );
 
-    const expected = chunkNames(plain);
+    const chunks = chunkNames([...plain, ...hostile]);
+    const expected = chunks.slice(0, plain.length);
     expect(expected).toContain('vendor');
     expect(expected).toContain('http-client');
     expect(expected).toContain('validation');
-    expect(chunkNames(hostile)).toEqual(expected);
+    expect(chunks.slice(plain.length)).toEqual(expected);
   });
 
   test('nested and Windows dependency paths still follow their package @scenario:vendor-chunks-keep-nested-dependencies', () => {

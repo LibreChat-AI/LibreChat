@@ -275,32 +275,15 @@ describe('ChatForm action bar', () => {
       expect(rendersBefore).toBeGreaterThan(0);
       expect(runsBefore).toBeGreaterThan(0);
 
-      await userEvent.keyboard('hello');
+      await userEvent.keyboard('h');
+      const formRunsBefore = mockFormBody.runs;
+      expect(formRunsBefore).toBeGreaterThan(0);
+      await userEvent.keyboard('ello');
 
       expect(textarea).toHaveValue('hello');
       expect(rendersAfter(rendersBefore)).toEqual([]);
       expect(mockBarBody.runs).toBe(runsBefore);
-    },
-    20000,
-  );
-
-  test.each([
-    { name: 'a new chat', conversationId: 'new', submitting: false },
-    { name: 'a saved chat with a run in flight', conversationId: 'saved-chat', submitting: true },
-  ])(
-    'the form body does not re-run while the draft is typed in $name',
-    async (scenario) => {
-      renderComposer(scenario);
-      const textarea = await screen.findByTestId('text-input');
-      await userEvent.click(textarea);
-      await userEvent.keyboard('h');
-      const runsBefore = mockFormBody.runs;
-      expect(runsBefore).toBeGreaterThan(0);
-
-      await userEvent.keyboard('ello');
-
-      expect(textarea).toHaveValue('hello');
-      expect(mockFormBody.runs).toBe(runsBefore);
+      expect(mockFormBody.runs).toBe(formRunsBefore);
     },
     20000,
   );

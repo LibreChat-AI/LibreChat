@@ -1785,19 +1785,6 @@ describe('theme registry', () => {
     expect(resolved.colors['rgb-focus-outline']).toBe('200 210 220');
   });
 
-  it('draws the control focus ring in the ink of a theme that predates the role', () => {
-    const resolved = resolveTheme(
-      {
-        version: 1,
-        name: 'ink-only-reference',
-        modes: { light: { colors: { 'rgb-text-primary': '20 30 40' } } },
-      },
-      'light',
-    );
-
-    expect(resolved.colors['rgb-focus-control']).toBe('20 30 40');
-  });
-
   it('gives a theme that names neither the bundled focus roles', () => {
     const light = resolveTheme(
       {

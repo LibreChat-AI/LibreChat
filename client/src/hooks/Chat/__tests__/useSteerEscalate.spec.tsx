@@ -1,5 +1,4 @@
 import React from 'react';
-import { RecoilRoot } from 'recoil';
 import { getDefaultStore, useAtomValue } from 'jotai';
 import { useSteerEscalate } from '@librechat/chat/react';
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -23,12 +22,7 @@ jest.mock('@librechat/client', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  DEFAULT_STEER_ARM_CONFIRMATION_TIMEOUT_MS: 10_000,
   useArmSteerMutation: () => ({ mutateAsync: mockArmMutateAsync }),
-  supportsGenerationProtocolV2: (value: unknown) =>
-    value != null &&
-    typeof value === 'object' &&
-    (value as { generationProtocolVersion?: unknown }).generationProtocolVersion === 2,
 }));
 
 jest.mock('~/hooks/useLocalize', () => ({
@@ -67,18 +61,16 @@ function setup({
     activeGenerationProtocolVersion,
   );
   const wrapper = ({ children }: { children: React.ReactNode }) => (
-    <RecoilRoot>
-      <SteerHostTestProvider>
-        <ChatSettingsContext.Provider
-          value={{
-            ...defaultChatSettings,
-            config: { ...defaultChatSettings.config, steerArmConfirmationTimeoutMs },
-          }}
-        >
-          {children}
-        </ChatSettingsContext.Provider>
-      </SteerHostTestProvider>
-    </RecoilRoot>
+    <SteerHostTestProvider>
+      <ChatSettingsContext.Provider
+        value={{
+          ...defaultChatSettings,
+          config: { ...defaultChatSettings.config, steerArmConfirmationTimeoutMs },
+        }}
+      >
+        {children}
+      </ChatSettingsContext.Provider>
+    </SteerHostTestProvider>
   );
 
   return renderHook(
@@ -92,10 +84,16 @@ function setup({
 }
 
 describe('useSteerEscalate', () => {
+  async function advanceTenSeconds() {
+    await act(async () => {
+      jest.advanceTimersByTime(10_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+
   beforeEach(() => {
-    jest.clearAllMocks();
     resetSteerFamilies();
-    act(() => getDefaultStore().set(escalatingSteerFamily(CONVO_ID), false));
     steerArmConfirmationTimeoutMs = undefined;
   });
 
@@ -282,19 +280,11 @@ describe('useSteerEscalate', () => {
     act(() => result.current.escalate({ steerId: 'steer-1' }));
     expect(result.current.escalating).toBe(true);
 
-    await act(async () => {
-      jest.advanceTimersByTime(10_000);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await advanceTenSeconds();
     expect(mockShowToast).not.toHaveBeenCalled();
     expect(result.current.escalating).toBe(true);
 
-    await act(async () => {
-      jest.advanceTimersByTime(10_000);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await advanceTenSeconds();
 
     expect(mockShowToast).toHaveBeenCalledWith({
       message: 'com_ui_steer_arm_unconfirmed',
@@ -311,11 +301,7 @@ describe('useSteerEscalate', () => {
     act(() => result.current.escalate({ steerId: 'steer-1' }));
     expect(result.current.escalating).toBe(true);
 
-    await act(async () => {
-      jest.advanceTimersByTime(10_000);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await advanceTenSeconds();
 
     expect(mockShowToast).toHaveBeenCalledWith({
       message: 'com_ui_steer_arm_unconfirmed',
@@ -336,11 +322,7 @@ describe('useSteerEscalate', () => {
     const { result } = setup();
 
     act(() => result.current.escalate({ steerId: 'steer-1' }));
-    await act(async () => {
-      jest.advanceTimersByTime(10_000);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await advanceTenSeconds();
     await act(async () => {
       rejectArm(new Error('late network failure'));
       await Promise.resolve();

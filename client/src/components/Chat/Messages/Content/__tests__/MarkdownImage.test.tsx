@@ -29,6 +29,8 @@ describe('markdown img', () => {
   const served = `${window.location.origin}${chart.filepath}`;
 
   it('resolves a filename the run produced to the real file', () => {
+    // The default filepath shape for code-execution artifacts. Without the
+    // prefix this 404s on any subpath deployment.
     expect(renderImage('5_dti.png', [chart])).toHaveAttribute('src', served);
   });
 
@@ -71,15 +73,6 @@ describe('markdown img', () => {
     expect(renderImage('/images/user/pic.png')).toHaveAttribute(
       'src',
       `${window.location.origin}/images/user/pic.png`,
-    );
-  });
-
-  it('prefixes the API base onto a resolved /api/ attachment', () => {
-    // The default filepath shape for code-execution artifacts. Without the
-    // prefix this 404s on any subpath deployment.
-    expect(renderImage('5_dti.png', [chart])).toHaveAttribute(
-      'src',
-      `${window.location.origin}${chart.filepath}`,
     );
   });
 

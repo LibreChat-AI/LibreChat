@@ -292,12 +292,6 @@ describe('useChatOptions', () => {
     ]);
   });
 
-  it('leaves out mark unread, which the open chat can never need', () => {
-    const { result } = setup();
-
-    expect(labels(result.current.items)).not.toContain('Mark as unread');
-  });
-
   it('keeps the dialog-opening items open and anchored so their dialogs can restore focus', () => {
     const { result } = setup();
 

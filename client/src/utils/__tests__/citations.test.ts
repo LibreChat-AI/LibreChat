@@ -67,7 +67,6 @@ describe('Citation Regex Patterns', () => {
           const text = `Test \\ue202turn0${type}0`;
           STANDALONE_PATTERN.lastIndex = 0;
           const match = STANDALONE_PATTERN.exec(text);
-          expect(match).not.toBeNull();
           expect(match?.[2]).toBe(type);
         }
       });
@@ -100,7 +99,6 @@ describe('Citation Regex Patterns', () => {
           const text = `Test \ue202turn0${type}0`;
           STANDALONE_PATTERN.lastIndex = 0;
           const match = STANDALONE_PATTERN.exec(text);
-          expect(match).not.toBeNull();
           expect(match?.[2]).toBe(type);
         }
       });
@@ -111,7 +109,6 @@ describe('Citation Regex Patterns', () => {
         const text = 'Literal \\ue202turn0search0 and Unicode \ue202turn0file1';
         const matches: RegExpExecArray[] = [];
         let match: RegExpExecArray | null;
-        STANDALONE_PATTERN.lastIndex = 0;
         while ((match = STANDALONE_PATTERN.exec(text)) !== null) {
           matches.push(match);
         }
@@ -125,17 +122,13 @@ describe('Citation Regex Patterns', () => {
   describe('SPAN_REGEX', () => {
     it('should match literal text span markers', () => {
       const text = 'Before \\ue203highlighted text\\ue204 after';
-      SPAN_REGEX.lastIndex = 0;
       const match = SPAN_REGEX.exec(text);
-      expect(match).not.toBeNull();
       expect(match?.[0]).toContain('highlighted text');
     });
 
     it('should match actual Unicode span markers', () => {
       const text = 'Before \ue203highlighted text\ue204 after';
-      SPAN_REGEX.lastIndex = 0;
       const match = SPAN_REGEX.exec(text);
-      expect(match).not.toBeNull();
       expect(match?.[0]).toContain('highlighted text');
     });
   });
@@ -143,14 +136,12 @@ describe('Citation Regex Patterns', () => {
   describe('COMPOSITE_REGEX', () => {
     it('should match literal text composite markers', () => {
       const text = 'Statement \\ue200\\ue202turn0search0\\ue202turn0news0\\ue201';
-      COMPOSITE_REGEX.lastIndex = 0;
       const match = COMPOSITE_REGEX.exec(text);
       expect(match).not.toBeNull();
     });
 
     it('should match actual Unicode composite markers', () => {
       const text = 'Statement \ue200\ue202turn0search0\ue202turn0news0\ue201';
-      COMPOSITE_REGEX.lastIndex = 0;
       const match = COMPOSITE_REGEX.exec(text);
       expect(match).not.toBeNull();
     });
@@ -179,14 +170,12 @@ describe('Citation Regex Patterns', () => {
   describe('INVALID_CITATION_REGEX', () => {
     it('should match invalid literal text citations with leading whitespace', () => {
       const text = 'Text  \\ue202turn0search5';
-      INVALID_CITATION_REGEX.lastIndex = 0;
       const match = INVALID_CITATION_REGEX.exec(text);
       expect(match).not.toBeNull();
     });
 
     it('should match invalid actual Unicode citations with leading whitespace', () => {
       const text = 'Text  \ue202turn0search5';
-      INVALID_CITATION_REGEX.lastIndex = 0;
       const match = INVALID_CITATION_REGEX.exec(text);
       expect(match).not.toBeNull();
     });

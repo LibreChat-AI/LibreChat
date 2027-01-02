@@ -3,9 +3,8 @@ import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { render, screen, within } from '@testing-library/react';
-import { QueryKeys, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { EventSetupAccess, TStartupConfig } from 'librechat-data-provider';
+import type { TStartupConfig } from 'librechat-data-provider';
 import AccountSettings from '../AccountSettings';
 
 const mockStartup: { data?: Partial<TStartupConfig> } = { data: {} };
@@ -14,9 +13,6 @@ let mockUser: { id: string; name?: string; username?: string; email?: string } =
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
-}));
-jest.mock('~/components/Nav/SettingsTabs/General/ArchivedChatsModal', () => ({
-  ArchivedChatsModal: () => null,
 }));
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({
@@ -27,39 +23,18 @@ jest.mock('~/hooks/AuthContext', () => ({
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => mockStartup,
 }));
-jest.mock('librechat-data-provider', () => ({
-  ...jest.requireActual('librechat-data-provider'),
-  dataService: {
-    ...jest.requireActual('librechat-data-provider').dataService,
-    getAgentEventSetupAccess: jest.fn(),
-  },
-}));
 
-const service = dataService as jest.Mocked<typeof dataService>;
-
-function renderMenu(
-  enabled: boolean | undefined,
-  access: EventSetupAccess,
-  cached?: EventSetupAccess,
-  unavailable?: TStartupConfig['automationsUnavailable'],
-) {
-  mockStartup.data = { agentEventsEnabled: enabled, automationsUnavailable: unavailable };
-  service.getAgentEventSetupAccess.mockResolvedValue(access);
+function renderMenu() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
-  if (cached) client.setQueryData([QueryKeys.agentEventSetupAccess], cached);
   render(
     <RecoilRoot>
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/c/new']}>
           <Routes>
             <Route path="/c/new" element={<AccountSettings />} />
-            <Route
-              path="/workspace/automations/activity"
-              element={<main data-testid="connect-page" />}
-            />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -100,14 +75,14 @@ describe('account identifiers, tooltips, and menu stability', () => {
     unmount();
 
     mockUser = { id: 'u-empty', name: '', username: '   ', email: '   ' };
-    renderMenu(false, { read: false, manage: false });
+    renderMenu();
     expect(screen.getByTestId('nav-user')).toHaveTextContent('com_nav_user');
   });
 
   it('truncates long emails cleanly without a native title attribute', async () => {
     const longEmail = 'bartholomew.fitzgerald@northwind-industries-holdings.example.com';
     mockUser = { id: 'u-long', name: 'Aleksandra', email: longEmail };
-    renderMenu(false, { read: false, manage: false });
+    renderMenu();
     await open();
 
     const email = await screen.findByText(longEmail);
@@ -118,7 +93,7 @@ describe('account identifiers, tooltips, and menu stability', () => {
 
   /** A menu may only hold items, separators and groups; anything else throws off the count. */
   it('names the group of menu items after the account email', async () => {
-    renderMenu(false, { read: false, manage: false });
+    renderMenu();
     await open();
 
     const group = await screen.findByRole('group', { name: 'ops@example.test' });
