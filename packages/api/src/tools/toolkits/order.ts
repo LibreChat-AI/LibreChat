@@ -97,13 +97,13 @@ export async function runImageOrder(
   const request: ImageFetch = async (input, init) => {
     if (signal?.aborted) controller.abort();
     controller.signal.throwIfAborted();
-    pending = true;
     try {
       const response = await order.fetch(input, init);
-      pending = response.ok;
+      // A retry can only resolve the order once its successful response is read.
+      pending ||= response.ok;
       return response;
     } catch (error) {
-      if (isDefiniteConnectFailure(error)) pending = false;
+      pending ||= !isDefiniteConnectFailure(error);
       if (init?.signal?.aborted) {
         reason = 'timeout';
         controller.abort();
@@ -257,7 +257,7 @@ export async function runImageOrder(
     return [[{ type: ContentTypes.TEXT, text }], artifact];
   } catch (error) {
     if (billing) {
-      if (isDefiniteConnectFailure(error)) pending = false;
+      if (options.tool === 'image_edit_oai' && isDefiniteConnectFailure(error)) pending = false;
       if (reason === 'provider' && error instanceof Error) {
         let code = 'code' in error ? error.code : undefined;
         if (isAxiosError(error) && error.response) {
@@ -271,7 +271,7 @@ export async function runImageOrder(
         if (getOutboundTimeout(error) || code === 'ETIMEDOUT' || code === 'ECONNABORTED')
           reason = 'timeout';
       }
-      if (pending && signal?.aborted && estimate && reason !== 'refused') {
+      if (pending && signal?.aborted && estimate) {
         await book([{ tokenType: 'completion', amount: order.n, credits: estimate }]);
       } else unpaid(reason);
     }

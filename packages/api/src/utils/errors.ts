@@ -29,6 +29,8 @@ export function isDefiniteConnectFailure(error: unknown): boolean {
   const cause = readProperty(error, 'cause');
   const nested = cause != null && typeof cause === 'object' ? cause : undefined;
   const source = nested && typeof readProperty(nested, 'code') === 'string' ? nested : error;
+  const syscall = (nested && readProperty(nested, 'syscall')) ?? readProperty(error, 'syscall');
+  if (syscall === 'read' || syscall === 'write') return false;
   const code = readProperty(source, 'code');
   // Node fetch rejects a restricted port before opening a socket and supplies no code.
   if (code == null) return !!nested && readProperty(nested, 'message') === 'bad port';
@@ -37,7 +39,7 @@ export function isDefiniteConnectFailure(error: unknown): boolean {
     (PRE_CONNECT_ERROR_CODES.has(code) ||
       code.startsWith('ERR_TLS') ||
       code.includes('CERT') ||
-      (code === 'ETIMEDOUT' && readProperty(source, 'syscall') === 'connect'))
+      (code === 'ETIMEDOUT' && syscall === 'connect'))
   );
 }
 

@@ -169,30 +169,46 @@ it('records one estimate for an accepted order with no reply', async () => {
   expect(orders).toEqual(['/v1/images/generations']);
 });
 
-it.each(['create', 'edit'])('releases the %s hold when the connection is refused', async (kind) => {
-  const [, source] = await generate();
-  const options = kind === 'edit' ? { image_ids: source.file_ids } : {};
-  const closed = createServer();
-  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
-  const { port } = closed.address();
-  await new Promise((resolve) => closed.close(resolve));
+async function finishOnRefusal(options, first) {
+  const local = createServer((req, res) => {
+    orders.push(req.url);
+    local.close();
+    first(res);
+  });
+  await new Promise((resolve) => local.listen(0, '127.0.0.1', resolve));
+  const { port } = local.address();
+  if (!first) await new Promise((resolve) => local.close(resolve));
   const controller = new AbortController();
   const sockets = channel('net.client.socket');
   const observe = ({ socket }) =>
     socket.once('connectionAttemptFailed', (_, target) => {
-      if (target === port) controller.abort();
+      if (target !== port) return;
+      if (first) setImmediate(() => controller.abort());
+      else controller.abort();
     });
   const url = process.env.IMAGE_GEN_OAI_BASEURL;
   process.env.IMAGE_GEN_OAI_BASEURL = `http://127.0.0.1:${port}/v1`;
   sockets.subscribe(observe);
   try {
     await finishOrder({ options, controller });
-    expect(orders).toEqual(['/v1/images/generations']);
-    await expectCost(33842);
   } finally {
     sockets.unsubscribe(observe);
+    if (local.listening) local.close();
     process.env.IMAGE_GEN_OAI_BASEURL = url;
   }
+}
+
+it.each(['create', 'edit'])('releases the %s hold when the connection is refused', async (kind) => {
+  const [, source] = await generate();
+  await finishOnRefusal(kind === 'edit' ? { image_ids: source.file_ids } : {});
+  expect(orders).toEqual(['/v1/images/generations']);
+  await expectCost(33842);
+});
+
+it('preserves one unanswered order across a refused retry', async () => {
+  await finishOnRefusal({}, (res) => res.destroy());
+  await expectCost(200055);
+  expect(orders).toEqual(['/v1/images/generations']);
 });
 
 it('limits a gateway total to available credits for a deployment alias', async () => {
