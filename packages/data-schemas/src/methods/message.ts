@@ -96,7 +96,8 @@ const MAX_SUBAGENT_CONTROL_MESSAGE_LENGTH = 4 * 1024;
 const MAX_SUBAGENT_CONTROL_RECEIPT_CAS_ATTEMPTS = 64;
 const HITL_MESSAGE_FILTER_FIELD_SET = new Set<string>(HITL_MESSAGE_FILTER_FIELDS);
 
-const SERVER_PRIVATE_FIELDS = ['contextUpdates', 'contextAnchor', 'providerBlock'] as const;
+/** What a turn stores for itself. No client sends these fields, and none is sent them. */
+export const SERVER_PRIVATE_FIELDS = ['contextUpdates', 'contextAnchor', 'providerBlock'] as const;
 
 /** Written only through `saveMessage` metadata and `setMessageContextAnchor`, never from input. */
 function stripServerFields(record: Record<string, unknown>): void {

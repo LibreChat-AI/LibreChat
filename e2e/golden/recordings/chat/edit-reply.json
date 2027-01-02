@@ -5,7 +5,6 @@
         "data": {
           "created": true,
           "message": {
-            "contextUpdates": [],
             "conversationId": "<id:1>",
             "createdAt": "<time>",
             "endpoint": "agents",
@@ -164,7 +163,6 @@
           "final": true,
           "generationProtocolVersion": 2,
           "requestMessage": {
-            "contextUpdates": [],
             "conversationId": "<id:1>",
             "createdAt": "<time>",
             "endpoint": "agents",

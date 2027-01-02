@@ -1,3 +1,4 @@
+import { SERVER_PRIVATE_FIELDS } from '@librechat/data-schemas';
 import type {
   CreatedEvent,
   FinalEvent,
@@ -68,7 +69,9 @@ const FILE_COLLECTIONS = [
   ['attachments', TRANSIENT_ATTACHMENT_FIELDS],
 ] as const;
 
-export type TransientMessageField = (typeof TRANSIENT_MESSAGE_FIELDS)[number];
+export type TransientMessageField =
+  | (typeof TRANSIENT_MESSAGE_FIELDS)[number]
+  | (typeof SERVER_PRIVATE_FIELDS)[number];
 
 /**
  * A message whose transient prompt-building fields have been excluded.
@@ -98,11 +101,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Project one file/attachment entry against that collection's exclusion set.
- * Returns the same reference when it carries no excluded field, so a clean event
+ * Leave the excluded fields out of a message or one of its file entries.
+ * Returns the same reference when it carries none of them, so a clean event
  * allocates nothing.
  */
-function projectFileEntry(entry: unknown, excluded: readonly string[]): unknown {
+function omitFields<T>(entry: T, excluded: readonly string[]): T {
   if (!isRecord(entry)) {
     return entry;
   }
@@ -114,7 +117,7 @@ function projectFileEntry(entry: unknown, excluded: readonly string[]): unknown 
       delete projected[field];
     }
   }
-  return projected ?? entry;
+  return (projected ?? entry) as T;
 }
 
 function projectFileCollection(value: unknown, excluded: readonly string[]): unknown {
@@ -123,7 +126,7 @@ function projectFileCollection(value: unknown, excluded: readonly string[]): unk
   }
   let changed = false;
   const projected = value.map((entry) => {
-    const next = projectFileEntry(entry, excluded);
+    const next = omitFields(entry, excluded);
     if (next !== entry) {
       changed = true;
     }
@@ -137,7 +140,8 @@ function projectFileCollection(value: unknown, excluded: readonly string[]): unk
  * a caller that deliberately sent `requestMessage: null` (early abort) keeps
  * the null, and an absent slot stays absent.
  */
-function projectMessage<T>(message: T): T {
+function projectMessage<T>(source: T): T {
+  const message = omitFields(source, SERVER_PRIVATE_FIELDS);
   if (!isRecord(message)) {
     return message;
   }
@@ -203,8 +207,7 @@ function isFinalEvent(event: ServerSentEvent): event is FinalEvent {
  * Idempotent and allocation-free for an already-safe event: projecting a clean
  * event returns the identical reference.
  *
- * Non-terminal events (chunks, `created`) carry no message payload and are
- * returned unchanged.
+ * Non-terminal events are returned unchanged; `projectCreatedEvent` covers `created`.
  *
  * The overloads keep the declared return type honest about what the body does.
  * A known `FinalEvent` in yields the `ProjectedFinalEvent` contract out, so an
@@ -239,4 +242,16 @@ export function projectTerminalEvent<T extends ServerSentEvent>(event: T): T {
   }
 
   return (projected ?? event) as T;
+}
+
+/**
+ * Leave out of a `created` event what a turn stores for itself. The files keep their text,
+ * because the job record of the turn is written from this event.
+ */
+export function projectCreatedEvent(event: ServerSentEvent): ServerSentEvent {
+  if (!('created' in event)) {
+    return event;
+  }
+  const message = omitFields(event.message, SERVER_PRIVATE_FIELDS);
+  return message === event.message ? event : { ...event, message };
 }
