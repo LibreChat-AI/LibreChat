@@ -5,6 +5,7 @@ import { Constants, isRetiredEndpoint, isForcedTemporaryRetention } from 'librec
 import type { TMessage, Agents } from 'librechat-data-provider';
 import type { MissedRun } from './finished';
 import {
+  isOlderStatus,
   hasSubmissionUserMessage,
   hasConcreteConversationId,
   getGenerationProtocolVersion,
@@ -16,14 +17,19 @@ import {
   buildSubmissionFromResumeState,
   getBranchSiblingIndexesForTarget,
 } from '../../../core';
+import {
+  useSubmission,
+  useIsSubmitting,
+  submissionByIndex,
+  isSubmittingFamily,
+} from '../../submission';
 import { useResumeAnnouncements, ACTIVE_JOB_REARM_INTERVAL_MS } from './announcements';
-import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submission';
 import { attachRunApprovalAtom, pendingApprovalActionFamily } from '../../approval';
 import { detachedRunByConvoId, queuedMessagesByConvoId } from '../../steer/queue';
+import { showStopButtonByIndex, submissionStartFamily } from '../../generation';
 import { hasDrawn, isReplyOutdated, settleFinishedRun } from './finished';
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
 import { siblingIdxFamily, siblingKey } from '../../thread';
-import { submissionStartFamily } from '../../generation';
 import { useOwedSuccessor } from './successor';
 import { useChatHost } from '../../chat/host';
 import { useSteerState } from '../steer';
@@ -278,6 +284,34 @@ export function useResumeOnLoad(
       return;
     }
 
+    const epoch = jotaiStore.get(activeGenerationCreatedAtByConvoId(conversationId));
+    if (isOlderStatus(streamStatus, epoch)) {
+      return;
+    }
+
+    /** A 409 handoff holds the pane busy without a submission until history loads.
+     * A fresh status can replace its cached snapshot before a stream ever opens. */
+    if (
+      epoch != null &&
+      streamStatus.active === false &&
+      streamStatus.terminalOutcome != null &&
+      streamStatus.terminalOutcome.createdAt >= epoch &&
+      supportsGenerationProtocolV2(streamStatus) &&
+      paneConversationId === conversationId &&
+      jotaiStore.get(submissionByIndex(runIndex)) == null &&
+      jotaiStore.get(isSubmittingFamily(runIndex)) &&
+      updateActiveGenerationCreatedAt(conversationId, null, epoch)
+    ) {
+      if (routeConversationId === Constants.NEW_CONVO) {
+        updateActiveGenerationCreatedAt(Constants.NEW_CONVO, null, epoch);
+        jotaiStore.set(pendingApprovalActionFamily(Constants.NEW_CONVO), null);
+      }
+      jotaiStore.set(isSubmittingFamily(runIndex), false);
+      jotaiStore.set(showStopButtonByIndex(runIndex), false);
+      setSubmissionStart(null);
+      processedConvoRef.current = null;
+    }
+
     const statusPendingAction =
       streamStatus.pendingAction ?? streamStatus.resumeState?.pendingAction;
     if (statusPendingAction != null) {
@@ -492,6 +526,8 @@ export function useResumeOnLoad(
   }, [
     conversationId,
     routeConversationId,
+    paneConversationId,
+    runIndex,
     resumableEnabled,
     messagesLoaded,
     hasActiveSubmissionForThisConvo,

@@ -15,6 +15,7 @@ import { settleAfterRetryCeiling, settleTerminalRun } from './ceiling';
 import { restoreReleasedSource } from './steers';
 import { recoverMissingStream } from './missing';
 import { closePendingPause } from '../pending';
+import { isOlderStatus } from './host';
 
 /**
  * Server-sent error event (event: error with data) - no responseCode.
@@ -133,14 +134,15 @@ async function handleServedError(
   run.reconnectAttempt = 0;
 }
 
-/** Whether the status proves that a run other than this attachment's came last, and has ended. */
-const isReplacementOver = (status: StreamStatusResponse, generationCreatedAt?: number): boolean => {
-  const latest = status.createdAt ?? status.terminalOutcome?.createdAt;
+/** A fenced stream can be refused after this run or a successor has finished. */
+const isRunOver = (status: StreamStatusResponse, generationCreatedAt?: number): boolean => {
+  const latest = status.terminalOutcome?.createdAt ?? status.createdAt;
   return (
     supportsGenerationProtocolV2(status) &&
     status.active === false &&
     latest != null &&
-    latest !== generationCreatedAt
+    !isOlderStatus(status, generationCreatedAt) &&
+    (latest !== generationCreatedAt || status.terminalOutcome != null)
   );
 };
 
@@ -179,9 +181,9 @@ export async function handleTransportFailure(
     if (handedOff || !sub.isCurrent()) {
       return;
     }
-    /** The newer run can be over before this pane learns of it. Nothing is left to attach to,
+    /** The requested run or its successor can be over before this pane learns of it. Nothing is left to attach to,
      *  and the fence refuses every retry of this one. */
-    if (status != null && isReplacementOver(status, generationCreatedAt)) {
+    if (status != null && isRunOver(status, generationCreatedAt)) {
       run.reconnectAttempt = Math.max(run.reconnectAttempt, 1);
       sub.close();
       host.events.flushPendingDeltas();

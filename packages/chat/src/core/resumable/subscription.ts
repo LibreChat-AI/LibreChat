@@ -11,6 +11,7 @@ import type { GenerationProtocolVersion } from '../protocol';
 import type { StepEvent } from '../reducer';
 import type { ResumableRun } from './run';
 import { generationProtocolHeaders, generationStreamUrl } from '../protocol';
+import { isOlderStatus } from './host';
 
 /** What a subscription does with the events its connection reports. */
 export interface SubscriptionHandlers {
@@ -228,7 +229,9 @@ export class ResumableSubscription {
       .then((status) => {
         if (
           status.active !== false ||
-          (status.createdAt != null &&
+          isOlderStatus(status, generationCreatedAt) ||
+          (status.terminalOutcome == null &&
+            status.createdAt != null &&
             generationCreatedAt != null &&
             status.createdAt !== generationCreatedAt) ||
           !this.isCurrent() ||

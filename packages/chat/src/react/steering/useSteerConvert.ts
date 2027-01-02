@@ -192,6 +192,12 @@ export default function useSteerConvert(): (
               queuedOrigin != null
                 ? {
                     ...queuedOrigin.item,
+                    // A held row's server copy was retired when the steer was accepted.
+                    ...(queuedOrigin.item.server && {
+                      server: undefined,
+                      parentMessageId: undefined,
+                      expectedPredecessorCreatedAt: undefined,
+                    }),
                     ...recoveryFields,
                     ...explicitSend,
                     ...(files && { files }),

@@ -14,6 +14,7 @@ import { readTerminalHistory, showHistory } from './history';
 import { supportsGenerationProtocolV2 } from '../protocol';
 import { settleStoredSteers } from './steers';
 import { getRecoverySteerId } from './start';
+import { isOlderStatus } from './host';
 
 /** A synthesized lifecycle frame: the run ended without an ordinary final payload. */
 export type LifecycleFrame = Pick<
@@ -116,7 +117,10 @@ export async function reconcileGenerationLifecycle(
       error,
     });
   }
-  if (status != null && !supportsGenerationProtocolV2(status)) {
+  if (
+    status != null &&
+    (isOlderStatus(status, generationCreatedAt) || !supportsGenerationProtocolV2(status))
+  ) {
     /** A v2 control frame cannot be reconciled with a legacy status
      * snapshot (for example during a rolling deploy). Preserve the
      * attachment and retry the exact fenced generation. */

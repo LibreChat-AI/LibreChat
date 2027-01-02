@@ -6,11 +6,15 @@ import type { QueueRows } from './rows';
 import { blockRecovery, canRestoreRecovery, recoveryDisposition } from '../../core';
 import { recoveryDispositionsFamily } from '../steer/recovery';
 import { revealedQueuedTurnFamily } from '../steer/atoms';
+import { queuedMessagesByConvoId } from '../steer/queue';
 import { useSteerHost } from '../steer/host';
 
 export interface QueuedRecovery {
   /** `resend` when the row is let go of to be sent at once. */
-  discardQueued: (item: QueuedMessage, opts?: { resend?: boolean }) => Promise<boolean>;
+  discardQueued: (
+    item: QueuedMessage,
+    opts?: { resend?: boolean; accepted?: boolean },
+  ) => Promise<boolean>;
   dismissRecovery: (item: QueuedMessage) => void;
 }
 
@@ -44,7 +48,10 @@ export default function useQueuedRecovery({
    * The cancel deliberately omits the active epoch: the receipt belongs to the
    * terminal source generation, not whichever run now occupies the chat. */
   const discardQueued = useCallback(
-    async (item: QueuedMessage, opts?: { resend?: boolean }): Promise<boolean> => {
+    async (
+      item: QueuedMessage,
+      opts?: { resend?: boolean; accepted?: boolean },
+    ): Promise<boolean> => {
       if (item.server != null) {
         if (item.server.status === 'rejected' && item.server.id == null) {
           return downgradeServerQueuedTurn(item.id);
@@ -75,6 +82,13 @@ export default function useQueuedRecovery({
           const revealFamily = revealedQueuedTurnFamily(queueKey);
           if (jotaiStore.get(revealFamily)?.clientRequestId === item.clientRequestId) {
             jotaiStore.set(revealFamily, null);
+          }
+          if (opts?.accepted) {
+            // A snapshot may have projected the held row again during the POST.
+            jotaiStore.set(queuedMessagesByConvoId(queueKey), (queue) =>
+              queue.filter((row) => row.server?.id !== item.server?.id),
+            );
+            return true;
           }
           return downgradeServerQueuedTurn(item.id);
         } catch {

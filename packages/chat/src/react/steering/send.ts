@@ -204,7 +204,12 @@ export default function useQueuedSend({
       if (duringRunActive && item.reasoningOverride != null) {
         return;
       }
-      if (item.server == null) {
+      // A rejected turn cannot start on its own. Keep it on the server until
+      // either the steer or its replacement turn has actually been accepted.
+      if (
+        item.server == null ||
+        (duringRunActive && canSteer && item.server.status === 'rejected' && item.server.id != null)
+      ) {
         sendLocalQueuedNow(item, opts);
         return;
       }
@@ -223,7 +228,7 @@ export default function useQueuedSend({
           queuedActionClaimsRef.current.delete(item.id);
         });
     },
-    [isSubmitting, duringRunActive, discardQueued, sendLocalQueuedNow],
+    [isSubmitting, duringRunActive, canSteer, discardQueued, sendLocalQueuedNow],
   );
 
   return useMemo(

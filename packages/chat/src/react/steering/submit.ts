@@ -10,6 +10,7 @@ import type {
   QueuedMessageContext,
   GenerationProtocolVersion,
 } from '../../core';
+import type { QueuedRecovery } from './recovery';
 import type { QueueEnqueue } from './enqueue';
 import type { SteerChips } from './chips';
 import type { QueueRows } from './rows';
@@ -45,6 +46,8 @@ export default function useSubmitSteer({
   chips,
   rows,
   enqueue,
+  discardQueued,
+  liveParentMessageId,
   codeApprovalMode,
 }: {
   conversationId: string;
@@ -61,6 +64,8 @@ export default function useSubmitSteer({
   chips: SteerChips;
   rows: Pick<QueueRows, 'restoreQueued' | 'rewakeDrain' | 'registerQueuedOrigin'>;
   enqueue: QueueEnqueue['enqueue'];
+  discardQueued: QueuedRecovery['discardQueued'];
+  liveParentMessageId?: string;
   /** The composer's selection, snapshotted onto a steer the server may promote. */
   codeApprovalMode?: CodeApprovalMode;
 }): SubmitSteer {
@@ -144,7 +149,15 @@ export default function useSubmitSteer({
         return false;
       }
       const files = steerFiles && steerFiles.length > 0 ? steerFiles : undefined;
-      const localId = opts?.clientSteerId ?? `local-${v4()}`;
+      const origin = opts?.queuedOrigin;
+      const heldId = origin?.item.server?.id;
+      // A retry or another tab sending the same held row uses the same receipt.
+      const localId = opts?.clientSteerId ?? `local-${heldId ?? v4()}`;
+      const releaseHeld = () => {
+        if (heldId != null && origin != null) {
+          void discardQueued(origin.item, { accepted: true });
+        }
+      };
       /** The true submission time, carried through the ACK and failure chips so
        *  a later conversion sorts this steer by when it was SENT, not when its
        *  202 landed; otherwise a draft queued during the round-trip would drain
@@ -160,7 +173,7 @@ export default function useSubmitSteer({
         generationCreatedAt: targetGenerationCreatedAt,
         generationProtocolVersion:
           opts?.generationProtocolVersion ?? activeGenerationProtocolVersion,
-        queuedOrigin: opts?.queuedOrigin,
+        queuedOrigin: origin,
         carried: carriedSteerContext(context),
         ...(codeApprovalMode != null && { codeApprovalMode }),
       };
@@ -242,6 +255,7 @@ export default function useSubmitSteer({
           {
             onSuccess: (response) => {
               try {
+                releaseHeld();
                 /** The server's own record of this steer, as every later state names it. */
                 const accepted = (extra?: Partial<PendingSteer>) =>
                   steerAttemptChip(attempt, {
@@ -349,6 +363,7 @@ export default function useSubmitSteer({
               try {
                 clearPendingSteerCancel(conversationId, localId);
                 if (isSteerAcceptedOrSettled(conversationId, localId)) {
+                  releaseHeld();
                   replaceSteerChip(conversationId, localId, null);
                   return;
                 }
@@ -356,15 +371,26 @@ export default function useSubmitSteer({
                 const route = routeSteerFailure(error, generationProtocolVersion);
                 const refusal = readPluginRefusalError(error);
                 if (route === 'send-after-run') {
-                  // The run finished before the steer landed. While the final SSE
-                  // is still settling, `ask()`'s in-flight guard would drop a
-                  // direct send: queue it so the run-end drain fires it instead.
-                  // The explicit empty array stops `ask` from vacuuming composer
-                  // files staged for a DIFFERENT draft. A refused send (`false`)
-                  // falls back to the queue too: the chip is already gone, so
-                  // dropping the text here would lose it silently.
                   replaceSteerChip(conversationId, localId, null);
-                  if (!originStillVisible || isSubmittingRef.current) {
+                  // The server can start the next turn even while the pane still
+                  // owns the last submission. A cancelled request id is spent.
+                  const parentMessageId = liveParentMessageId ?? origin?.item.parentMessageId;
+                  if (
+                    origin &&
+                    parentMessageId &&
+                    (heldId != null || isSubmittingRef.current || !originStillVisible)
+                  ) {
+                    enqueue(trimmed, {
+                      files,
+                      ...carried,
+                      sendUnchecked: origin.item.sendUnchecked,
+                      clientRequestId: heldId ? `resend-${heldId}` : undefined,
+                      lineage: { parentMessageId, predecessorCreatedAt: targetGenerationCreatedAt },
+                      ...(heldId && { onAccepted: releaseHeld, onRejected: restoreRejectedSteer }),
+                    });
+                    return;
+                  }
+                  if (heldId || !originStillVisible || isSubmittingRef.current) {
                     restoreRejectedSteer();
                     return;
                   }
@@ -378,7 +404,7 @@ export default function useSubmitSteer({
                   // queueing then has nothing left to drain it, so mirror the
                   // NO_ACTIVE_RUN fallback and send once submission settled:
                   // queueing the refusal instead of dropping the text.
-                  if (originStillVisible && !isSubmittingRef.current) {
+                  if (!heldId && originStillVisible && !isSubmittingRef.current) {
                     sendOrRestore();
                     return;
                   }
@@ -438,6 +464,8 @@ export default function useSubmitSteer({
       steerMessage,
       sendNow,
       enqueue,
+      discardQueued,
+      liveParentMessageId,
       restoreQueued,
       rewakeDrain,
       registerQueuedOrigin,

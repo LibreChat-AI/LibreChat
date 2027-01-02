@@ -21,6 +21,7 @@ import type {
 import type { PluginRefusal } from '../core/errors/plugin';
 import {
   Chat,
+  isOlderStatus,
   MAX_RETRIES,
   isStartRefusal,
   getAllContentText,
@@ -1072,7 +1073,8 @@ export function useFollowChat({
       const speaks =
         known?.protocolVersion !== GENERATION_PROTOCOL_VERSION ||
         supportsGenerationProtocolV2(status);
-      const answer = status != null && speaks ? status : undefined;
+      const answer =
+        status != null && speaks && !isOlderStatus(status, known?.createdAt) ? status : undefined;
       const undecided =
         how === 'unreachable'
           ? answer == null || answer.active === true
