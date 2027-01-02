@@ -27,7 +27,7 @@ test.describe('password recovery without email delivery', () => {
     await expect(page.getByRole('textbox')).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute(
       'href',
-      '/login',
+      '/login?redirect=false',
     );
     expect(requests).toBe(0);
   });
