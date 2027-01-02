@@ -12,162 +12,39 @@ import type { Keyv } from 'keyv';
 import type { cacheConfig } from './cacheConfig';
 import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
 
-const MAX_RETRY_DELAY_MS = 60_000;
+const TRANSIENT_MAX_RETRY_MS = 10_000;
+const PERSISTENT_RETRY_MS = 60_000;
+/** Server rejections that will not clear on their own (standalone, unauthorized, unsupported). */
+const PERSISTENT_CHANGE_STREAM_CODES = new Set([13, 20, 59, 115, 303, 40324, 40573]);
+const ERROR_CODE_TEXT = /^[A-Za-z0-9_.-]{1,64}$/;
 
-const TRANSIENT_ERROR_LABELS = new Set([
-  'ResumableChangeStreamError',
-  'RetryableError',
-  'RetryableWriteError',
-  'ResetPool',
-]);
-
-const PERMANENT_CHANGE_STREAM_CODES = new Map<number, string>([
-  [40573, 'change streams require a replica set'],
-  [13, 'database user is not authorized for change streams'],
-  [59, 'change streams command is not supported by the database'],
-  [115, 'change streams are not supported by the database'],
-  [303, 'change streams are not supported by the database'],
-  [40324, 'change streams stage is not supported by the database'],
-  [20, 'change streams are not allowed on this database topology'],
-]);
-
-const PERMANENT_CHANGE_STREAM_CODE_NAMES = new Map<string, string>([
-  ['Location40573', 'change streams require a replica set'],
-  ['Unauthorized', 'database user is not authorized for change streams'],
-  ['CommandNotFound', 'change streams command is not supported by the database'],
-  ['CommandNotSupported', 'change streams are not supported by the database'],
-  ['IllegalOperation', 'change streams are not allowed on this database topology'],
-]);
-
-const PERMANENT_CHANGE_STREAM_MESSAGES: ReadonlyArray<[RegExp, string]> = [
-  [
-    /\$changeStream stage is only supported on replica sets/i,
-    'change streams require a replica set',
-  ],
-  [/change streams? (?:are|is) not enabled/i, 'change streams are not enabled on the database'],
-  [
-    /change streams? (?:are|is) (?:not supported|unsupported)/i,
-    'change streams are not supported by the database',
-  ],
-  [
-    /unrecognized pipeline stage name.*\$changeStream/i,
-    'change streams stage is not supported by the database',
-  ],
-  [
-    /not authorized on .* to execute command.*changeStream/i,
-    'database user is not authorized for change streams',
-  ],
-];
-
-export interface RoleCacheErrorContext {
-  permanent?: boolean;
-  reason?: string;
-  ttlMs?: number;
-}
-
-function readNumericCode(value: unknown): number | undefined {
-  if (typeof value === 'number') {
-    return Number.isInteger(value) ? value : undefined;
-  }
-  if (value != null && typeof value === 'object' && 'valueOf' in value) {
-    const primitive = Number(value.valueOf());
-    return Number.isInteger(primitive) ? primitive : undefined;
-  }
-  return undefined;
-}
-
-function describeRoleCacheError(error: unknown): Record<string, unknown> {
-  const details: Record<string, unknown> = { ...getSafeErrorMetadata(error) };
-  if (error == null || typeof error !== 'object') {
-    return details;
-  }
-  const { name, code, codeName, message } = error as {
-    name?: unknown;
-    code?: unknown;
-    codeName?: unknown;
-    message?: unknown;
-  };
-  if (typeof name === 'string' && name.length > 0 && name !== 'Error') {
-    details.name = name;
-  }
-  const numericCode = readNumericCode(code);
-  if (numericCode !== undefined) {
-    details.code = numericCode;
-  } else if (typeof code === 'string' && code.length > 0) {
-    details.code = code;
-  }
-  if (typeof codeName === 'string' && codeName.length > 0) {
-    details.codeName = codeName;
-  }
-  if (typeof message === 'string' && message.length > 0) {
-    const firstLine = message.split(/\r?\n/, 1)[0].trim();
-    if (firstLine.length > 0) {
-      details.reason = getSafeErrorText(firstLine);
-    }
-  }
-  return details;
-}
-
-function permanentChangeStreamReason(error: unknown): string | undefined {
+function errorCodeOf(error: unknown): number | string | undefined {
   if (error == null || typeof error !== 'object') {
     return undefined;
   }
-  const candidate = error as {
-    code?: unknown;
-    codeName?: unknown;
-    message?: unknown;
-    errorLabels?: unknown;
-    hasErrorLabel?: (label: string) => boolean;
-  };
-  if (typeof candidate.hasErrorLabel === 'function') {
-    for (const label of TRANSIENT_ERROR_LABELS) {
-      if (candidate.hasErrorLabel(label)) {
-        return undefined;
-      }
+  let raw: unknown;
+  try {
+    raw = (error as { code?: unknown }).code;
+    if (raw != null && typeof raw === 'object' && typeof raw.valueOf === 'function') {
+      raw = raw.valueOf();
     }
-  } else if (Array.isArray(candidate.errorLabels)) {
-    for (const label of candidate.errorLabels) {
-      if (typeof label === 'string' && TRANSIENT_ERROR_LABELS.has(label)) {
-        return undefined;
-      }
-    }
+  } catch {
+    return undefined;
   }
-  const numericCode = readNumericCode(candidate.code);
-  if (numericCode !== undefined) {
-    const byCode = PERMANENT_CHANGE_STREAM_CODES.get(numericCode);
-    if (byCode) {
-      return byCode;
-    }
+  if (typeof raw === 'number' && Number.isInteger(raw)) {
+    return raw;
   }
-  if (typeof candidate.codeName === 'string') {
-    const byName = PERMANENT_CHANGE_STREAM_CODE_NAMES.get(candidate.codeName);
-    if (byName) {
-      return byName;
-    }
-  }
-  if (typeof candidate.message === 'string') {
-    for (const [pattern, reason] of PERMANENT_CHANGE_STREAM_MESSAGES) {
-      if (pattern.test(candidate.message)) {
-        return reason;
-      }
-    }
-  }
-  return undefined;
+  return typeof raw === 'string' && ERROR_CODE_TEXT.test(raw) ? raw : undefined;
 }
 
-export function reportRoleCacheError(error: unknown, context?: RoleCacheErrorContext): void {
-  const details = describeRoleCacheError(error);
-  if (context?.permanent) {
-    logger.warn(
-      `[roleCache] Change stream watcher stopped (${context.reason ?? details.reason ?? 'unsupported'}); bounded TTL expiry (${context.ttlMs ?? DEFAULT_ROLE_TTL}ms) remains active.`,
-      details,
-    );
-    return;
-  }
-  logger.warn(
-    '[roleCache] Invalidation or caching failed; bounded expiry remains active:',
-    details,
-  );
+export function reportRoleCacheError(error: unknown): void {
+  const code = errorCodeOf(error);
+  const reason = getSafeErrorText(error).split(/\r?\n/, 1)[0].trim();
+  logger.warn('[roleCache] Invalidation or caching failed; bounded expiry remains active:', {
+    ...getSafeErrorMetadata(error),
+    ...(code !== undefined && { code }),
+    ...(reason && reason !== 'UnknownError' && { reason }),
+  });
 }
 
 export function reportRoleCacheInvalidation(reason: 'connected' | 'change'): void {
@@ -327,7 +204,7 @@ export async function startRoleCacheInvalidation({
   config?: TCustomConfig['roleCache'];
   cache: RegionalRoleCache;
   open: RoleChangeSource;
-  onError: (error: unknown, context?: RoleCacheErrorContext) => void;
+  onError: (error: unknown) => void;
   onInvalidate?: (reason: 'connected' | 'change') => void;
 }): Promise<() => Promise<void>> {
   if (!config?.enabled) {
@@ -344,9 +221,11 @@ export async function startRoleCacheInvalidation({
   if (!settings.changeStreamsEnabled) {
     return async () => undefined;
   }
-  const maxRetryDelayMs = Math.max(settings.retryDelayMs, MAX_RETRY_DELAY_MS);
+  const transientCapMs = Math.max(settings.retryDelayMs, TRANSIENT_MAX_RETRY_MS);
+  const persistentDelayMs = Math.max(settings.retryDelayMs, PERSISTENT_RETRY_MS);
   let closed = false;
   let retryAttempt = 0;
+  let loggedPersistentCode: number | undefined;
   let cursor: RoleChangeCursor | undefined;
   let resumeAfter: RoleChangeToken | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -354,6 +233,7 @@ export async function startRoleCacheInvalidation({
 
   const run = async (): Promise<void> => {
     while (!closed) {
+      let delay = settings.retryDelayMs;
       let inCacheWrite = false;
       try {
         cursor = open({ resumeAfter, maxAwaitTimeMs: settings.maxAwaitTimeMs });
@@ -373,6 +253,7 @@ export async function startRoleCacheInvalidation({
             onInvalidate?.(event ? 'change' : 'connected');
             established = true;
             retryAttempt = 0;
+            loggedPersistentCode = undefined;
           }
           if (event) {
             resumeAfter = event.token;
@@ -380,15 +261,21 @@ export async function startRoleCacheInvalidation({
         }
       } catch (error) {
         if (!closed) {
-          const permanent = inCacheWrite ? undefined : permanentChangeStreamReason(error);
-          if (permanent) {
-            closed = true;
-            onError(error, { permanent: true, reason: permanent, ttlMs: settings.ttlMs });
+          const code = inCacheWrite ? undefined : errorCodeOf(error);
+          if (typeof code === 'number' && PERSISTENT_CHANGE_STREAM_CODES.has(code)) {
+            if (loggedPersistentCode !== code) {
+              loggedPersistentCode = code;
+              onError(error);
+            }
+            delay = persistentDelayMs;
+            retryAttempt = 0;
           } else {
             onError(error);
-            // Expired resume tokens recover by opening at the present and rotating the cache.
-            resumeAfter = undefined;
+            delay = Math.min(transientCapMs, settings.retryDelayMs * 2 ** retryAttempt);
+            retryAttempt = Math.min(retryAttempt + 1, 30);
           }
+          // Expired resume tokens recover by opening at the present and rotating the cache.
+          resumeAfter = undefined;
         }
       } finally {
         try {
@@ -401,8 +288,6 @@ export async function startRoleCacheInvalidation({
         cursor = undefined;
       }
       if (!closed) {
-        const delay = Math.min(maxRetryDelayMs, settings.retryDelayMs * 2 ** retryAttempt);
-        retryAttempt = Math.min(retryAttempt + 1, 30);
         await new Promise<void>((resolve) => {
           wake = resolve;
           timer = setTimeout(resolve, delay);
