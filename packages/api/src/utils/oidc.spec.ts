@@ -919,6 +919,17 @@ describe('OpenID Token Utilities', () => {
       expect(getOpenIDBearerAudiences(undefined, undefined)).toEqual([]);
     });
 
+    it('also accepts the OPENID_RESOURCE indicator, trimmed and once', () => {
+      expect(
+        getOpenIDBearerAudiences('client-id', 'api://resource', ' https://api.example.com '),
+      ).toEqual(['client-id', 'api://resource', 'https://api.example.com']);
+      expect(getOpenIDBearerAudiences('client-id', 'api://resource', 'api://resource')).toEqual([
+        'client-id',
+        'api://resource',
+      ]);
+      expect(getOpenIDBearerAudiences('client-id', undefined, '  ')).toEqual(['client-id']);
+    });
+
     it('prefers a valid ID token over the access token', () => {
       const idToken = sign({ exp: now + 600, aud: 'client-id' });
       expect(selectReusableOpenIDBearer({ idToken, accessToken: appAccess }, options)).toEqual({
