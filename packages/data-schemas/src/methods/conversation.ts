@@ -448,6 +448,8 @@ type ConversationProjection = {
   omitMessages?: boolean;
   /** Also read the turn context anchor (`select: false`). */
   contextAnchor?: boolean;
+  /** Also read whether an automatic title is still owed (`select: false`). */
+  titleDue?: boolean;
 };
 
 export interface ConversationMethods extends ReturnType<typeof createChatPublicationMethods> {
@@ -1073,9 +1075,9 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      const projection = `${options?.omitMessages ? '-messages ' : ''}+sessionStarted +titleDue${
+      const projection = `${options?.omitMessages ? '-messages ' : ''}+sessionStarted${
         options?.contextAnchor ? ' +contextAnchor' : ''
-      }`;
+      }${options?.titleDue ? ' +titleDue' : ''}`;
       return await Conversation.findOne(
         {
           user,

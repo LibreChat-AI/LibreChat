@@ -1,4 +1,4 @@
-import { Constants, EModelEndpoint, isFailurePart } from 'librechat-data-provider';
+import { Constants, ContentTypes, EModelEndpoint, isFailurePart } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
 import type { TitleClient, TitleEnvironment, TitleGeneration, TitleRequest } from './generate';
@@ -7,6 +7,7 @@ import { isOwnQueuedTurn, isTriggered } from '~/agents/chat/origin';
 import { getConversationWriteContext } from '~/conversations/save';
 import { readSessionStartTitle } from '~/agents/sessions/origin';
 import { allowsAgentTitle, isTitleBlocked } from './generate';
+import { isTemporaryRecord } from '~/conversations/retention';
 import { updateChatTurnState } from '~/agents/chat/state';
 import { getAttachmentTitleText } from '~/files/context';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
@@ -20,8 +21,11 @@ export type TurnTitleConversation = {
   titleSetByUser?: boolean;
   titleDue?: boolean;
   isTemporary?: boolean;
+  expiredAt?: Date | string | null;
   subagentThread?: unknown;
 };
+
+type ReplyPart = { type?: string; error?: unknown; text?: unknown } | null | undefined;
 
 /** The chat request fields a turn's title reads. */
 export type TurnTitleRequest = TitleRequest & {
@@ -66,7 +70,8 @@ export type TurnTitle = {
     client: TitleClient;
     ready: Promise<void>;
     conversation?: Pick<TurnTitleConversation, 'title' | 'titleSetByUser'> | null;
-    content?: ReadonlyArray<{ type?: string; error?: unknown } | null | undefined> | null;
+    content?: ReadonlyArray<ReplyPart> | null;
+    text?: string | null;
   }) => void;
   /** Stops a title still generating (Stop, a lost claim, an approval pause). */
   stop: () => void;
@@ -98,28 +103,82 @@ function isEndpointTitleDisabled(
   }
 }
 
+function readPartText(part: ReplyPart): string {
+  if (part?.type !== ContentTypes.TEXT) return '';
+  if (typeof part.text === 'string') return part.text;
+  const value =
+    part.text != null && typeof part.text === 'object'
+      ? (part.text as { value?: unknown }).value
+      : undefined;
+  return typeof value === 'string' ? value : '';
+}
+
+/** A turn failed for titling only when its reply carries an error part and no readable text. */
+function isFailedReply(content?: ReadonlyArray<ReplyPart> | null, text?: string | null): boolean {
+  if (content?.some(isFailurePart) !== true) return false;
+  return (
+    !(typeof text === 'string' && text.trim().length > 0) &&
+    !content.some((part) => readPartText(part).trim().length > 0)
+  );
+}
+
+/** Shared retry eligibility gate for both live turns and resumed approval turns. */
+function canRetryConversationTitle(input: {
+  conversation?: TurnTitleConversation | null;
+  req?: TurnTitleRequest;
+  triggered?: boolean;
+  compact?: boolean;
+  editedContent?: boolean;
+  isContinued?: boolean;
+}): boolean {
+  const convo = input.conversation;
+  const triggered =
+    input.triggered ?? (input.req != null && isTriggered(input.req) && !isOwnQueuedTurn(input.req));
+  const compact = input.compact ?? input.req?.body?.compact === true;
+  const edited = input.editedContent ?? input.req?.body?.editedContent != null;
+  const continued = input.isContinued ?? input.req?.body?.isContinued === true;
+  return (
+    convo?.titleDue === true &&
+    !hasTitle(convo) &&
+    !isTemporaryRecord(convo) &&
+    convo.subagentThread == null &&
+    !triggered &&
+    !compact &&
+    !edited &&
+    !continued
+  );
+}
+
 /** The user text to title a resumed approval turn from, or `undefined` when it gets no title. */
 export function getResumedTitleText(input: {
+  req?: TurnTitleRequest;
   interrupted?: boolean;
   isFirstTurn: boolean;
   isTemporary?: boolean;
+  triggered?: boolean;
+  compact?: boolean;
+  editedContent?: boolean;
+  isContinued?: boolean;
   conversation?: TurnTitleConversation | null;
   userMessage?: { text?: string; files?: TFile[] | null } | null;
   client?: Pick<TitleClient, 'truncationSink'> | null;
-  content?: ReadonlyArray<{ type?: string; error?: unknown } | null | undefined> | null;
+  content?: ReadonlyArray<ReplyPart> | null;
+  text?: string | null;
 }): string | undefined {
   if (
     input.interrupted ||
     input.isTemporary ||
-    input.conversation?.isTemporary === true ||
-    input.conversation?.subagentThread != null ||
-    (!input.isFirstTurn && input.conversation?.titleDue !== true) ||
-    hasTitle(input.conversation) ||
     isTitleBlocked(input.client) ||
-    input.content?.some(isFailurePart) === true
+    isFailedReply(input.content, input.text)
   ) {
     return undefined;
   }
+  const eligible = input.isFirstTurn
+    ? !hasTitle(input.conversation) &&
+      !(input.conversation != null && isTemporaryRecord(input.conversation)) &&
+      input.conversation?.subagentThread == null
+    : canRetryConversationTitle(input);
+  if (!eligible) return undefined;
   const text = input.userMessage?.text || getAttachmentTitleText(input.userMessage?.files);
   return text.trim() ? text : undefined;
 }
@@ -154,32 +213,26 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
   const text = req.body?.text || getAttachmentTitleText(req.body?.files);
   const isFirstTurn = turn.isNewConvo && turn.parentMessageId === Constants.NO_PARENT;
   if (isFirstTurn) {
-    if (readSessionStartTitle(req) != null) {
-      return null;
-    }
-  } else {
-    const convo = turn.conversation;
-    if (
-      turn.isNewConvo ||
-      convo?.titleDue !== true ||
-      hasTitle(convo) ||
-      convo.isTemporary === true ||
-      convo.subagentThread != null ||
-      (isTriggered(req) && !isOwnQueuedTurn(req)) ||
-      req.body?.compact === true ||
-      req.body?.editedContent != null ||
-      req.body?.isContinued === true ||
-      !text.trim()
-    ) {
-      return null;
-    }
+    if (readSessionStartTitle(req) != null) return null;
+  } else if (
+    turn.isNewConvo ||
+    !canRetryConversationTitle({ conversation: turn.conversation, req }) ||
+    !text.trim()
+  ) {
+    return null;
   }
-  const attempt = await deps.tasks.admit({
+  const owner = {
     userId,
     tenantId: req.user?.tenantId || undefined,
     conversationId: turn.conversationId,
     ctx: getConversationWriteContext(req),
-  });
+  };
+  const attempt = isFirstTurn
+    ? await deps.tasks.admit(owner)
+    : await deps.tasks.admit(owner, { ifIdle: true });
+  if (attempt == null) {
+    return null;
+  }
   if (isFirstTurn && !isTriggered(req)) {
     updateChatTurnState(req, { titleDue: true });
   }
@@ -240,13 +293,12 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
         start(client, ready, true);
       }
     },
-    finish: ({ timing, stopped, client, ready, conversation, content }) => {
+    finish: ({ timing, stopped, client, ready, conversation, content, text: replyText }) => {
       detach();
       if (disabled) {
         return;
       }
-      const failed = content?.some(isFailurePart) === true;
-      if (failed) {
+      if (isFailedReply(content, replyText)) {
         attempt.discard();
       } else if (stopped || isTitleBlocked(client) || hasTitle(conversation)) {
         attempt.stop();

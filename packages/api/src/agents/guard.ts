@@ -126,6 +126,8 @@ export interface SubagentThreadWriteTarget {
   tenantId?: string;
   /** Conversation already read earlier in the request (`null` = looked up, absent). */
   conversation?: IConversation | null;
+  /** Also read `titleDue` when loading the conversation for chat-turn admission. */
+  titleDue?: boolean;
 }
 
 interface SubagentThreadWriteResolution {
@@ -222,7 +224,10 @@ async function resolveSubagentThreadWrite(
   const readConversation = (): Promise<IConversation | null> =>
     target.conversation !== undefined
       ? Promise.resolve(target.conversation)
-      : getConvo(userId, conversationId, { omitMessages: true });
+      : getConvo(userId, conversationId, {
+          omitMessages: true,
+          ...(target.titleDue && { titleDue: true }),
+        });
   /** New child IDs are returned synchronously by the SDK before Mongo creation can
    * finish. Their reserved UUID namespace closes that brief window on every replica. */
   if (isReservedSubagentThreadId(conversationId)) {
@@ -317,6 +322,7 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
       const resolved = await resolveSubagentThreadWrite(deps, {
         userId,
         conversationId: candidateConversationId,
+        titleDue: true,
         ...(tenantId == null ? {} : { tenantId }),
         ...(Object.prototype.hasOwnProperty.call(request, 'resolvedConversation')
           ? { conversation: resolvedRequest.resolvedConversation }

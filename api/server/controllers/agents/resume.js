@@ -688,8 +688,9 @@ async function finalizeResumedTurn({
       },
     );
 
-    const convo = await getConvo(userId, conversationId);
-    const conversation = { ...(convo ?? {}), conversationId };
+    const convo = await getConvo(userId, conversationId, { titleDue: true });
+    const { titleDue: _titleDue, ...publicConvo } = convo ?? {};
+    const conversation = { ...publicConvo, conversationId };
 
     // First-turn pause: the title was deferred when the turn paused. Generate it BEFORE
     // completing the stream so the `title` event still reaches the live client (emitChunk
@@ -697,13 +698,21 @@ async function finalizeResumedTurn({
     // title instead of "New Chat". Best-effort — a failure must not fail the resumed turn.
     const resumedTitleText = addTitle
       ? getResumedTitleText({
+          req,
           interrupted: persistence.interrupted,
           isFirstTurn,
           isTemporary,
+          triggered: Boolean(meta.trigger || meta.scheduleId),
+          compact: meta.compact === true,
+          editedContent:
+            meta.mcpRequestBody?.parentMessageId != null &&
+            meta.mcpRequestBody.parentMessageId === meta.responseMessageId,
+          isContinued: Boolean(meta.isContinued || req.body?.isContinued),
           conversation: convo,
           userMessage,
           client,
           content,
+          text: responseMessage.text,
         })
       : undefined;
     if (resumedTitleText) {

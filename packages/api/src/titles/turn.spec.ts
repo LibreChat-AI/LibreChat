@@ -1,4 +1,4 @@
-import { Constants } from 'librechat-data-provider';
+import { Constants, RetentionMode } from 'librechat-data-provider';
 import type { TitleAttempt, TitleRun, TitleTasks } from './task';
 import type { TitleGeneration } from './generate';
 import type { TurnTitleRequest } from './turn';
@@ -338,5 +338,69 @@ describe('admitTurnTitle', () => {
         client: { truncationSink: { calls: { agent: 'refused' } } },
       }),
     ).toBeUndefined();
+  });
+
+  it('titles a reply that has readable text alongside a trailing error part, in both finish and resume', async () => {
+    const { tasks, attempt, runs } = createTasks();
+    const title = await admitTurnTitle(
+      { tasks, generate: jest.fn(async () => 'Useful Title') },
+      request({ text: 'Follow-up' }),
+      {
+        conversationId: 'convo-1',
+        parentMessageId: 'msg-1',
+        isNewConvo: false,
+        conversation: { title: 'New Chat', titleDue: true },
+      },
+    );
+    title?.finish({
+      timing: 'final',
+      stopped: false,
+      client,
+      ready,
+      content: [
+        { type: 'text', text: 'Here is a long useful answer for the user.' },
+        { type: 'error', error: 'Stream closed late' },
+      ],
+    });
+    expect(attempt.discard).not.toHaveBeenCalled();
+    expect(runs).toHaveLength(1);
+
+    expect(
+      getResumedTitleText({
+        isFirstTurn: false,
+        conversation: { title: 'New Chat', titleDue: true },
+        userMessage: { text: 'Resumed after earlier transient error' },
+        content: [
+          { type: 'error', error: 'Pre-pause transient error' },
+          { type: 'text', text: 'The resumed turn answered cleanly.' },
+        ],
+      }),
+    ).toBe('Resumed after earlier transient error');
+  });
+
+  it('matches dev first-turn temporary behavior when req.body.isTemporary is not set', async () => {
+    const { tasks } = createTasks();
+    const req: TurnTitleRequest = {
+      ...request(),
+      config: { interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } },
+    };
+    const title = await admitTurnTitle({ tasks, generate: jest.fn() }, req, firstTurn);
+    expect(title).not.toBeNull();
+  });
+
+  it('rejects triggered, compact, editedContent, and continued retry turns in getResumedTitleText', () => {
+    const base = {
+      isFirstTurn: false,
+      conversation: { title: 'New Chat', titleDue: true },
+      userMessage: { text: 'Follow-up' },
+    };
+    for (const extra of [
+      { triggered: true },
+      { compact: true },
+      { editedContent: true },
+      { isContinued: true },
+    ]) {
+      expect(getResumedTitleText({ ...base, ...extra } as never)).toBeUndefined();
+    }
   });
 });

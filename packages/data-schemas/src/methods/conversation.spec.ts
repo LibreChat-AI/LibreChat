@@ -12503,8 +12503,15 @@ describe('the start of a chat', () => {
     expect(await readTitleDue(imported)).not.toHaveProperty('titleDue');
 
     const generated = uuidv4();
-    await methods.saveConvo({ userId: user, titleDue: true }, { conversationId: generated });
-    expect(await methods.getConvo(user, generated)).toMatchObject({ titleDue: true });
+    const saved = await methods.saveConvo(
+      { userId: user, titleDue: true },
+      { conversationId: generated },
+    );
+    expect(saved).not.toHaveProperty('titleDue');
+    expect(await methods.getConvo(user, generated)).not.toHaveProperty('titleDue');
+    expect(await methods.getConvo(user, generated, { titleDue: true })).toMatchObject({
+      titleDue: true,
+    });
     await methods.saveConvo(
       { userId: user },
       { conversationId: generated, title: 'Quantum Overview' },

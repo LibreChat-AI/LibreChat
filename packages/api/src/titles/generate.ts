@@ -8,7 +8,6 @@ import { allowsAssistantSideEffects } from '~/protection/assistant';
 import { getConversationWriteContext } from '~/conversations/save';
 import { publishConversationTitle } from '~/conversations/title';
 import { resolveConversationTitle } from '~/protection/title';
-import { isTemporaryTurn } from '~/conversations/retention';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isEnabled } from '~/utils/common';
@@ -55,7 +54,7 @@ export function allowsAgentTitle(
   env?: TitleEnvironment,
   enabled?: boolean,
 ): boolean {
-  if (isTemporaryTurn(req)) {
+  if (req.body?.isTemporary) {
     return false;
   }
   if (isDiscordAsk(req)) {

@@ -1563,6 +1563,7 @@ describe('ResumableAgentController resume metadata', () => {
         expect(mockGetConvo).toHaveBeenCalledWith('user-123', conversationId, {
           omitMessages: true,
           contextAnchor: true,
+          titleDue: true,
         });
       } else {
         expect(mockGetConvo).not.toHaveBeenCalled();
@@ -7046,9 +7047,9 @@ describe('ResumableAgentController resume metadata', () => {
     [
       'with stableContext on',
       { endpoints: { agents: { promptCache: { stableContext: true } } } },
-      { omitMessages: true, contextAnchor: true },
+      { omitMessages: true, contextAnchor: true, titleDue: true },
     ],
-    ['with stableContext off', {}, { omitMessages: true }],
+    ['with stableContext off', {}, { omitMessages: true, titleDue: true }],
   ])('reads the stored conversation %s', async (_label, config, expectedOptions) => {
     mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
     const storedConversation = {

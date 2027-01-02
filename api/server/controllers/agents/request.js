@@ -217,7 +217,11 @@ function resolveConversationCreatedAt({
     loadConversation: () =>
       conversation !== undefined
         ? Promise.resolve(conversation)
-        : getConvo(userId, conversationId, withContextAnchorRead(config, { omitMessages: true })),
+        : getConvo(
+            userId,
+            conversationId,
+            withContextAnchorRead(config, { omitMessages: true, titleDue: true }),
+          ),
     onLoadError: (error) => {
       logger.warn('[AgentController] Failed to resolve conversation timestamp anchor', {
         conversationId,
@@ -1132,7 +1136,7 @@ async function continueRequest({
     conversationId,
     isNewConvo,
     conversationAnchorPromise,
-    getConvo: (user, id) => getConvo(user, id, { omitMessages: true }),
+    getConvo: (user, id) => getConvo(user, id, { omitMessages: true, titleDue: true }),
     getChatProject: requestProjectReader(req, { getChatProjectGrant }),
     getProjectFiles,
     canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
@@ -3448,6 +3452,7 @@ async function continueRequest({
           ready: convoReady,
           conversation: convoData,
           content: response.content,
+          text: response.text,
         });
 
         // Backstop for a turn whose user-message write never reported a conversation

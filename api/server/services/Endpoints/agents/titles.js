@@ -2,6 +2,7 @@ const {
   cacheConfig,
   ioredisClient,
   createTitleService,
+  createKeyvTitleMarkers,
   registerShutdownTask,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
@@ -14,11 +15,7 @@ const markers = () => getLogStores(CacheKeys.TITLE_TASKS);
 const titles = createTitleService({
   saveConvo: db.saveConvo,
   getConvoTitleState: db.getConvoTitleState,
-  markers: {
-    get: (key) => markers().get(key),
-    set: (key, marker, ttl) => markers().set(key, marker, ttl),
-    delete: (key) => markers().delete(key),
-  },
+  markers: createKeyvTitleMarkers(markers),
   cache: { set: (key, title, ttl) => getLogStores(CacheKeys.GEN_TITLE).set(key, title, ttl) },
   logger,
 });

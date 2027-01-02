@@ -1,9 +1,12 @@
+import { Keyv } from 'keyv';
 import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { randomUUID } from 'crypto';
 import { Constants } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const KeyvRedis = require('@keyv/redis').default as typeof import('@keyv/redis').default;
 import {
   createMethods,
   createModels,
@@ -15,6 +18,8 @@ import type { TitleMarker, TitleTasks } from './task';
 import type { ServerRequest } from '~/types';
 import type { TitleOwner } from './stream';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
+import { CLAIM_TITLE_MARKER_LUA, createKeyvTitleMarkers } from './markers';
 import { TitleStream, titleKey, titleStreamId } from './stream';
 import { createConversationClaims } from '~/schedules/claim';
 import { createTitleTasks, TITLE_LEASE_MS } from './task';
@@ -740,6 +745,258 @@ describe('title stream route', () => {
       },
       { final: true, titleSettled: true },
     ]);
+  });
+
+  it('closes an old-server onDone-only subscriber on a no-title settlement without sealing a later retry', async () => {
+    const { tasks, transport } = setup();
+    const target = owner();
+    await createRow(target);
+
+    const oldReceived: unknown[] = [];
+    const oldSub = transport.subscribe(
+      titleStreamId(target),
+      {
+        onChunk: () => undefined,
+        onReplay: () => undefined,
+        onDone: (event) => oldReceived.push(event),
+        onError: jest.fn(),
+      },
+      { replay: { items: 4, bytes: 4096, ttlMs: 120_000 } },
+    );
+
+    const first = await tasks.admit({ ...target, ctx: ctxFor(target) });
+    await first.release();
+    expect(oldReceived).toEqual([{ attempt: first.id }]);
+
+    const retry = await tasks.admit({ ...target, ctx: ctxFor(target) });
+    await retry.run({ generate: async () => 'Second Turn Title', timeoutMs: 60_000 });
+    expect(oldReceived).toEqual([
+      { attempt: first.id },
+      {
+        attempt: retry.id,
+        title: { conversationId: target.conversationId, title: 'Second Turn Title' },
+      },
+    ]);
+    oldSub.unsubscribe();
+  });
+
+  it.each(['final', 'immediate'] as const)(
+    'does not discard a running %s first-turn title when a follow-up or queued turn arrives',
+    async (timing) => {
+      const { tasks } = setup();
+      const target = owner();
+      await createRow(target);
+      const firstHeld = heldTitle();
+      const req = {
+        user: { id: target.userId },
+        body: { text: 'Explain black holes' },
+      };
+      const first = await admitTurnTitle(
+        {
+          tasks,
+          generate: (_r, input) => firstHeld.generate(input.signal!),
+        },
+        req,
+        {
+          conversationId: target.conversationId,
+          parentMessageId: Constants.NO_PARENT as string,
+          isNewConvo: true,
+        },
+      );
+      const signal = new AbortController().signal;
+      const client = { titleConvo: jest.fn() };
+      first!.begin({ timing, client, ready: Promise.resolve(), signal });
+      if (timing === 'final') {
+        first!.finish({ timing, stopped: false, client, ready: Promise.resolve() });
+      }
+      await waitFor(() => firstHeld.generate.mock.calls.length === 1);
+
+      const followUp = await admitTurnTitle(
+        { tasks, generate: jest.fn(async () => 'Wrong Retry Title') },
+        { user: { id: target.userId }, body: { text: 'Follow-up right away' } },
+        {
+          conversationId: target.conversationId,
+          parentMessageId: 'msg-1',
+          isNewConvo: false,
+          conversation: { title: 'New Chat', titleDue: true },
+        },
+      );
+      expect(followUp).toBeNull();
+
+      const queuedReq = {
+        user: { id: target.userId },
+        body: { text: 'Queued turn right after turn 1' },
+      };
+      captureChatTurnOrigin(queuedReq, {
+        triggered: true,
+        body: { agentEvent: { source: { type: AGENT_QUEUED_TURN_SOURCE } } },
+      });
+      const queuedRetry = await admitTurnTitle(
+        { tasks, generate: jest.fn(async () => 'Wrong Queued Title') },
+        queuedReq,
+        {
+          conversationId: target.conversationId,
+          parentMessageId: 'msg-1',
+          isNewConvo: false,
+          conversation: { title: 'New Chat', titleDue: true },
+        },
+      );
+      expect(queuedRetry).toBeNull();
+      expect(firstHeld.signal()?.aborted).toBe(false);
+
+      firstHeld.release('First Turn Title');
+      await new Promise((resolve) => first!.afterTitle(() => resolve(undefined)));
+      expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
+        'First Turn Title',
+      );
+    },
+  );
+
+  it('atomically fences retries across two Redis-backed servers and reclaims expired markers', async () => {
+    const kv = new Map<string, { value: string; expiresAt: number }>();
+    const fakeRedisClient = {
+      isOpen: true,
+      isReady: true,
+      on: () => fakeRedisClient,
+      connect: async () => fakeRedisClient,
+      get: async (key: string) => {
+        const entry = kv.get(key);
+        if (!entry || entry.expiresAt <= Date.now()) {
+          kv.delete(key);
+          return null;
+        }
+        return entry.value;
+      },
+      set: async (key: string, value: string, opts?: { PX?: number }) => {
+        kv.set(key, { value, expiresAt: Date.now() + (opts?.PX ?? TITLE_LEASE_MS) });
+        return 'OK';
+      },
+      del: async (key: string | string[]) => {
+        for (const k of Array.isArray(key) ? key : [key]) kv.delete(k);
+        return 1;
+      },
+      unlink: async (key: string | string[]) => {
+        for (const k of Array.isArray(key) ? key : [key]) kv.delete(k);
+        return 1;
+      },
+      eval: async (script: string, options: { keys: string[]; arguments: string[] }) => {
+        expect(script).toBe(CLAIM_TITLE_MARKER_LUA);
+        const [redisKey] = options.keys;
+        const [serialized, ttlStr, nowStr] = options.arguments;
+        const now = Number(nowStr);
+        const entry = kv.get(redisKey);
+        if (entry && entry.expiresAt > now) {
+          const decoded = JSON.parse(entry.value) as {
+            expires?: number;
+            value?: { expiresAt?: number };
+          };
+          const aliveKey = decoded.expires == null || decoded.expires > now;
+          const aliveMarker =
+            typeof decoded.value?.expiresAt === 'number' && decoded.value.expiresAt > now;
+          if (aliveKey && aliveMarker) {
+            return 0;
+          }
+        }
+        kv.set(redisKey, { value: serialized, expiresAt: now + Number(ttlStr) });
+        return 1;
+      },
+    };
+    const makeRedisMarkers = () => {
+      const adapter = new KeyvRedis(fakeRedisClient as never);
+      adapter.namespace = 'lc';
+      adapter.keyPrefixSeparator = '::';
+      const cache = new Keyv({ store: adapter, namespace: 'TITLE_TASKS' });
+      return createKeyvTitleMarkers(() => cache);
+    };
+    const stream = new TitleStream(new InMemoryEventTransport());
+    const makeServer = () =>
+      createTitleTasks({
+        saveConvo: methods.saveConvo,
+        getConvoTitleState: methods.getConvoTitleState,
+        markers: makeRedisMarkers(),
+        cache: { set: jest.fn() },
+        stream,
+        logger: { debug: jest.fn(), error: jest.fn() },
+      });
+    const serverA = makeServer();
+    const serverB = makeServer();
+
+    // 1. Live attempt on Server A blocks Server B; Server A's title saves.
+    const target = owner();
+    await createRow(target);
+    const held = heldTitle();
+    const first = await serverA.admit({ ...target, ctx: ctxFor(target) });
+    const firstRun = first.run({ generate: held.generate, timeoutMs: 60_000 });
+    await waitFor(() => held.generate.mock.calls.length === 1);
+
+    const retryWhileAlive = await admitTurnTitle(
+      { tasks: serverB, generate: jest.fn(async () => 'Stolen Title') },
+      { user: { id: target.userId }, body: { text: 'Follow-up on server B' } },
+      {
+        conversationId: target.conversationId,
+        parentMessageId: 'msg-1',
+        isNewConvo: false,
+        conversation: { title: 'New Chat', titleDue: true },
+      },
+    );
+    expect(retryWhileAlive).toBeNull();
+    held.release('First Server Title');
+    await firstRun;
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
+      'First Server Title',
+    );
+
+    // 2. Concurrent retries across Server A and Server B: exactly one wins atomically.
+    const raceTarget = owner();
+    await createRow(raceTarget);
+    const [winA, winB] = await Promise.all([
+      serverA.admit({ ...raceTarget, ctx: ctxFor(raceTarget) }, { ifIdle: true }),
+      serverB.admit({ ...raceTarget, ctx: ctxFor(raceTarget) }, { ifIdle: true }),
+    ]);
+    const winners = [winA, winB].filter(Boolean);
+    expect(winners).toHaveLength(1);
+    await winners[0]!.release();
+
+    // 3. After an empty settlement, the next turn retries cleanly.
+    const afterEmpty = await serverB.admit(
+      { ...raceTarget, ctx: ctxFor(raceTarget) },
+      { ifIdle: true },
+    );
+    expect(afterEmpty).not.toBeNull();
+    await afterEmpty!.release();
+
+    // 4. Expired marker from a crashed server is reclaimed atomically.
+    const crashedTarget = owner();
+    await createRow(crashedTarget);
+    const crashedKey = `lc::TITLE_TASKS:${titleKey(crashedTarget)}`;
+    kv.set(crashedKey, {
+      value: JSON.stringify({
+        value: { attempt: 'crashed-replica', expiresAt: Date.now() - 1 },
+        expires: Date.now() + 60_000,
+      }),
+      expiresAt: Date.now() + 60_000,
+    });
+    const afterExpiry = await admitTurnTitle(
+      { tasks: serverB, generate: async () => 'After Expiry Title' },
+      { user: { id: crashedTarget.userId }, body: { text: 'Retry after crash' } },
+      {
+        conversationId: crashedTarget.conversationId,
+        parentMessageId: 'msg-1',
+        isNewConvo: false,
+        conversation: { title: 'New Chat', titleDue: true },
+      },
+    );
+    expect(afterExpiry).not.toBeNull();
+    afterExpiry!.finish({
+      timing: 'final',
+      stopped: false,
+      client: { titleConvo: jest.fn() },
+      ready: Promise.resolve(),
+    });
+    await new Promise((resolve) => afterExpiry!.afterTitle(() => resolve(undefined)));
+    expect(
+      (await methods.getConvo(crashedTarget.userId, crashedTarget.conversationId))?.title,
+    ).toBe('After Expiry Title');
   });
 });
 
