@@ -333,6 +333,40 @@ the value plainwordsecret alone, sk-proj-s12secretabcdef mongodb://mongodb:27017
   hasnt secret
   has "mongodb://mongodb:27017/LibreChat"; has "port=3080"
 }
+t_known_secrets() {
+  local long ends
+  fresh
+  long="$(printf 'Z%.0s' {1..100})"
+  cat >> "$D/.env" <<EOF
+REDIS_KEY_PREFIX=librechat
+RUM_AUTH_MODE=proxy
+MCP_OAUTH_DETECTION_TIMEOUT=5000
+REFRESH_TOKEN_GRACE_MS=60000
+export EXPORTED_TOKEN=s1leaked-value
+SHORT_PASS=s2leak
+DB_PASSWORD='s3leaked@a/b'
+BACKTICK_KEY=\`s4leaked-value\`
+SINGLE_KEY='s5leaked-value\'
+BETWEEN_SECRET=s6leaked-value
+AFTER_KEY='s7leaked-value'
+CONTROL_SECRET=s8leaked$(printf '\001')value
+LONG_KEY=${long}home
+MONGO_URI=mongodb://admin:s9leaked%40value@db/x
+LINES_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----
+s10leaked-line
+-----END PRIVATE KEY-----"
+EOF
+  ends="librechat proxy 5000 60000 /home/a s2leaks. Run: librechat restore $D/backups/a.tar.gz"
+  STUB_LOGS="$ends
+s1leaked-value (s2leak) s3leaked@a/b s3leaked%40a%2fb s4leaked-value s5leaked-value\\ s6leaked-value s7leaked-value
+s8leakedvalue s8leaked$(printf '\001')value ${long}home s9leaked%40value s9leaked@value
+s10leaked-line" lc logs
+  eq "$RC" 0 "logs"; has "$ends"
+  eq "$(printf '%s\n' "$OUT" | tail -n +2)" "$(printf '[REDACTED] ([REDACTED])%s\n[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]\n[REDACTED]' "$(printf ' [REDACTED]%.0s' 1 2 3 4 5 6)")" "nothing else of a secret stays"
+  # An error of Docker is cleaned in the same way, and our own command stays.
+  STUB_FAIL='*up -d*' STUB_FAIL_TEXT='no: s1leaked-value' lc start
+  eq "$RC" 1 "start"; has "no: [REDACTED]"; yes "our own command stays" grep -qE "^Run [^ ]*librechat'? doctor to look" <<<"$OUT"
+}
 t_control_codes() {
   local esc=$'\033]0;pwned\a\033[2J' dir
   fresh

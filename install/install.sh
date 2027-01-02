@@ -89,7 +89,7 @@ JOURNAL_LIVE=0        # 1 while this command carries out the recorded work
 # ---------------------------------------------------------------- messages
 #
 # Names, labels, logs and files can come from outside and hold codes that a terminal takes as a command. So every
-# message goes through safe(), and the output of other programs through plain_text().
+# message goes through safe(), and the output of other programs through plain_text() or scrub_secrets().
 
 CODES=($'s;\033\\[[0-?]*[ -/]*[@-~];;g' $'s;\033[]P^_X][^\007\033]*(\007|\033\\\\)?;;g'
   $'s;\302[\200-\237];;g' $'s;(^|[^\200-\377])[\200-\237]+;\\1;g' $'s;[^\011\040-\176\200-\377];;g')
@@ -497,11 +497,11 @@ fetch_verified_file() {
 
 # ---------------------------------------------------------------- Docker
 
-# Every call of docker goes through here, so that what it says about an error is shown without control codes.
+# Every call of docker goes through here, so that what it says about an error is shown without control codes and secrets.
 docker() {
   local said rc=0
   { said="$(command docker "$@" 2>&1 >&3 3>&-)" || rc=$?; } 3>&1
-  [ -z "$said" ] || plain_text <<<"$said" >&2
+  [ -z "$said" ] || scrub_secrets <<<"$said" >&2
   return "$rc"
 }
 
@@ -575,7 +575,7 @@ compose_with() {
     case "$verb" in
       "pull --quiet") docker "$@" ;;
       pull*|logs*) command docker "$@" ;;
-      up*) command docker "$@" 2>&1 | plain_text >&2 ;;
+      up*) command docker "$@" 2>&1 | scrub_secrets >&2 ;;
       *) docker "$@" ;;
     esac
   )
@@ -799,7 +799,7 @@ start_and_check() {
 
 show_failure_hint() {
   log_info ""
-  log_info "Recent LibreChat API logs (common secrets removed, check before sharing):"
+  log_info "Recent LibreChat API logs (known secrets removed, check before sharing):"
   compose logs --no-color --tail 40 api 2>&1 | scrub_secrets || true
   log_info ""
 }
@@ -814,44 +814,124 @@ any_case() {
     print out }'
 }
 
+# The one rule for a secret, the same as in install.ps1: the name of the setting ends in one of these words. A number,
+# or a word that says which copy it is, can follow. Passwords in addresses count too, whatever the name is.
+SECRET_NAME='(KEY|SECRET|TOKEN|PASS|PASSWORD|PASSWD|PASSPHRASE|_PWD|CREDS|CREDS_IV|CREDENTIAL|AUTH|AUTHORIZATION|AUTH_HEADER|HEADERS|PRIVATE|JWK|ACCESS_KEY_ID|_STRING)S?(_?[0-9]+|_(PREVIOUS|OLD|NEW|BASE64|JSON|DEV|TEST|PROD))?$'
+
+# secret_values FILE...: every secret value of these .env files, the longest first. A value over several lines also
+# gives one for each line. From 8 characters on, or from 4 when the name says that it is a secret.
 secret_values() {
-  local line key val
-  # shellcheck disable=SC2094
-  while IFS= read -r line || [ -n "$line" ]; do
-    key="${line%%=*}"
-    case "$key" in
-      \#*) continue ;;
-      *KEY*|*SECRET*|*TOKEN*|*PASS*|*CREDS*|*CREDENTIAL*|*AUTH*|*PRIVATE*|*_URI|*_URL|*_STRING) ;;
-      *) continue ;;
-    esac
-    case "${line#*=}" in ''|user_provided) continue ;; esac
-    val="$(read_env_value "$INSTALL_DIR/.env" "$key")"
-    # An address counts only when it carries a user or password.
-    case "$val" in *://*@*) ;; *://*) continue ;; esac
-    if [ "${#val}" -ge 8 ] && [ "$val" != "user_provided" ]; then printf '%s\n' "$val"; fi
-  done < "$INSTALL_DIR/.env"
+  local file
+  for file in "$@"; do
+    if [ -f "$file" ]; then plain_text < "$file" || return 1; printf '\n'; fi
+  done | LC_ALL=C awk -v secret="$SECRET_NAME" '
+    # BSD sed takes only short lines, so a long value is cut. All parts stay long: none can be a word of its own.
+    function cut(text, least,   size) {
+      gsub(/^[ \t]+|[ \t]+$/, "", text)
+      if (length(text) < least || text ~ /^-----[A-Z0-9 ]+-----$/) return
+      for (; length(text) > 100; text = substr(text, size + 1)) {
+        size = length(text) < 200 ? int(length(text) / 2) : 100
+        print substr(text, 1, size)
+      }
+      print text
+    }
+    function show(text, least,   part, count, n) {
+      if (text !~ /\n/) cut(text, least)
+      count = split(text, part, /\\n|\n/)
+      if (count > 1) for (n = 1; n <= count; n++) cut(part[n], least)
+    }
+    function unescape(text,   out, at, c) {
+      while ((at = index(text, "\\")) > 0) {
+        c = substr(text, at + 1, 1)
+        out = out substr(text, 1, at - 1) (c ~ /[nr]/ ? "\n" : c)
+        text = substr(text, at + 2)
+      }
+      return out text
+    }
+    function decode(text,   out, at, c) {
+      while ((at = match(text, /%[0-9A-Fa-f][0-9A-Fa-f]/)) > 0) {
+        c = substr(text, at, 3)
+        out = out substr(text, 1, at - 1) (tolower(c) in byte ? byte[tolower(c)] : c)
+        text = substr(text, at + 3)
+      }
+      return out text
+    }
+    # take LINE: one setting. Only double quotes know a backslash as an escape.
+    function take(text,   name, quote, least, part, count, n) {
+      if (!match(text, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=[ \t]*/)) return
+      name = toupper(substr(text, 1, RLENGTH)); text = substr(text, RLENGTH + 1)
+      sub(/[ \t]*=[ \t]*$/, "", name)
+      quote = substr(text, 1, 1)
+      if (!(quote in closed)) sub(/(^|[ \t]+)#.*/, "", text)
+      else if (match(text, closed[quote])) text = substr(text, 2, RLENGTH - 2)
+      else { text = substr(text, 2); sub(quote "[^" quote "]*$", "", text); quote = "" }
+      if (tolower(text) ~ /^[ \t]*(true|false|null|none|user_provided)?[ \t]*$/) return
+      least = name ~ secret && name !~ /MAX_TOKENS$/ ? 4 : 8
+      if (least == 8 && text !~ /:\/\/.*@/) return
+      show(text, least)
+      if (quote == "\"" && text ~ /\\/) { text = unescape(text); show(text, least) }
+      count = split(text, part, "://")
+      for (n = 2; n <= count; n++) if (match(part[n], /^[^:\/]*:[^\/]*@/)) {
+        text = substr(part[n], 1, RLENGTH - 1); sub(/^[^:]*:/, "", text)
+        show(text, 8); show(decode(text), 8)
+      }
+    }
+    BEGIN {
+      closed["\""] = "^\"(\\\\.|[^\"\\\\])*\""; closed["\047"] = "^\047[^\047]*\047"; closed["`"] = "^`[^`]*`"
+      for (n = 32; n < 256; n++) byte["%" sprintf("%02x", n)] = sprintf("%c", n)
+    }
+    # Every line counts for itself. A value in quotes that is still open at the end of its line goes on to the closing one.
+    {
+      take($0)
+      if (mark != "") all = all "\n" $0
+      else if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=[ \t]*["\047`]/)) { head = RLENGTH; mark = substr($0, head, 1); all = $0 }
+      if (mark != "" && match(substr(all, head), closed[mark])) { if (all ~ /\n/) take(all); mark = "" }
+    }' | LC_ALL=C awk 'length($0) > 3 && !seen[$0]++ { print length($0), $0 }' | LC_ALL=C sort -rn | cut -d' ' -f2-
 }
 
+# secret_rules: values on stdin, a sed command for each on stdout, so that no value is an argument of a program. It
+# finds the value also in an address (%40) and behind a backslash. A short one counts only as a whole word, and the \n
+# of a text in one line is no part of a word.
+secret_rules() {
+  LC_ALL=C awk '
+    function hex(n) { return n < 10 ? n : "[" substr("AaBbCcDdEeFf", n * 2 - 19, 2) "]" }
+    BEGIN { for (i = 32; i < 256; i++) code[sprintf("%c", i)] = i; end = sprintf("%c", 1); print "# secrets" }
+    {
+      out = ""; groups = 2
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        if (c ~ /[A-Za-z0-9_-]/ || !(c in code)) { out = out c; continue }
+        groups++
+        out = out "(" (c == " " ? "[ +]" : "\\\\?" (index("][\\.^$*+?(){}|", c) ? "\\" : "") c) "|%" hex(int(code[c] / 16)) hex(code[c] % 16) ")"
+      }
+      if (length($0) >= 8) { print "s" end out end "[REDACTED]" end "g"; next }
+      out = "s" end "(^|[^A-Za-z0-9_]|\\\\[nrt])" out "($|[^A-Za-z0-9_])" end "\\1[REDACTED]\\" groups end "g"
+      # Twice, because two words can share the character between them.
+      print out; print out
+    }'
+}
+
+# Takes the control codes and the known secrets out of text of other programs. Known are those of the installed .env
+# and of an unpacked backup. Never for our own sentences.
 scrub_secrets() {
-  local values="" line val words quote='["'\'']'
-  [ ! -f "$INSTALL_DIR/.env" ] || values="$(secret_values)"
+  local values words quote='["'\'']'
+  values="$(secret_values "$INSTALL_DIR/.env" ${STAGE:+"$STAGE/env"})" || return 1
   words="$(any_case '(api[_-]?key|access[_-]?key|master[_-]?key|private[_-]?key|creds[_-]?(key|iv)|secret([_-]?key)?|token|password|passwd|passphrase|credentials?)')"
-  plain_text | while IFS= read -r line || [ -n "$line" ]; do
-    while IFS= read -r val; do
-      [ -z "$val" ] || line="${line//"$val"/[REDACTED]}"
-    done <<VALUES
-$values
-VALUES
-    printf '%s\n' "$line"
-  done | sed -E \
-    -e "s#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]/\"'<>]*@#\\1[REDACTED]@#g" \
-    -e "s/($(any_case authorization)\\\\?${quote}?[[:space:]]*[:=][[:space:]]*\\\\?${quote}?)([A-Za-z]+[[:space:]]+)?[^[:space:]\"',;\\\\]+/\\1[REDACTED]/g" \
-    -e "s/(($(any_case '(bearer|basic)'))[[:space:]]+)[A-Za-z0-9._~+\\/-]{8,}=*/\\1[REDACTED]/g" \
-    -e "s/([A-Za-z0-9_-]*${words}\\\\?${quote}?[[:space:]]*[:=][[:space:]]*)(\\\\?\"[^\"]*\"|'[^']*'|[^[:space:]\"',;\\&}]+)/\\1[REDACTED]/g" \
-    -e 's/(sk|pk|rk|gsk|xai|ghp|gho|ghs|github_pat|xox[abprs]|glpat|hf|r8)[_-][A-Za-z0-9_-]{12,}/[REDACTED]/g' \
-    -e 's/AIza[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
-    -e 's/(AKIA|ASIA)[A-Z0-9]{16}/[REDACTED]/g' \
-    -e 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/[REDACTED]/g'
+  # One script in the order of its lines: the sed of busybox runs every "-e" before a "-f".
+  LC_ALL=C sed -E -f <(
+    printf '%s\n' "${CODES[@]}"
+    printf '%s' "${values:+$values$NL}" | secret_rules
+    printf '%s\n' \
+      "s#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]/\"'<>]*@#\\1[REDACTED]@#g" \
+      "s/($(any_case authorization)\\\\?${quote}?[[:space:]]*[:=][[:space:]]*\\\\?${quote}?)([A-Za-z]+[[:space:]]+)?[^[:space:]\"',;\\\\]+/\\1[REDACTED]/g" \
+      "s/(($(any_case '(bearer|basic)'))[[:space:]]+)[A-Za-z0-9._~+\\/-]{8,}=*/\\1[REDACTED]/g" \
+      "s/([A-Za-z0-9_-]*${words}\\\\?${quote}?[[:space:]]*[:=][[:space:]]*)(\\\\?\"[^\"]*\"|'[^']*'|[^[:space:]\"',;\\&}]+)/\\1[REDACTED]/g" \
+      's/(sk|pk|rk|gsk|xai|ghp|gho|ghs|github_pat|xox[abprs]|glpat|hf|r8)[_-][A-Za-z0-9_-]{12,}/[REDACTED]/g' \
+      's/AIza[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
+      's/(AKIA|ASIA)[A-Z0-9]{16}/[REDACTED]/g' \
+      's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/[REDACTED]/g' \
+      's/(\[REDACTED\]){2,}/[REDACTED]/g'
+  )
 }
 
 # ---------------------------------------------------------------- journal
@@ -2095,7 +2175,7 @@ Next steps:
 
 Useful commands:
   $(cmd_line status)    Show the version and the state of the services
-  $(cmd_line logs)      Show recent logs (common secrets removed, check before sharing)
+  $(cmd_line logs)      Show recent logs (known secrets removed, check before sharing)
   $(cmd_line backup)    Save everything in one archive
   $(cmd_line restore)   Bring back an archive. $BACKUP_WARNING
   $(cmd_line update)    Update to a newer reviewed release
@@ -2888,7 +2968,7 @@ Commands:
   update     Back up, update to the newest reviewed release, go back if it does not start
              --check only looks, --yes, --allow-downgrade, --pin-file <file>
   status     Show the version, the address and the services
-  logs       Show recent logs (common secrets removed, check before sharing)
+  logs       Show recent logs (known secrets removed, check before sharing)
              --tail <lines>, --follow, or the name of a service
   doctor     Look for common problems
   repair     Put back missing or changed installation files. Changes no data
