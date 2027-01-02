@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { NEW_CHAT_PATH } from '../helpers';
+import { NEW_CHAT_PATH, getAccessToken, requestJson, uniqueName } from '../helpers';
 import { settle } from './style.helpers';
 import { openSidebar } from './sidebar';
 
@@ -75,5 +75,107 @@ test('a confirmation dialog on a phone lays out like desktop @scenario:dialog-la
 
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
+  }
+});
+
+const WIDE_VIEWPORTS = [
+  { width: 390, height: 844 },
+  { width: 600, height: 700 },
+];
+
+const LONG_CODE_LINE =
+  'curl -sS "https://api.example.com/v1/projects/alpha/deployments/2027-01/status?verbose=true&include=logs,metrics" | jq ".items[].summary"';
+const LONG_URL =
+  'https://docs.example.com/platform/releases/2027/01/continuous-delivery-verification-checklist-without-spaces-in-the-segment';
+
+test('a skill dialog with wide preview content keeps its width and Save reachable @scenario:dialog-wide-content-stays-inside-viewport', async ({
+  page,
+}) => {
+  await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+  const token = await getAccessToken(page);
+  const created = await requestJson<{ _id: string }>(page, {
+    path: '/api/skills',
+    token,
+    method: 'POST',
+    body: {
+      name: uniqueName('dialog-width'),
+      description: 'Verifies dialog bounds when previewing wide markdown content.',
+      body: [
+        '---',
+        `homepage: ${LONG_URL}`,
+        '---',
+        '',
+        '# Wide Content Check',
+        '',
+        '```bash',
+        LONG_CODE_LINE,
+        '```',
+        '',
+        '| Region | Cluster Hostname | Primary Database | Failover Replica | Max Latency | Status |',
+        '| --- | --- | --- | --- | --- | --- |',
+        '| us-east-1 | cluster-east-01.example.com | pg-east-primary-01 | pg-east-standby-02 | 120ms | Active |',
+        '',
+        `Reference: ${LONG_URL}`,
+      ].join('\n'),
+    },
+  });
+
+  try {
+    await page.evaluate(() => localStorage.setItem('sidebarPresentation', JSON.stringify('panel')));
+    for (const viewport of WIDE_VIEWPORTS) {
+      await page.setViewportSize(viewport);
+      await page.goto(`/skills/${encodeURIComponent(created._id)}`, { timeout: 15000 });
+      const dialog = page.getByRole('dialog', { name: 'Edit skill', exact: true });
+      await expect(dialog).toBeVisible({ timeout: 15000 });
+      await dialog.getByRole('radio', { name: 'Preview', exact: true }).click();
+      await expect(dialog.locator('.bg-surface-code-body')).toBeVisible({ timeout: 15000 });
+      await settle(dialog);
+
+      const surface = await box(dialog);
+      expect(surface.x).toBeGreaterThanOrEqual(-EDGE_TOLERANCE);
+      expect(surface.x + surface.width).toBeLessThanOrEqual(viewport.width + EDGE_TOLERANCE);
+
+      const dialogOverflow = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
+      expect(dialogOverflow).toBeLessThanOrEqual(EDGE_TOLERANCE);
+
+      const codeBody = dialog.locator('.bg-surface-code-body').first();
+      const codeBox = await box(codeBody);
+      expect(codeBox.x + codeBox.width).toBeLessThanOrEqual(
+        surface.x + surface.width + EDGE_TOLERANCE,
+      );
+      expect(
+        await codeBody.evaluate(
+          (el, tol) => el.scrollWidth > el.clientWidth + tol,
+          EDGE_TOLERANCE,
+        ),
+      ).toBe(true);
+
+      const tableWrapper = dialog.locator('.markdown-table-wrapper').first();
+      await expect(tableWrapper).toBeVisible();
+      const tableBox = await box(tableWrapper);
+      expect(tableBox.x + tableBox.width).toBeLessThanOrEqual(
+        surface.x + surface.width + EDGE_TOLERANCE,
+      );
+      expect(
+        await tableWrapper.evaluate(
+          (el, tol) => el.scrollWidth > el.clientWidth + tol,
+          EDGE_TOLERANCE,
+        ),
+      ).toBe(true);
+
+      const cancel = await box(dialog.getByRole('button', { name: 'Cancel', exact: true }));
+      const save = await box(dialog.getByRole('button', { name: 'Save', exact: true }));
+      expect(cancel.x + cancel.width).toBeLessThanOrEqual(
+        surface.x + surface.width + EDGE_TOLERANCE,
+      );
+      expect(save.x + save.width).toBeLessThanOrEqual(surface.x + surface.width + EDGE_TOLERANCE);
+      expect(save.x + save.width).toBeLessThanOrEqual(viewport.width + EDGE_TOLERANCE);
+    }
+  } finally {
+    await requestJson(page, {
+      path: `/api/skills/${encodeURIComponent(created._id)}`,
+      token,
+      method: 'DELETE',
+    });
   }
 });

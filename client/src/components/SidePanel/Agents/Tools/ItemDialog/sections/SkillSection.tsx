@@ -23,9 +23,9 @@ export default function SkillSection({ item }: Props) {
   );
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       {item.description ? (
-        <p className="text-text-secondary text-sm leading-relaxed whitespace-pre-wrap">
+        <p className="text-text-secondary text-sm leading-relaxed break-words whitespace-pre-wrap">
           {item.description}
         </p>
       ) : (
@@ -41,7 +41,7 @@ export default function SkillSection({ item }: Props) {
         />
       )}
       {body && (
-        <div className="border-border-light bg-surface-secondary max-h-80 overflow-y-auto rounded-xl border px-4 py-3">
+        <div className="border-border-light bg-surface-secondary max-h-80 min-w-0 overflow-y-auto rounded-xl border px-4 py-3">
           <SkillMarkdownRenderer
             content={body}
             skillId={item.skill._id}

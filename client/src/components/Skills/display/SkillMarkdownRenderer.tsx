@@ -11,13 +11,13 @@ import {
   toRehypePlugins,
   useRehypeModules,
 } from '~/components/Chat/Messages/Content/rehype';
-import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
+import { codeNoExecution, table } from '~/components/Chat/Messages/Content/MarkdownComponents';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { skillHref } from '~/components/Skills/utils/links';
 import remarkLang from '~/components/Skills/utils/lang';
 
-const MARKDOWN_COMPONENTS = { code: codeNoExecution };
+const MARKDOWN_COMPONENTS = { code: codeNoExecution, table };
 const REMARK_PLUGINS = [remarkLang, ...MATH_REMARK];
 const URI_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
 const TEL_PROTOCOL_PATTERN = /^tel:/i;
