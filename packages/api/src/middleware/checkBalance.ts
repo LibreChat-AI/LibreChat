@@ -263,11 +263,15 @@ export async function checkBalance(
   deps: CheckBalanceDeps,
 ): Promise<HeldBalance> {
   const { user, model, endpoint, valueKey, tokenType, amount, endpointTokenConfig } = txData;
+  /**
+   * Price with the same inputs transaction writers pass (`calculateTokenValue` /
+   * `prepareTokenSpend`): omit `endpoint` so a custom endpoint named like a `tokenValues`
+   * key (such as `deepseek` or `gemini`) does not skip model matching in `getValueKey`.
+   */
   const multiplier = deps.getMultiplier({
     valueKey,
     tokenType,
     model,
-    endpoint,
     endpointTokenConfig,
     /** A long prompt is charged at its tier's price, so that is the price to hold it at. */
     inputTokenCount: tokenType === 'prompt' ? amount : undefined,

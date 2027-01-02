@@ -1,7 +1,9 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { logger, createMethods, createModels } from '@librechat/data-schemas';
+import { logger, tokenValues, createModels, createMethods } from '@librechat/data-schemas';
 import {
+  Providers,
+  EModelEndpoint,
   ViolationTypes,
   MIN_BALANCE_RESERVATION_TTL_MS,
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
@@ -9,6 +11,7 @@ import {
 import type { BalanceConfig, IBalance } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { BalanceReservation, CheckBalanceDeps } from './checkBalance';
+import type { EndpointTokenConfig } from '~/types/tokens';
 import type { ServerRequest } from '~/types/http';
 import {
   checkBalance,
@@ -16,6 +19,12 @@ import {
   withBalanceReservations,
   takeOverBalance,
 } from './checkBalance';
+import { toBillingTokenConfig, toFreeTokenConfig } from '~/endpoints/custom/initialize';
+import { prepareStructuredTokenSpend, prepareTokenSpend } from '~/agents/transactions';
+import { findMatchingPattern, matchModelName, processModelData } from '~/utils';
+import { getGoogleTokenConfig } from '~/endpoints/google/pricing';
+import { createAgentRunBalance } from '~/agents/balance';
+import { AgentRunBalanceError } from '~/agents/errors';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -516,7 +525,10 @@ describe('checkBalance', () => {
       await mongoose.connect(mongoServer.getUri());
       createModels(mongoose);
       Balance = mongoose.models.Balance as mongoose.Model<IBalance>;
-      methods = createMethods(mongoose);
+      methods = createMethods(mongoose, {
+        matchModelName: (model, endpoint) => matchModelName(model, endpoint as EModelEndpoint),
+        findMatchingPattern: (model, values) => findMatchingPattern(model, values) ?? undefined,
+      });
     });
 
     afterAll(async () => {
@@ -706,6 +718,402 @@ describe('checkBalance', () => {
       const stored = await Balance.findOne({ user }).select('+reservedCredits').lean();
       expect(stored?.tokenCredits).toBe(1000);
       expect(stored?.reservedCredits).toBe(800);
+    });
+
+    it('matches the checked price to the charged price across endpoints, configs, tiers, and callers', async () => {
+      const pricing = {
+        getMultiplier: methods.getMultiplier,
+        getCacheMultiplier: methods.getCacheMultiplier,
+      };
+      const realPricingDeps = (): CheckBalanceDeps => ({
+        getMultiplier: (params) =>
+          methods.getMultiplier(params as Parameters<typeof methods.getMultiplier>[0]),
+        reserveBalance: methods.reserveBalance,
+        renewBalanceReservation: methods.renewBalanceReservation,
+        releaseBalanceReservation: methods.releaseBalanceReservation,
+        logViolation: jest.fn().mockResolvedValue(undefined),
+      });
+
+      const fetchedConfig = processModelData({
+        data: [
+          {
+            id: 'openai/gpt-4o',
+            context_length: 128_000,
+            pricing: { prompt: '0.000003', completion: '0.000012' },
+          },
+          {
+            id: 'anthropic/claude-sonnet-4-5',
+            context_length: 200_000,
+            pricing: {
+              prompt: '0.000006',
+              completion: '0.00003',
+              overrides: [
+                { min_prompt_tokens: 200_000, prompt: '0.000012', completion: '0.00006' },
+              ],
+            },
+          },
+          {
+            id: 'openai/gpt-4o-unpriced',
+            context_length: 128_000,
+            pricing: { completion: '0.00001' },
+          },
+        ],
+      });
+      const vertexCarbonRates = getGoogleTokenConfig('gemini-4-carbon', undefined, 'us-central1')!;
+
+      const cases: ReadonlyArray<{
+        label: string;
+        endpoint: string;
+        model: string;
+        amount: number;
+        endpointTokenConfig?: EndpointTokenConfig;
+      }> = [
+        // Custom endpoints named like price-table keys (over-held and under-held before fix)
+        { label: 'deepseek/gpt-4o', endpoint: 'deepseek', model: 'gpt-4o', amount: 10_000 },
+        {
+          label: 'deepseek/deepseek-chat',
+          endpoint: 'deepseek',
+          model: 'deepseek-chat',
+          amount: 10_000,
+        },
+        { label: 'kimi/gpt-4o-mini', endpoint: 'kimi', model: 'gpt-4o-mini', amount: 10_000 },
+        { label: 'grok/claude-opus-4', endpoint: 'grok', model: 'claude-opus-4', amount: 10_000 },
+        { label: 'qwen/gpt-4.5', endpoint: 'qwen', model: 'gpt-4.5', amount: 10_000 },
+        {
+          label: 'moonshot/gpt-5.4-pro long',
+          endpoint: 'moonshot',
+          model: 'gpt-5.4-pro',
+          amount: 300_000,
+        },
+        {
+          label: 'gemini/gemini-3.1 long',
+          endpoint: 'gemini',
+          model: 'gemini-3.1-pro-preview',
+          amount: 250_000,
+        },
+        { label: 'o1/o1', endpoint: 'o1', model: 'o1', amount: 10_000 },
+        { label: 'o3/o3', endpoint: 'o3', model: 'o3', amount: 10_000 },
+        { label: 'glm-5/glm-5', endpoint: 'glm-5', model: 'glm-5', amount: 10_000 },
+        { label: 'prototype endpoint key', endpoint: 'toString', model: 'gpt-4o', amount: 10_000 },
+        {
+          label: 'custom unknown model',
+          endpoint: 'deepseek',
+          model: 'corp-custom-model',
+          amount: 10_000,
+        },
+        { label: 'non-colliding custom', endpoint: 'MyGateway', model: 'gpt-4o', amount: 10_000 },
+        // Built-in endpoints including Bedrock, Google, Vertex
+        { label: 'openAI', endpoint: EModelEndpoint.openAI, model: 'gpt-4o', amount: 10_000 },
+        {
+          label: 'azureOpenAI',
+          endpoint: EModelEndpoint.azureOpenAI,
+          model: 'gpt-4o',
+          amount: 10_000,
+        },
+        {
+          label: 'anthropic',
+          endpoint: EModelEndpoint.anthropic,
+          model: 'claude-sonnet-4-5',
+          amount: 10_000,
+        },
+        {
+          label: 'bedrock long-input',
+          endpoint: EModelEndpoint.bedrock,
+          model: 'us.openai.gpt-6.1-terra',
+          amount: 300_000,
+        },
+        {
+          label: 'google models/ prefix',
+          endpoint: EModelEndpoint.google,
+          model: 'models/gemini-2.5-pro',
+          amount: 10_000,
+        },
+        {
+          label: 'vertexai regional',
+          endpoint: Providers.VERTEXAI,
+          model: 'gemini-4-carbon',
+          amount: 10_000,
+          endpointTokenConfig: { 'gemini-4-carbon': vertexCarbonRates },
+        },
+        { label: 'agents', endpoint: EModelEndpoint.agents, model: 'gpt-4o', amount: 10_000 },
+        { label: 'custom', endpoint: EModelEndpoint.custom, model: 'gpt-4o', amount: 10_000 },
+        // Own tokenConfig variants on colliding custom endpoint
+        {
+          label: 'tokenConfig both',
+          endpoint: 'deepseek',
+          model: 'gpt-4o',
+          amount: 10_000,
+          endpointTokenConfig: toBillingTokenConfig({
+            'gpt-4o': { prompt: 7, completion: 20, context: 128_000 },
+          }),
+        },
+        {
+          label: 'tokenConfig prompt-only',
+          endpoint: 'deepseek',
+          model: 'gpt-4o',
+          amount: 10_000,
+          endpointTokenConfig: { 'gpt-4o': { prompt: 7 } },
+        },
+        {
+          label: 'tokenConfig completion-only',
+          endpoint: 'deepseek',
+          model: 'gpt-4o',
+          amount: 10_000,
+          endpointTokenConfig: { 'gpt-4o': { completion: 20 } },
+        },
+        {
+          label: 'tokenConfig no price',
+          endpoint: 'deepseek',
+          model: 'gpt-4o',
+          amount: 10_000,
+          endpointTokenConfig: { 'gpt-4o': { context: 128_000 } },
+        },
+        {
+          label: 'tokenConfig wildcard with prompt',
+          endpoint: 'deepseek',
+          model: 'gpt-4o',
+          amount: 10_000,
+          endpointTokenConfig: toBillingTokenConfig({
+            '*': { prompt: 4, completion: 12, context: 128_000 },
+          }),
+        },
+        {
+          label: 'tokenConfig wildcard completion-only',
+          endpoint: 'deepseek',
+          model: 'gpt-4o',
+          amount: 10_000,
+          endpointTokenConfig: { '*': { completion: 12 } },
+        },
+        // Fetched price list variants on colliding custom endpoint
+        {
+          label: 'fetched :nitro',
+          endpoint: 'deepseek',
+          model: 'openai/gpt-4o:nitro',
+          amount: 10_000,
+          endpointTokenConfig: fetchedConfig,
+        },
+        {
+          label: 'fetched long-input tier',
+          endpoint: 'deepseek',
+          model: 'anthropic/claude-sonnet-4-5',
+          amount: 250_000,
+          endpointTokenConfig: fetchedConfig,
+        },
+        {
+          label: 'fetched missing prompt fallback',
+          endpoint: 'deepseek',
+          model: 'openai/gpt-4o-unpriced',
+          amount: 10_000,
+          endpointTokenConfig: fetchedConfig,
+        },
+        // Free models on colliding custom endpoint
+        {
+          label: 'freeOfCharge',
+          endpoint: 'deepseek',
+          model: 'gpt-4o',
+          amount: 10_000,
+          endpointTokenConfig: toFreeTokenConfig(),
+        },
+        {
+          label: 'zero admin price',
+          endpoint: 'deepseek',
+          model: 'gpt-4o',
+          amount: 10_000,
+          endpointTokenConfig: toBillingTokenConfig({
+            'gpt-4o': { prompt: 0, completion: 0, context: 128_000 },
+          }),
+        },
+      ];
+
+      const deps = realPricingDeps();
+      for (const row of cases) {
+        const { label, endpoint, model, amount, endpointTokenConfig } = row;
+        const stdEntries = prepareTokenSpend(
+          { user: 'u', model, context: 'message', conversationId: 'c', endpointTokenConfig },
+          { promptTokens: amount },
+          pricing,
+        );
+        const structEntries = prepareStructuredTokenSpend(
+          { user: 'u', model, context: 'message', conversationId: 'c', endpointTokenConfig },
+          { promptTokens: { input: amount, write: 0, read: 0 } },
+          pricing,
+        );
+        const charged = Math.abs(stdEntries[0].tokenValue);
+        expect(Math.abs(structEntries[0].tokenValue)).toBe(charged);
+
+        // Exact balance must be admitted and match the real single-transaction debit.
+        const exactUser = new mongoose.Types.ObjectId().toString();
+        await Balance.create({ user: exactUser, tokenCredits: charged });
+        const held = await checkBalance(
+          {
+            req,
+            res,
+            txData: {
+              user: exactUser,
+              endpoint,
+              model,
+              tokenType: 'prompt',
+              amount,
+              endpointTokenConfig,
+            },
+          },
+          deps,
+        );
+        expect({ label, checked: held.credits }).toEqual({ label, checked: charged });
+        await held.release();
+
+        const txResult = await methods.createTransaction({
+          user: exactUser,
+          model,
+          tokenType: 'prompt',
+          rawAmount: -amount,
+          inputTokenCount: amount,
+          endpointTokenConfig,
+          balance: { enabled: true },
+          transactions: { enabled: true },
+        });
+        expect({ label, debited: Math.abs(txResult?.prompt ?? 0) }).toEqual({
+          label,
+          debited: charged,
+        });
+
+        // One credit short of the first charge must never be admitted.
+        if (charged > 0) {
+          const shortUser = new mongoose.Types.ObjectId().toString();
+          await Balance.create({ user: shortUser, tokenCredits: charged - 1 });
+          await expect(
+            checkBalance(
+              {
+                req,
+                res,
+                txData: {
+                  user: shortUser,
+                  endpoint,
+                  model,
+                  tokenType: 'prompt',
+                  amount,
+                  endpointTokenConfig,
+                },
+              },
+              deps,
+            ),
+          ).rejects.toThrow(
+            JSON.stringify({
+              type: ViolationTypes.TOKEN_BALANCE,
+              balance: charged - 1,
+              tokenCost: charged,
+              promptTokens: amount,
+            }),
+          );
+        }
+      }
+
+      // Every price-table key used as a custom endpoint name must match the charged price.
+      const gpt4oCharge = Math.abs(
+        prepareTokenSpend(
+          { user: 'u', model: 'gpt-4o', context: 'message', conversationId: 'c' },
+          { promptTokens: 10_000 },
+          pricing,
+        )[0].tokenValue,
+      );
+      const opusCharge = Math.abs(
+        prepareTokenSpend(
+          { user: 'u', model: 'claude-opus-4', context: 'message', conversationId: 'c' },
+          { promptTokens: 10_000 },
+          pricing,
+        )[0].tokenValue,
+      );
+      const probeDeps: CheckBalanceDeps = {
+        getMultiplier: deps.getMultiplier,
+        reserveBalance: jest.fn().mockResolvedValue({ reserved: true, balance: 1_000_000 }),
+        renewBalanceReservation: jest.fn().mockResolvedValue(undefined),
+        releaseBalanceReservation: jest.fn().mockResolvedValue(undefined),
+        logViolation: jest.fn().mockResolvedValue(undefined),
+      };
+      for (const endpoint of Object.keys(tokenValues)) {
+        const gpt4oHeld = await checkBalance(
+          {
+            req,
+            res,
+            txData: { user: 'u', endpoint, model: 'gpt-4o', tokenType: 'prompt', amount: 10_000 },
+          },
+          probeDeps,
+        );
+        const opusHeld = await checkBalance(
+          {
+            req,
+            res,
+            txData: {
+              user: 'u',
+              endpoint,
+              model: 'claude-opus-4',
+              tokenType: 'prompt',
+              amount: 10_000,
+            },
+          },
+          probeDeps,
+        );
+        expect({ endpoint, gpt4o: gpt4oHeld.credits, opus: opusHeld.credits }).toEqual({
+          endpoint,
+          gpt4o: gpt4oCharge,
+          opus: opusCharge,
+        });
+      }
+
+      // Both createAgentRunBalance callers (admitTurn for chat, admit for Agent API runs).
+      const runBalance = createAgentRunBalance({
+        getMultiplier: deps.getMultiplier,
+        reserveBalance: methods.reserveBalance,
+        renewBalanceReservation: methods.renewBalanceReservation,
+        takeBalanceReservation: methods.takeBalanceReservation,
+        releaseBalanceReservation: methods.releaseBalanceReservation,
+        logViolation: jest.fn().mockResolvedValue(undefined),
+      });
+      const enabled = { balance: { enabled: true } };
+      const chatUser = new mongoose.Types.ObjectId().toString();
+      await Balance.create({ user: chatUser, tokenCredits: 100_000 });
+      const chatHold = await runBalance.admitTurn({
+        req: {},
+        res: {},
+        user: chatUser,
+        appConfig: enabled,
+        endpoint: 'deepseek',
+        model: 'gpt-4o',
+        tokens: 10_000,
+      });
+      expect(
+        (await methods.findBalanceByUser(chatUser, { includeReservedCredits: true }))
+          ?.reservedCredits,
+      ).toBe(gpt4oCharge);
+      await chatHold?.release();
+
+      // Agent API run on deepseek/claude-opus-4 must not slip through on an underfunded balance,
+      // and deepseek/gpt-4o must not be refused when the balance covers the charged prompt cost.
+      const shortApiUser = new mongoose.Types.ObjectId().toString();
+      await Balance.create({ user: shortApiUser, tokenCredits: 10 });
+      await expect(
+        runBalance.admit({
+          req: {},
+          res: {},
+          user: shortApiUser,
+          appConfig: enabled,
+          agent: { endpoint: 'deepseek', model: 'claude-opus-4' },
+          prompt: 'Hi',
+        }),
+      ).rejects.toBeInstanceOf(AgentRunBalanceError);
+
+      const fundedApiUser = new mongoose.Types.ObjectId().toString();
+      await Balance.create({ user: fundedApiUser, tokenCredits: 15 });
+      const apiHold = await runBalance.admit({
+        req: {},
+        res: {},
+        user: fundedApiUser,
+        appConfig: enabled,
+        agent: { endpoint: 'deepseek', model: 'gpt-4o' },
+        prompt: 'Hi',
+      });
+      expect(apiHold).toBeDefined();
+      await apiHold?.release();
     });
   });
 });
