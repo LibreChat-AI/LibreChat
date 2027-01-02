@@ -23,12 +23,20 @@ export interface CheckpointPayload {
   bytes: Uint8Array;
 }
 
+/** The lines of a state that tell of memories, exactly as the prompt wrote them. */
+export interface CheckpointMemory {
+  userId: string;
+  readAt: Date | string;
+  lines: string[];
+}
+
 export interface SerializedCheckpoint {
   identity: CheckpointReference;
   parentCheckpointId?: string;
   checkpoint: CheckpointPayload;
   metadata: CheckpointPayload;
   metadataSearch: Record<string, unknown>;
+  memory?: CheckpointMemory;
 }
 
 export interface SerializedCheckpointWrite {

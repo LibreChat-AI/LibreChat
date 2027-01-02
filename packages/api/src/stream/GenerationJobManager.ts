@@ -27,8 +27,8 @@ import type {
   TMessageTrigger,
   Agents,
 } from 'librechat-data-provider';
+import type { GenerationFenceStorage, MemoryMethods } from '@librechat/data-schemas';
 import type { AgentQueuedTurnEphemeralRun } from '@librechat/data-schemas';
-import type { GenerationFenceStorage } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type {
   FixedResumeOutcome,
@@ -1235,6 +1235,7 @@ class GenerationJobManagerClass {
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
   private generationEndHandler?: (streamId: string, createdAt: number, at?: number) => void;
   private lostRunHandler: LostRunHandler | undefined;
+  private memoryRecheck: MemoryMethods['recheckMemory'] | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
   /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
   private lostRunSweep: Promise<void> | null = null;
@@ -1544,6 +1545,11 @@ class GenerationJobManagerClass {
     this.generationEndHandler = handler;
   }
 
+  /** Asked after a pause is stored: a memory it keeps may have changed meanwhile. */
+  setMemoryRecheck(recheck?: MemoryMethods['recheckMemory']): void {
+    this.memoryRecheck = recheck;
+  }
+
   setLostRunHandler(handler?: LostRunHandler): void {
     this.lostRunHandler = handler;
   }
@@ -1643,6 +1649,7 @@ class GenerationJobManagerClass {
           },
           epoch,
         )) ?? false,
+      onMemoryKept: async (userId, readAt) => this.memoryRecheck?.(userId, readAt),
       onPaused: (streamId, createdAt, actionId) => {
         this.releaseJobOwnership(streamId, createdAt);
         const runtime = this.runtimeState.get(streamId);

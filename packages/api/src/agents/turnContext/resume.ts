@@ -21,6 +21,7 @@ import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '../errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ContextPartKeys } from '../systemParts';
 import { getMessageFilterPii } from '../policy';
+import { isMemory } from './memories';
 
 type FilterConfig = Parameters<typeof assertModelBoundContent>[0];
 type ResumeAgent = TurnContextAgent & Pick<MCPInstructionsOptions, 'requestScopedConnections'>;
@@ -133,8 +134,6 @@ export function prepareResumedTurnContext({
   if (agent == null || pin == null || !userId) {
     return undefined;
   }
-  const memoryUpdates = getPinnedMemoryUpdates(pin);
-  const hasMemoryUpdates = pin.hasMemoryUpdates === true || memoryUpdates.length > 0;
   return readPinnedContext({
     req,
     agent,
@@ -145,8 +144,6 @@ export function prepareResumedTurnContext({
     resolveMCPConfig,
     readers,
     canUseMemories,
-    memoryUpdates,
-    hasMemoryUpdates,
     onTraversalFailure,
   });
 }
@@ -161,8 +158,6 @@ async function readPinnedContext({
   resolveMCPConfig,
   readers,
   canUseMemories,
-  memoryUpdates,
-  hasMemoryUpdates,
   onTraversalFailure,
 }: {
   req: ResumeRequest;
@@ -174,10 +169,10 @@ async function readPinnedContext({
   resolveMCPConfig?: ResolveMCPConfig;
   readers: ToolGroupReaders;
   canUseMemories?: () => Promise<boolean>;
-  memoryUpdates: string[];
-  hasMemoryUpdates: boolean;
   onTraversalFailure?: LocatorTraversalReporter;
 }): Promise<ResumedTurnContext | undefined> {
+  const memoryUpdates = getPinnedMemoryUpdates(pin);
+  const hasMemoryUpdates = pin.hasMemoryUpdates === true || memoryUpdates.length > 0;
   let memoryAllowed: boolean | undefined;
   if (canUseMemories != null && hasMemoryUpdates) {
     memoryAllowed = await checkResumeMemoryAccess(canUseMemories);
@@ -212,8 +207,17 @@ async function readPinnedContext({
     );
     throw error;
   }
-  const entries = readEntries(anchor);
+  const entries = readEntries(anchor).filter(
+    (entry) => pin.keepLiveMemory !== true || !isMemory(entry),
+  );
   const withheld = new Set(pin.withheld);
+  /** The turn read memories, but what it stored of them is gone by now. */
+  const keepLiveMemory =
+    pin.keepLiveMemory === true ||
+    (pin.memory != null &&
+      !hasMemoryUpdates &&
+      !withheld.has(ContextPartKeys.memory) &&
+      !entries.some(isMemory));
   if (
     canUseMemories != null &&
     !withheld.has(ContextPartKeys.memory) &&
@@ -270,7 +274,7 @@ async function readPinnedContext({
     block,
     memoryBlock,
     memoryTexts: [...memoryTexts, ...memoryUpdates],
-    ...(pin.keepLiveMemory === true && { keepLiveMemory: true }),
+    ...(keepLiveMemory && { keepLiveMemory }),
     tools: () => tools,
     pending:
       pin.anchor != null && conversationId

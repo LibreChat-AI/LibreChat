@@ -7,6 +7,8 @@ export interface TurnContextPin {
   /** The anchor itself while this turn's segment may not be stored yet. */
   anchor?: IContextEntry[];
   withheld: string[];
+  /** Whose memories the turn read, and when; absent without any. */
+  memory?: { userId: string; readAt: Date | string };
   /** True when any checkpointed message in the paused turn carried memory updates. */
   hasMemoryUpdates?: boolean;
   /** Rendered memory update lines carried in checkpointed history, for resume PII inspection. */

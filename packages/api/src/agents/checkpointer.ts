@@ -33,7 +33,10 @@ import {
   LIBRECHAT_CHECKPOINT_OWNER_KEY,
   LIBRECHAT_LEGACY_CHECKPOINT_KEY,
 } from './checkpoints/saver';
-import { LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY } from './checkpoints/storage';
+import {
+  LIBRECHAT_CHECKPOINT_MEMORY_KEY,
+  LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY,
+} from './checkpoints/storage';
 import { resolveCheckpointerConfig } from './checkpoints/config';
 import { dropSeenPictures } from './checkpoints/pictures';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -47,6 +50,7 @@ export { checkpointOwnerNamespacePrefix } from '../stream/checkpoints';
 export { resolveCheckpointerConfig } from './checkpoints/config';
 export {
   checkpointStorageConfigs,
+  LIBRECHAT_CHECKPOINT_MEMORY_KEY,
   LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY,
 } from './checkpoints/storage';
 export type { ResolvedCheckpointerConfig } from './checkpoints/config';
@@ -902,8 +906,10 @@ export async function forkAgentEventCheckpoint(
     return null;
   }
   const target = { threadId: source.threadId, checkpointNs };
+  const { configurable } = eventActorRunnableConfig(target, invocationId, undefined, owner);
+  const memory = tuple.config.configurable?.[LIBRECHAT_CHECKPOINT_MEMORY_KEY];
   const persisted = await saver.put(
-    eventActorRunnableConfig(target, invocationId, undefined, owner),
+    { configurable: { ...configurable, [LIBRECHAT_CHECKPOINT_MEMORY_KEY]: memory } },
     applyAgentEventCheckpointMessageOverlay(tuple.checkpoint, messageOverlay),
     tuple.metadata,
   );

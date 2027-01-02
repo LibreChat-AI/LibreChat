@@ -464,7 +464,14 @@ export const createMemoryTool = ({
           if (config?.signal?.aborted) {
             return ['Stopped before the memory was saved.', undefined];
           }
-          const result = await setMemory({ userId, key: trimmedKey, value, tokenCount, agentId });
+          const result = await setMemory({
+            userId,
+            key: trimmedKey,
+            value,
+            tokenCount,
+            agentId,
+            bundled: true,
+          });
           if (result.ok) {
             if (tokenLimit) {
               usage.total = newTotalTokens;
@@ -556,7 +563,7 @@ export const createDeleteMemoryTool = ({
           if (config?.signal?.aborted) {
             return ['Stopped before the memory was deleted.', undefined];
           }
-          const result = await deleteMemory({ userId, key: trimmedKey, agentId });
+          const result = await deleteMemory({ userId, key: trimmedKey, agentId, bundled: true });
           if (result.ok) {
             const freed = usage.byKey.get(trimmedKey);
             if (freed != null) {
@@ -817,13 +824,15 @@ export function getRequestMemories({
   return read;
 }
 
+export type LoadedMemories = Pick<FormattedMemoriesResult, 'withKeys' | 'withoutKeys' | 'readAt'>;
+
 /** What a turn may read from memory, or `undefined` when it cannot be loaded, which is logged. */
 export async function loadRequestMemories(
   params: Parameters<typeof getRequestMemories>[0],
-): Promise<Pick<FormattedMemoriesResult, 'withKeys' | 'withoutKeys'> | undefined> {
+): Promise<LoadedMemories | undefined> {
   try {
-    const { withKeys, withoutKeys } = await getRequestMemories(params);
-    return { withKeys, withoutKeys };
+    const { withKeys, withoutKeys, readAt } = await getRequestMemories(params);
+    return { withKeys, withoutKeys, readAt };
   } catch (error) {
     logger.error('[memory] Error loading memories', getSafeErrorMetadata(error));
     return undefined;

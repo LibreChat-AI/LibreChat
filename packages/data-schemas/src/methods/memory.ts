@@ -1,5 +1,7 @@
 import { Types } from 'mongoose';
+import type { MemoryErasureDeps } from './memoryErasure';
 import type * as t from '~/types';
+import { createMemoryErasure, getMemoryCutoff, recheckMemory } from './memoryErasure';
 import logger from '~/config/winston';
 
 /**
@@ -14,13 +16,17 @@ const formatDate = (date: Date): string => {
 const partitionFilter = (agentId?: string) => ({ agentId: agentId ?? null });
 
 // Factory function that takes mongoose instance and returns the methods
-export function createMemoryMethods(mongoose: typeof import('mongoose')): {
+export function createMemoryMethods(
+  mongoose: typeof import('mongoose'),
+  deps: MemoryErasureDeps = {},
+): {
   setMemory: ({
     userId,
     key,
     value,
     tokenCount,
     agentId,
+    bundled,
   }: t.SetMemoryParams) => Promise<t.MemoryResult>;
   createMemory: ({
     userId,
@@ -29,7 +35,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
     tokenCount,
     agentId,
   }: t.SetMemoryParams) => Promise<t.MemoryResult>;
-  deleteMemory: ({ userId, key, agentId }: t.DeleteMemoryParams) => Promise<t.MemoryResult>;
+  deleteMemory: (params: t.DeleteMemoryParams) => Promise<t.MemoryResult>;
   setMemoryById: (params: t.SetMemoryByIdParams) => Promise<t.SetMemoryByIdResult>;
   deleteMemoryById: (params: t.MemoryByIdParams) => Promise<t.MemoryResult>;
   getAllUserMemories: (userId: string | Types.ObjectId) => Promise<t.IMemoryEntryLean[]>;
@@ -39,7 +45,14 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
     agentId,
   }: t.GetFormattedMemoriesParams) => Promise<t.FormattedMemoriesResult>;
   deleteAllUserMemories: (userId: string | Types.ObjectId) => Promise<number>;
+  getMemoryCutoff: (userId: string) => Promise<Date | null>;
+  recheckMemory: (userId: string, readAt: Date | string | undefined) => Promise<void>;
+  /** Cleans the chats that still wait for it; `startMemoryErasure` does so every minute. */
+  eraseStoredMemories: (limit?: number) => Promise<void>;
+  startMemoryErasure: () => () => Promise<void>;
 } {
+  const erasure = createMemoryErasure(mongoose, deps);
+
   /**
    * Creates a new memory entry for a user
    * Throws an error if a memory with the same key already exists
@@ -91,6 +104,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
     value,
     tokenCount = 0,
     agentId,
+    bundled,
   }: t.SetMemoryParams): Promise<t.MemoryResult> {
     try {
       if (key?.toLowerCase() === 'nothing') {
@@ -98,8 +112,12 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
       }
 
       const MemoryEntry = mongoose.models.MemoryEntry;
+      const filter = { userId, key, ...partitionFilter(agentId) };
+      const stored = await MemoryEntry.findOne(filter, { value: 1 }).lean<t.IMemoryEntryLean>();
+      const replaces = stored != null && stored.value !== value;
+      if (replaces) await erasure.mark(userId);
       await MemoryEntry.findOneAndUpdate(
-        { userId, key, ...partitionFilter(agentId) },
+        filter,
         {
           value,
           tokenCount,
@@ -111,6 +129,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
           returnDocument: 'after',
         },
       );
+      if (replaces) erasure.settle(userId, bundled);
 
       return { ok: true };
     } catch (error) {
@@ -127,14 +146,15 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
     userId,
     key,
     agentId,
+    bundled,
   }: t.DeleteMemoryParams): Promise<t.MemoryResult> {
     try {
       const MemoryEntry = mongoose.models.MemoryEntry;
-      const result = await MemoryEntry.deleteMany({
-        userId,
-        key,
-        ...partitionFilter(agentId),
-      });
+      const filter = { userId, key, ...partitionFilter(agentId) };
+      if (!(await MemoryEntry.exists(filter))) return { ok: false };
+      await erasure.mark(userId);
+      const result = await MemoryEntry.deleteMany(filter);
+      erasure.settle(userId, bundled);
       return { ok: result.deletedCount > 0 };
     } catch (error) {
       throw new Error(
@@ -190,6 +210,9 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         extraCopyIds = extraCopies.map(({ _id }) => _id);
       }
 
+      const replaces =
+        existingMemory.value !== value || (key ?? existingMemory.key) !== existingMemory.key;
+      if (replaces) await erasure.mark(userId);
       const updatedMemory = (await MemoryEntry.findOneAndUpdate(
         recordFilter,
         {
@@ -217,6 +240,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         }
       }
 
+      if (replaces) erasure.settle(userId);
       return updatedMemory ? { ok: true, memory: updatedMemory } : { ok: false };
     } catch (error) {
       throw new Error(
@@ -254,8 +278,10 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
       if (!ids.some((copy) => copy.equals(entry._id))) {
         return { ok: false };
       }
+      await erasure.mark(userId);
       /** Only the copies just read are removed, never an entry written since. */
       const result = await MemoryEntry.deleteMany({ ...partition, _id: { $in: ids } });
+      erasure.settle(userId);
       return { ok: result.deletedCount > 0 };
     } catch (error) {
       throw new Error(
@@ -308,6 +334,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
     userId,
     agentId,
   }: t.GetFormattedMemoriesParams): Promise<t.FormattedMemoriesResult> {
+    const readAt = new Date();
     try {
       const memories = await getUserMemories({ userId, agentId });
 
@@ -349,7 +376,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         })
         .join('\n\n');
 
-      return { withKeys, withoutKeys, totalTokens, tokenCountsByKey };
+      return { withKeys, withoutKeys, readAt, totalTokens, tokenCountsByKey };
     } catch (error) {
       logger.error('Failed to get formatted memories:', error);
       /** Keep the current error handling without presenting a read failure
@@ -365,12 +392,14 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
   }
 
   /**
-   * Deletes all memory entries for a user
+   * Deletes all memory entries for a user. Only the deletion of an account calls this, after the
+   * chats of the person are gone.
    */
   async function deleteAllUserMemories(userId: string | Types.ObjectId): Promise<number> {
     try {
       const MemoryEntry = mongoose.models.MemoryEntry;
       const result = await MemoryEntry.deleteMany({ userId });
+      await mongoose.models.MemoryErasure?.deleteOne({ _id: String(userId) });
       return result.deletedCount;
     } catch (error) {
       throw new Error(
@@ -389,6 +418,10 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
     getUserMemories,
     getFormattedMemories,
     deleteAllUserMemories,
+    getMemoryCutoff: (userId) => getMemoryCutoff(mongoose, userId),
+    recheckMemory: (userId, readAt) => recheckMemory(mongoose, userId, readAt),
+    eraseStoredMemories: erasure.repair,
+    startMemoryErasure: erasure.start,
   };
 }
 

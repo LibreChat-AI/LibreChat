@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
-import type { Db, Filter, Binary, MongoClient } from 'mongodb';
+import type { Db, Filter, Binary, WithId, MongoClient } from 'mongodb';
 import type {
+  CheckpointMemory,
   CheckpointRepository,
   CheckpointReadOptions,
   CheckpointIdentity,
@@ -12,11 +13,13 @@ import type {
 } from './types';
 import type { IndexedModel } from '../utils/retry';
 import { checkpointStorageKey, CHECKPOINT_STORAGE_COLLECTION } from './catalog';
+import { getMemoryCutoff, recheckMemory } from '../methods/memoryErasure';
 import { createIndexGate, createOptionalIndexGate } from '../utils/gate';
 import { checkpointOwnerNamespacePrefix } from './identity';
 import { collectionIndex } from '../utils/retry';
+import { cutCheckpointMemory } from './memory';
 
-interface CheckpointRow {
+export interface CheckpointRow {
   thread_id: string;
   checkpoint_ns: string;
   checkpoint_id: string;
@@ -26,8 +29,9 @@ interface CheckpointRow {
   checkpoint: Binary;
   metadata: Binary;
   metadata_search: Record<string, unknown>;
+  lc_memory?: CheckpointMemory;
 }
-interface WriteRow {
+export interface WriteRow {
   thread_id: string;
   checkpoint_ns: string;
   checkpoint_id: string;
@@ -99,6 +103,7 @@ function decode(row: CheckpointRow, owner?: string): SerializedCheckpoint {
     checkpoint: { type: row.type, bytes: row.checkpoint.value() },
     metadata: { type: row.type, bytes: row.metadata.value() },
     metadataSearch: row.metadata_search,
+    memory: row.lc_memory,
   };
 }
 
@@ -169,8 +174,8 @@ export function createMongoCheckpointRepository(
 }
 
 class MongoCheckpointRepository implements CheckpointRepository {
-  private readonly checkpoints: string;
-  private readonly writes: string;
+  readonly checkpoints: string;
+  readonly writes: string;
   private readonly timestamps: boolean;
   constructor(
     private readonly db: Db,
@@ -235,7 +240,14 @@ class MongoCheckpointRepository implements CheckpointRepository {
         lc_owner: { $exists: false },
       });
     }
-    return row == null ? null : decode(row, key.owner);
+    return row == null ? null : decode(await this.withoutOldMemory(row), key.owner);
+  }
+  /** A run that goes on must not read a memory that changed since, even before chats are cleaned. */
+  private async withoutOldMemory(row: WithId<CheckpointRow>): Promise<WithId<CheckpointRow>> {
+    if (!row.lc_memory) return row;
+    const { userId, readAt } = row.lc_memory;
+    const until = await getMemoryCutoff(mongoose, userId);
+    return until && new Date(readAt) < until ? cutCheckpointMemory(this.db, this, row) : row;
   }
   async *list(selection: CheckpointSelection): AsyncGenerator<SerializedCheckpoint> {
     const query: Filter<CheckpointRow> = {
@@ -287,6 +299,7 @@ class MongoCheckpointRepository implements CheckpointRepository {
     context: { rootConversationId?: string; storageOwner?: string },
   ): Promise<void> {
     await this.recordStorage(key, context.storageOwner);
+    const { memory } = checkpoint;
     await this.db.collection(this.checkpoints).updateOne(
       physical({ ...key, checkpointId: checkpoint.identity.checkpointId }),
       {
@@ -299,11 +312,13 @@ class MongoCheckpointRepository implements CheckpointRepository {
           checkpoint: checkpoint.checkpoint.bytes,
           metadata: checkpoint.metadata.bytes,
           metadata_search: checkpoint.metadataSearch,
+          ...(memory && { lc_memory: { ...memory, readAt: new Date(memory.readAt) } }),
         },
         ...(this.timestamps ? { $currentDate: { upserted_at: true as const } } : {}),
       },
       { upsert: true },
     );
+    if (memory) await recheckMemory(mongoose, memory.userId, memory.readAt);
   }
   async saveWrites(
     key: CheckpointIdentity & { checkpointId: string },

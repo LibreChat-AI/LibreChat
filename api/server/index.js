@@ -293,6 +293,7 @@ const startServer = async () => {
     }),
   );
   registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
+  registerShutdownTask('memory erasure', agentEventMethods.startMemoryErasure());
   registerShutdownTask(
     'playground history recovery',
     startPlaygroundRecovery(

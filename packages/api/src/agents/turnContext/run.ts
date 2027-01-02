@@ -19,6 +19,7 @@ import { countFormattedMessageTokens } from '../client';
 import { renderHistoryNotes } from '../historyPrompt';
 import { updateChatTurnState } from '../chat/state';
 import { getMessageFilterPii } from '../policy';
+import { readPausedPin } from './memories';
 
 /** A message of the conversation or of this turn, as an API run reads it. */
 export interface RunHistoryMessage extends TurnContextMessage {
@@ -38,6 +39,7 @@ export type RunContextDb = Pick<
   | 'getUserMemories'
   | 'getFormattedMemories'
   | 'getConvoContextAnchor'
+  | 'getMemoryCutoff'
   | 'setConvoContextAnchor'
   | 'setMessageContextAnchor'
 >;
@@ -97,8 +99,9 @@ export async function openRunContext(
   };
 
   if (paused) {
+    const pin = await readPausedPin(db, paused.pin);
     return {
-      pin: paused.pin,
+      pin,
       storeAnchor,
       finish: () => undefined,
       complete: createResumeContext({
@@ -110,7 +113,7 @@ export async function openRunContext(
         conversationId,
         resolveMCPConfig,
         target: holder,
-        turnContextPin: paused.pin,
+        turnContextPin: pin,
         mayRemember: async () => allowed,
         conversationAgents: [primary, ...handoffs],
       }),

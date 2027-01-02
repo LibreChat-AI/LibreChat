@@ -103,6 +103,7 @@ const {
   isContentFilterError,
   isStepLimitError,
   deleteAgentCheckpoint,
+  LIBRECHAT_CHECKPOINT_MEMORY_KEY,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
   createEventActorConfig,
   LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY,
@@ -173,6 +174,8 @@ const {
   createHistoryPrompt,
   hydrateMissingIndexTokenCounts,
   formatTranscript,
+  readPausedPin,
+  checkpointMemory,
   resolveTurnContext,
   applyTurnContextToAgents,
   skillPrimeBody,
@@ -2843,7 +2846,7 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * @returns {Promise<{ withKeys?: string; withoutKeys?: string } | undefined>}
+   * @returns {Promise<{ withKeys?: string; withoutKeys?: string; readAt?: Date } | undefined>}
    */
   async useMemory() {
     const user = this.options.req.user;
@@ -3031,8 +3034,9 @@ class AgentClient extends BaseClient {
 
     this.processMemory = processMemory;
     let withKeys = withoutKeys;
+    let readAt;
     try {
-      ({ withKeys } = await getRequestMemories({
+      ({ withKeys, readAt } = await getRequestMemories({
         req: this.options.req,
         userId,
         agentId: memoryAgentId,
@@ -3044,7 +3048,7 @@ class AgentClient extends BaseClient {
         getSafeErrorMetadata(error),
       );
     }
-    return { withKeys, withoutKeys };
+    return { withKeys, withoutKeys, readAt };
   }
 
   /** Reuses the exact memory authorization/load promise for planning and prompt construction. */
@@ -3992,6 +3996,7 @@ class AgentClient extends BaseClient {
           // into its physical namespace while tools keep the conversation id.
           checkpoint_ns: '',
           [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: this.checkpointNamespace,
+          [LIBRECHAT_CHECKPOINT_MEMORY_KEY]: checkpointMemory(this.turnContextPin),
           [LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY]:
             (this.user ?? this.options.req.user?.id)
               ? checkpointOwnerNamespacePrefix(
@@ -4790,6 +4795,7 @@ class AgentClient extends BaseClient {
     /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
     this.invokedSkillNames = invokedSkills;
     this.pausedFileIds = pausedFileIds;
+    turnContextPin = await readPausedPin(db, turnContextPin);
     this.turnContextPin = turnContextPin;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
@@ -4837,6 +4843,7 @@ class AgentClient extends BaseClient {
           ...buildToolApprovalExecutionConfig(this.responseMessageId, this.jobCreatedAt),
           checkpoint_ns: '',
           [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: this.checkpointNamespace,
+          [LIBRECHAT_CHECKPOINT_MEMORY_KEY]: checkpointMemory(this.turnContextPin),
           [LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY]:
             (this.user ?? this.options.req.user?.id)
               ? checkpointOwnerNamespacePrefix(

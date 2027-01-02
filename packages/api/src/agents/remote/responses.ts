@@ -1045,6 +1045,7 @@ export async function runRemoteResponse(
             indexTokenCountMap,
             initialSummary,
             compactionSemanticIndex,
+            pin: turnContext?.pin,
             initialSessions,
             handlers,
             modelCallbacks: createApiModelCallbacks({

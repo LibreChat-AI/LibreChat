@@ -92,6 +92,7 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   prompts: READ,
   promptgroups: CHANGE,
   memoryentries: WRITE,
+  memoryerasures: APPEND,
   codeenvironments: CHANGE,
   code_environment_tombstones: READ,
   skills: WRITE,

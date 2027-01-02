@@ -76,6 +76,7 @@ import { referencedFileIds } from './fileReferences';
 import { missingDefaults } from '~/utils/defaults';
 import { createAclEntryMethods } from './aclEntry';
 import { durableWrite } from '~/utils/durability';
+import { recheckEntries } from './memoryErasure';
 import { historyLeaseKey } from '~/utils/lease';
 import { readNamedFiles } from './namedFiles';
 import logger from '~/config/winston';
@@ -1957,6 +1958,7 @@ export function createMessageMethods(
         );
         if (!existingOrInserted.value) return null;
         if (!snapshot || existingOrInserted.lastErrorObject?.updatedExisting === false) {
+          await recheckEntries(mongoose, userId, metadata?.contextUpdates);
           return await reconcileSaved(existingOrInserted.value);
         }
         if (snapshot !== 'promote' || existingOrInserted.value?.unfinished !== true) {
@@ -2109,6 +2111,7 @@ export function createMessageMethods(
         message.isTemporary = false;
       }
 
+      await recheckEntries(mongoose, userId, metadata?.contextUpdates);
       const saved = await reconcileSaved(message, fencedTarget.generationWriteEpoch);
       if (saved == null && reserved) reserved.fresh = true;
       return saved;
@@ -3459,6 +3462,7 @@ export function createMessageMethods(
       { timestamps: false },
     );
     if (result.modifiedCount === 1) {
+      await recheckEntries(mongoose, user, anchor);
       return true;
     }
     return (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;

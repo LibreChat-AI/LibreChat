@@ -85,6 +85,7 @@ import { fixedScheduleClaim } from './fixedSchedule';
 import { missingDefaults } from '~/utils/defaults';
 import { chatPlaceholder } from './responseTicket';
 import { durableWrite } from '~/utils/durability';
+import { recheckEntries } from './memoryErasure';
 import { dropMarkup } from './exhibit/markup';
 import logger from '~/config/winston';
 
@@ -4188,6 +4189,7 @@ export function createConversationMethods(
       ),
     );
     if (result.modifiedCount === 1) {
+      await recheckEntries(mongoose, user, anchor);
       return true;
     }
     const anchored = await Conversation.exists({

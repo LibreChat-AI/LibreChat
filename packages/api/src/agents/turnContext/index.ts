@@ -14,4 +14,5 @@ export {
   applyResumedTurnContext,
   prepareResumedTurnContext,
 } from './resume';
+export { checkpointMemory, createPausedMemoryCleaner, readPausedPin } from './memories';
 export { bindToolPlan, getToolDispatch } from './tools';
