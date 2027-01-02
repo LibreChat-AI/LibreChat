@@ -118,8 +118,8 @@ describe('createErasureResolver', () => {
     await erasure.mcpOAuth?.invalidateUserTools?.('other-user', 'srv');
     await erasure.mcpOAuth?.disconnectUser?.('other-user', 'srv');
 
-    /** Cleanup reads the stored server directly for the target account. */
-    expect(registry.getStoredServerConfig).toHaveBeenCalledWith('srv', 'user-1', 'USER');
+    /** Cleanup reads the stored server directly once erasure resolves its target. */
+    expect(registry.getStoredServerConfig).toHaveBeenCalledWith('srv');
     expect(mcpOAuth.getUserPrincipals).toHaveBeenCalledWith({ userId: 'other-user' });
     expect(registry.resolveAllowlists).toHaveBeenCalledWith({ userId: 'other-user' });
     expect(deps.invalidateCachedTools).toHaveBeenCalledWith({

@@ -538,12 +538,8 @@ describe('DB-backed server mutation fencing', () => {
       mockMcpManager.disconnectUserConnection.mock.invocationCallOrder[0],
     );
     expect(res.status).toHaveBeenCalledWith(200);
-    /** Updating reads the stored server directly with the caller's access. */
-    expect(mockRegistryInstance.getStoredServerConfig).toHaveBeenCalledWith(
-      'github',
-      user.id,
-      user.role,
-    );
+    /** Updating reads the stored server directly once the route authorizes the request. */
+    expect(mockRegistryInstance.getStoredServerConfig).toHaveBeenCalledWith('github');
   });
 
   it('does not fence the valid catalog when update inspection or persistence fails', async () => {
@@ -677,11 +673,7 @@ describe('DB-backed server mutation fencing', () => {
       mockMaybeUninstallOAuthMCP,
     );
 
-    expect(mockRegistryInstance.getStoredServerConfig).toHaveBeenCalledWith(
-      'github',
-      user.id,
-      user.role,
-    );
+    expect(mockRegistryInstance.getStoredServerConfig).toHaveBeenCalledWith('github');
     const { invalidateCachedTools } = require('~/server/services/Config');
     expect(invalidateCachedTools).toHaveBeenCalledWith({ userId: user.id, serverName: 'github' });
     expect(invalidateCachedTools).toHaveBeenCalledTimes(2);
@@ -853,6 +845,13 @@ describe('stored server lookup when a name exists in both config file and databa
 
   it('reads the stored server when updating a name that also exists in the config file', async () => {
     const owner = await createUser(SystemRoles.USER);
+    const manager = await createUser(SystemRoles.USER);
+    await SystemGrant.create({
+      principalType: PrincipalType.USER,
+      principalId: new mongoose.Types.ObjectId(manager.id),
+      capability: SystemCapabilities.MANAGE_MCP_SERVERS,
+      grantedAt: new Date(),
+    });
     const storedConfig = {
       type: 'streamable-http',
       url: 'https://stored.example.com/mcp',
@@ -870,23 +869,25 @@ describe('stored server lookup when a name exists in both config file and databa
       'CACHE',
     );
 
-    const rejectedRes = createRes();
-    await updateMCPServerController(
-      {
-        user: owner,
-        params: { serverName: stored.serverName },
-        body: {
-          config: {
-            type: 'streamable-http',
-            url: 'https://changed.example.com/mcp',
-            title: 'Shared Server',
+    for (const caller of [owner, manager]) {
+      const rejectedRes = createRes();
+      await updateMCPServerController(
+        {
+          user: caller,
+          params: { serverName: stored.serverName },
+          body: {
+            config: {
+              type: 'streamable-http',
+              url: 'https://changed.example.com/mcp',
+              title: 'Shared Server',
+            },
           },
         },
-      },
-      rejectedRes,
-    );
+        rejectedRes,
+      );
 
-    expect(rejectedRes.status).toHaveBeenCalledWith(403);
+      expect(rejectedRes.status).toHaveBeenCalledWith(403);
+    }
     const unchanged = await mongoose.models.MCPServer.findById(stored.config.dbId).lean();
     expect(unchanged.config.url).toBe('https://stored.example.com/mcp');
     expect(unchanged.config.obo).toEqual({ scopes: 'api://stored/read' });
@@ -923,6 +924,13 @@ describe('stored server lookup when a name exists in both config file and databa
   it('reads the stored server when deleting a name that also exists in the config file', async () => {
     const owner = await createUser(SystemRoles.USER);
     const viewer = await createUser(SystemRoles.USER);
+    const manager = await createUser(SystemRoles.USER);
+    await SystemGrant.create({
+      principalType: PrincipalType.USER,
+      principalId: new mongoose.Types.ObjectId(manager.id),
+      capability: SystemCapabilities.MANAGE_MCP_SERVERS,
+      grantedAt: new Date(),
+    });
     const storedConfig = {
       type: 'streamable-http',
       url: 'https://stored.example.com/mcp',
@@ -956,7 +964,7 @@ describe('stored server lookup when a name exists in both config file and databa
 
     const res = createRes();
     await deleteMCPServerController(
-      { user: owner, params: { serverName: stored.serverName } },
+      { user: manager, params: { serverName: stored.serverName } },
       res,
       mockMaybeUninstallOAuthMCP,
     );
@@ -970,7 +978,7 @@ describe('stored server lookup when a name exists in both config file and databa
 
     const cacheService = require('~/server/services/Config');
     expect(cacheService.getMCPServerTools).toHaveBeenCalledWith(
-      owner.id,
+      manager.id,
       stored.serverName,
       expect.objectContaining({
         source: 'user',
@@ -978,15 +986,17 @@ describe('stored server lookup when a name exists in both config file and databa
         url: 'https://stored.example.com/mcp',
       }),
     );
-    expect(cacheService.invalidateCachedTools).toHaveBeenCalledWith({
-      userId: viewer.id,
-      serverName: stored.serverName,
-    });
-    expect(mockMcpManager.disconnectUserConnection).toHaveBeenCalledWith(
-      viewer.id,
-      stored.serverName,
-    );
-    for (const affectedUserId of [owner.id, viewer.id]) {
+    for (const sharedUserId of [owner.id, viewer.id]) {
+      expect(cacheService.invalidateCachedTools).toHaveBeenCalledWith({
+        userId: sharedUserId,
+        serverName: stored.serverName,
+      });
+      expect(mockMcpManager.disconnectUserConnection).toHaveBeenCalledWith(
+        sharedUserId,
+        stored.serverName,
+      );
+    }
+    for (const affectedUserId of [manager.id, owner.id, viewer.id]) {
       expect(mockMaybeUninstallOAuthMCP).toHaveBeenCalledWith(
         affectedUserId,
         `mcp_${stored.serverName}`,

@@ -466,7 +466,7 @@ const updateMCPServerController = async (req, res) => {
      * modifies, and removes are all caught.
      */
     const registry = getMCPServersRegistry();
-    const existingConfig = await registry.getStoredServerConfig(serverName, userId, req.user?.role);
+    const existingConfig = await registry.getStoredServerConfig(serverName);
     if (configHasObo(existingConfig) && !(await callerCanConfigureObo(req))) {
       if (violatesOboLockdown(existingConfig, validation.data)) {
         logger.warn(
@@ -552,7 +552,7 @@ const deleteMCPServerController = async (req, res, uninstallOAuthMCP) => {
     const userId = req.user?.id;
     const { serverName } = req.params;
     const registry = getMCPServersRegistry();
-    const existingConfig = await registry.getStoredServerConfig(serverName, userId, req.user?.role);
+    const existingConfig = await registry.getStoredServerConfig(serverName);
     const tokenIdentifier = `mcp:${serverName}`;
     const getTokenUserIds = () =>
       mongoose.models.Token

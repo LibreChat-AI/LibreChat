@@ -722,15 +722,14 @@ export class MCPServersRegistry {
   }
 
   /**
-   * Reads the database-stored server config for this name with the caller's access,
-   * without consulting configuration-file, config-override, or plugin entries.
+   * Reads the database-stored server config for this name directly, without consulting
+   * configuration-file, config-override, or plugin entries. The caller must have already
+   * authorized the request for this server.
    */
   public async getStoredServerConfig(
     serverName: string,
-    userId?: string,
-    role?: string,
   ): Promise<t.ParsedServerConfig | undefined> {
-    return this.dbConfigsRepo.get(serverName, userId, role);
+    return this.dbConfigsRepo.getByName(serverName);
   }
 
   /** Whether this process can use what the leader stored for librechat.yaml's servers. */

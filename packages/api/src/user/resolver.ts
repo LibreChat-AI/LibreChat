@@ -32,8 +32,6 @@ export interface ErasureResolverDeps {
     getRegistry: () => {
       getStoredServerConfig: (
         serverName: string,
-        userId?: string,
-        role?: string,
       ) => ReturnType<NonNullable<MCPOAuthErasureHooks['getServerConfig']>>;
       resolveAllowlists: (options: {
         userId: string;
@@ -182,9 +180,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
         },
         mcpOAuth: oauth && {
           getServerConfig: (serverName) =>
-            inTargetTenant(async () =>
-              oauth.getRegistry().getStoredServerConfig(serverName, id, role),
-            ),
+            inTargetTenant(async () => oauth.getRegistry().getStoredServerConfig(serverName)),
           getUserPrincipals: (candidateId) =>
             inTargetTenant(async () => oauth.getUserPrincipals({ userId: candidateId })),
           resolveAllowlists: (candidateId) =>

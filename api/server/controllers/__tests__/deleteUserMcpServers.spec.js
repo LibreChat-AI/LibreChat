@@ -108,7 +108,7 @@ describe('deleteUserMcpServers', () => {
     });
     expect(aclEntries).toHaveLength(0);
     /** Cleanup reads the stored server directly for the deleted account. */
-    expect(mockGetStoredServerConfig).toHaveBeenCalledWith('sole-owned-server', userId.toString());
+    expect(mockGetStoredServerConfig).toHaveBeenCalledWith('sole-owned-server');
   });
 
   test('should disconnect MCP sessions and invalidate tool cache before deletion', async () => {
