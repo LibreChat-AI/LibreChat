@@ -1,14 +1,15 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { Download, KeyRound, Link2, Plus } from 'lucide-react';
+import { Download, KeyRound, Link2, Plus, ChevronLeft, X, ExternalLink } from 'lucide-react';
 import {
   Alert,
-  Button,
   ErrorCard,
+  Button,
   Switch,
   Spinner,
   OGDialog,
+  OGDialogClose,
   DropdownPopup,
   OGDialogTitle,
   OGDialogHeader,
@@ -39,7 +40,9 @@ import { usePullRequestConnectionQuery } from '~/data-provider';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
 import { ProviderIcon } from '~/components/Events/Provider';
 import { setupErrorText } from '~/components/Events/errors';
+import AddButton from '~/components/Channels/AddButton';
 import { leave } from '~/components/Events/pending';
+import { Body } from '~/components/Channels/Frame';
 import Tokens from '~/components/Events/Tokens';
 import { Disconnect, Item } from './Item';
 import { useLocalize } from '~/hooks';
@@ -51,7 +54,7 @@ type Provider = PullRequestProvider | 'linear';
 /** What each provider calls its parts: what the caller's account is for, and who sends events. */
 const WORDS: Record<
   Provider,
-  { account?: TranslationKeys; shared?: { title: TranslationKeys; about: TranslationKeys } }
+  { account?: TranslationKeys; shared?: { title: TranslationKeys; about?: TranslationKeys } }
 > = {
   github: {
     account: 'com_ui_integrations_account_about',
@@ -60,12 +63,11 @@ const WORDS: Record<
       about: 'com_ui_integrations_organizations_about',
     },
   },
-  gitlab: { account: 'com_ui_integrations_account_about_merge' },
+  gitlab: { account: 'com_ui_integrations_account_about' },
   bitbucket: { account: 'com_ui_integrations_account_about' },
   linear: {
     shared: {
       title: 'com_ui_integrations_workspaces',
-      about: 'com_ui_integrations_workspaces_about',
     },
   },
 };
@@ -110,6 +112,12 @@ export default function Detail({
   const list = useEventSetupConnections(access != null);
   const status = usePullRequestConnectionQuery();
   const { install, mark, remove } = useEventSetupMutations();
+  const connectRef = useRef<HTMLButtonElement | null>(null);
+  const returning = useRef(false);
+  const [managing, setManaging] = useState(false);
+  useEffect(() => {
+    if (!open || !status.data?.connected) setManaging(false);
+  }, [open, status.data?.connected]);
   const [adding, setAdding] = useState(false);
   const [menu, setMenu] = useState(false);
   const [blocked, setBlocked] = useState(false);
@@ -332,6 +340,21 @@ export default function Detail({
     account = 'ended';
   }
 
+  const TitleIcon = Icon ?? (() => <ProviderIcon provider="linear" className="size-5" />);
+  const back = () => {
+    returning.current = true;
+    setManaging(false);
+  };
+  useEffect(() => {
+    if (!managing && returning.current) {
+      returning.current = false;
+      connectRef.current?.focus();
+    }
+  }, [managing]);
+  const name = managing
+    ? (status.data?.account?.login ?? status.data?.account?.name ?? title)
+    : undefined;
+  const heading = name ?? title;
   let about: TranslationKeys = 'com_ui_integrations_organizations_about';
   if (lookups && words.account) {
     about = words.account;
@@ -348,232 +371,281 @@ export default function Detail({
           contentRef.current?.focus();
         }}
         focusOutline="hidden"
-        className="w-11/12 max-w-md"
-        showCloseButton={true}
+        className="@container/integration flex max-h-[90dvh] w-11/12 max-w-xl flex-col gap-6"
+        showCloseButton={false}
         data-testid={`integration-dialog-${provider}`}
       >
-        <OGDialogHeader>
-          <OGDialogTitle>
-            <span className="text-text-primary flex items-center gap-3">
-              <span aria-hidden="true">
-                {Icon != null ? (
-                  <Icon className="size-5" />
-                ) : (
-                  <ProviderIcon provider="linear" className="size-5" />
-                )}
-              </span>
-              {title}
+        <OGDialogHeader className="flex-row items-center gap-3 space-y-0 text-start @max-[15rem]/integration:-mx-4 @max-[15rem]/integration:flex-wrap @max-[15rem]/integration:gap-1">
+          {name ? (
+            <Button
+              variant="quiet"
+              size="icon-xs"
+              aria-label={localize('com_ui_back')}
+              onClick={back}
+            >
+              <ChevronLeft className="size-5 rtl:-scale-x-100" aria-hidden />
+            </Button>
+          ) : (
+            <span
+              className="border-border-light bg-surface-secondary flex size-10 shrink-0 items-center justify-center rounded-lg border @max-[15rem]/integration:size-6"
+              aria-hidden
+            >
+              <TitleIcon className="size-5" />
             </span>
+          )}
+          <OGDialogTitle
+            className={
+              name
+                ? 'min-w-0 break-words @max-[15rem]/integration:order-last @max-[15rem]/integration:basis-full'
+                : 'min-w-0 break-words @max-[15rem]/integration:flex-1'
+            }
+          >
+            {heading}
           </OGDialogTitle>
+          <OGDialogClose asChild>
+            <Button
+              className="ms-auto"
+              variant="quiet"
+              size="icon-xs"
+              aria-label={localize('com_ui_close')}
+            >
+              <X className="size-5" aria-hidden />
+            </Button>
+          </OGDialogClose>
         </OGDialogHeader>
-        {/** The side padding keeps focus rings, and buttons aligned by their text, inside what
-         *  scrolls: anything sticking out would be cut off and could be scrolled to sideways. */}
-        <div className="-mx-2 flex max-h-[70vh] flex-col gap-6 overflow-y-auto px-2 pb-1">
-          {failure != null && (
-            <Alert variant="error">{setupErrorText(localize, failure, title)}</Alert>
-          )}
-          {github && accounts.some((one) => one.disconnectFailed) && (
-            <Alert variant="error">{localize('com_ui_integrations_disconnect_unchanged')}</Alert>
-          )}
-          {github && integrations.data?.cleanupFailed && (
-            <Alert variant="warning">{localize('com_ui_integrations_cleanup_failed')}</Alert>
-          )}
-          {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
-          {signIn.error != null && <Alert variant="error">{localize(signIn.error)}</Alert>}
-          {words.account != null &&
-            (legacy ||
-              accounts.length > 0 ||
-              signsIn ||
-              (github && integrationsFailure != null)) && (
-              <Part
-                id={`${id}-accounts`}
-                title={localize(
-                  people > 1
-                    ? 'com_ui_integrations_your_accounts'
-                    : 'com_ui_integrations_your_account',
-                )}
-                about={localize(pending ? 'com_ui_integrations_close_pending' : about)}
-                action={
-                  signsIn && !vacant && !pending ? (
-                    <Button
-                      id={`${id}-add-account`}
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="-me-2 shrink-0"
-                      aria-labelledby={`${id}-add-account ${id}-accounts`}
-                      disabled={signIn.busy}
-                      aria-busy={signIn.busy}
-                      onClick={() => signIn.start(features)}
-                    >
-                      {signIn.busy ? <Spinner className="size-4" aria-hidden="true" /> : plus}
-                      {localize('com_ui_add')}
-                    </Button>
-                  ) : undefined
-                }
-              >
-                {github && integrationsFailure != null && (
-                  <ErrorCard
-                    inline
-                    message={localize('com_ui_integrations_accounts_error')}
-                    manualRetryFailed={integrationsFailure.manualRetryFailed}
-                    action={retryAction(integrationsFailure, localize('com_ui_retry'))}
-                  />
-                )}
-                {legacy && <ConnectedAccounts compact connectedOnly={pullsHere} />}
-                {vacant && (
-                  <NoAccount
-                    provider={title}
-                    signIn={signIn}
-                    onStart={() => signIn.start(features)}
-                  />
-                )}
-                {accounts.length > 0 && (
-                  <ul className="flex flex-col gap-2">
-                    {accounts.map((one) => {
-                      const backed = one.disconnecting ? undefined : backing.get(one.id);
-                      const line = accountLine(one);
-                      const labelId = `${id}-${backed?.id ?? one.id}`;
-                      const action = (
-                        <AccountActions
-                          account={one}
-                          labelId={labelId}
-                          connection={backed?.id}
-                          signIn={signIn}
-                          features={features}
-                        />
-                      );
-                      return backed != null ? (
-                        item(backed, { line, action })
-                      ) : (
-                        <li key={one.id} data-testid="integration-account">
-                          <Line id={labelId} {...line}>
-                            {action}
-                          </Line>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-                {optionalPrivate && !pending && (
-                  <label className="text-text-secondary flex items-center gap-2 text-sm">
-                    <Switch
-                      checked={includePrivate}
-                      onCheckedChange={setIncludePrivate}
-                      aria-label={localize('com_ui_integrations_private')}
-                    />
-                    {localize('com_ui_integrations_private')}
-                  </label>
-                )}
-              </Part>
+        <Body stable={false} className="@max-[15rem]/integration:-mx-6">
+          <div className="flex flex-col gap-5 [&_a]:max-w-full [&_a]:wrap-anywhere [&_a]:whitespace-normal [&_button]:max-w-full [&_button]:wrap-anywhere [&_button]:whitespace-normal">
+            {failure != null && (
+              <Alert variant="error">{setupErrorText(localize, failure, title)}</Alert>
             )}
-          {access != null &&
-            words.shared != null &&
-            (shared.length > 0 || app || addable || listFailure != null) && (
-              <Part
-                id={`${id}-shared`}
-                title={localize(words.shared.title)}
-                about={localize(words.shared.about)}
-                action={addShared}
-              >
-                {listFailure != null && (
-                  <ErrorCard
-                    inline
-                    message={localize('com_ui_events_connections_error')}
-                    manualRetryFailed={listFailure.manualRetryFailed}
-                    action={retryAction(listFailure, localize('com_ui_retry'))}
-                  />
-                )}
-                {shared.length > 0 && (
-                  <ul className="flex flex-col gap-2">
-                    {shared.map((one) =>
-                      item(
-                        one,
-                        one.kind === 'github_token'
-                          ? { action: <Disconnect connection={one} canManage={canManage} /> }
-                          : undefined,
-                      ),
-                    )}
-                  </ul>
-                )}
-                {shared.length === 0 && (app || addable) && (
-                  <div className="flex flex-col gap-1">
-                    <Line
-                      muted
-                      picture={<Blank square />}
-                      name={localize(
-                        app ? 'com_ui_integrations_app_missing' : 'com_ui_pr_account_not_connected',
+            {github && accounts.some((one) => one.disconnectFailed) && (
+              <Alert variant="error">{localize('com_ui_integrations_disconnect_unchanged')}</Alert>
+            )}
+            {github && integrations.data?.cleanupFailed && (
+              <Alert variant="warning">{localize('com_ui_integrations_cleanup_failed')}</Alert>
+            )}
+            {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
+            {signIn.error != null && <Alert variant="error">{localize(signIn.error)}</Alert>}
+            {words.account != null &&
+              (legacy ||
+                accounts.length > 0 ||
+                signsIn ||
+                (github && integrationsFailure != null)) && (
+                <Part
+                  id={`${id}-accounts`}
+                  title={localize(
+                    people > 1
+                      ? 'com_ui_integrations_your_accounts'
+                      : 'com_ui_integrations_your_account',
+                  )}
+                  about={
+                    !github
+                      ? undefined
+                      : localize(pending ? 'com_ui_integrations_close_pending' : about)
+                  }
+                  action={
+                    signsIn && !vacant && !pending ? (
+                      <Button
+                        id={`${id}-add-account`}
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="-me-2 shrink-0"
+                        aria-labelledby={`${id}-add-account ${id}-accounts`}
+                        disabled={signIn.busy}
+                        aria-busy={signIn.busy}
+                        onClick={() => signIn.start(features)}
+                      >
+                        {signIn.busy ? <Spinner className="size-4" aria-hidden="true" /> : plus}
+                        {localize('com_ui_add')}
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {github && integrationsFailure != null && (
+                    <ErrorCard
+                      inline
+                      message={localize('com_ui_integrations_accounts_error')}
+                      manualRetryFailed={integrationsFailure.manualRetryFailed}
+                      action={retryAction(integrationsFailure, localize('com_ui_retry'))}
+                    />
+                  )}
+                  {legacy && (
+                    <ConnectedAccounts
+                      compact
+                      connectedOnly={pullsHere}
+                      connectRef={connectRef}
+                      onManage={github ? undefined : () => setManaging(true)}
+                      managing={managing}
+                    />
+                  )}
+                  {vacant && (
+                    <NoAccount
+                      provider={title}
+                      signIn={signIn}
+                      onStart={() => signIn.start(features)}
+                    />
+                  )}
+                  {accounts.length > 0 && (
+                    <ul className="flex flex-col gap-2">
+                      {accounts.map((one) => {
+                        const backed = one.disconnecting ? undefined : backing.get(one.id);
+                        const line = accountLine(one);
+                        const labelId = `${id}-${backed?.id ?? one.id}`;
+                        const action = (
+                          <AccountActions
+                            account={one}
+                            labelId={labelId}
+                            connection={backed?.id}
+                            signIn={signIn}
+                            features={features}
+                          />
+                        );
+                        return backed != null ? (
+                          item(backed, { line, action })
+                        ) : (
+                          <li key={one.id} data-testid="integration-account">
+                            <Line id={labelId} {...line}>
+                              {action}
+                            </Line>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {optionalPrivate && !pending && (
+                    <label className="text-text-secondary flex items-center gap-2 text-sm">
+                      <Switch
+                        checked={includePrivate}
+                        onCheckedChange={setIncludePrivate}
+                        aria-label={localize('com_ui_integrations_private')}
+                      />
+                      {localize('com_ui_integrations_private')}
+                    </label>
+                  )}
+                </Part>
+              )}
+            {access != null &&
+              words.shared != null &&
+              (shared.length > 0 || app || addable || listFailure != null) && (
+                <Part
+                  id={`${id}-shared`}
+                  title={localize(words.shared.title)}
+                  about={words.shared.about ? localize(words.shared.about) : undefined}
+                  action={github ? addShared : undefined}
+                >
+                  {listFailure != null && (
+                    <ErrorCard
+                      inline
+                      message={localize('com_ui_events_connections_error')}
+                      manualRetryFailed={listFailure.manualRetryFailed}
+                      action={retryAction(listFailure, localize('com_ui_retry'))}
+                    />
+                  )}
+                  {shared.length > 0 && (
+                    <ul className="flex flex-col gap-2">
+                      {shared.map((one) =>
+                        item(
+                          one,
+                          one.kind === 'github_token'
+                            ? { action: <Disconnect connection={one} canManage={canManage} /> }
+                            : undefined,
+                        ),
                       )}
+                    </ul>
+                  )}
+                  {!github && installable && (
+                    <AddButton
+                      className="ms-auto"
+                      disabled={install.isLoading}
+                      onClick={() => start('url')}
                     >
-                      {installable && (
-                        <Button
-                          type="button"
-                          variant="submit"
-                          size="sm"
-                          disabled={install.isLoading}
-                          aria-busy={install.isLoading}
-                          onClick={() => start('url')}
-                        >
-                          {install.isLoading && <Spinner className="size-4" aria-hidden="true" />}
-                          {localize('com_ui_integrations_install')}
-                        </Button>
-                      )}
-                      {!app && (
-                        <Button
-                          ref={addRef}
-                          type="button"
-                          variant="submit"
-                          size="sm"
-                          aria-haspopup="dialog"
-                          onClick={token.onClick}
-                        >
-                          {token.label}
-                        </Button>
-                      )}
-                    </Line>
-                    {app && (addable || (installable && github)) && (
-                      <div className="flex flex-wrap gap-x-4 ps-11 text-xs">
-                        {installable && github && (
+                      <Plus className="size-4" aria-hidden />
+                      {localize('com_ui_slack_add_workspace')}
+                      <ExternalLink className="size-4" aria-hidden />
+                    </AddButton>
+                  )}
+                  {shared.length === 0 && (app || addable) && (github || !installable) && (
+                    <div className="flex flex-col gap-1">
+                      <Line
+                        muted
+                        picture={<Blank square />}
+                        name={localize(
+                          app
+                            ? 'com_ui_integrations_app_missing'
+                            : 'com_ui_pr_account_not_connected',
+                        )}
+                      >
+                        {installable && (
                           <Button
                             type="button"
-                            variant="inline-link"
+                            variant="submit"
+                            size="sm"
                             disabled={install.isLoading}
-                            onClick={link.onClick}
+                            aria-busy={install.isLoading}
+                            onClick={() => start('url')}
                           >
-                            {link.label}
+                            {install.isLoading && <Spinner className="size-4" aria-hidden="true" />}
+                            {localize('com_ui_integrations_install')}
                           </Button>
                         )}
-                        {addable && (
+                        {!app && (
                           <Button
                             ref={addRef}
                             type="button"
-                            variant="inline-link"
+                            variant="submit"
+                            size="sm"
                             aria-haspopup="dialog"
                             onClick={token.onClick}
                           >
-                            {localize('com_ui_events_way_github_token_instead')}
+                            {token.label}
                           </Button>
                         )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </Part>
+                      </Line>
+                      {app && (addable || (installable && github)) && (
+                        <div className="flex flex-wrap gap-x-4 ps-11 text-xs">
+                          {installable && github && (
+                            <Button
+                              type="button"
+                              variant="inline-link"
+                              disabled={install.isLoading}
+                              onClick={link.onClick}
+                            >
+                              {link.label}
+                            </Button>
+                          )}
+                          {addable && (
+                            <Button
+                              ref={addRef}
+                              type="button"
+                              variant="inline-link"
+                              aria-haspopup="dialog"
+                              onClick={token.onClick}
+                            >
+                              {localize('com_ui_events_way_github_token_instead')}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </Part>
+              )}
+            {followed && (
+              <Follow
+                state={{
+                  account,
+                  connections: sends,
+                  canManage,
+                  installable,
+                  app,
+                  tokens: addable,
+                  lapsed,
+                }}
+              />
             )}
-          {followed && (
-            <Follow
-              state={{
-                account,
-                connections: sends,
-                canManage,
-                installable,
-                app,
-                tokens: addable,
-                lapsed,
-              }}
-            />
-          )}
-        </div>
+          </div>
+        </Body>
         {addable && (
           <OGDialog open={adding} onOpenChange={setAdding} triggerRef={menu ? tokenRef : addRef}>
             <OGDialogTemplate

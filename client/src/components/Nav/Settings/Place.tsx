@@ -16,7 +16,7 @@ export function Part({
   /** Names the part's own actions, together with their labels. */
   id?: string;
   title: string;
-  about: string;
+  about?: string;
   action?: ReactNode;
   children: ReactNode;
 }) {
@@ -24,10 +24,17 @@ export function Part({
     <section className="flex flex-col gap-2.5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 id={id} className="text-text-primary text-sm font-medium">
+          <h3
+            id={id}
+            className={
+              about
+                ? 'text-text-primary text-sm font-medium'
+                : 'text-text-secondary text-xs font-medium uppercase'
+            }
+          >
             {title}
           </h3>
-          <p className="text-text-secondary text-xs">{about}</p>
+          {about && <p className="text-text-secondary text-xs">{about}</p>}
         </div>
         {action}
       </div>
@@ -40,6 +47,7 @@ export function Part({
 export function Line({
   id,
   picture,
+  healthy,
   name,
   note,
   muted = false,
@@ -49,6 +57,7 @@ export function Line({
   /** Names the actions of the line, through `aria-labelledby` or `aria-describedby`. */
   id?: string;
   picture: ReactNode;
+  healthy?: boolean;
   name: ReactNode;
   note?: ReactNode;
   /** The name says what is missing rather than who is there. */
@@ -59,11 +68,26 @@ export function Line({
 }) {
   return (
     <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
-      {picture}
+      <span className="relative shrink-0">
+        {picture}
+        {healthy != null && (
+          <span
+            aria-hidden
+            className={cn(
+              'ring-surface-dialog absolute end-0 bottom-0 size-2.5 rounded-full ring-2',
+              healthy ? 'bg-status-success' : 'bg-status-warning',
+            )}
+          />
+        )}
+      </span>
       <div className="min-w-24 flex-1" role={live ? 'status' : undefined}>
         <p
           id={id}
-          className={cn('text-sm break-words', muted ? 'text-text-secondary' : 'text-text-primary')}
+          className={cn(
+            'text-sm break-words',
+            healthy != null && 'font-semibold',
+            muted ? 'text-text-secondary' : 'text-text-primary',
+          )}
         >
           {name}
         </p>
@@ -95,7 +119,7 @@ export function Picture({
     <span
       aria-hidden="true"
       className={cn(
-        'bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center overflow-hidden text-xs font-medium uppercase',
+        'bg-surface-tertiary text-text-secondary flex size-10 shrink-0 items-center justify-center overflow-hidden text-sm font-semibold uppercase',
         shape(square),
       )}
     >

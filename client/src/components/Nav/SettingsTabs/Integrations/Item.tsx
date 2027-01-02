@@ -61,6 +61,7 @@ export function Item({
   const shares = ((connection.access?.permissions ?? 0) & PermissionBits.SHARE) !== 0;
   const hooks = token && (connection.hooks?.length ?? 0) > 0;
   const opens = canManage || shares || hooks;
+  const Toggle = held ? Play : Pause;
   const resumable = canManage && isHeld(connection);
   let note = token ? localize('com_ui_events_connection_token') : undefined;
   if (!active) {
@@ -72,6 +73,7 @@ export function Item({
     <li data-testid="event-connection">
       <Line
         id={id}
+        healthy={active && !connection.hooks?.some((hook) => hook.status === 'failed')}
         picture={<Picture square={!token} name={name} avatar={connection.avatar} dim={!active} />}
         name={name}
         muted={!active}
@@ -134,7 +136,13 @@ export function Item({
                     {localize('com_ui_remove')}
                   </Button>
                 )}
-                <Share access={connection.access} name={name} canManage={canManage} footer />
+                <Share
+                  access={connection.access}
+                  name={name}
+                  canManage={canManage}
+                  footer
+                  compact
+                />
               </>
             }
             buttons={
@@ -145,11 +153,7 @@ export function Item({
                   disabled={busy}
                   onClick={() => onMark(held ? 'active' : 'suspended')}
                 >
-                  {held ? (
-                    <Play className="size-4" aria-hidden="true" />
-                  ) : (
-                    <Pause className="size-4" aria-hidden="true" />
-                  )}
+                  <Toggle className="size-4" aria-hidden />
                   {localize(held ? 'com_ui_events_connection_resume' : 'com_ui_integrations_pause')}
                 </Button>
               )
