@@ -180,4 +180,35 @@ describe('startRunHost', () => {
     expect(deps.close).toHaveBeenCalledTimes(1);
     expect(steps).not.toContain('mount');
   });
+
+  it('stops booting and skips listening and open when SIGTERM arrives before listen', async () => {
+    const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const originalSigterm = process.listeners('SIGTERM');
+    process.removeAllListeners('SIGTERM');
+    let releasePrepare!: () => void;
+    const open = jest.fn(async () => undefined);
+    const prepare = () =>
+      new Promise<void>((resolve) => {
+        releasePrepare = resolve;
+      });
+    try {
+      const boot = startRunHost({ ...deps, prepare, open });
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      for (const listener of process.listeners('SIGTERM')) {
+        listener('SIGTERM');
+      }
+      releasePrepare();
+      server = await boot;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(server).toBeUndefined();
+      expect(open).not.toHaveBeenCalled();
+      expect(deps.close).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(0);
+    } finally {
+      __resetShutdownStateForTests();
+      process.removeAllListeners('SIGTERM');
+      originalSigterm.forEach((listener) => process.on('SIGTERM', listener));
+    }
+  });
 });

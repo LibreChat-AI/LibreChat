@@ -2,6 +2,7 @@
 import http from 'http';
 import type { AddressInfo } from 'net';
 import {
+  continueStartup,
   createExitSignal,
   getShutdownSignal,
   runStartupCleanup,
@@ -697,5 +698,50 @@ describe('setupGracefulShutdown', () => {
     await flush();
 
     expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('halts startup and closes a late-listening server once shutdown begins', async () => {
+    await expect(continueStartup()).resolves.toBeUndefined();
+
+    Object.defineProperty(server, 'listening', { value: false, configurable: true });
+    const closeSpy = jest
+      .spyOn(server, 'close')
+      .mockImplementation((cb?: (err?: Error) => void) => {
+        if (cb) {
+          setImmediate(() => cb());
+        }
+        return server;
+      });
+    let releaseTask!: () => void;
+    registerShutdownTask(
+      'hold-shutdown',
+      () =>
+        new Promise<void>((resolve) => {
+          releaseTask = resolve;
+        }),
+    );
+
+    setupGracefulShutdown(server);
+    triggerSignal('SIGTERM');
+    await flush();
+
+    let advanced = false;
+    void continueStartup().then(() => {
+      advanced = true;
+    });
+    Object.defineProperty(server, 'listening', { value: true, configurable: true });
+    void continueStartup(server).then(() => {
+      advanced = true;
+    });
+    void continueStartup(server);
+    await flush();
+
+    expect(advanced).toBe(false);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    releaseTask();
+    await flush();
+    await flush();
+    expect(exitSpy).toHaveBeenCalledWith(0);
   });
 });

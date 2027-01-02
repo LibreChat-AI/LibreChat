@@ -2,6 +2,7 @@ const { readFileSync } = require('node:fs');
 const { resolve, dirname, join } = require('node:path');
 const { runInNewContext } = require('node:vm');
 const {
+  continueStartup,
   registerShutdownTask,
   runFailureShutdown,
   setupGracefulShutdown,
@@ -132,7 +133,8 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
         shellCacheHeaders: () => ({}),
         shellOpenerHeaders: () => ({}),
         configureServerTimeouts: () => {},
-        setupGracefulShutdown: () => events.push('setupGracefulShutdown'),
+        setupGracefulShutdown: (srv) =>
+          events.push(srv ? 'setupGracefulShutdown' : 'setupGracefulShutdown:early'),
         GenerationJobManager: {
           setExpiryReasonWriter() {},
           setApprovalExpiredHandler() {},
@@ -788,6 +790,140 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
     expect(events.indexOf('close:favorites')).toBeLessThan(events.indexOf('exit:1'));
     expect(errors[errors.length - 1]).toContain(initError);
   });
+
+  it.each(['before-db', 'during-seeding', 'before-listen'])(
+    'runs shutdown tasks once and skips listening on early SIGTERM (%s)',
+    async (stage) => {
+      const file = resolve(__dirname, `${entrypoint}.js`);
+      const events = [];
+      let listened = false;
+      let releaseTask;
+      let releaseStage;
+      const exitSpy = jest.spyOn(process, 'exit').mockImplementation((code) => {
+        events.push(`exit:${code}`);
+      });
+      const originalSigterm = process.listeners('SIGTERM');
+      process.removeAllListeners('SIGTERM');
+      registerShutdownTask('early-task', () => {
+        events.push('early-task:start');
+        return new Promise((done) => {
+          releaseTask = () => {
+            events.push('early-task:done');
+            done();
+          };
+        });
+      });
+
+      const noop = new Proxy(() => noop, { get: (_, k) => (k === 'then' ? undefined : noop) });
+      const pause = () => new Promise((done) => (releaseStage = done));
+      const app = {
+        locals: {},
+        disable: noop,
+        set: noop,
+        use: noop,
+        get: noop,
+        listen: () => ((listened = true), {}),
+      };
+      const api = new Proxy(
+        {
+          cacheConfig: { USE_REDIS: false },
+          isEnabled: () => false,
+          registerShutdownTask,
+          runFailureShutdown,
+          setupGracefulShutdown,
+          continueStartup,
+          isShutdownInProgress,
+          getClusterShutdownBudgetMs: () => null,
+          createCspPolicy: () => null,
+          createDeploymentThemeShell: () => () => '',
+        },
+        { get: (t, k) => (Reflect.has(t, k) ? Reflect.get(t, k) : noop) },
+      );
+      const modules = {
+        fs: { readFileSync: () => '<html><head><base href="/"></head></html>' },
+        path: { resolve, dirname, join },
+        cluster: { isMaster: false },
+        express: Object.assign(() => app, { json: () => noop, urlencoded: () => noop }),
+        '@librechat/api': api,
+        '@librechat/data-schemas': new Proxy(
+          { logger: { info: noop, warn: noop, error: noop }, runAsSystem: async (fn) => fn() },
+          { get: (t, k) => (Reflect.has(t, k) ? Reflect.get(t, k) : noop) },
+        ),
+        '~/db': { connectDb: stage === 'before-db' ? pause : noop, indexSync: async () => {} },
+        '~/models': new Proxy(
+          {
+            seedDatabase: stage === 'during-seeding' ? pause : noop,
+            sweepOrphanedPreviews: async () => {},
+          },
+          { get: (t, k) => (Reflect.has(t, k) ? Reflect.get(t, k) : noop) },
+        ),
+        './services/Config': new Proxy(
+          {
+            getAppConfig: async () => ({
+              config: {},
+              paths: { dist: '/tmp', fonts: '/tmp', assets: '/tmp' },
+              interfaceConfig: {},
+              endpoints: {},
+            }),
+          },
+          { get: (t, k) => (Reflect.has(t, k) ? Reflect.get(t, k) : noop) },
+        ),
+        './routes': new Proxy(
+          { files: { initialize: stage === 'before-listen' ? pause : noop } },
+          { get: (t, k) => (Reflect.has(t, k) ? Reflect.get(t, k) : noop) },
+        ),
+        './services/Events/sharing': { migrate: async () => {} },
+        './telemetry': { enabled: false },
+      };
+
+      try {
+        runInNewContext(
+          readFileSync(file, 'utf8'),
+          {
+            require: (id) => modules[id] ?? noop,
+            __dirname: dirname(file),
+            module: { exports: {} },
+            console: { ...console, warn: noop },
+            process: {
+              env: {},
+              execArgv: [],
+              pid: 1,
+              on: noop,
+              exit: (c) => events.push(`vm-exit:${c}`),
+            },
+            setTimeout,
+            clearTimeout,
+            setInterval,
+            clearInterval,
+            Buffer,
+            URL,
+          },
+          { filename: file },
+        );
+
+        for (let i = 0; i < 10; i += 1) await flush();
+        expect(process.listenerCount('SIGTERM')).toBe(1);
+        for (const listener of process.listeners('SIGTERM')) {
+          listener('SIGTERM');
+          listener('SIGTERM');
+        }
+        releaseStage?.();
+        for (let i = 0; i < 5; i += 1) await flush();
+        expect(events).toEqual(['early-task:start']);
+
+        releaseTask();
+        for (let i = 0; i < 10; i += 1) await flush();
+        expect(events).toEqual(['early-task:start', 'early-task:done', 'exit:0']);
+        expect(listened).toBe(false);
+        expect(exitSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        __resetShutdownStateForTests();
+        process.removeAllListeners('SIGTERM');
+        originalSigterm.forEach((l) => process.on('SIGTERM', l));
+        exitSpy.mockRestore();
+      }
+    },
+  );
 });
 
 describe('e2e/setup/start-server.js centralized shutdown wiring', () => {

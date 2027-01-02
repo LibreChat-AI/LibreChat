@@ -18,6 +18,7 @@ import { measurePiiRegex } from '~/protection/programSize';
 import { serviceRequestBudget } from '~/utils/timeouts';
 import { checkConfigPolicyLinks } from './interface';
 import { expandCustomEndpoint } from './params';
+import { runFailureShutdown } from './shutdown';
 import { checkConfigTheme } from './theme';
 
 export type CustomConfigLoadMode = 'startup' | 'reload';
@@ -283,6 +284,8 @@ function isFetchTimeout(error: unknown): boolean {
   );
 }
 
+const ERROR_CODE = /^[A-Z][A-Z0-9_]+$/;
+
 /**
  * Where and why reading, parsing or fetching librechat.yaml failed, without its content. Never log
  * the error itself: a parser error quotes the file and keeps all of it on `mark.buffer`, and an
@@ -296,7 +299,7 @@ function describeSourceError(error: unknown): string | undefined {
     reason?: unknown;
     mark?: { line: number; column: number };
     code?: unknown;
-    response?: { status?: number };
+    response?: { status?: unknown };
   };
   if (name === 'YAMLException') {
     /* A reason can name a tag or alias from the file: in quotes, in `!<>` or after `: `. A tag
@@ -304,10 +307,10 @@ function describeSourceError(error: unknown): string | undefined {
     const why = String(reason).replace(/ ?(?:!<[\s\S]*>|"[\s\S]*")|: [\s\S]*/, '');
     return mark ? `line ${mark.line + 1}, column ${mark.column + 1}: ${why}` : why;
   }
-  if (response?.status != null) {
+  if (typeof response?.status === 'number') {
     return `HTTP ${response.status}`;
   }
-  return typeof code === 'string' ? code : undefined;
+  return typeof code === 'string' && ERROR_CODE.test(code) ? code : undefined;
 }
 
 /** Creates one process-local custom-config reader. */
@@ -340,6 +343,7 @@ export function createCustomConfigLoader({
       message: string,
       cause?: unknown,
       startupLogLevel: 'error' | 'info' = 'error',
+      startupHint?: string,
     ): null => {
       const detail = describeSourceError(cause);
       const summary = detail == null ? message : `${message}, ${detail}`;
@@ -354,7 +358,7 @@ export function createCustomConfigLoader({
         )
       ) {
         const unavailable = 'Deployment config unavailable for storage selection';
-        throw new ConfigReloadError(detail == null ? unavailable : `${unavailable}. ${summary}`);
+        throw new ConfigReloadError(`${unavailable}. ${summary}`);
       }
       if (options.storageSelection) storageSource = 'absent';
       if (mode === 'reload') {
@@ -362,7 +366,7 @@ export function createCustomConfigLoader({
         throw new ConfigReloadError(summary);
       }
       if (!hasLoggedSourceFailure) {
-        logger[startupLogLevel](summary);
+        logger[startupLogLevel](startupHint ? `${summary}${startupHint}` : summary);
         hasLoggedSourceFailure = true;
       }
       return null;
@@ -384,11 +388,11 @@ export function createCustomConfigLoader({
         loadedConfig = loadLocal(configPath);
         if (!loadedConfig) {
           return failSourceLoad(
-            'Custom config file missing or YAML format invalid.\n\n' +
-              'Check out the latest config file guide for configurable options and features.\n' +
-              'https://www.librechat.ai/docs/configuration/librechat_yaml\n\n',
+            `Custom config file is empty or missing: ${address}`,
             undefined,
             'info',
+            '.\n\nCheck out the latest config file guide for configurable options and features.\n' +
+              'https://www.librechat.ai/docs/configuration/librechat_yaml\n\n',
           );
         }
         if (
@@ -407,6 +411,12 @@ export function createCustomConfigLoader({
         } catch (error) {
           return failSourceLoad(`Failed to parse the YAML config from ${address}`, error, 'info');
         }
+      }
+      if (loadedConfig == null) {
+        const empty = `${isRemoteConfigPath(configPath) ? 'Remote' : 'Custom'} config file is empty: ${address}`;
+        throw new ConfigReloadError(
+          requireSource ? `Deployment config unavailable for storage selection. ${empty}` : empty,
+        );
       }
 
       if (options.storageSelection) storageSource = 'loaded';
@@ -517,6 +527,7 @@ export function createCustomConfigLoader({
         logger.error(
           'Exiting due to invalid configuration. Set CONFIG_BYPASS_VALIDATION=true to bypass this check.',
         );
+        await runFailureShutdown();
         process.exit(1);
       }
 
