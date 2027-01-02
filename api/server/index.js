@@ -62,6 +62,7 @@ const {
   createReadinessHandler,
   createServerReadinessSettings,
   createChatReadinessGate,
+  continueStartup,
   isShutdownInProgress,
   keyvRedisClient,
   ioredisClient,
@@ -187,9 +188,7 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
 const startServer = async () => {
   setupGracefulShutdown();
   await waitForKeyvRedisClient();
-  if (isShutdownInProgress() === true) {
-    return;
-  }
+  await continueStartup();
   const { metricsMiddleware, metricsRouter } = createMetrics({
     collectAgentEventActorStorageMetrics: () =>
       runAsSystem(async () => {
@@ -213,9 +212,7 @@ const startServer = async () => {
     axios.defaults.headers.common['Accept-Encoding'] = 'gzip';
   }
   await connectDb();
-  if (isShutdownInProgress() === true) {
-    return;
-  }
+  await continueStartup();
 
   logger.info('Connected to MongoDB');
   indexSync().catch((err) => {
@@ -245,9 +242,7 @@ const startServer = async () => {
   }
 
   await runAsSystem(seedDatabase);
-  if (isShutdownInProgress() === true) {
-    return;
-  }
+  await continueStartup();
   /* Agent event connections made before they were shared credentials get their owner and
    * stay usable by their whole tenant. Awaited, so no delivery is refused for an unowned one. */
   await require('./services/Events/sharing')
@@ -262,9 +257,7 @@ const startServer = async () => {
   });
   await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
   registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
-  if (isShutdownInProgress() === true) {
-    return;
-  }
+  await continueStartup();
   const appConfig = await getAppConfig({ baseOnly: true });
   /** Merges the stored base config once, which reports the stored addresses that are refused. */
   void getAppConfig().catch(() => undefined);
@@ -659,9 +652,7 @@ const startServer = async () => {
     phase: 'pre-drain',
     priority: 105,
   });
-  if (isShutdownInProgress() === true) {
-    return;
-  }
+  await continueStartup();
   const server = app.listen(port, host, async (err) => {
     if (err) {
       logger.error('Failed to start server:', err);
@@ -672,10 +663,7 @@ const startServer = async () => {
       process.exit(1);
       return;
     }
-    if (isShutdownInProgress() === true) {
-      server.close?.();
-      return;
-    }
+    await continueStartup(server);
 
     if (host === '0.0.0.0') {
       logger.info(

@@ -59,6 +59,7 @@ const {
   configureServerTimeouts,
   setupGracefulShutdown,
   registerShutdownTask,
+  continueStartup,
   isShutdownInProgress,
   runFailureShutdown,
   getClusterShutdownBudgetMs,
@@ -293,9 +294,6 @@ if (cluster.isMaster) {
   /** Flush Redis cache before starting workers */
   flushRedisCache()
     .then(() => {
-      if (shuttingDown) {
-        return;
-      }
       logger.info('Cache flushed, forking workers...');
       for (let i = 0; i < workers; i++) {
         cluster.fork();
@@ -511,9 +509,7 @@ if (cluster.isMaster) {
     logger.info(`Worker ${process.pid} initializing...`);
 
     await waitForKeyvRedisClient();
-    if (isShutdownInProgress() === true) {
-      return;
-    }
+    await continueStartup();
 
     if (typeof Bun !== 'undefined') {
       axios.defaults.headers.common['Accept-Encoding'] = 'gzip';
@@ -521,9 +517,7 @@ if (cluster.isMaster) {
 
     /** Connect to MongoDB */
     await connectDb();
-    if (isShutdownInProgress() === true) {
-      return;
-    }
+    await continueStartup();
     logger.info(`Worker ${process.pid}: Connected to MongoDB`);
 
     /** Background index sync (non-blocking) */
@@ -555,9 +549,7 @@ if (cluster.isMaster) {
 
     /** Seed database (idempotent) */
     await runAsSystem(seedDatabase);
-    if (isShutdownInProgress() === true) {
-      return;
-    }
+    await continueStartup();
 
     /* Mirrors `server/index.js`; `runAsSystem` for tenant-isolated File. */
     runAsSystem(sweepOrphanedPreviews).catch((err) => {
@@ -571,9 +563,7 @@ if (cluster.isMaster) {
      */
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
-    if (isShutdownInProgress() === true) {
-      return;
-    }
+    await continueStartup();
     const appConfig = await getAppConfig({ baseOnly: true });
     /** Merges the stored base config once, which reports the stored addresses that are refused. */
     void getAppConfig().catch(() => undefined);
@@ -892,9 +882,7 @@ if (cluster.isMaster) {
       phase: 'pre-drain',
       priority: 105,
     });
-    if (isShutdownInProgress() === true) {
-      return;
-    }
+    await continueStartup();
     const server = app.listen(port, host, async (err) => {
       if (err) {
         logger.error(`Worker ${process.pid} failed to start server:`, err);
@@ -905,10 +893,7 @@ if (cluster.isMaster) {
         process.exit(1);
         return;
       }
-      if (isShutdownInProgress() === true) {
-        server.close?.();
-        return;
-      }
+      await continueStartup(server);
 
       logger.info(
         `Worker ${process.pid} started: Server listening at http://${

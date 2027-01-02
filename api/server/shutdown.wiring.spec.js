@@ -2,6 +2,7 @@ const { readFileSync } = require('node:fs');
 const { resolve, dirname, join } = require('node:path');
 const { runInNewContext } = require('node:vm');
 const {
+  continueStartup,
   registerShutdownTask,
   runFailureShutdown,
   setupGracefulShutdown,
@@ -830,6 +831,7 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
           registerShutdownTask,
           runFailureShutdown,
           setupGracefulShutdown,
+          continueStartup,
           isShutdownInProgress,
           getClusterShutdownBudgetMs: () => null,
           createCspPolicy: () => null,
