@@ -142,8 +142,10 @@ export function validateUploadedFile({
     });
   }
 
-  const fileSizeLimit =
+  const rawLimit =
     isAvatar === true ? resolvedConfig.avatarSizeLimit : endpointFileConfig.fileSizeLimit;
+  const fileSizeLimit =
+    isAvatar === true || (rawLimit != null && rawLimit > 0) ? rawLimit : undefined;
 
   if (fileSizeLimit != null && file.size > fileSizeLimit) {
     const limitMB = Number((fileSizeLimit / megabyte).toFixed(2));

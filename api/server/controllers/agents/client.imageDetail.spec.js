@@ -82,6 +82,53 @@ describe('AgentClient.addImageURLs - image detail', () => {
     await expect(client.processAttachments({}, [file])).rejects.toThrow('is over the 1 MB limit');
   });
 
+  it('checks stored images against vision-capable handoff and parallel agents while skipping text-only ones', async () => {
+    const { encodeAndFormatImages } = require('@librechat/api');
+    const { Readable } = require('node:stream');
+    const bytes = Buffer.alloc(8 * 1024 * 1024);
+    Buffer.from('89504e470d0a1a0a', 'hex').copy(bytes);
+    const file = {
+      file_id: 'stored-image',
+      filename: 'scan.png',
+      type: 'image/png',
+      source: 's3',
+      height: 10,
+      width: 10,
+      filepath: 'scan.png',
+      bytes: bytes.length,
+    };
+    const runWithRecipients = (agentConfigs) => {
+      const client = buildClient({
+        agent: { id: 'primary', provider: 'openAI', endpoint: 'openAI' },
+        req: { body: {}, config: {} },
+      });
+      client.agentConfigs = agentConfigs;
+      mockEncodeAndFormat.mockImplementationOnce((req, files, params, mode) =>
+        encodeAndFormatImages(
+          req,
+          files,
+          params,
+          {
+            getStrategyFunctions: () => ({ getDownloadStream: async () => Readable.from([bytes]) }),
+            httpClient: { get: jest.fn() },
+          },
+          mode,
+        ),
+      );
+      return client.processAttachments({}, [file]);
+    };
+
+    await expect(
+      runWithRecipients(new Map([['handoff', { provider: 'anthropic', endpoint: 'anthropic' }]])),
+    ).rejects.toThrow('is over the 7.5 MB limit');
+
+    await expect(
+      runWithRecipients(
+        new Map([['text_only', { provider: 'anthropic', endpoint: 'anthropic', text_only: true }]]),
+      ),
+    ).resolves.toBeDefined();
+  });
+
   it('still passes the provider and endpoint alongside the detail', async () => {
     const client = buildClient({ imageDetail: 'low' });
 

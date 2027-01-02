@@ -914,41 +914,66 @@ describe('Responses owned input_image.file_id inputs', () => {
     );
     expect(textOnlyDeps.getOwnedFiles).not.toHaveBeenCalled();
 
-    // Named custom endpoint backed by Anthropic enforces Anthropic's 5 MiB validateImage limit.
-    const oversizedPng = Buffer.alloc(6 * 1024 * 1024);
-    PNG_BYTES.copy(oversizedPng);
-    const customAnthropic = {
-      endpoint: 'MyAnthropic',
-      provider: Providers.ANTHROPIC,
-      model_parameters: {},
-    };
-    const customAnthropicDeps = {
-      ...host(Providers.ANTHROPIC),
-      primaryConfig: customAnthropic,
-      recipients: [customAnthropic],
-    } satisfies FileInputHost;
-    customAnthropicDeps.getOwnedFiles.mockResolvedValue([
-      {
-        file_id: 'img-big',
-        source: 'local',
-        filepath: '/images/img-big.png',
-        filename: 'big.png',
-        type: 'image/png',
-        bytes: oversizedPng.length,
-      },
-    ]);
-    customAnthropicDeps.getStrategyFunctions.mockReturnValue({
-      getDownloadStream: jest.fn(async () => Readable.from([oversizedPng])),
-    });
+    // Direct Anthropic on Vertex enforces 5 MiB; named Anthropic gateways have no built-in limit.
+    const sixMiBPng = Buffer.alloc(6 * 1024 * 1024);
+    PNG_BYTES.copy(sixMiBPng);
     const bigInput: InputItem[] = [
       {
         role: 'user',
         content: [{ type: 'input_image', file_id: 'img-big' }],
       },
     ];
+    const makeBigImageHost = (
+      primary: FileInputHost['primaryConfig'],
+      config?: ServerRequest['config'],
+    ) => {
+      const deps = {
+        ...host(Providers.ANTHROPIC, config),
+        primaryConfig: primary,
+        recipients: [primary],
+      } satisfies FileInputHost;
+      deps.getOwnedFiles.mockResolvedValue([
+        {
+          file_id: 'img-big',
+          source: 'local',
+          filepath: '/images/img-big.png',
+          filename: 'big.png',
+          type: 'image/png',
+          bytes: sixMiBPng.length,
+        },
+      ]);
+      deps.getStrategyFunctions.mockReturnValue({
+        getDownloadStream: jest.fn(async () => Readable.from([sixMiBPng])),
+      });
+      return deps;
+    };
+
+    const vertexAnthropicDeps = makeBigImageHost(
+      { endpoint: 'anthropic', provider: Providers.ANTHROPIC, model_parameters: {} },
+      {
+        endpoints: { anthropic: { vertexConfig: { enabled: true, region: 'global' } } },
+      } as unknown as ServerRequest['config'],
+    );
+    await expect(
+      resolveRemoteInputFiles('responses', bigInput, vertexAnthropicDeps),
+    ).rejects.toThrow(/invalid for the configured provider/i);
+
+    const customAnthropic = {
+      endpoint: 'MyAnthropic',
+      provider: Providers.ANTHROPIC,
+      model_parameters: {},
+    };
+    const customAnthropicDeps = makeBigImageHost(customAnthropic);
     await expect(
       resolveRemoteInputFiles('responses', bigInput, customAnthropicDeps),
-    ).rejects.toThrow(/invalid for the configured provider/i);
+    ).resolves.toBeDefined();
+
+    const customLimitedDeps = makeBigImageHost(customAnthropic, {
+      fileConfig: { endpoints: { MyAnthropic: { fileSizeLimit: 4 } } },
+    } as unknown as ServerRequest['config']);
+    await expect(resolveRemoteInputFiles('responses', bigInput, customLimitedDeps)).rejects.toThrow(
+      /exceeds the size limit/i,
+    );
 
     // Converted stored images retain metadata.routingMimeType for endpoint allowlist checks.
     const WEBP_BYTES = Buffer.from('524946461000000057454250565038200400000000000000', 'hex');

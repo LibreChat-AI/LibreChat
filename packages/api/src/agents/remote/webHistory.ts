@@ -123,7 +123,13 @@ async function encodeMedia(
     encodeAndFormatImages(
       req,
       images,
-      { ...params, imageDetail: agent.imageDetail },
+      {
+        ...params,
+        model: agent.model_parameters?.model ?? agent.model ?? undefined,
+        vision: agent.vision,
+        textOnly: agent.text_only ?? undefined,
+        imageDetail: agent.imageDetail,
+      },
       { getStrategyFunctions, httpClient: axios },
     ),
     encodeAndFormatDocuments(

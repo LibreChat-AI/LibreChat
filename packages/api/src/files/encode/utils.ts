@@ -4,6 +4,7 @@ import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
   FileSources,
+  EModelEndpoint,
   mergeFileConfig,
   isExplicitMimeConfig,
   normalizeEndpointName,
@@ -215,7 +216,7 @@ export const getConfiguredFileSizeLimit = (
     return undefined;
   }
   const { provider, endpoint, explicit } = params;
-  const name = endpoint ?? provider;
+  const name = endpoint && endpoint !== EModelEndpoint.agents ? endpoint : provider;
   const fileConfig = mergeFileConfig(configured);
   const limit = getEndpointFileConfig({ fileConfig, endpoint: name })?.fileSizeLimit;
   if (!explicit && !isProviderEndpoint(name)) {

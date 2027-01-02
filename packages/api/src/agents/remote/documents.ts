@@ -46,6 +46,7 @@ import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { runGuardedEncode } from '~/files/encode/memoryGuard';
 import { convertInputToMessages } from '../responses/service';
 import { DocumentServiceError } from '~/files/upload/errors';
+import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveVision } from '~/endpoints/vision';
@@ -217,8 +218,15 @@ async function encodeStoredInputImage(
       );
     }
   }
+  const anthropicOnVertex = usesVertexAI(
+    req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig,
+  );
   for (const recipient of recipients) {
-    const recipientEndpoint = recipient.endpoint ?? recipient.provider ?? effectiveEndpoint;
+    const rawEndpoint = recipient.endpoint ?? recipient.provider ?? effectiveEndpoint;
+    const recipientEndpoint =
+      rawEndpoint === EModelEndpoint.agents
+        ? (recipient.provider ?? effectiveEndpoint)
+        : rawEndpoint;
     const recipientProvider = recipient.provider ?? recipientEndpoint;
     const explicitLimit = getConfiguredFileSizeLimit(req, {
       provider: recipientProvider as Providers,
@@ -232,6 +240,7 @@ async function encodeStoredInputImage(
       explicitLimit,
       {
         endpoint: recipientEndpoint,
+        vertex: recipientEndpoint === EModelEndpoint.anthropic && anthropicOnVertex,
       },
     );
     if (!validation.isValid) {

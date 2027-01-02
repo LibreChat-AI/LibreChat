@@ -162,7 +162,11 @@ export function createAssets(
         }
         let file = stored.get(entry.name) ?? committed.get(entry.name);
         if (!file) {
-          if (policy.fileSizeLimit != null && entry.size > policy.fileSizeLimit) {
+          if (
+            policy.fileSizeLimit != null &&
+            policy.fileSizeLimit > 0 &&
+            entry.size > policy.fileSizeLimit
+          ) {
             committed.set(entry.name, null);
             continue;
           }
