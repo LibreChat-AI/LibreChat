@@ -155,6 +155,24 @@ describe('leaving and coming back', () => {
     expect(returnPath()).toBe('/c/new?agent_id=agent_1');
   });
 
+  it('keeps a valid stored return path when retrying from the callback page, and drops an invalid one', () => {
+    const target = '/workspace/automations/activity?subscription=new&provider=github';
+    const go = jest.fn();
+    visit(target);
+    expect(leave('https://github.com/apps/example/installations/new?state=s1', go)).toBe(true);
+
+    visit('/events/connect/github');
+    expect(leave('https://github.com/apps/example/installations/new?state=s2', go)).toBe(true);
+    expect(returnPath()).toBe(target);
+    expect(leave('https://github.com/apps/example/installations/new?state=s3', go)).toBe(true);
+    expect(returnPath()).toBe(target);
+
+    remember('//evil.example/x');
+    expect(leave('https://github.com/apps/example/installations/new?state=s4', go)).toBe(true);
+    expect(returnPath()).toBeUndefined();
+    expect(window.sessionStorage.getItem('events_connect_return')).toBeNull();
+  });
+
   it.each(['javascript:alert(1)', 'http://github.com/apps/example', 'not a url', ''])(
     'does not follow %s',
     (url) => {

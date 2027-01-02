@@ -22,6 +22,7 @@ export default function Leave({
   triggerRef,
   description,
   restoring = false,
+  keepEditing = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -34,6 +35,7 @@ export default function Leave({
   /** What is lost by leaving, when it is not an agent's edits. */
   description?: string;
   restoring?: boolean;
+  keepEditing?: boolean;
 }) {
   const localize = useLocalize();
   return (
@@ -75,11 +77,10 @@ export default function Leave({
             </Button>
           </OGDialogFooter>
         ) : (
-          /* With nothing left to save there is nothing left to edit either: a plain confirmation. */
           <OGDialogFooter>
             <OGDialogClose asChild>
               <Button type="button" variant="outline">
-                {localize('com_ui_cancel')}
+                {localize(keepEditing ? 'com_agents_editor_leave_keep' : 'com_ui_cancel')}
               </Button>
             </OGDialogClose>
             <Button type="button" variant="destructive" onClick={onDiscard} disabled={isSaving}>

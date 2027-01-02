@@ -387,7 +387,7 @@ export function AccountRow(props: RowProps) {
   );
 }
 
-function Reconnect({
+export function Reconnect({
   account,
   features,
   signIn,

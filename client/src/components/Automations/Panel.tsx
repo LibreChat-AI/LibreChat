@@ -38,6 +38,7 @@ import { TileGrid } from '~/components/Workspace/Tile';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import LoadError from '~/components/ui/LoadError';
 import EventPanelEditor from './EventPanelEditor';
+import { useConnectionIssues } from './health';
 import { useLiveAnnouncer } from '~/Providers';
 import { cn } from '~/utils';
 import Card from './Card';
@@ -188,6 +189,7 @@ function AvailableAutomations({
   const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name ?? '', [agents]);
 
   const connectionChoices = useMemo(() => connections.data ?? [], [connections.data]);
+  const issues = useConnectionIssues(connectionChoices);
   const items = useMemo<AutomationItem[]>(() => {
     const next: AutomationItem[] = [];
     if (canSchedules) {
@@ -215,6 +217,7 @@ function AvailableAutomations({
             connectionText,
             localize,
             grantStates.get(sub.id),
+            issues.get(sub.connection)?.text,
           ),
         );
       }
@@ -229,6 +232,7 @@ function AvailableAutomations({
     connectionChoices,
     connectionText,
     grantStates,
+    issues,
     missing,
     localize,
     i18n.language,
@@ -432,7 +436,7 @@ function AvailableAutomations({
         connections={connectionChoices}
         triggerRef={createTriggerRef}
         onPick={handlePickCreate}
-        onConnect={handleConnect}
+        onConnect={workspace ? undefined : handleConnect}
       />
     </div>
   );

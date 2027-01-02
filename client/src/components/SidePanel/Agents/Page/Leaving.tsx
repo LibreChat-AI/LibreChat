@@ -39,8 +39,11 @@ export default function Leaving({
     opener.current = document.activeElement as HTMLElement | null;
     setTarget({ go, cancel, reason });
   }, []);
-  useUnloadGuard(unsaved);
-  useRegisterLeaveGuard(unsaved, guard, { form: EModelEndpoint.agents, sending });
+  const guardId = useRegisterLeaveGuard(unsaved, guard, {
+    form: EModelEndpoint.agents,
+    sending,
+  });
+  useUnloadGuard(unsaved, guardId);
   useEffect(() => {
     if (!unsaved) {
       return;

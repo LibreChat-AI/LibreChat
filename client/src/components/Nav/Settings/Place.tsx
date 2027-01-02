@@ -11,11 +11,13 @@ export const recovery =
 
 /** A warning card with its label and action on the first row, and any status or error full-width below. */
 export function Notice({
+  title,
   text,
   action,
   message,
   status,
 }: {
+  title?: ReactNode;
   text: ReactNode;
   action?: ReactNode;
   message?: ReactNode;
@@ -26,6 +28,7 @@ export function Notice({
       <div className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <div className="min-w-28 flex-1 wrap-anywhere @max-[10rem]:min-w-0 @max-[10rem]:basis-full">
+            {title != null && <div className="font-medium">{title}</div>}
             <span>{text}</span>
           </div>
           {action != null && (
