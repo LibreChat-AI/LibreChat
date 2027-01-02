@@ -154,7 +154,7 @@ repack() { # ARCHIVE DEST command...: unpack, run the command inside, write the 
   shift 2
   rm -rf "$dir"; mkdir "$dir"; tar -xzf "$src" -C "$dir"
   (cd "$dir" && eval "$*")
-  for k in ENV:env PIN:pin.env COMPOSE:docker-compose.yml OVERRIDE:docker-compose.override.yml LIBRECHAT_YAML:librechat.yaml \
+  for k in ENV:env PIN:pin.env COMPOSE:docker-compose.yml OVERRIDE:docker-compose.override.yml OVERRIDE_YAML:docker-compose.override.yaml LIBRECHAT_YAML:librechat.yaml \
     UPLOADS:uploads.tar.gz IMAGES:images.tar.gz DATA:librechat-data.tar.gz; do
     f="$dir/${k#*:}"
     grep -v "^SHA256_${k%%:*}=" "$dir/manifest.env" > "$dir/m" && mv "$dir/m" "$dir/manifest.env"
@@ -405,6 +405,14 @@ t_override_of_backup() {
   killed '*mongorestore*' before restore "$x" --yes
   lc restore "$x" --yes --use-backup-override; eq "$RC" 0 "option added on the retry"
   yes "the one of the backup after a retry" grep -q privileged "$D/docker-compose.override.yml"
+  # The backup has the file under the other name. Plain docker compose must find the one that is there.
+  local files=docker-compose.yml:docker-compose.pin.yml:docker-compose.override
+  repack "$A" "$x" "mv docker-compose.override.yml docker-compose.override.yaml; sed 's/override[.]yml/override.yaml/' env > e; mv e env"
+  fresh
+  lc restore "$x" --yes; eq "$RC" 0 "restore"; eq "$(val "$D/.env" COMPOSE_FILE)" "$files.yml" "the installed file stays"
+  lc restore "$x" --yes --use-backup-override; eq "$RC" 0 "restore"; eq "$(val "$D/.env" COMPOSE_FILE)" "$files.yaml" "the file of the backup"
+  lc restore "$A" --yes; eq "$RC" 0 "restore"; eq "$(val "$D/.env" COMPOSE_FILE)" "$files.yaml" "the other file stays"
+  lc rollback --yes; lc restore "$A" --yes --use-backup-override; eq "$RC" 0 "restore"; eq "$(val "$D/.env" COMPOSE_FILE)" "$files.yml" "the file of the first backup"
 }
 api_settings() { printf 'services:\n  api:\n%s\n' "$1" > "$D/docker-compose.override.yml"; } # LINES of the service api
 EXTERNAL='    environment:

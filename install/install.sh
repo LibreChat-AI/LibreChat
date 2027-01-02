@@ -1235,13 +1235,22 @@ check_files() {
   check_images "$dir/.env" "$dir/docker-compose.yml" "$pinned"
 }
 
-# env_from SRC: installs an .env and keeps the values that belong to this computer and install.
+# env_from SRC: installs an .env and keeps the values that belong to this computer and install. The
+# override file can have another name than in SRC, and plain "docker compose" reads COMPOSE_FILE.
 env_from() {
-  local uid gid
+  local uid gid have was files
   uid="$(read_env_value "$INSTALL_DIR/.env" UID)"
   gid="$(read_env_value "$INSTALL_DIR/.env" GID)"
-  printf '%s\n' "COMPOSE_PROJECT_NAME=$PROJECT" "UID=${uid:-$(id -u)}" "GID=${gid:-$(id -g)}" \
-    | set_env_values "$1" "$INSTALL_DIR/.env"
+  have="$(override_file)" was="$(read_env_value "$1" COMPOSE_FILE)"
+  files="$was"
+  case "$have" in
+    *.yml) files="${was//docker-compose.override.yaml/docker-compose.override.yml}" ;;
+    *.yaml) files="${was//docker-compose.override.yml/docker-compose.override.yaml}" ;;
+  esac
+  {
+    printf '%s\n' "COMPOSE_PROJECT_NAME=$PROJECT" "UID=${uid:-$(id -u)}" "GID=${gid:-$(id -g)}"
+    [ "$files" = "$was" ] || printf '%s\n' "COMPOSE_FILE=$files"
+  } | set_env_values "$1" "$INSTALL_DIR/.env"
 }
 
 # A missing .env comes from STAGE. The project name is corrected.
@@ -1681,6 +1690,12 @@ import_archive() {
 
   log_info "Replacing the configuration..."
   load_pin "$STAGE/pin.env"
+  # Before .env, which names the override file.
+  if [ "$J_BACKUP_OVERRIDE" = "1" ]; then
+    for d in docker-compose.override.yml docker-compose.override.yaml; do
+      if [ -f "$STAGE/$d" ]; then put_file "$STAGE/$d" "$INSTALL_DIR/$d"; else rm -f "$INSTALL_DIR/$d"; fi
+    done
+  fi
   env_from "$STAGE/env"
   note_archive "$J_BACKUP_PATH" "$J_BACKUP_SHA256"
   put_file "$STAGE/pin.env" "$INSTALL_DIR/pin.env"
@@ -1690,11 +1705,6 @@ import_archive() {
     put_file "$STAGE/librechat.yaml" "$INSTALL_DIR/librechat.yaml"
   elif [ "$J_EMPTY_TARGET" != "1" ]; then
     rm -f "$INSTALL_DIR/librechat.yaml"
-  fi
-  if [ "$J_BACKUP_OVERRIDE" = "1" ]; then
-    for d in docker-compose.override.yml docker-compose.override.yaml; do
-      if [ -f "$STAGE/$d" ]; then put_file "$STAGE/$d" "$INSTALL_DIR/$d"; else rm -f "$INSTALL_DIR/$d"; fi
-    done
   fi
   ensure_data_dirs
   # shellcheck disable=SC2086
