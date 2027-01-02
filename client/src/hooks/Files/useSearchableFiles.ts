@@ -14,9 +14,12 @@ import { useFileExclusionQuery, useGetStartupConfig, useProjectQuery } from '~/d
 import { useChatContext, useFileMapContext } from '~/Providers';
 import { ephemeralAgentByConvoId } from '~/store';
 
+const NO_FILES: string[] = [];
+
 /**
  * Whether the next message gets File Search though nobody chose: the server's rule
- * (`createFileSearch`), read off what the page has loaded. It asks for nothing itself.
+ * (`createFileSearch`), read off what the page has loaded. Only the files that the chat leaves out
+ * are asked for, and only where they decide.
  */
 export default function useSearchableFiles(): boolean {
   const { files, conversation, latestMessageId } = useChatContext();
@@ -25,7 +28,6 @@ export default function useSearchableFiles(): boolean {
   const { data: startupConfig } = useGetStartupConfig();
   const fileMap = useFileMapContext();
   const { data: project } = useProjectQuery(conversation?.chatProjectId, { enabled: false });
-  const { data: exclusion } = useFileExclusionQuery(conversationId, { enabled: false });
   const undecided =
     choice === undefined &&
     startupConfig?.fileSearchOffered === true &&
@@ -35,26 +37,39 @@ export default function useSearchableFiles(): boolean {
   const isSearchable = useCallback(
     (ref: Partial<TFile>) =>
       ref.file_id != null &&
-      exclusion?.excludedFiles.includes(ref.file_id) !== true &&
       hasToolResourceDestination(fileMap?.[ref.file_id] ?? ref, EToolResources.file_search),
-    [fileMap, exclusion?.excludedFiles],
+    [fileMap],
   );
   const select = useCallback(
-    (messages: TMessage[]): boolean => {
+    (messages: TMessage[]): string[] => {
+      if (!undecided) return NO_FILES;
       const latestMessage = messages.find(({ messageId }) => messageId === latestMessageId) ?? null;
       const parentId = getAppendParentMessageId({ latestMessage, currentMessages: messages });
-      const carries = (message: TMessage) => message.files?.some(isSearchable) || undefined;
-      return undecided && findInBranch(messages, parentId, carries) === true;
+      const ids: string[] = [];
+      findInBranch(messages, parentId, ({ files: carried }) => {
+        for (const file of carried ?? []) {
+          if (file.file_id && isSearchable(file)) ids.push(file.file_id);
+        }
+        return undefined;
+      });
+      return ids;
     },
     [undecided, isSearchable, latestMessageId],
   );
-  const { data: inBranch = false } = useQuery<TMessage[], unknown, boolean>({
+  const { data: inBranch = NO_FILES } = useQuery<TMessage[], unknown, string[]>({
     queryKey: [QueryKeys.messages, conversationId],
     enabled: false,
     select,
   });
+  const inProject = !!project?.file_ids?.length;
+  const attached = [...(files?.values() ?? [])].filter(isSearchable);
+  const found = undecided && (inBranch.length > 0 || attached.length > 0);
+  const { data: exclusion } = useFileExclusionQuery(conversationId, {
+    enabled: found && !inProject,
+  });
+  const isIncluded = (id: string) => exclusion?.excludedFiles.includes(id) !== true;
   return (
     undecided &&
-    (inBranch || !!project?.file_ids?.length || [...(files?.values() ?? [])].some(isSearchable))
+    (inProject || inBranch.some(isIncluded) || attached.some(({ file_id }) => isIncluded(file_id)))
   );
 }
