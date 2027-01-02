@@ -1621,11 +1621,16 @@ export abstract class UserConnectionManager {
     requestBody?: t.UserMCPConnectionOptions['requestBody'];
     graph?: GraphTokenOptions;
   }): Promise<t.ParsedServerConfig> {
-    if (
-      config.requiresOAuth != null ||
-      ((config.apiKey != null || config.obo != null) && config.oauth == null) ||
-      !hasRuntimeUrlPlaceholders(config)
-    ) {
+    if (config.requiresOAuth != null) {
+      return config;
+    }
+    if (config.oauth != null && config.url != null) {
+      return {
+        ...config,
+        requiresOAuth: true,
+      };
+    }
+    if (config.apiKey != null || config.obo != null || !hasRuntimeUrlPlaceholders(config)) {
       return config;
     }
 

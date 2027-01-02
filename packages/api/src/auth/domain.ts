@@ -535,6 +535,35 @@ export async function findMCPRefusal(
 }
 
 /**
+ * Why an MCP OAuth endpoint URL cannot be used, or null when allowed.
+ *
+ * Unlike the MCP server URL itself, an OAuth IdP may sit on a different public domain than
+ * `mcpSettings.allowedDomains`. A private address is still refused unless its host and port
+ * are exempted in `mcpSettings.allowedAddresses`, and when `allowedDomains` is active the URL
+ * must also match a rule there so an unrelated address exemption cannot broaden a strict
+ * allowlist.
+ */
+export async function findMCPOAuthUrlRefusal(
+  url: string,
+  allowedDomains?: string[] | null,
+  allowedAddresses?: string[] | null,
+): Promise<DomainRefusal | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return 'domain';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return 'domain';
+  }
+  const domainsRestricted = Array.isArray(allowedDomains) && allowedDomains.length > 0;
+  const effectiveAddresses =
+    !domainsRestricted || isOAuthUrlAllowed(url, allowedDomains) ? allowedAddresses : null;
+  return findRefusal(url, null, HTTP_PROTOCOLS, effectiveAddresses);
+}
+
+/**
  * Checks whether an OAuth URL matches any entry in the MCP allowedDomains list,
  * honoring protocol and port constraints when specified by the admin.
  *

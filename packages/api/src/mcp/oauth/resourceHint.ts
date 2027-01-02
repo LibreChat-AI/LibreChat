@@ -96,11 +96,15 @@ async function probeWithMethod(
     };
 
     if (method === 'POST') {
-      fetchOptions.headers = { 'Content-Type': 'application/json' };
+      fetchOptions.headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      };
       fetchOptions.body = JSON.stringify({});
     }
 
     const response = await fetchFn(serverUrl, fetchOptions);
+    await response.body?.cancel().catch(() => undefined);
     const headAuthChallenge =
       method === 'HEAD' && (response.status === 401 || response.status === 403);
 

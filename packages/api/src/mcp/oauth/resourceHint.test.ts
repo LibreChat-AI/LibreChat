@@ -57,10 +57,40 @@ describe('probeResourceMetadataHint', () => {
     expect(mockFetch.mock.calls[1][1]).toEqual(
       expect.objectContaining({
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
         body: JSON.stringify({}),
       }),
     );
+  });
+
+  it('sends Accept: application/json, text/event-stream on POST so strict servers emit 401 instead of 406', async () => {
+    const hintUrl = 'https://example.com/.well-known/oauth-protected-resource';
+    mockFetch.mockImplementation(async (_url, init) => {
+      if (init?.method === 'HEAD') {
+        return { status: 405, headers: new Headers() } as Response;
+      }
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (!accept.includes('application/json') || !accept.includes('text/event-stream')) {
+        return { status: 406, headers: new Headers() } as Response;
+      }
+      return {
+        status: 401,
+        headers: new Headers({
+          'www-authenticate': `Bearer resource_metadata="${hintUrl}"`,
+        }),
+      } as Response;
+    });
+
+    const result = await probeResourceMetadataHint('https://example.com/mcp');
+
+    expect(result).toEqual({
+      resourceMetadataUrl: new URL(hintUrl),
+      bearerChallenge: true,
+      headAuthChallenge: false,
+    });
   });
 
   it('still probes POST when HEAD returned Bearer without a hint', async () => {
