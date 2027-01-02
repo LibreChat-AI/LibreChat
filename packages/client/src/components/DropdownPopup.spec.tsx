@@ -414,4 +414,46 @@ describe('DropdownPopup', () => {
     expect(download).toHaveClass('justify-start', 'text-start', 'font-normal');
     expect(details).not.toHaveClass('justify-center');
   });
+
+  it('keeps the focus on an item whose press is pending, so a second Enter does nothing', async () => {
+    const archive = jest.fn();
+    const remove = jest.fn();
+    function Example() {
+      const [pending, setPending] = useState(false);
+      const start = () => {
+        archive();
+        setPending(true);
+      };
+      return (
+        <DropdownPopup
+          menuId="pending"
+          isOpen={true}
+          setIsOpen={jest.fn()}
+          trigger={<Ariakit.MenuButton>Options</Ariakit.MenuButton>}
+          items={[
+            { label: 'Archive', onClick: start, pending, hideOnClick: false },
+            { label: 'Delete', onClick: remove },
+          ]}
+        />
+      );
+    }
+    const user = userEvent.setup();
+    render(<Example />);
+    const item = await screen.findByRole('menuitem', { name: 'Archive' });
+    act(() => item.focus());
+
+    await press(user, '{Enter}');
+    await waitFor(() => expect(item).toHaveAttribute('aria-disabled', 'true'));
+    /** A browser takes the focus from an element that can no longer hold it; jsdom does not, so
+     *  the item has to take it again here. */
+    act(() => {
+      screen.getByRole('menuitem', { name: 'Delete' }).focus();
+      item.focus();
+    });
+    expect(item).toHaveFocus();
+    await press(user, '{Enter}');
+
+    expect(archive).toHaveBeenCalledTimes(1);
+    expect(remove).not.toHaveBeenCalled();
+  });
 });

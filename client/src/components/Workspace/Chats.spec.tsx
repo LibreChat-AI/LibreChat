@@ -8,6 +8,11 @@ import store from '~/store';
 import Chats from './Chats';
 
 let mockHoldSearch = false;
+let mockSearch = 'enabled';
+
+jest.mock('~/hooks/Nav/useSidebarReadiness', () => ({
+  useSearchEnabledStatus: () => mockSearch,
+}));
 
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
@@ -112,6 +117,7 @@ describe('workspace chats page', () => {
       return this.hasAttribute('data-index') ? 88 : 0;
     });
     mockHoldSearch = false;
+    mockSearch = 'enabled';
     fetchNextPage.mockClear();
     refetchListing.mockClear();
     mockConversations.mockClear();
@@ -143,6 +149,13 @@ describe('workspace chats page', () => {
     mount();
     expect(screen.getByRole('button', { name: 'com_ui_new_chat' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+  });
+
+  it('offers no search where the server has none', () => {
+    mockSearch = 'disabled';
+    mount();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.getByTestId('chat-filter')).toBeInTheDocument();
   });
 
   it('fetches the next page from the list and does not offer Load more', () => {

@@ -115,6 +115,7 @@ function ConvoOptions({
       {
         label: localize(isPinned ? 'com_ui_unpin' : 'com_ui_pin'),
         onClick: handlePinClick,
+        pending: isPinLoading,
         hideOnClick: false,
         icon: isPinLoading ? (
           <Spinner className="size-4" />
@@ -146,6 +147,7 @@ function ConvoOptions({
       {
         label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
         onClick: handleArchiveClick,
+        pending: isArchiveLoading,
         hideOnClick: false,
         icon: renderArchiveIcon(isArchiveLoading, isArchived, 'icon-sm me-2 text-text-primary'),
       },

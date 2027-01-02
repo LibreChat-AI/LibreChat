@@ -1,9 +1,11 @@
 import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { chatFilterTagsAtom } from '../chatFilters';
 import ChatFilterMenu from '../ChatFilterMenu';
+
+let mockCanUseProjects = false;
 
 const mockEndpointsConfig: Record<string, unknown> = {
   openAI: { order: 0 },
@@ -30,7 +32,7 @@ jest.mock('~/data-provider', () => ({
 jest.mock('~/hooks', () => ({
   useHasAccess: () => false,
   useLocalize: () => (key: string) => key,
-  useProjectsAccess: () => ({ loaded: true, canUse: false, canCreate: false }),
+  useProjectsAccess: () => ({ loaded: true, canUse: mockCanUseProjects, canCreate: false }),
 }));
 
 jest.mock('~/hooks/Nav/useDirection', () => ({
@@ -55,13 +57,13 @@ const flushAnimationFrames = async () => {
   });
 };
 
-const renderMenu = () => {
+const renderMenu = (surface?: ComponentProps<typeof ChatFilterMenu>['surface']) => {
   const store = createStore();
   return {
     store,
     ...render(
       <JotaiProvider store={store}>
-        <ChatFilterMenu />
+        <ChatFilterMenu surface={surface} />
       </JotaiProvider>,
     ),
   };
@@ -229,4 +231,27 @@ describe('ChatFilterMenu keyboard focus stability', () => {
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
   });
+});
+
+describe('ChatFilterMenu beside each list', () => {
+  afterEach(() => {
+    mockCanUseProjects = false;
+  });
+
+  it.each([
+    ['panel', 1],
+    /** The page lists project chats with the rest, so a switch for them would do nothing. */
+    ['page', 0],
+  ] as const)(
+    'offers the %s a switch for project chats only where it works',
+    async (surface, count) => {
+      mockCanUseProjects = true;
+      renderMenu(surface);
+
+      await userEvent.click(screen.getByTestId('chat-filter-menu'));
+
+      expect(screen.getByTestId('chat-filter-sort')).toBeInTheDocument();
+      expect(screen.queryAllByText('com_ui_show_project_chats')).toHaveLength(count);
+    },
+  );
 });

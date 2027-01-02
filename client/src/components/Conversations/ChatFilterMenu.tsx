@@ -43,6 +43,7 @@ import {
   chatFilterStatusAtom,
   chatFilterTagsAtom,
   chatSortAtom,
+  DEFAULT_CHAT_SORT,
   isAlphabeticalSort,
   resetChatFiltersAtom,
   selectableBookmarks,
@@ -915,17 +916,14 @@ const BookmarkFacet = () => {
  * must match. Each facet is a row carrying its current value, so the menu is read at
  * a glance and only the facet being changed expands.
  *
- * `field` draws the trigger as a bordered square for a search bar, like the Prompts
- * filter, where the default is the quiet action that appears beside a section heading.
+ * `surface` is the list it stands beside, which decides what there is to choose:
+ * - `panel`, the side panel's Chats section: everything.
+ * - `page`, the Chats page: its tabs choose between active and archived chats, and it lists
+ *   project chats with the rest. The trigger is a bordered square in the search bar.
  */
-const ChatFilterMenu = ({
-  field = false,
-  status: showStatus = true,
-}: {
-  field?: boolean;
-  /** `false` where the page's own tabs choose between active and archived chats. */
-  status?: boolean;
-}) => {
+const ChatFilterMenu = ({ surface = 'panel' }: { surface?: 'panel' | 'page' }) => {
+  const field = surface === 'page';
+  const showStatus = surface === 'panel';
   const localize = useLocalize();
   const menuId = useId();
   const zIndex = usePopoverZIndex();
@@ -945,8 +943,8 @@ const ChatFilterMenu = ({
 
   const status = useAtomValue(chatFilterStatusAtom);
   const sort = useAtomValue(chatSortAtom);
-  const tags = useAtomValue(chatFilterTagsAtom);
-  const activeCount = useAtomValue(chatFilterCountAtom);
+  const [tags, setTags] = useAtom(chatFilterTagsAtom);
+  const listCount = useAtomValue(chatFilterCountAtom);
   const facetCount = useAtomValue(facetFilterCountAtom);
   const setStatus = useSetAtom(setChatFilterStatusAtom);
   const setSort = useSetAtom(chatSortAtom);
@@ -1000,20 +998,23 @@ const ChatFilterMenu = ({
       ? localize('com_ui_none')
       : localize('com_ui_active_count', { count: narrowingCount });
 
-  /** Without its row the view is the tabs' to show and to keep, so it neither counts here nor
-   *  resets with the rest. */
-  const hiddenStatus = !showStatus && status !== 'active';
-  const totalCount = activeCount + facetCount - (hiddenStatus ? 1 : 0);
+  /** A choice without a row here belongs to another list, so it neither counts here nor resets
+   *  with the rest. */
+  const isSorted =
+    sort.field !== DEFAULT_CHAT_SORT.field || sort.direction !== DEFAULT_CHAT_SORT.direction;
+  const totalCount = showStatus ? listCount + facetCount : narrowingCount + (isSorted ? 1 : 0);
 
   /** The header's Reset undoes the whole menu, sort and view included; the one inside
    *  Filter clears only what that submenu owns. */
   const resetAll = useCallback(() => {
-    resetFilters();
     resetAllFacets();
-    if (hiddenStatus) {
-      setStatus(status);
+    if (showStatus) {
+      resetFilters();
+      return;
     }
-  }, [hiddenStatus, resetAllFacets, resetFilters, setStatus, status]);
+    setTags([]);
+    setSort(DEFAULT_CHAT_SORT);
+  }, [resetAllFacets, resetFilters, setSort, setTags, showStatus]);
 
   const triggerLabel =
     totalCount > 0
@@ -1026,7 +1027,7 @@ const ChatFilterMenu = ({
         description={localize('com_ui_filter_and_sort_chats')}
         render={
           <Ariakit.MenuButton
-            id="chat-filter-menu-button"
+            id={`chat-filter-menu-button-${surface}`}
             aria-label={triggerLabel}
             aria-pressed={totalCount > 0}
             data-testid="chat-filter-menu"
@@ -1161,7 +1162,7 @@ const ChatFilterMenu = ({
         </PropertyRow>
 
         {/* The archive and search already list every chat, project or not. */}
-        {status === 'active' && canUseProjects && (
+        {showStatus && status === 'active' && canUseProjects && (
           <>
             <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
             <Toggle

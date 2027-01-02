@@ -196,11 +196,12 @@ const Menu: React.FC<MenuProps> = ({
           dropdownRowClasses,
           dropdownDisabledClasses,
           item.description != null && 'items-start aria-disabled:opacity-100',
+          item.pending === true && 'hover:bg-transparent focus:bg-transparent',
           itemClassName,
           item.className,
         )}
-        disabled={item.disabled}
-        accessibleWhenDisabled={item.description != null || undefined}
+        disabled={item.disabled === true || item.pending === true}
+        accessibleWhenDisabled={item.description != null || item.pending || undefined}
         render={
           item.render ??
           (item.hideOnClick === false && item.ref != null ? <button type="button" /> : undefined)
@@ -374,6 +375,8 @@ const SubMenuItem: React.FC<{
         gutter={(item.subMenuGutter ?? 14) * remScale}
         portal={true}
         hideAll={hideSubmenuAndParents}
+        /* `.popover-ui` reaches 2px past its end, which eats the gap of a submenu that opens there. */
+        className="me-0!"
         style={{ maxHeight: 'min(24rem, var(--popover-available-height, 24rem))' }}
       />
     </Ariakit.MenuProvider>
