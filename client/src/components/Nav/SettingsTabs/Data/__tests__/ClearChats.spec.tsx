@@ -151,10 +151,11 @@ describe('ClearChats', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(localStorage.getItem(draftKey)).toBeNull();
-    await waitFor(() =>
-      expect(screen.getByTestId('active-conversation-id')).toHaveTextContent(Constants.NEW_CONVO),
-    );
-    expect(screen.getByTestId('current-path')).toHaveTextContent('/c/new');
+    // The router renders the new address in a transition, which can land after the chat id.
+    await waitFor(() => {
+      expect(screen.getByTestId('active-conversation-id')).toHaveTextContent(Constants.NEW_CONVO);
+      expect(screen.getByTestId('current-path')).toHaveTextContent('/c/new');
+    });
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.allConversations]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.pinnedConversations]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.conversationTags]);
