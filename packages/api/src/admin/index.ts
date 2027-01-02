@@ -18,6 +18,7 @@ export { createAdminConnectionHandlers } from './connections';
 export { buildAuditContext } from './context';
 export { cascadeStep, runCascade } from './cascade';
 export {
+  AuditEntryError,
   createAdminAuditEmitter,
   recordSystemAuditEntry,
   diffRolePermissions,

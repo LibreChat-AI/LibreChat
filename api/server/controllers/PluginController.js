@@ -1,5 +1,5 @@
 const { logger } = require('@librechat/data-schemas');
-const { listAvailableTools } = require('@librechat/api');
+const { listAvailableTools, sendSafeError } = require('@librechat/api');
 const { getCachedTools, setCachedTools } = require('~/server/services/Config');
 const { availableTools, toolkits } = require('~/app/clients/tools');
 const { getAppConfig } = require('~/server/services/Config');
@@ -39,8 +39,9 @@ const getAvailableTools = async (req, res) => {
 
     res.status(200).json(toolsOutput);
   } catch (error) {
-    logger.error('[getAvailableTools]', error);
-    res.status(500).json({ message: error.message });
+    sendSafeError(res, error, 'Failed to retrieve available tools', {
+      log: '[getAvailableTools]',
+    });
   }
 };
 

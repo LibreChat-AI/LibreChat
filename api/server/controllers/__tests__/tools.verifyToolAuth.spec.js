@@ -5,6 +5,7 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   checkAccess: jest.fn(),
   loadWebSearchAuth: jest.fn(),
+  sendSafeError: jest.requireActual('@librechat/api').sendSafeError,
 }));
 
 jest.mock('~/models', () => ({

@@ -54,9 +54,9 @@ import {
   getContentTraversalFragments,
   isContentTraversalProtected,
 } from '~/protection/adapters/nested';
+import { getChatErrorText, markChatSentence, getChatFallbackText } from '../failures/host';
 import { getResumeAgentSnapshot, getResumeContentInspection } from './inspection';
 import { extractStoredMessageContent } from '~/protection/adapters/submissions';
-import { getChatErrorText, getChatFallbackText } from '../failures/host';
 import { isValidInstructionsPromptLink } from '../instructions/linked';
 import { LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '../checkpointer';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
@@ -73,6 +73,12 @@ import { getRunRefusal } from '~/stream/admission';
 import { isSkillPrimeMessage } from '../skills';
 
 const GENERIC_RESUME_ERROR = 'Resume failed';
+export const PAUSE_SAVE_ERROR = 'The reply could not be saved while it was waiting for your answer';
+
+/** The stored host error when a paused reply cannot be saved before waiting for an answer. */
+export function getPauseSaveErrorText(): string {
+  return markChatSentence(PAUSE_SAVE_ERROR, ErrorTypes.PAUSE_SAVE_FAILED);
+}
 
 interface ResumeToolCall {
   readonly id?: string;

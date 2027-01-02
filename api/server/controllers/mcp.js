@@ -14,6 +14,9 @@ const {
   createAuthIdentityContext,
   MCPConnection,
   MCPCatalogCapacityError,
+  MCPCommittedWriteError,
+  AuditEntryError,
+  sendSafeError,
   splitMCPToolKey,
   normalizeServerName,
   findShadowedServerNames,
@@ -270,12 +273,10 @@ const getMCPTools = async (req, res) => {
 
     res.status(200).json({ servers: mcpServers });
   } catch (error) {
-    logger.error('[getMCPTools]', error);
-    if (res.destroyed || res.headersSent) {
-      return;
-    }
-    const status = error instanceof MCPCatalogCapacityError ? 503 : 500;
-    res.status(status).json({ message: error.message });
+    return sendSafeError(res, error, 'Failed to retrieve MCP tools', {
+      log: '[getMCPTools]',
+      known: [{ match: MCPCatalogCapacityError, status: 503 }],
+    });
   }
 };
 const findEditableServers = createEditableServers({ hasCapability, getResourcePermissionsMap });
@@ -302,8 +303,10 @@ const getMCPServersList = async (req, res) => {
     });
     return res.json(response);
   } catch (error) {
-    logger.error('[getMCPServersList]', error);
-    res.status(500).json({ error: error.message });
+    return sendSafeError(res, error, 'Failed to retrieve MCP servers', {
+      field: 'error',
+      log: '[getMCPServersList]',
+    });
   }
 };
 
@@ -395,12 +398,15 @@ const createMCPServerController = async (req, res) => {
       ...redactServerSecrets(result.config, { canEdit: true }),
     });
   } catch (error) {
-    logger.error('[createMCPServer]', error);
     const mcpErrorResponse = handleMCPError(error, res);
     if (mcpErrorResponse) {
+      logger.error('[createMCPServer]', error);
       return mcpErrorResponse;
     }
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error, 'Failed to create MCP server', {
+      log: '[createMCPServer]',
+      known: [{ match: MCPCommittedWriteError }, { match: AuditEntryError }],
+    });
   }
 };
 
@@ -431,8 +437,9 @@ const getMCPServerById = async (req, res) => {
     const canEdit = canEditMap.get(serverName) ?? false;
     res.status(200).json(redactServerSecrets(parsedConfig, { canEdit }));
   } catch (error) {
-    logger.error('[getMCPServerById]', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error, 'Failed to retrieve MCP server', {
+      log: '[getMCPServerById]',
+    });
   }
 };
 
@@ -538,12 +545,15 @@ const updateMCPServerController = async (req, res) => {
 
     res.status(200).json(redactServerSecrets(committedConfig, { canEdit: true }));
   } catch (error) {
-    logger.error('[updateMCPServer]', error);
     const mcpErrorResponse = handleMCPError(error, res);
     if (mcpErrorResponse) {
+      logger.error('[updateMCPServer]', error);
       return mcpErrorResponse;
     }
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error, 'Failed to update MCP server', {
+      log: '[updateMCPServer]',
+      known: [{ match: MCPCommittedWriteError }, { match: AuditEntryError }],
+    });
   }
 };
 
@@ -651,8 +661,10 @@ const deleteMCPServerController = async (req, res, uninstallOAuthMCP) => {
     }
     res.status(200).json({ message: 'MCP server deleted successfully' });
   } catch (error) {
-    logger.error('[deleteMCPServer]', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error, 'Failed to delete MCP server', {
+      log: '[deleteMCPServer]',
+      known: [{ match: MCPCommittedWriteError }, { match: AuditEntryError }],
+    });
   }
 };
 

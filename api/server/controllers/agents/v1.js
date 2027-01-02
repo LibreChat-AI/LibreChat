@@ -49,6 +49,7 @@ const {
   getSafeAgentHandlerErrorResponse,
   getSafeErrorText,
   getSafeErrorMetadata,
+  sendSafeError,
   loadAttachedAgentActions,
   loadAgentActionSets,
   applySdkAgentBindingWrite,
@@ -433,8 +434,10 @@ const getAgentHandler = async (req, res, expandProperties) => {
     });
     return res.status(200).json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
-    logger.error('[/Agents/:id] Error retrieving agent', error);
-    res.status(500).json({ error: error.message });
+    sendSafeError(res, error, 'Failed to retrieve agent', {
+      field: 'error',
+      log: '[/Agents/:id] Error retrieving agent',
+    });
   }
 };
 
@@ -816,8 +819,10 @@ const deleteAgentHandler = async (req, res) => {
     await deleteAgentWithFiles({ id }, req);
     return res.json({ message: 'Agent deleted' });
   } catch (error) {
-    logger.error('[/Agents/:id] Error deleting Agent', error);
-    res.status(500).json({ error: error.message });
+    sendSafeError(res, error, 'Failed to delete agent', {
+      field: 'error',
+      log: '[/Agents/:id] Error deleting Agent',
+    });
   }
 };
 
@@ -988,8 +993,10 @@ const getListAgentsHandler = async (req, res) => {
     if (mappedError) {
       return res.status(mappedError.status).json(mappedError.body);
     }
-    logger.error('[/Agents] Error listing Agents: %o', error);
-    return res.status(500).json({ error: error.message });
+    return sendSafeError(res, error, 'Failed to list agents', {
+      field: 'error',
+      log: '[/Agents] Error listing Agents',
+    });
   }
 };
 

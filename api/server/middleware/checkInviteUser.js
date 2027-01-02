@@ -1,4 +1,4 @@
-const { getInvite: getInviteFn } = require('@librechat/api');
+const { getInvite: getInviteFn, sendSafeError } = require('@librechat/api');
 const { createToken, findToken } = require('~/models');
 
 const getInvite = (encodedToken, email) =>
@@ -27,7 +27,10 @@ async function checkInviteUser(req, res, next) {
     req.invite = invite;
     next();
   } catch (error) {
-    return res.status(429).json({ message: error.message });
+    return sendSafeError(res, error, 'Failed to verify invite token', {
+      status: 429,
+      log: '[checkInviteUser]',
+    });
   }
 }
 

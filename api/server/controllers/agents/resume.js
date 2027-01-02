@@ -49,6 +49,7 @@ const {
   stampApprovalDecisions,
   stampToolInputs,
   getUserFacingResumeError,
+  getPauseSaveErrorText,
   decrementPendingRequest,
   checkAndIncrementPendingRequest,
   isSteerPreemptSupported,
@@ -2074,7 +2075,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
                 (await GenerationJobManager.failPausePersistence(
                   streamId,
                   pauseActionId,
-                  getUserFacingResumeError(pausePersistenceError, req.config),
+                  getPauseSaveErrorText(),
                   pauseCreatedAt,
                   ...execution.provider,
                 )) === true;

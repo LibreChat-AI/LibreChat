@@ -3,12 +3,12 @@ import {
   CodeInterpreterSpreadsheetUnavailableError,
   createStatefulCodeEnvironmentPolicyError,
 } from '../errors';
+import { getHostErrorMessage, getPlainErrorText, markChatSentence } from './host';
 import { AgentExecutionAdmissionError } from '../remote/lifecycle';
 import { MCPAuthenticationRejectedError } from '~/mcp/errors';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { AgentAttachmentLimitError } from '../attachments';
 import { FileInputError } from '../remote/documentUrl';
-import { getHostErrorMessage } from './host';
 
 describe('getHostErrorMessage', () => {
   it.each([
@@ -44,5 +44,30 @@ describe('getHostErrorMessage', () => {
     null,
   ])('has no text for %s', (error) => {
     expect(getHostErrorMessage(error)).toBeUndefined();
+  });
+});
+
+describe('markChatSentence and getPlainErrorText', () => {
+  it('stores a stable code beside the fallback sentence and extracts plain text', () => {
+    const sentence = 'The reply could not be saved while it was waiting for your answer';
+    const stored = markChatSentence(sentence, ErrorTypes.PAUSE_SAVE_FAILED);
+
+    expect(JSON.parse(stored)).toEqual({
+      type: ErrorTypes.HOST_ERROR,
+      code: ErrorTypes.PAUSE_SAVE_FAILED,
+      message: sentence,
+    });
+    expect(getPlainErrorText(stored)).toBe(sentence);
+  });
+
+  it('omits code when none is provided', () => {
+    const sentence = 'Project context changed before approval could be resumed';
+    const stored = markChatSentence(sentence);
+
+    expect(JSON.parse(stored)).toEqual({
+      type: ErrorTypes.HOST_ERROR,
+      message: sentence,
+    });
+    expect(getPlainErrorText(stored)).toBe(sentence);
   });
 });

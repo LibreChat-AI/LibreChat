@@ -13,6 +13,7 @@ export * from './deployment';
 export * from './strategies';
 export * from './sync';
 export * from './management';
+export * from './middleware';
 export * from './upload';
 export * from './save';
 export * from './intent';

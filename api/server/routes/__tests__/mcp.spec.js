@@ -165,8 +165,7 @@ jest.mock('@librechat/api', () => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
-  encryptV3: jest.requireActual('@librechat/data-schemas').encryptV3,
-  decryptV3: jest.requireActual('@librechat/data-schemas').decryptV3,
+  ...jest.requireActual('@librechat/data-schemas'),
   getTenantId: jest.fn(),
   tenantStorage: {
     run: jest.fn((store, fn) => fn()),
@@ -4707,6 +4706,24 @@ describe('MCP Routes', () => {
       expect(response.status).toBe(503);
       expect(response.body).toEqual({ message: 'MCP catalog capacity is temporarily exhausted' });
     });
+
+    it('replaces unexpected errors with a fixed plain message and logs the cause', async () => {
+      const { logger } = require('@librechat/data-schemas');
+      logger.error.mockClear();
+      mockResolveAllMcpConfigs.mockResolvedValueOnce({
+        broken: { type: 'sse', url: 'https://broken.example.com/sse' },
+      });
+      mockLoadMCPServerCatalogs.mockRejectedValueOnce(
+        new Error('connect ECONNREFUSED 10.0.0.5:27017'),
+      );
+
+      const response = await request(app).get('/api/mcp/tools');
+
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({ message: 'Failed to retrieve MCP tools' });
+      expect(JSON.stringify(response.body)).not.toContain('ECONNREFUSED');
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('ECONNREFUSED'));
+    });
   });
 
   describe('GET /servers', () => {
@@ -4781,7 +4798,7 @@ describe('MCP Routes', () => {
       const response = await request(app).get('/api/mcp/servers');
 
       expect(response.status).toBe(500);
-      expect(response.body).toEqual({ error: 'Database error' });
+      expect(response.body).toEqual({ error: 'Failed to retrieve MCP servers' });
     });
   });
 
@@ -5077,7 +5094,7 @@ describe('MCP Routes', () => {
       const response = await request(app).post('/api/mcp/servers').send({ config: validConfig });
 
       expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: 'Database connection failed' });
+      expect(response.body).toEqual({ message: 'Failed to create MCP server' });
       const inspectionServerName = mockRegistryInstance.addServer.mock.calls[0][0];
       expect(MCPConnection.clearCooldown).toHaveBeenCalledWith(inspectionServerName);
     });
@@ -5321,7 +5338,7 @@ describe('MCP Routes', () => {
       const response = await request(app).post('/api/mcp/servers').send({ config: validConfig });
 
       expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: 'Config lookup failed' });
+      expect(response.body).toEqual({ message: 'Failed to create MCP server' });
       expect(mockRegistryInstance.addServer).not.toHaveBeenCalled();
     });
   });
@@ -5390,7 +5407,7 @@ describe('MCP Routes', () => {
       const response = await request(app).get('/api/mcp/servers/error-server');
 
       expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: 'Database error' });
+      expect(response.body).toEqual({ message: 'Failed to retrieve MCP server' });
     });
   });
 
@@ -5701,7 +5718,7 @@ describe('MCP Routes', () => {
         .send({ config: validConfig });
 
       expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: 'Update failed' });
+      expect(response.body).toEqual({ message: 'Failed to update MCP server' });
     });
   });
 
@@ -5777,7 +5794,7 @@ describe('MCP Routes', () => {
       const response = await request(app).delete('/api/mcp/servers/error-server');
 
       expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: 'Deletion failed' });
+      expect(response.body).toEqual({ message: 'Failed to delete MCP server' });
     });
   });
 });
