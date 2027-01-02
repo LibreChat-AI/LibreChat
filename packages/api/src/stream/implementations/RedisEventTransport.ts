@@ -836,6 +836,15 @@ export class RedisEventTransport implements IEventTransport {
     }
   }
 
+  async drainSubscription(streamId: string): Promise<void> {
+    const state = this.streams.get(streamId);
+    if (!state) return;
+    const frontier = await this.captureSubscriptionFrontier(streamId);
+    if (this.streams.get(streamId) === state && state.reorderBuffer.pending.size > 0) {
+      await this.syncReorderBuffer(streamId, frontier, true);
+    }
+  }
+
   async readSequence(streamId: string): Promise<number> {
     const parsed = parseInt((await this.publisher.get(KEYS.sequence(streamId))) ?? '', 10);
     return Number.isNaN(parsed) ? 0 : parsed;

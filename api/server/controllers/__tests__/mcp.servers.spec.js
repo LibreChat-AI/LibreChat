@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MCPServersRegistry } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
 const {
   SystemRoles,
@@ -24,6 +25,7 @@ jest.mock('~/server/services/GraphApiService', () => ({
 
 const mockRegistryInstance = {
   getServerConfig: jest.fn(),
+  getStoredServerConfig: jest.fn(),
   inspectServerUpdate: jest.fn(),
   commitDBServerUpdate: jest.fn(),
   updateServer: jest.fn(),
@@ -127,6 +129,7 @@ beforeEach(async () => {
   await User.deleteMany({});
   mockResolveAllMcpConfigs.mockReset();
   mockRegistryInstance.getServerConfig.mockReset();
+  mockRegistryInstance.getStoredServerConfig.mockReset();
   mockRegistryInstance.inspectServerUpdate.mockReset();
   mockRegistryInstance.commitDBServerUpdate.mockReset();
   mockRegistryInstance.updateServer.mockReset();
@@ -503,7 +506,7 @@ describe('DB-backed server mutation fencing', () => {
 
   it('inspects, fences, commits, fences cross-replica creations, and disconnects', async () => {
     const user = await createUser();
-    mockRegistryInstance.getServerConfig.mockResolvedValue(
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(
       createDbConfig(new mongoose.Types.ObjectId()),
     );
     mockRegistryInstance.inspectServerUpdate.mockResolvedValue(updatedConfig);
@@ -535,20 +538,14 @@ describe('DB-backed server mutation fencing', () => {
       mockMcpManager.disconnectUserConnection.mock.invocationCallOrder[0],
     );
     expect(res.status).toHaveBeenCalledWith(200);
-    /** The OBO lockdown checks the stored server, which a profile hide must not bypass. */
-    expect(mockRegistryInstance.getServerConfig).toHaveBeenCalledWith(
-      'github',
-      user.id,
-      undefined,
-      undefined,
-      { includeHidden: true },
-    );
+    /** Updating reads the stored server directly once the route authorizes the request. */
+    expect(mockRegistryInstance.getStoredServerConfig).toHaveBeenCalledWith('github');
   });
 
   it('does not fence the valid catalog when update inspection or persistence fails', async () => {
     const user = await createUser();
     const updateError = new Error('inspection failed');
-    mockRegistryInstance.getServerConfig.mockResolvedValue(
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(
       createDbConfig(new mongoose.Types.ObjectId()),
     );
     mockRegistryInstance.inspectServerUpdate.mockRejectedValue(updateError);
@@ -568,7 +565,7 @@ describe('DB-backed server mutation fencing', () => {
 
   it('does not commit an inspected update when the distributed fence fails', async () => {
     const user = await createUser();
-    mockRegistryInstance.getServerConfig.mockResolvedValue(
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(
       createDbConfig(new mongoose.Types.ObjectId()),
     );
     mockRegistryInstance.inspectServerUpdate.mockResolvedValue(updatedConfig);
@@ -592,7 +589,7 @@ describe('DB-backed server mutation fencing', () => {
     const user = await createUser();
     const existingConfig = createDbConfig(new mongoose.Types.ObjectId());
     const retainedTools = { retained: { function: { name: 'retained' } } };
-    mockRegistryInstance.getServerConfig.mockResolvedValue(existingConfig);
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(existingConfig);
     mockRegistryInstance.inspectServerUpdate.mockResolvedValue(updatedConfig);
     mockRegistryInstance.commitDBServerUpdate.mockRejectedValue(new Error('database unavailable'));
     require('~/server/services/Config').getMCPServerTools.mockResolvedValue(retainedTools);
@@ -616,7 +613,7 @@ describe('DB-backed server mutation fencing', () => {
 
   it('continues an update when only local disconnect cleanup fails', async () => {
     const user = await createUser();
-    mockRegistryInstance.getServerConfig.mockResolvedValue(
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(
       createDbConfig(new mongoose.Types.ObjectId()),
     );
     mockMcpManager.disconnectUserConnection.mockRejectedValue(new Error('dispose failed'));
@@ -638,7 +635,7 @@ describe('DB-backed server mutation fencing', () => {
 
   it('retries a transient post-commit fence failure before returning success', async () => {
     const user = await createUser();
-    mockRegistryInstance.getServerConfig.mockResolvedValue(
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(
       createDbConfig(new mongoose.Types.ObjectId()),
     );
     mockRegistryInstance.inspectServerUpdate.mockResolvedValue(updatedConfig);
@@ -664,7 +661,7 @@ describe('DB-backed server mutation fencing', () => {
 
   it('fences before deletion and fences cross-replica creations before disconnecting', async () => {
     const user = await createUser();
-    mockRegistryInstance.getServerConfig.mockResolvedValue(
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(
       createDbConfig(new mongoose.Types.ObjectId()),
     );
     mockRegistryInstance.removeServer.mockResolvedValue(undefined);
@@ -676,13 +673,7 @@ describe('DB-backed server mutation fencing', () => {
       mockMaybeUninstallOAuthMCP,
     );
 
-    expect(mockRegistryInstance.getServerConfig).toHaveBeenCalledWith(
-      'github',
-      user.id,
-      undefined,
-      undefined,
-      { includeHidden: true },
-    );
+    expect(mockRegistryInstance.getStoredServerConfig).toHaveBeenCalledWith('github');
     const { invalidateCachedTools } = require('~/server/services/Config');
     expect(invalidateCachedTools).toHaveBeenCalledWith({ userId: user.id, serverName: 'github' });
     expect(invalidateCachedTools).toHaveBeenCalledTimes(2);
@@ -723,7 +714,7 @@ describe('DB-backed server mutation fencing', () => {
       accessRoleId: AccessRoleIds.MCPSERVER_VIEWER,
       grantedBy: owner.id,
     });
-    mockRegistryInstance.getServerConfig.mockResolvedValue(createDbConfig(dbId));
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(createDbConfig(dbId));
     mockRegistryInstance.removeServer.mockResolvedValue(undefined);
     const tokenSnapshot = jest
       .spyOn(mongoose.models.Token, 'distinct')
@@ -767,7 +758,7 @@ describe('DB-backed server mutation fencing', () => {
       accessRoleId: AccessRoleIds.MCPSERVER_VIEWER,
       grantedBy: owner.id,
     });
-    mockRegistryInstance.getServerConfig.mockResolvedValue(createDbConfig(dbId));
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(createDbConfig(dbId));
     mockRegistryInstance.removeServer.mockResolvedValue(undefined);
     const res = createRes();
 
@@ -810,7 +801,7 @@ describe('DB-backed server mutation fencing', () => {
     const user = await createUser();
     const existingConfig = createDbConfig(new mongoose.Types.ObjectId());
     const retainedTools = { retained: { function: { name: 'retained' } } };
-    mockRegistryInstance.getServerConfig.mockResolvedValue(existingConfig);
+    mockRegistryInstance.getStoredServerConfig.mockResolvedValue(existingConfig);
     mockRegistryInstance.removeServer.mockRejectedValue(new Error('Deletion failed'));
     require('~/server/services/Config').getMCPServerTools.mockResolvedValue(retainedTools);
     const res = createRes();
@@ -826,5 +817,252 @@ describe('DB-backed server mutation fencing', () => {
     });
     expect(mockMcpManager.disconnectUserConnection).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(500);
+  });
+});
+
+describe('stored server lookup when a name exists in both config file and database', () => {
+  let realRegistry;
+  let inspectSpy;
+
+  beforeEach(async () => {
+    await mongoose.models.MCPServer.deleteMany({});
+    await mongoose.models.MCPName.deleteMany({});
+    realRegistry = new MCPServersRegistry(mongoose);
+    inspectSpy = jest
+      .spyOn(realRegistry, 'inspect')
+      .mockImplementation(async (_serverName, config) => ({
+        ...config,
+        requiresOAuth: config.requiresOAuth ?? false,
+      }));
+    require('~/config').getMCPServersRegistry.mockReturnValue(realRegistry);
+  });
+
+  afterEach(async () => {
+    inspectSpy?.mockRestore();
+    await realRegistry?.reset();
+    require('~/config').getMCPServersRegistry.mockReturnValue(mockRegistryInstance);
+  });
+
+  it('reads the stored server when updating a name that also exists in the config file', async () => {
+    const owner = await createUser(SystemRoles.USER);
+    const manager = await createUser(SystemRoles.USER);
+    await SystemGrant.create({
+      principalType: PrincipalType.USER,
+      principalId: new mongoose.Types.ObjectId(manager.id),
+      capability: SystemCapabilities.MANAGE_MCP_SERVERS,
+      grantedAt: new Date(),
+    });
+    const storedConfig = {
+      type: 'streamable-http',
+      url: 'https://stored.example.com/mcp',
+      title: 'Shared Server',
+      obo: { scopes: 'api://stored/read' },
+    };
+    const stored = await realRegistry.addServer('temp', storedConfig, 'DB', owner.id);
+    await realRegistry.addServer(
+      stored.serverName,
+      {
+        type: 'streamable-http',
+        url: 'https://file.example.com/mcp',
+        title: 'File Server',
+      },
+      'CACHE',
+    );
+
+    for (const caller of [owner, manager]) {
+      const rejectedRes = createRes();
+      await updateMCPServerController(
+        {
+          user: caller,
+          params: { serverName: stored.serverName },
+          body: {
+            config: {
+              type: 'streamable-http',
+              url: 'https://changed.example.com/mcp',
+              title: 'Shared Server',
+            },
+          },
+        },
+        rejectedRes,
+      );
+
+      expect(rejectedRes.status).toHaveBeenCalledWith(403);
+    }
+    const unchanged = await mongoose.models.MCPServer.findById(stored.config.dbId).lean();
+    expect(unchanged.config.url).toBe('https://stored.example.com/mcp');
+    expect(unchanged.config.obo).toEqual({ scopes: 'api://stored/read' });
+
+    const updatedRes = createRes();
+    await updateMCPServerController(
+      {
+        user: owner,
+        params: { serverName: stored.serverName },
+        body: {
+          config: {
+            ...storedConfig,
+            title: 'Updated Stored Server',
+          },
+        },
+      },
+      updatedRes,
+    );
+
+    expect(updatedRes.status).toHaveBeenCalledWith(200);
+    expect(require('~/server/services/Config').getMCPServerTools).toHaveBeenCalledWith(
+      owner.id,
+      stored.serverName,
+      expect.objectContaining({
+        source: 'user',
+        dbId: stored.config.dbId,
+        url: 'https://stored.example.com/mcp',
+      }),
+    );
+    const updated = await mongoose.models.MCPServer.findById(stored.config.dbId).lean();
+    expect(updated.config.title).toBe('Updated Stored Server');
+
+    const keyed = await realRegistry.addServer(
+      'temp',
+      {
+        type: 'streamable-http',
+        url: 'https://keyed.example.com/mcp',
+        title: 'Keyed Server',
+        apiKey: { source: 'admin', authorization_type: 'bearer', key: 'stored-admin-key' },
+      },
+      'DB',
+      owner.id,
+    );
+    inspectSpy.mockImplementation(async (_serverName, config) => {
+      if (config.apiKey?.source === 'admin' && config.apiKey.key !== 'stored-admin-key') {
+        throw new Error('Unauthorized');
+      }
+      return { ...config, requiresOAuth: config.requiresOAuth ?? false };
+    });
+    const keyedRes = createRes();
+    await updateMCPServerController(
+      {
+        user: manager,
+        params: { serverName: keyed.serverName },
+        body: {
+          config: {
+            type: 'streamable-http',
+            url: 'https://keyed.example.com/mcp',
+            title: 'Keyed Server Updated',
+            apiKey: { source: 'admin', authorization_type: 'bearer' },
+          },
+        },
+      },
+      keyedRes,
+    );
+
+    expect(keyedRes.status).toHaveBeenCalledWith(200);
+    expect(await realRegistry.getStoredServerConfig(keyed.serverName)).toMatchObject({
+      title: 'Keyed Server Updated',
+      apiKey: expect.objectContaining({ source: 'admin', key: 'stored-admin-key' }),
+    });
+  });
+
+  it('reads the stored server when deleting a name that also exists in the config file', async () => {
+    const owner = await createUser(SystemRoles.USER);
+    const viewer = await createUser(SystemRoles.USER);
+    const manager = await createUser(SystemRoles.USER);
+    await SystemGrant.create({
+      principalType: PrincipalType.USER,
+      principalId: new mongoose.Types.ObjectId(manager.id),
+      capability: SystemCapabilities.MANAGE_MCP_SERVERS,
+      grantedAt: new Date(),
+    });
+    const storedConfig = {
+      type: 'streamable-http',
+      url: 'https://stored.example.com/mcp',
+      title: 'Stored OAuth Server',
+      requiresOAuth: true,
+      oauth: {
+        client_id: 'stored-client',
+        authorization_url: 'https://stored.example.com/auth',
+        token_url: 'https://stored.example.com/token',
+      },
+    };
+    const stored = await realRegistry.addServer('temp', storedConfig, 'DB', owner.id);
+    await grantPermission({
+      principalType: PrincipalType.USER,
+      principalId: viewer.id,
+      resourceType: ResourceType.MCPSERVER,
+      resourceId: stored.config.dbId,
+      accessRoleId: AccessRoleIds.MCPSERVER_VIEWER,
+      grantedBy: owner.id,
+    });
+    await realRegistry.addServer(
+      stored.serverName,
+      {
+        type: 'streamable-http',
+        url: 'https://file.example.com/mcp',
+        title: 'File Plain Server',
+        requiresOAuth: false,
+      },
+      'CACHE',
+    );
+
+    const res = createRes();
+    await deleteMCPServerController(
+      { user: manager, params: { serverName: stored.serverName } },
+      res,
+      mockMaybeUninstallOAuthMCP,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(await mongoose.models.MCPServer.findById(stored.config.dbId)).toBeNull();
+    expect(await realRegistry.getServerConfig(stored.serverName, owner.id)).toMatchObject({
+      source: 'yaml',
+      title: 'File Plain Server',
+    });
+
+    const cacheService = require('~/server/services/Config');
+    expect(cacheService.getMCPServerTools).toHaveBeenCalledWith(
+      manager.id,
+      stored.serverName,
+      expect.objectContaining({
+        source: 'user',
+        dbId: stored.config.dbId,
+        url: 'https://stored.example.com/mcp',
+      }),
+    );
+    for (const sharedUserId of [owner.id, viewer.id]) {
+      expect(cacheService.invalidateCachedTools).toHaveBeenCalledWith({
+        userId: sharedUserId,
+        serverName: stored.serverName,
+      });
+      expect(mockMcpManager.disconnectUserConnection).toHaveBeenCalledWith(
+        sharedUserId,
+        stored.serverName,
+      );
+    }
+    for (const affectedUserId of [manager.id, owner.id, viewer.id]) {
+      expect(mockMaybeUninstallOAuthMCP).toHaveBeenCalledWith(
+        affectedUserId,
+        `mcp_${stored.serverName}`,
+        expect.any(Object),
+        expect.objectContaining({
+          source: 'user',
+          dbId: stored.config.dbId,
+          url: 'https://stored.example.com/mcp',
+          requiresOAuth: true,
+        }),
+        { strictRevocation: undefined, retainFence: undefined },
+      );
+    }
+
+    const auditEntry = await mongoose.models.AuditLog.findOne({
+      action: 'mcp_server.deleted',
+      'target.id': stored.serverName,
+    })
+      .sort({ _id: -1 })
+      .lean();
+    expect(auditEntry).toMatchObject({
+      target: {
+        type: 'mcp_server',
+        id: stored.serverName,
+        name: 'Stored OAuth Server',
+      },
+    });
   });
 });

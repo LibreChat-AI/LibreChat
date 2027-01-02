@@ -1,9 +1,56 @@
 import { useState } from 'react';
-import { Spinner } from '@librechat/client';
 import { Building2, User } from 'lucide-react';
 import { resolveAppUrl } from 'librechat-data-provider';
+import { Alert, Spinner, labelVariants } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { cn } from '~/utils';
+
+/** When the action needs its own row, reclaim the alert icon and gap below the message. */
+export const recovery =
+  'contents @max-[10rem]:-ms-7 @max-[10rem]:mt-2 @max-[10rem]:flex @max-[10rem]:justify-end @max-[10rem]:empty:hidden @max-[10rem]:*:h-auto @max-[10rem]:*:min-h-theme-button-sm @max-[10rem]:*:max-w-full @max-[10rem]:*:gap-1 @max-[10rem]:*:p-1 @max-[10rem]:*:wrap-anywhere @max-[10rem]:*:whitespace-normal';
+
+/** A warning card with its label and action on the first row, and any status or error full-width below. */
+export function Notice({
+  title,
+  text,
+  action,
+  message,
+  status,
+}: {
+  title?: ReactNode;
+  text: ReactNode;
+  action?: ReactNode;
+  message?: ReactNode;
+  status?: ReactNode;
+}) {
+  return (
+    <Alert variant="warning" className="@container">
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="min-w-28 flex-1 wrap-anywhere @max-[10rem]:min-w-0 @max-[10rem]:basis-full">
+            {title != null && <div className="font-medium">{title}</div>}
+            <span>{text}</span>
+          </div>
+          {action != null && (
+            <div className="shrink-0 empty:hidden @max-[10rem]:w-full">
+              <div className={recovery}>{action}</div>
+            </div>
+          )}
+        </div>
+        {message != null && (
+          <div role="alert" className="wrap-anywhere">
+            {message}
+          </div>
+        )}
+        {status != null && (
+          <div role="status" className="wrap-anywhere">
+            {status}
+          </div>
+        )}
+      </div>
+    </Alert>
+  );
+}
 
 /** One part of a provider's window: what it is, what it does in one line, and what is in it. */
 export function Part({
@@ -16,7 +63,7 @@ export function Part({
   /** Names the part's own actions, together with their labels. */
   id?: string;
   title: string;
-  about: string;
+  about?: string;
   action?: ReactNode;
   children: ReactNode;
 }) {
@@ -24,10 +71,17 @@ export function Part({
     <section className="flex flex-col gap-2.5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 id={id} className="text-text-primary text-sm font-medium">
+          <h3
+            id={id}
+            className={
+              about
+                ? 'text-text-primary text-sm font-medium'
+                : labelVariants({ variant: 'section' })
+            }
+          >
             {title}
           </h3>
-          <p className="text-text-secondary text-xs">{about}</p>
+          {about && <p className="text-text-secondary text-xs">{about}</p>}
         </div>
         {action}
       </div>
@@ -40,6 +94,7 @@ export function Part({
 export function Line({
   id,
   picture,
+  healthy,
   name,
   note,
   muted = false,
@@ -49,6 +104,7 @@ export function Line({
   /** Names the actions of the line, through `aria-labelledby` or `aria-describedby`. */
   id?: string;
   picture: ReactNode;
+  healthy?: boolean;
   name: ReactNode;
   note?: ReactNode;
   /** The name says what is missing rather than who is there. */
@@ -59,11 +115,26 @@ export function Line({
 }) {
   return (
     <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
-      {picture}
+      <span className="relative shrink-0">
+        {picture}
+        {healthy != null && (
+          <span
+            aria-hidden
+            className={cn(
+              'ring-surface-dialog absolute end-0 bottom-0 size-2.5 rounded-full ring-2',
+              healthy ? 'bg-status-success' : 'bg-status-warning',
+            )}
+          />
+        )}
+      </span>
       <div className="min-w-24 flex-1" role={live ? 'status' : undefined}>
         <p
           id={id}
-          className={cn('text-sm break-words', muted ? 'text-text-secondary' : 'text-text-primary')}
+          className={cn(
+            'text-sm break-words',
+            healthy != null && 'font-semibold',
+            muted ? 'text-text-secondary' : 'text-text-primary',
+          )}
         >
           {name}
         </p>
@@ -95,7 +166,7 @@ export function Picture({
     <span
       aria-hidden="true"
       className={cn(
-        'bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center overflow-hidden text-xs font-medium uppercase',
+        'bg-surface-tertiary text-text-secondary flex size-10 shrink-0 items-center justify-center overflow-hidden text-sm font-semibold uppercase',
         shape(square),
       )}
     >

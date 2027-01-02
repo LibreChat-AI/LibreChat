@@ -139,6 +139,8 @@ export interface FollowChoiceProps extends AutomationRequest {
   allowed: readonly Agents.ToolApprovalDecisionType[];
   disabled: boolean;
   onDecide: (decision: Agents.ToolApprovalDecisionType | null, access?: FollowAccess) => void;
+  /** Whether the access view has been read, so "Always allow" waits for it. */
+  onReady?: (ready: boolean) => void;
 }
 
 /** Fields the ordinary chat resume sends so the server can rebuild the paused agent. */
@@ -196,6 +198,8 @@ export interface ApprovalResumeHost {
     },
     callbacks: ApprovalResumeCallbacks,
   ) => void;
+  /** An answer failed after its chat was left. It is still there to be sent again. */
+  onUnsent?: (conversationId: string) => void;
   /** The thread the ordinary transport may patch after an ask answer. */
   readMessages: () => {
     messages: TMessage[];
@@ -209,7 +213,7 @@ export function ApprovalResumeHostProvider({
   host,
   children,
 }: {
-  host: ApprovalResumeHost;
+  host: ApprovalResumeHost | null;
   children?: ReactNode;
 }): ReactNode {
   return createElement(ApprovalResumeHostContext.Provider, { value: host }, children);

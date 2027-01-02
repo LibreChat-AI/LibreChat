@@ -52,7 +52,13 @@ export interface TurnPlan {
   /** Side-effect-free preview of update lines for token-budget estimation before folding. */
   previewLines: (message: TurnContextMessage, i: number) => string[] | undefined;
   /** Context retrieved for the message sent this turn (RAG); set before rendering it. */
-  setRetrievedContext: (rag: string | undefined, files?: readonly string[]) => void;
+  setRetrievedContext: (
+    rag: string | undefined,
+    /** Where `rag` was looked for. */
+    files?: readonly string[],
+    /** The files of earlier messages that are still there. */
+    readable?: readonly string[],
+  ) => void;
   /** First message index expected to survive SDK window pruning; updates before it are not assumed known. */
   setRetainedFrom: (index: number) => void;
   /** Entries the message sent this turn announced, once rendered; undefined when none is sent. */
@@ -409,14 +415,15 @@ export function planTurnContext({
 
   const unavailable = snapshot.toolGroups?.unavailable ?? new Set<string>();
   const { eventsFrom } = segment;
-  /** The files of the conversation that retrieval can read now. */
-  let files: ReadonlySet<string> = new Set();
+  /** The files of earlier messages that are still there. */
+  let readable: ReadonlySet<string> = new Set();
   /** What a message told, without passages of files that are not there any more. */
   const readSent = ({ contextUpdates }: TurnContextMessage): ContextEntry[] =>
     readEntries(contextUpdates)
       .filter(
         ({ key, value }) =>
-          key !== ContextPartKeys.rag || readOwned(value ?? '').owners.every((id) => files.has(id)),
+          key !== ContextPartKeys.rag ||
+          readOwned(value ?? '').owners.every((id) => readable.has(id)),
       )
       .sort((a, b) => compareContextKeys(a.key, b.key));
   let cachedToolPlan: { plan: ToolPlan | undefined } | undefined;
@@ -448,11 +455,11 @@ export function planTurnContext({
       };
       return cachedToolPlan.plan;
     },
-    setRetrievedContext: (rag, readable) => {
-      files = new Set(readable);
+    setRetrievedContext: (rag, files, earlier) => {
+      readable = new Set(earlier);
       const text = rag?.trim();
       if (text) {
-        live.set(ContextPartKeys.rag, storeOwned(text, readable));
+        live.set(ContextPartKeys.rag, storeOwned(text, files));
       } else {
         live.delete(ContextPartKeys.rag);
       }

@@ -20,7 +20,7 @@ describe('prepareImagesLocal', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-images-local-'));
     publicPath = path.join(tmpDir, 'public');
     imageOutput = path.join(tmpDir, 'images');
-    fs.mkdirSync(path.join(publicPath, 'images', 'user-1'), { recursive: true });
+    fs.mkdirSync(path.join(imageOutput, 'user-1'), { recursive: true });
   });
 
   afterEach(() => {
@@ -34,7 +34,7 @@ describe('prepareImagesLocal', () => {
 
   it('strips a cache-busting query string before encoding from disk', async () => {
     const relativePath = '/images/user-1/chart.png';
-    fs.writeFileSync(path.join(publicPath, relativePath), Buffer.from('fake-png-bytes'));
+    fs.writeFileSync(path.join(imageOutput, 'user-1', 'chart.png'), Buffer.from('fake-png-bytes'));
 
     const [updated, encoded] = await prepareImagesLocal(makeReq(), {
       file_id: 'file-1',
@@ -48,7 +48,7 @@ describe('prepareImagesLocal', () => {
 
   it('encodes a filepath without a query string', async () => {
     const relativePath = '/images/user-1/chart.png';
-    fs.writeFileSync(path.join(publicPath, relativePath), Buffer.from('plain-png-bytes'));
+    fs.writeFileSync(path.join(imageOutput, 'user-1', 'chart.png'), Buffer.from('plain-png-bytes'));
 
     const [, encoded] = await prepareImagesLocal(makeReq(), {
       file_id: 'file-2',
@@ -60,10 +60,7 @@ describe('prepareImagesLocal', () => {
 
   it('reads the file behind an encoded filepath', async () => {
     const fileName = process.platform === 'win32' ? 'chart #1 100%.png' : 'chart #1?.png';
-    fs.writeFileSync(
-      path.join(publicPath, 'images', 'user-1', fileName),
-      Buffer.from('encoded-png-bytes'),
-    );
+    fs.writeFileSync(path.join(imageOutput, 'user-1', fileName), Buffer.from('encoded-png-bytes'));
 
     const [, encoded] = await prepareImagesLocal(makeReq(), {
       file_id: 'file-3',
@@ -74,7 +71,7 @@ describe('prepareImagesLocal', () => {
   });
 
   it('reads a legacy record by its raw name, never a decoded lookalike', async () => {
-    const directory = path.join(publicPath, 'images', 'user-1');
+    const directory = path.join(imageOutput, 'user-1');
     fs.writeFileSync(path.join(directory, 'a%41.png'), Buffer.from('literal-escape'));
     fs.writeFileSync(path.join(directory, 'aA.png'), Buffer.from('lookalike'));
 
@@ -87,7 +84,7 @@ describe('prepareImagesLocal', () => {
   });
 
   it('reads a legacy record named with a literal escape of a reserved character', async () => {
-    const directory = path.join(publicPath, 'images', 'user-1');
+    const directory = path.join(imageOutput, 'user-1');
     fs.writeFileSync(path.join(directory, 'a%23.png'), Buffer.from('literal-reserved-escape'));
 
     const [, encoded] = await prepareImagesLocal(makeReq(), {
@@ -99,7 +96,7 @@ describe('prepareImagesLocal', () => {
   });
 
   it('reads a legacy record named with a literal escape of a space', async () => {
-    const directory = path.join(publicPath, 'images', 'user-1');
+    const directory = path.join(imageOutput, 'user-1');
     fs.writeFileSync(path.join(directory, 'a%20b.png'), Buffer.from('literal-space-escape'));
     fs.writeFileSync(path.join(directory, 'a b.png'), Buffer.from('spaced-lookalike'));
 

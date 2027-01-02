@@ -1,5 +1,4 @@
 import { EModelEndpoint } from 'librechat-data-provider';
-import { getEndpointTokenConfigEntry } from '@librechat/data-schemas';
 import type { TModelsConfig, TTokenConfigMap, TModelTokenomics } from 'librechat-data-provider';
 import type { TxMethods } from '@librechat/data-schemas';
 import type { EndpointTokenConfig } from '~/types';
@@ -51,54 +50,40 @@ export function buildTokenConfigMap(
       }
 
       if (includePricing) {
-        const overrideRates = getEndpointTokenConfigEntry(override, model);
-        if (overrideRates?.prompt != null && overrideRates.completion != null) {
-          tokenomics.prompt = overrideRates.prompt;
-          tokenomics.completion = overrideRates.completion;
-          /** Carry admin-configured cache rates; client falls back to the
-           *  prompt rate for whichever cache rate is absent */
-          if (overrideRates.cacheWrite != null) {
-            tokenomics.cacheWrite = overrideRates.cacheWrite;
-          }
-          if (overrideRates.cacheRead != null) {
-            tokenomics.cacheRead = overrideRates.cacheRead;
-          }
-        } else {
-          const valueKey = deps.getValueKey(model, endpoint);
-          tokenomics.prompt = deps.getMultiplier({
-            valueKey,
-            model,
-            endpoint,
-            endpointTokenConfig: override,
-            tokenType: 'prompt',
-          });
-          tokenomics.completion = deps.getMultiplier({
-            valueKey,
-            model,
-            endpoint,
-            endpointTokenConfig: override,
-            tokenType: 'completion',
-          });
-          const cacheWrite = deps.getCacheMultiplier({
-            valueKey,
-            model,
-            endpoint,
-            endpointTokenConfig: override,
-            cacheType: 'write',
-          });
-          const cacheRead = deps.getCacheMultiplier({
-            valueKey,
-            model,
-            endpoint,
-            endpointTokenConfig: override,
-            cacheType: 'read',
-          });
-          if (cacheWrite != null) {
-            tokenomics.cacheWrite = cacheWrite;
-          }
-          if (cacheRead != null) {
-            tokenomics.cacheRead = cacheRead;
-          }
+        const valueKey = deps.getValueKey(model, endpointKey);
+        tokenomics.prompt = deps.getMultiplier({
+          valueKey,
+          model,
+          endpoint: endpointKey,
+          endpointTokenConfig: override,
+          tokenType: 'prompt',
+        });
+        tokenomics.completion = deps.getMultiplier({
+          valueKey,
+          model,
+          endpoint: endpointKey,
+          endpointTokenConfig: override,
+          tokenType: 'completion',
+        });
+        const cacheWrite = deps.getCacheMultiplier({
+          valueKey,
+          model,
+          endpoint: endpointKey,
+          endpointTokenConfig: override,
+          cacheType: 'write',
+        });
+        const cacheRead = deps.getCacheMultiplier({
+          valueKey,
+          model,
+          endpoint: endpointKey,
+          endpointTokenConfig: override,
+          cacheType: 'read',
+        });
+        if (cacheWrite != null) {
+          tokenomics.cacheWrite = cacheWrite;
+        }
+        if (cacheRead != null) {
+          tokenomics.cacheRead = cacheRead;
         }
       }
 

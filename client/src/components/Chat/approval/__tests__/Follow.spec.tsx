@@ -245,7 +245,7 @@ it('does not ask again for what is allowed already, and says who shares it', asy
     expect.stringContaining('subscription=sub_1'),
   );
   await userEvent.click(button('com_ui_follow_has:2'));
-  expect(onDecide).toHaveBeenLastCalledWith('approve', 'keep');
+  expect(onDecide).toHaveBeenLastCalledWith('approve', { keep: 'r1' });
 });
 
 it('offers only what is missing, and never ends the access there is any sooner', async () => {

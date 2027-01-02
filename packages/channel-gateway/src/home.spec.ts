@@ -79,6 +79,22 @@ describe('Slack App Home view and agent picker builders', () => {
     expect(JSON.stringify(view)).toContain('https://chat.example/c/conv-1');
   });
 
+  it('uses appTitle across the unlinked App Home view', () => {
+    const view = buildAppHomeView(
+      {
+        linked: false,
+        nativeSessions: true,
+        agents: [],
+        recentThreads: [],
+      },
+      'Acme Chat',
+    );
+    const serialized = JSON.stringify(view);
+    expect(serialized).toContain('Status: Not connected to your Acme Chat account yet.');
+    expect(serialized).toContain('link your Acme Chat account');
+    expect(serialized).not.toContain('LibreChat');
+  });
+
   it('switches to a static_select dropdown when more than 8 agents are authorized', () => {
     const agents = Array.from({ length: 10 }, (_, i) => ({
       channelId: `ch-${i}`,

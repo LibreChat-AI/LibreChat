@@ -18,6 +18,7 @@ import type { FieldNamesMarkedBoolean } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import {
   composeAgentUpdatePayload,
+  agentChanges,
   persistAvatarChanges,
   isAvatarUploadOnlyDirty,
   hasPersistedDirtyFields,
@@ -412,6 +413,66 @@ describe('composeAgentUpdatePayload', () => {
         anthropic_beta: expect.arrayContaining(additionalModelRequestFields.anthropic_beta),
       });
       expect(stored.additionalModelRequestFields).toEqual(additionalModelRequestFields);
+    },
+  );
+
+  it.each(['Mistral', 'Anthropic', 'Google', 'Proxy'])(
+    'leaves settings alone on a rename and saves an explicit %s temperature edit',
+    (provider) => {
+      const form = createForm();
+      form.provider = provider;
+      const limit = provider === 'Proxy' ? 0.6 : 1;
+      const saved = {
+        ...form.model_parameters,
+        temperature: 1.5,
+        max_tokens: 4000,
+        stop: ['END'],
+        imageDetail: 'high',
+      };
+      form.model_parameters = saved;
+      form.agent = {
+        value: form.id,
+        id: form.id,
+        name: form.name,
+        description: null,
+        created_at: 0,
+        avatar: null,
+        provider,
+        model: form.model,
+        model_parameters: { ...saved, useResponsesApi: true },
+      };
+      const config = {
+        order: 0,
+        type: EModelEndpoint.custom,
+        ...(provider === 'Proxy' && {
+          provider: EModelEndpoint.anthropic as const,
+          customParams: {
+            defaultParamsEndpoint: 'openAI',
+            paramDefinitions: [{ key: 'temperature', range: { min: 0, max: limit } }],
+          },
+        }),
+      };
+      const save = () => {
+        const { payload, parameterDraft } = composeAgentUpdatePayload(
+          form,
+          form.id,
+          { endpointsConfig: { [provider]: config } },
+          { instructionsPromptChanged: false },
+        );
+        return agentChanges(payload, form.agent, parameterDraft);
+      };
+      form.name = 'Edited';
+      expect(save().model_parameters).toBeUndefined();
+      form.model_parameters.temperature = limit;
+      const edited = save().model_parameters;
+      expect(edited).toMatchObject({
+        temperature: limit,
+        topP: 1,
+        stop: ['END'],
+        imageDetail: 'high',
+        [provider === 'Mistral' ? 'maxTokens' : 'maxOutputTokens']: 4000,
+      });
+      expect(edited).not.toHaveProperty('useResponsesApi');
     },
   );
 

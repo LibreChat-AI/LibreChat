@@ -502,7 +502,7 @@ describe('BaseClient', () => {
         });
       const wholeConversationQuery = [
         { conversationId, user: 'user-1' },
-        '+privateTextTokens +trigger +providerItems +contextUpdates +contextAnchor',
+        '+privateTextTokens +trigger +providerItems +providerBlock +contextUpdates +contextAnchor',
       ];
       const messageIds = (messages) => messages.map((message) => message.messageId);
 
@@ -518,7 +518,7 @@ describe('BaseClient', () => {
         expect(filter).toMatchObject({ conversationId, user: 'user-1' });
         expect([...filter.messageId.$in].sort()).toEqual(['a1', 'a2b', 'u1', 'u2b']);
         expect(select).toBe(
-          '+privateTextTokens +trigger +providerItems +contextUpdates +contextAnchor',
+          '+privateTextTokens +trigger +providerItems +providerBlock +contextUpdates +contextAnchor',
         );
         expect(messageIds(result)).toEqual(['u1', 'a1', 'u2b', 'a2b']);
         expect(messageIds(client.onHistoryLoaded.mock.calls[0][0])).toEqual([
@@ -1858,7 +1858,7 @@ describe('BaseClient', () => {
 
       expect(getMessages).toHaveBeenCalledWith(
         { conversationId, user },
-        '+privateTextTokens +trigger +providerItems +contextUpdates +contextAnchor',
+        '+privateTextTokens +trigger +providerItems +providerBlock +contextUpdates +contextAnchor',
       );
       expect(chatMessages).toHaveLength(1);
       expect(chatMessages[0].text).toBe('Hello');
@@ -1981,6 +1981,7 @@ describe('BaseClient', () => {
         opts.conversationId,
         opts.parentMessageId,
         undefined,
+        opts.isEdited,
       );
     });
 

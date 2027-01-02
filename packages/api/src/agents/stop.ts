@@ -1,3 +1,4 @@
+import { v5 as uuidv5 } from 'uuid';
 import { ContentTypes } from 'librechat-data-provider';
 import { logger, bindGenerationWrites, withGenerationWrites } from '@librechat/data-schemas';
 import type {
@@ -7,14 +8,19 @@ import type {
   TriggerRuns,
 } from '@librechat/data-schemas';
 import type { TAgentsEndpoint, TMessageContentParts, TPendingSteer } from 'librechat-data-provider';
+import type {
+  AbortResult,
+  GenerationProtocolVersion,
+  IdempotencyClaimValue,
+  SerializableJobData,
+} from '~/stream/interfaces/IJobStore';
 import type { captureAgentCheckpointGeneration, deleteAgentCheckpoint } from './checkpointer';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
-import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { ConversationWriteContext } from '~/conversations/save';
-import type { AbortResult } from '~/stream/interfaces/IJobStore';
 import type { AssistantConfig } from '~/protection/assistant';
 import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
+import type { AgentStartupTelemetry } from './startup';
 import type { cancelPausedA2ATasks } from './a2a/run';
 import type { GenerationJob } from '~/types/stream';
 import type { Settle } from './authority/subject';
@@ -25,6 +31,7 @@ import { saveAbortedUserMessage } from '~/protection/private/submission';
 import { authorizeAssistantPersistence } from '~/protection/assistant';
 import { generationWriteEpoch } from '~/stream/internal/providerLease';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
+import { abortTargetId, backgroundChildJobRefusal } from './guard';
 import { announceStoppedReply } from '~/conversations/announce';
 import { restoreExecutionContext } from './authority/context';
 import { resolveAbortedTurnPersistence } from './compaction';
@@ -126,6 +133,186 @@ export type StopGenerationResult =
       };
     }
   | { ok: false; error: { code: 'already_settled'; terminalStatus?: string } };
+
+export const NEW_CONVERSATION_IDEMPOTENCY_NAMESPACE = 'd7f2518c-94b8-4fe8-97ad-2d4bdb2c9f43';
+const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
+
+export const isValidClientRequestId = (value: unknown): value is string =>
+  typeof value === 'string' && CLIENT_REQUEST_ID_PATTERN.test(value);
+
+/** Deterministic RFC 4122 UUID v5 matching the start controller's new-chat id derivation. */
+export function deriveNewConversationId(userId: string, clientRequestId: string): string {
+  return uuidv5(`${userId}:${clientRequestId}`, NEW_CONVERSATION_IDEMPOTENCY_NAMESPACE);
+}
+
+/** A missing job with a started claim normally means completion. A recovery fence
+ * on a new chat instead means Stop prevented the start. */
+export function cancelledStart(
+  isNewConvo: boolean,
+  claim: IdempotencyClaimValue,
+  telemetry?: AgentStartupTelemetry,
+): StopResponse | undefined {
+  if (!isNewConvo || claim.recoveryFence !== true) return;
+  telemetry?.end('deduplicated');
+  return {
+    status: 409,
+    body: { code: 'GENERATION_CANCELLED', error: 'Generation was cancelled before starting.' },
+  };
+}
+
+type AbortTarget =
+  | {
+      kind: 'target';
+      jobStreamId: string | null;
+      job: GenerationJob | null;
+      generationCreatedAt?: number;
+    }
+  | {
+      kind: 'response';
+      status: number;
+      headers: Record<string, string>;
+      body: StopResponse['body'];
+    };
+
+function isAbortBody(body: unknown): body is Record<string, unknown> {
+  return body != null && typeof body === 'object' && !Array.isArray(body);
+}
+
+/** Resolve the abort before negotiating a live job's protocol. Early answers
+ * always use the request protocol, including refusals of a foreign job. */
+export async function resolveAbortTarget(
+  { body, user, protocol }: { body: unknown; user: StopUser; protocol: GenerationProtocolVersion },
+  jobs: Pick<
+    typeof GenerationJobManager,
+    'getJob' | 'getActiveJobIdsForUser' | 'fenceGenerationClaimForRecovery'
+  >,
+): Promise<AbortTarget> {
+  const respond = ({ status, body, retryAfter }: StopResponse): AbortTarget => ({
+    kind: 'response',
+    status,
+    headers: {
+      ...(retryAfter && { 'Retry-After': retryAfter }),
+      'x-librechat-generation-protocol': String(protocol),
+    },
+    body,
+  });
+  const refuse = (status: number, code: string) =>
+    respond({ status, body: { code, generationProtocolVersion: protocol } });
+  if (!isAbortBody(body)) return refuse(400, 'INVALID_ABORT_TARGET');
+  const { streamId, conversationId, abortKey, generationCreatedAt, clientRequestId } = body;
+  logger.debug('[AgentStream] Abort request', {
+    conversationId,
+    hasStreamId: typeof streamId === 'string' && streamId.length > 0,
+    hasAbortKey: typeof abortKey === 'string' && abortKey.length > 0,
+    hasClientRequestId: typeof clientRequestId === 'string' && clientRequestId.length > 0,
+  });
+  for (const value of [streamId, conversationId, abortKey]) {
+    if (value != null && (typeof value !== 'string' || value.length === 0 || value.length > 512)) {
+      return refuse(400, 'INVALID_ABORT_TARGET');
+    }
+  }
+  if (clientRequestId != null && !isValidClientRequestId(clientRequestId)) {
+    return refuse(400, 'INVALID_ABORT_TARGET');
+  }
+  if (
+    generationCreatedAt != null &&
+    (typeof generationCreatedAt !== 'number' ||
+      !Number.isSafeInteger(generationCreatedAt) ||
+      generationCreatedAt < 0)
+  ) {
+    return refuse(400, 'INVALID_GENERATION_IDENTITY');
+  }
+
+  const target = (jobStreamId: string | null, job?: GenerationJob): AbortTarget => ({
+    kind: 'target',
+    jobStreamId,
+    job: job ?? null,
+    generationCreatedAt: generationCreatedAt ?? undefined,
+  });
+  const concrete = abortTargetId(body);
+  if (concrete) return target(concrete, await jobs.getJob(concrete));
+  if (clientRequestId != null) {
+    const resolved = await resolveNewChatAbortTarget(
+      { user, clientRequestId, protocol, legacy: protocol < 2 },
+      jobs,
+    );
+    return resolved.kind === 'response'
+      ? respond(resolved.response)
+      : target(resolved.streamId, resolved.job);
+  }
+  // An unknown concrete id or an empty request must never scan other chats.
+  if (streamId !== 'new' && conversationId !== 'new') return target(null);
+  const found = await findNewChatRun(
+    { user, generationCreatedAt: generationCreatedAt ?? undefined },
+    jobs,
+  );
+  if (!found.ok) return refuse(409, 'AMBIGUOUS_ACTIVE_RUN');
+  return target(found.value?.streamId ?? null, found.value?.job);
+}
+
+export type NewChatAbortTargetResult =
+  | { kind: 'job'; streamId: string; job: GenerationJob }
+  | { kind: 'response'; response: StopResponse };
+
+/** Resolves a new-chat abort by `clientRequestId` without scanning other active chats. */
+export async function resolveNewChatAbortTarget(
+  {
+    user,
+    clientRequestId,
+    protocol,
+    legacy,
+  }: { user: StopUser; clientRequestId: string; protocol: number; legacy: boolean },
+  jobs: Pick<typeof GenerationJobManager, 'getJob' | 'fenceGenerationClaimForRecovery'>,
+): Promise<NewChatAbortTargetResult> {
+  const streamId = deriveNewConversationId(user.id, clientRequestId);
+  const reply = (status: number, body: Record<string, unknown>): NewChatAbortTargetResult => ({
+    kind: 'response',
+    response: { status, body: { ...body, generationProtocolVersion: protocol } },
+  });
+  const inspect = (job: GenerationJob): NewChatAbortTargetResult => {
+    if (!canStopGeneration(job, user)) return reply(403, { error: 'Unauthorized' });
+    const jobRequestId = job.metadata?.idempotencyClientRequestId;
+    if (jobRequestId != null && jobRequestId !== clientRequestId) {
+      return reply(404, { error: 'Job not found', streamId });
+    }
+    const refusal = backgroundChildJobRefusal(job);
+    return refusal != null
+      ? { kind: 'response', response: refusal }
+      : { kind: 'job', streamId, job };
+  };
+
+  const existing = await jobs.getJob(streamId);
+  if (existing != null) return inspect(existing);
+
+  let fenced: 'fenced' | 'started' | 'unavailable';
+  try {
+    fenced = await jobs.fenceGenerationClaimForRecovery(
+      user.id,
+      clientRequestId,
+      streamId,
+      streamId,
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /Mismatched .*generation idempotency claim/i.test(error.message)
+    ) {
+      return reply(404, { error: 'Job not found', streamId });
+    }
+    throw error;
+  }
+  if (fenced === 'fenced') return reply(200, { success: true, fenced: true });
+  const live = await jobs.getJob(streamId);
+  if (live != null) return inspect(live);
+  const outcome: StopGenerationResult =
+    fenced === 'started'
+      ? { ok: false, error: { code: 'already_settled' } }
+      : { ok: false, error: { code: 'stop_in_progress' } };
+  return {
+    kind: 'response',
+    response: toStopResponse(outcome, { streamId, protocol, legacy }),
+  };
+}
 
 /** Untenanted jobs (pre-multi-tenancy) stay stoppable when the user id matches. */
 export function canStopGeneration(job: Pick<GenerationJob, 'metadata'>, user: StopUser): boolean {
@@ -770,6 +957,7 @@ async function persistStoppedTurn(
       );
       const persistedResponse = await deps.messages.saveMessage(messageContext, responseMessage, {
         context: `${CONTEXT} - abort endpoint`,
+        providerBlock: jobData.providerBlock,
         requireParent: plan.requireParent,
       });
       if (!persistedResponse) {

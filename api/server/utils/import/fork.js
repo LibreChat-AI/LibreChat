@@ -68,7 +68,7 @@ function cloneMessagesWithTimestamps(
       delete clonedMessage.subagentTranscript;
     }
 
-    saveCopiedMessage(importBatchBuilder, source, clonedMessage, nativeCopy);
+    saveCopiedMessage(importBatchBuilder, source, clonedMessage, nativeCopy, idMapping);
   }
 
   return idMapping;
@@ -320,7 +320,7 @@ async function duplicateConversation({
       user: userId,
       conversationId,
     },
-    '+privateTextTokens',
+    '+privateTextTokens +providerBlock',
   );
 
   const importBatchBuilder =

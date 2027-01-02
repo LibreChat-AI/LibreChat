@@ -186,7 +186,13 @@ async function readPinnedContext({
     }
   }
   assertPinnedMemoryUpdatesAllowed(req, memoryUpdates, onTraversalFailure);
-  const toolGroupsPromise = sampleToolGroups(agent, resolveMCPConfig, readers, req.user);
+  const toolGroupsPromise = sampleToolGroups(
+    agent,
+    resolveMCPConfig,
+    readers,
+    req.user,
+    req.config,
+  );
   void toolGroupsPromise.catch(() => {});
   let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
   try {
@@ -228,14 +234,17 @@ async function readPinnedContext({
     db.getRoleByName,
   );
   /** The project was compared before the run was claimed, and files are looked up again later. */
-  const live = collectLiveContext(createSendSnapshot({ agent, req }));
+  const live = collectLiveContext(createSendSnapshot({ agent, req, toolGroups: groups }));
   const isSkills = ({ key }: ContextEntry) => key === ContextPartKeys.skills;
-  const tellsOfGone = (told: ContextEntry[]) => findGone(told.filter(isSkills), live).size > 0;
+  const isKept = (entry: ContextEntry) => isSkills(entry) || isToolGroupKey(entry.key);
   /** As with memory: the checkpointed messages cannot be changed any more. */
-  if (tellsOfGone(updates) || (groups && findHiddenGroups(updates, groups).length > 0)) {
+  if (
+    findGone(updates.filter(isKept), live).size > 0 ||
+    (groups && findHiddenGroups(updates, groups).length > 0)
+  ) {
     throw new Error('Access to something this run was told of was revoked while it was paused');
   }
-  if (tellsOfGone(entries)) {
+  if (findGone(entries.filter(isSkills), live).size > 0) {
     withheld.add(ContextPartKeys.skills);
   }
   const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);

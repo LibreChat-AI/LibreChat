@@ -87,6 +87,14 @@ export interface StreamStatusResponse {
   unrecoveredSteers?: TPendingSteer[];
 }
 
+/** An inactive read can name the last run only in its terminal receipt. */
+export function isOlderStatus(status: StreamStatusResponse, epoch?: number | null): boolean {
+  const reported = status.active
+    ? status.createdAt
+    : (status.terminalOutcome?.createdAt ?? status.createdAt);
+  return epoch != null && reported != null && reported < epoch;
+}
+
 /** Reads a conversation's generation status. */
 export type FetchStreamStatus = (conversationId: string) => Promise<StreamStatusResponse>;
 

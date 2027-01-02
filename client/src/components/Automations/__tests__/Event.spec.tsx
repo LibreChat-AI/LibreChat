@@ -5,11 +5,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ConnectionChoice, RunGrantView, Subscription } from 'librechat-data-provider';
+import { leaveGuardAtom, leaveForProvider } from '~/components/Workspace/Page/guard';
 import Event from '../Event';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
-  useAuthContext: () => ({ isAuthenticated: true }),
+  useAuthContext: () => ({ isAuthenticated: true, user: { id: 'user-1' } }),
   useHasAccess: () => true,
   useClockFormat: () => true,
 }));
@@ -43,6 +44,9 @@ jest.mock('librechat-data-provider', () => ({
     ...jest.requireActual('librechat-data-provider').dataService,
     getAgentEventSubscriptions: jest.fn(),
     getAgentEventConnections: jest.fn(),
+    getAgentEventSubscriptionWatches: async () => ({ watches: [] }),
+    getIntegrations: async () => ({ accounts: [], providers: [] }),
+    getAgentEventSetupConnections: async () => ({ connections: [] }),
     getAgentEventSubscriptionGrant: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),
     getAgentEventSubscriptionReceipt: jest.fn(),
@@ -79,6 +83,8 @@ const linearSub: Subscription = {
 describe('Event full-page route', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    sessionStorage.clear();
+    history.replaceState(null, '', location.pathname);
     service.getAgentEventSubscriptions.mockResolvedValue({
       subscriptions: [linearSub],
       rules: 10,
@@ -103,26 +109,57 @@ describe('Event full-page route', () => {
     service.getAgentEventSubscriptionReceipt.mockResolvedValue({ status: 'pending' });
   });
 
-  function renderRunPage(subscription: Subscription, manualRuns = true) {
+  function renderRunPage(
+    subscription: Subscription,
+    manualRuns = true,
+    connection = linearConnection,
+  ) {
     service.getAgentEventSubscriptions.mockResolvedValue({
       subscriptions: [subscription],
       manualRuns,
     });
-    service.getAgentEventConnections.mockResolvedValue({ connections: [linearConnection] });
+    service.getAgentEventConnections.mockResolvedValue({ connections: [connection] });
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
       logger: { log: () => {}, warn: () => {}, error: () => {} },
     });
-    return render(
+    const store = createStore();
+    const view = render(
       <QueryClientProvider client={client}>
-        <JotaiProvider store={createStore()}>
+        <JotaiProvider store={store}>
           <MemoryRouter>
             <Event id={subscription.id} onLeave={jest.fn()} />
           </MemoryRouter>
         </JotaiProvider>
       </QueryClientProvider>,
     );
+    return {
+      ...view,
+      guard: () => store.get(leaveGuardAtom),
+      connect: () => act(() => leaveForProvider('#install', store.get(leaveGuardAtom))),
+    };
   }
+
+  it('asks with the leave dialog on a provider trip when dirty, and keeps nothing in storage', async () => {
+    const page = renderRunPage(linearSub);
+    const prompt = await screen.findByDisplayValue(linearSub.prompt);
+    expect(page.guard()).toBeNull();
+
+    fireEvent.change(prompt, { target: { value: 'Unfinished instructions' } });
+    page.connect();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_keep' }),
+    );
+    expect(prompt).toHaveValue('Unfinished instructions');
+    expect(sessionStorage.length).toBe(0);
+
+    page.connect();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_discard' }),
+    );
+    expect(window.dispatchEvent(new window.Event('beforeunload', { cancelable: true }))).toBe(true);
+    expect(sessionStorage.length).toBe(0);
+  });
 
   it.each([
     ['opt-in is off', linearSub, false],
@@ -545,5 +582,127 @@ describe('Event full-page route', () => {
       await waitFor(() => expect(service.getAgentEventSubscriptionGrant).toHaveBeenCalled());
       expect(screen.queryByText('com_ui_events_needs_grant')).not.toBeInTheDocument();
     });
+  });
+
+  it('keeps focus when replacing the only saved filter', async () => {
+    renderRunPage({ ...linearSub, actors: 'write', filters: { teams: ['Design'] } });
+    const field = await screen.findByDisplayValue('Design');
+    await userEvent.clear(field);
+    expect(field).toHaveFocus();
+    await userEvent.keyboard('Support');
+    expect(field).toHaveValue('Support');
+  });
+
+  it('saves an agent follow on a token without a repository filter', async () => {
+    const sub: Subscription = {
+      ...linearSub,
+      connection: 'token',
+      events: ['github.issues.closed'],
+      madeBy: 'agent',
+      group: { by: 'item', only: true },
+      watch: true,
+    };
+    const prompt = 'Summarize the fix';
+    service.updateAgentEventSubscription.mockResolvedValue({ ...sub, prompt, revision: 2 });
+    renderRunPage(sub, false, {
+      id: 'token',
+      kind: 'github_token',
+      provider: 'github',
+      account: 'sam',
+      status: 'active',
+      shape: SUBSCRIPTION_SHAPES.github,
+    });
+    const input = await screen.findByDisplayValue(sub.prompt);
+    fireEvent.change(input, { target: { value: prompt } });
+    const save = screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(
+        sub.id,
+        expect.objectContaining({ prompt }),
+      ),
+    );
+  });
+
+  it('validates repositories into chips, blocks Save on bad text, and handles paste and Ctrl+S', async () => {
+    const githubConnection: ConnectionChoice = {
+      id: 'conn-gh',
+      provider: 'github',
+      account: 'acme',
+      status: 'active',
+      shape: SUBSCRIPTION_SHAPES.github,
+    };
+    const githubSub: Subscription = {
+      ...linearSub,
+      id: 'sub-gh',
+      connection: 'conn-gh',
+      events: ['github.pull_request_review.submitted'],
+      filters: { repositories: ['odd saved value', 'spoke-workshop/booking'] },
+    };
+    service.updateAgentEventSubscription.mockResolvedValue({ ...githubSub, revision: 2 });
+    renderRunPage(githubSub, false, githubConnection);
+
+    const input = await screen.findByLabelText('com_ui_events_filter_repositories');
+    const saveButton = () => screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+
+    // Already saved odd values stay visible and removable.
+    expect(screen.getByText('odd saved value')).toBeVisible();
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_trigger_remove' })[0]);
+    expect(screen.queryByText('odd saved value')).not.toBeInTheDocument();
+
+    // Bad text stays in the field with error tied via aria-describedby and blocks Save and Ctrl+S.
+    fireEvent.change(input, { target: { value: 'not-a-repo' } });
+    expect(saveButton()).toBeDisabled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input).toHaveValue('not-a-repo');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    const errorId = input.getAttribute('aria-describedby')?.split(' ')[0];
+    expect(errorId && document.getElementById(errorId)).toHaveTextContent(
+      'com_ui_trigger_repo_invalid',
+    );
+    fireEvent.keyDown(input, { key: 's', ctrlKey: true });
+    expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
+
+    // Pasting mixed values turns valid addresses into chips and keeps invalid ones.
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: () =>
+          'https://www.github.com/acme/one/pull/12, bad-two git@github.com:acme/two.git',
+      },
+    });
+    expect(screen.getByText('acme/one')).toBeVisible();
+    expect(screen.getByText('acme/two')).toBeVisible();
+    expect(input).toHaveValue('bad-two');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(saveButton()).toBeDisabled();
+
+    // Space and comma commit valid entries; clearing invalid text restores Save.
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.change(input, { target: { value: 'acme/three ' } });
+    expect(screen.getByText('acme/three')).toBeVisible();
+    expect(input).toHaveValue('');
+    fireEvent.change(input, { target: { value: 'acme/four,' } });
+    expect(screen.getByText('acme/four')).toBeVisible();
+
+    // Ctrl+S with valid uncommitted text commits it and saves immediately.
+    fireEvent.change(input, { target: { value: 'acme/*' } });
+    fireEvent.keyDown(input, { key: 's', ctrlKey: true });
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-gh', {
+        filters: {
+          repositories: [
+            'spoke-workshop/booking',
+            'acme/one',
+            'acme/two',
+            'acme/three',
+            'acme/four',
+            'acme/*',
+          ],
+        },
+        expectedRevision: 1,
+      }),
+    );
   });
 });

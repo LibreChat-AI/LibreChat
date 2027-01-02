@@ -1250,3 +1250,52 @@ describe('Slack provenance on advance', () => {
     expect(marks).toEqual(marked ? [run.runId] : []);
   });
 });
+
+describe('task cards on advance', () => {
+  const card = { id: 'handoff', name: 'Writer', status: 'complete' as const };
+
+  it.each([
+    ['while the asking person keeps the link', true, 200],
+    ['never after the link is gone while names are read', false, 403],
+  ] as const)('shows the answer and its cards %s', async (_name, stays, expected) => {
+    const run = failedRun({ state: 'executing', snapshot: undefined, leaseOwner: 'worker-1' });
+    let linked = true;
+    const handlers = createChannelRunHandlers({
+      storage: {
+        read: async () => run,
+        prepareExecution: async () => run,
+        saveSnapshot: async (...args: Parameters<ChannelRunStorage['saveSnapshot']>) => ({
+          ...run,
+          snapshot: args[2],
+        }),
+      } as unknown as ChannelRunStorage,
+      guard: (handler) => (req, res, next) => {
+        Promise.resolve(
+          handler(req, res, channel, channelConfigSchema.parse({ enabled: true })),
+        ).catch(next);
+      },
+      resolvePrincipal: async () => (linked ? principal : null),
+      advance: async () => ({
+        snapshot: { status: 'completed', text: 'Private answer', elapsedMs: 5 },
+        tasks: async () => {
+          linked = stays;
+          return [card];
+        },
+      }),
+      retireForAuthorityLoss: async () => 'stopped',
+      stampProvenance: async () => undefined,
+      now: () => 5000,
+    });
+    const app = express();
+    app.use(express.json());
+    app.post('/runs/:runId/advance', handlers.advance);
+
+    const { body } = await request(app)
+      .post(`/runs/${run.runId}/advance`)
+      .send({ fence: { runId: run.runId, owner: 'worker-1', epoch: 1 } })
+      .expect(expected);
+
+    if (stays) expect(body.tasks).toEqual([card]);
+    else expect(body).toEqual({ error: 'channel_authority_changed' });
+  });
+});

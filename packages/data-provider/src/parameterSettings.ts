@@ -1291,6 +1291,19 @@ export const agentParamSettings: Record<string, SettingsConfiguration | undefine
   return acc;
 }, {});
 
+/** Only the agent builder uses this profile. It is not a chat defaultParamsEndpoint. */
+export const mistralAgentSettings: SettingsConfiguration = [
+  librechat.maxContextTokens,
+  bedrock.maxTokens,
+  mistral.temperature,
+  mistral.topP,
+  baseDefinitions.stop,
+  librechat.resendFiles,
+  librechat.imageDetail,
+  openAIParams.disableStreaming,
+  librechat.fileTokenLimit,
+];
+
 export const reasoningSettingKeys = [
   'reasoning_effort',
   'effort',

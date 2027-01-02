@@ -42,7 +42,7 @@
       "id": "public-sign-in",
       "property": "allow_without_anonymous_flag_is_authenticated",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "return reader || isEnabled(",
+      "find": "return signedIn || isEnabled(",
       "replace": "return true || isEnabled(",
       "test": "sharedLink"
     },
@@ -50,8 +50,8 @@
       "id": "private-sign-in",
       "property": "anonymous_private_is_unauthenticated",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "if (!reader || !userId) {",
-      "replace": "if (false) {",
+      "find": "return signedIn && hasGrant(PermissionBits.VIEW);",
+      "replace": "return !signedIn || hasGrant(PermissionBits.VIEW);",
       "test": "sharedLink"
     },
     {
@@ -66,8 +66,8 @@
       "id": "private-deny",
       "property": "private_allow_has_grant",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "return hasAccess ? {",
-      "replace": "return true ? {",
+      "find": "return signedIn && hasGrant(PermissionBits.VIEW);",
+      "replace": "return signedIn;",
       "test": "sharedLink"
     },
     {

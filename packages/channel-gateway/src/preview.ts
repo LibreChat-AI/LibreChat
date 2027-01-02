@@ -65,7 +65,7 @@ export function previewRefusal(error: unknown): PreviewStartFailure {
 /** Sanitizes a live tool name for Slack task cards and status text, preventing mention injection. */
 export function formatTaskTitle(rawName: string): string {
   const cleaned = rawName
-    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/(?:(?!\u200D)[\p{Cc}\p{Cf}])+/gu, ' ')
     .replace(/\s+/g, ' ')
     .replace(/<(?=[@!#])/g, '<\u200B')
     .trim();
@@ -74,25 +74,29 @@ export function formatTaskTitle(rawName: string): string {
   return `${points.slice(0, 79).join('').trimEnd()}…`;
 }
 
+interface SentTask {
+  id: string;
+  title: string;
+  status: ChannelRunTaskStatus;
+}
+
 /** Projects only new or changed tool steps into Slack native `task_update` / `plan_update` chunks. */
 export function buildTaskChunks(
   tasks: readonly ChannelRunLiveTask[],
-  sentTasks: ReadonlyMap<string, ChannelRunTaskStatus>,
+  sentTasks: ReadonlyMap<string, SentTask>,
   mode: 'timeline' | 'plan',
   planAnnounced: boolean,
 ): {
   chunks: SlackStreamChunk[];
   planAdded: boolean;
-  updates: Array<{ id: string; title: string; status: ChannelRunTaskStatus }>;
+  updates: SentTask[];
 } {
-  const updates: Array<{ id: string; title: string; status: ChannelRunTaskStatus }> = [];
+  const updates: SentTask[] = [];
   for (const task of tasks) {
-    if (sentTasks.get(task.id) === task.status) continue;
-    updates.push({
-      id: task.id,
-      title: formatTaskTitle(task.name),
-      status: task.status,
-    });
+    const sent = sentTasks.get(task.id);
+    const title = formatTaskTitle(task.name);
+    if (sent?.status === task.status && sent.title === title) continue;
+    updates.push({ id: task.id, title, status: task.status });
   }
   if (!updates.length) return { chunks: [], planAdded: false, updates: [] };
   const chunks: SlackStreamChunk[] = [];
@@ -123,8 +127,8 @@ export interface PreviewStream {
   closed: boolean;
   /** Active Slack task display mode for this stream, if started with task/plan chunks. */
   taskDisplayMode?: 'timeline' | 'plan';
-  /** Last confirmed task status sent to this stream, keyed by task id. */
-  tasks?: Map<string, ChannelRunTaskStatus>;
+  /** Last confirmed task title and status sent to this stream, keyed by task id. */
+  tasks?: Map<string, SentTask>;
   /** Whether an initial `plan_update` chunk was already sent on this stream. */
   planAnnounced?: boolean;
   /** Terminal tool-call outcomes reported when the response finished, before planning overwrites the view. */

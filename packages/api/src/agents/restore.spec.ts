@@ -23,6 +23,8 @@ import {
   planAgentActionUpdate,
 } from '~/actions/update';
 import { createAgentPictures } from '~/storage/replaced';
+import { authorizeAgentTools } from './authorizeTools';
+import { filterAdminTools } from '~/tools/filter';
 
 const mcpTool = (serverName: string): string => `search${Constants.mcp_delimiter}${serverName}`;
 
@@ -116,6 +118,25 @@ describe('authorizeAgentRestore', () => {
     dbId: `server-${serverName}`,
   });
   const noPermissions = (): Promise<Map<string, number>> => Promise.resolve(new Map());
+
+  it('keeps admin-hidden tools from the selected version, including ones no longer on the agent', async () => {
+    const config = { filteredTools: ['GoogleSearch.js', 'calculator', 'removed'] };
+    const plan = await authorizeAgentRestore({
+      ...noFiles,
+      config,
+      agent: { _id: agentId, tools: ['calculator'] },
+      versionTools: ['google', 'removed', 'open_weather'],
+      getPermissions: noPermissions,
+      authorizeTools: (request) =>
+        authorizeAgentTools(
+          { ...request, userId: noFiles.userId, availableTools: { open_weather: {} } },
+          { getAllServerConfigs: async () => ({}), canUseServers: async () => false },
+        ),
+    });
+    expect(plan.tools).toEqual(['google', 'open_weather']);
+    expect(filterAdminTools(plan.tools, config).allowed).toEqual(['open_weather']);
+    expect(filterAdminTools(plan.tools, {}).allowed).toEqual(['google', 'open_weather']);
+  });
 
   /** Approves every tool, routing each MCP tool through the restore gate. */
   const authorizeThroughGate =

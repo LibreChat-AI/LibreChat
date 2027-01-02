@@ -11,7 +11,12 @@ import {
   forkAgentEventCheckpoint,
   getAgentCheckpointer,
 } from '../checkpointer';
-import { cancelAgentEventActor, executeAgentEventActor, resumeAgentEventActor } from './actor';
+import {
+  cancelAgentEventActor,
+  executeAgentEventActor,
+  resumeAgentEventActor,
+  readReusableActorContext,
+} from './actor';
 import { createAgentEventActionRecorder, findAgentEventAppliedAction } from './outcome';
 import { checkpointOwnerNamespacePrefix } from '../../stream/checkpoints';
 import { createAgentContextFingerprint } from '../compatibility';
@@ -670,10 +675,11 @@ describe('event actor host adapter', () => {
     });
   });
 
-  it('cold-starts once, then forks and warm-continues only the next event', async () => {
+  it('continues from the previous event except immediately after a block', async () => {
     const dependencies = deps();
     const invocations: Array<{ continuation: string; checkpointId?: string }> = [];
-    const run = async (invocationId: string) =>
+    const fingerprint = createAgentContextFingerprint({ agents: [{ id: 'agent-1', version: 2 }] });
+    const run = async (invocationId: string, blocked = false) =>
       executeAgentEventActor(
         {
           user: 'user-1',
@@ -681,6 +687,12 @@ describe('event actor host adapter', () => {
           invocationId,
           event: { id: invocationId, type: 'turn' },
           signal: new AbortController().signal,
+          contextFingerprint: fingerprint,
+          readResultContext: () =>
+            readReusableActorContext({
+              truncationSink: blocked ? { intervention: 'input' } : {},
+              getEventActorContext: async () => ({ fingerprint, skillManifest: [] }),
+            }),
           legacyTurnStaleMs: 60_000,
           invoke: async (context) => {
             invocations.push({
@@ -695,7 +707,7 @@ describe('event actor host adapter', () => {
       );
 
     const first = await run('event-1');
-    const second = await run('event-2');
+    const second = await run('event-2', true);
 
     expect(first).toMatchObject({ value: 'response-event-1', execution: { status: 'applied' } });
     expect(second).toMatchObject({ value: 'response-event-2', execution: { status: 'applied' } });
@@ -712,6 +724,9 @@ describe('event actor host adapter', () => {
       checkpointOwnerNamespacePrefix('user-1'),
     );
     expect(state).toMatchObject({ generation: 2, checkpoint: { checkpointId: 'checkpoint-2' } });
+    await run('event-3');
+    await run('event-4');
+    expect(invocations.slice(2).map((step) => step.continuation)).toEqual(['cold', 'warm']);
   });
 
   it('rebuilds on a missing or changed context fingerprint and stamps the new head', async () => {

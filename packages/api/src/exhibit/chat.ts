@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import { tenantStorage } from '@librechat/data-schemas';
-import { Permissions, PermissionTypes, EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
+import {
+  ResourceType,
+  PermissionBits,
+  Permissions,
+  PermissionTypes,
+  EXHIBITS_CONFIG_KEY,
+} from 'librechat-data-provider';
 import type {
+  TArtifactExposure,
   TArtifactKind,
   TChatArtifacts,
   TArtifactError,
@@ -22,13 +29,13 @@ import type { GetAppConfigOptions } from '~/app/service';
 import type { ChatGrant, ViewLinks } from './origin';
 import type { ViewerDeps } from './origin/viewer';
 import type { ServerRequest } from '~/types/http';
+import { arePublicLinksOn, createFindPublisher, publicLinkLimitsOf } from './public';
 import { createViewerAccess, credentialsOf } from './origin/viewer';
-import { arePublicLinksOn, createFindPublisher } from './public';
+import { canReadChat, readerOf } from '~/shared-links/access';
 import { isSharedLinksEnabled } from '~/shared-links/config';
 import { resolveStrictAppConfig } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { embedSettingsOf } from './embed/settings';
-import { readerOf } from '~/shared-links/access';
 
 /** What someone who may read a shared chat sees of an artifact in it. */
 export interface ChatArtifact {
@@ -51,7 +58,16 @@ export type OpenChatArtifact = (
 
 export interface ChatArtifactDeps {
   db: ViewerDeps['db'] &
-    Pick<AllMethods, 'getArtifacts' | 'getSharedLink' | 'getArtifactVersion' | 'getShownArtifacts'>;
+    Pick<
+      AllMethods,
+      | 'getArtifactChats'
+      | 'findPublicResourceIds'
+      | 'findSharedResourceIds'
+      | 'getArtifacts'
+      | 'getSharedLink'
+      | 'getArtifactVersion'
+      | 'getShownArtifacts'
+    >;
   check: CheckArtifactAccess;
   filter: FilterArtifactAccess;
   rules: SharedLinkRules;
@@ -82,6 +98,7 @@ export interface ChatArtifacts {
     sharer: { id?: string; tenantId?: string },
     reader: { isSignedIn: boolean },
   ) => Promise<boolean>;
+  waiting: (artifact: LeanArtifact, config: AppConfig) => Promise<TArtifactExposure['waiting']>;
   open: OpenChatArtifact;
 }
 
@@ -117,11 +134,14 @@ export function createChatArtifacts({
   /** The ones of these artifacts that this person may share. */
   async function findShareable(
     sharer: CapabilityUser,
-    artifactIds: string[],
+    target: string[] | LeanArtifact,
   ): Promise<LeanArtifact[]> {
-    const artifacts = (await db.getArtifacts(artifactIds)).filter(({ archivedAt }) => !archivedAt);
+    const restoring = !Array.isArray(target);
+    const artifacts = restoring
+      ? [target]
+      : (await db.getArtifacts(target)).filter(({ archivedAt }) => !archivedAt);
     const idOf = ({ _id }: LeanArtifact): string => _id.toString();
-    const allowed = await filter(sharer, artifacts.map(idOf), 'share');
+    const allowed = await filter(sharer, artifacts.map(idOf), 'share', restoring);
     return artifacts.filter((artifact) => allowed.has(idOf(artifact)));
   }
 
@@ -182,32 +202,41 @@ export function createChatArtifacts({
     return { shown: count(shown), allowed: count(await choose(sharer, link._id)(shown)) };
   }
 
-  /** Runs in the tenant of the chat, also without one: that of the reader decides nothing here. */
-  async function resolve(
-    { artifactId, version }: ArtifactVersionRef,
-    {
-      sharerId,
-      tenantId,
-      ...reader
-    }: {
-      sharerId: string;
-      tenantId?: string;
-      isPublic: boolean;
-      isSignedIn: boolean;
-    },
-  ): Promise<ChatArtifact | null> {
+  interface Audience {
+    sharerId: string;
+    tenantId?: string;
+    isPublic: boolean;
+    isSignedIn: boolean;
+  }
+
+  /** Only a restore check supplies the already loaded, archived artifact. */
+  async function publication(
+    { sharerId, tenantId, isPublic, isSignedIn }: Audience,
+    target: string[] | LeanArtifact,
+  ) {
     const sharer = await findPublisher(sharerId, tenantId);
     if (!sharer) {
       return null;
     }
     const [config, roleAllows, [artifact]] = await Promise.all([
       resolveStrictAppConfig(getAppConfig, sharer),
-      mayShare(sharer, reader.isPublic),
-      findShareable(sharer, [artifactId]),
+      mayShare(sharer, isPublic),
+      findShareable(sharer, target),
     ]);
-    if (!isOpenTo(config, reader.isSignedIn) || !roleAllows || !artifact) {
+    return isOpenTo(config, isSignedIn) && roleAllows && artifact ? { config, artifact } : null;
+  }
+
+  /** Runs in the tenant of the chat, also without one: that of the reader decides nothing here. */
+  async function resolve(
+    { artifactId, version }: ArtifactVersionRef,
+    reader: Audience,
+  ): Promise<ChatArtifact | null> {
+    const shared = await publication(reader, [artifactId]);
+    if (!shared) {
       return null;
     }
+    const { config, artifact } = shared;
+    const { tenantId } = reader;
     const exists = await db.getArtifactVersion(artifact, version);
     return (
       exists && {
@@ -221,7 +250,72 @@ export function createChatArtifacts({
     );
   }
 
+  /** A signed-in reader can open every public chat a guest can, plus restricted chats. */
+  async function waiting(
+    artifact: LeanArtifact,
+    config: AppConfig,
+  ): Promise<TArtifactExposure['waiting']> {
+    if (!isSharedLinksEnabled(env) || !canLookUp(artifact.tenantId)) {
+      return 'no';
+    }
+    const rows = await db.getArtifactChats(artifact, publicLinkLimitsOf(config).maxRestoreChats);
+    if (!rows) {
+      return 'maybe';
+    }
+    if (!rows.length) {
+      return 'no';
+    }
+    const ids = await db.findPublicResourceIds(
+      ResourceType.SHARED_LINK,
+      PermissionBits.VIEW,
+      rows.map((row) => row._id),
+      true,
+    );
+    const visible = new Set(ids.map(String));
+    const groups = new Map<string, { sharerId: string; isPublic: boolean; ids: string[] }>();
+    for (const { _id, user } of rows) {
+      const id = _id.toString();
+      const everyone = visible.has(id);
+      const key = `${user}:${everyone}`;
+      const group = groups.get(key);
+      if (group) {
+        group.ids.push(id);
+      } else {
+        groups.set(key, { sharerId: user, isPublic: everyone, ids: [id] });
+      }
+    }
+    const answers = await Promise.all(
+      [...groups.values()].map(async ({ sharerId, isPublic, ids }) => {
+        const allowed = await canReadChat(isPublic, true, async (permission) => {
+          const shared = await db.findSharedResourceIds(
+            ResourceType.SHARED_LINK,
+            ids,
+            sharerId,
+            permission,
+            true,
+          );
+          return shared.length > 0;
+        });
+        if (!allowed) {
+          return false;
+        }
+        return publication(
+          { sharerId, tenantId: artifact.tenantId, isPublic, isSignedIn: true },
+          artifact,
+        );
+      }),
+    );
+    return answers.some(Boolean) ? 'yes' : 'no';
+  }
+
   return {
+    waiting(artifact, config) {
+      const { tenantId } = artifact;
+      const check = () => waiting(artifact, config);
+      return tenantId
+        ? tenantStorage.run({ ...tenantStorage.getStore(), tenantId }, check)
+        : check();
+    },
     offer,
     choose,
     mayShow,

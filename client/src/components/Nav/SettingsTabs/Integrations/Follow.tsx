@@ -63,7 +63,7 @@ export default function Follow({ state }: { state: FollowState }) {
     <p
       data-testid="integration-follow"
       className={cn(
-        'border-border-light flex items-center gap-2 border-t pt-4 text-xs',
+        'flex items-center gap-2 text-xs',
         works ? 'text-text-secondary' : 'text-text-primary',
       )}
     >

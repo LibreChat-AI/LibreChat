@@ -516,7 +516,7 @@ export const DIALOG_SURFACE_CLASSES: string = cn(
    *  centering `translate-*` is the `translate` property, which the enter and
    *  exit keyframes' `transform` composes with instead of replacing, so the
    *  slide names only the 2% the surface travels. */
-  'left-[50%] top-[50%] grid max-h-[90vh] w-full translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto data-[state=closed]:pointer-events-none! motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=closed]:zoom-out-95 motion-safe:data-[state=open]:zoom-in-95 motion-safe:data-[state=closed]:slide-out-to-bottom-[2%] motion-safe:data-[state=open]:slide-in-from-bottom-[2%] motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=open]:animate-in motion-safe:data-[state=open]:duration-200 motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:duration-150 motion-reduce:animate-none',
+  'left-[50%] top-[50%] grid max-h-[90vh] w-full grid-cols-1 translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto data-[state=closed]:pointer-events-none! motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=closed]:zoom-out-95 motion-safe:data-[state=open]:zoom-in-95 motion-safe:data-[state=closed]:slide-out-to-bottom-[2%] motion-safe:data-[state=open]:slide-in-from-bottom-[2%] motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=open]:animate-in motion-safe:data-[state=open]:duration-200 motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:duration-150 motion-reduce:animate-none',
 );
 
 const DialogContent: React.ForwardRefExoticComponent<
@@ -644,7 +644,7 @@ const DialogHeader: {
   displayName: string;
 } = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element => (
   <div
-    className={cn('space-y-theme-dialog-header flex flex-col text-start', className)}
+    className={cn('space-y-theme-dialog-header flex min-w-0 flex-col text-start', className)}
     {...props}
   />
 );
@@ -654,7 +654,7 @@ const DialogFooter: {
   ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element;
   displayName: string;
 } = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element => (
-  <div className={cn('flex flex-wrap justify-end gap-2', className)} {...props} />
+  <div className={cn('flex min-w-0 flex-wrap justify-end gap-2', className)} {...props} />
 );
 DialogFooter.displayName = 'DialogFooter';
 
@@ -669,7 +669,7 @@ const DialogTitle: React.ForwardRefExoticComponent<
   <DialogPrimitive.Title
     ref={ref}
     className={cn(
-      'font-theme-dialog-title font-theme-dialog-title-weight text-dialog-title text-(length:--theme-dialog-title-size) leading-(--theme-dialog-title-leading) tracking-tight',
+      'font-theme-dialog-title font-theme-dialog-title-weight text-dialog-title min-w-0 text-(length:--theme-dialog-title-size) leading-(--theme-dialog-title-leading) tracking-tight break-words',
       focusOutlineVariants({ focusOutline }),
       className,
     )}
@@ -687,7 +687,7 @@ const DialogDescription: React.ForwardRefExoticComponent<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Description
     ref={ref}
-    className={cn('text-text-secondary text-sm', className)}
+    className={cn('text-text-secondary min-w-0 text-sm break-words', className)}
     {...props}
   />
 ));

@@ -9,8 +9,7 @@ import { useModelReasoning } from '~/hooks/Endpoint/useModelReasoning';
 import { useHasAccess } from '~/hooks';
 
 /**
- * The parameters the agent's current provider and model accept, and the upkeep that goes
- * with them: a saved value whose control no longer exists is pruned.
+ * Keep the form's parameter names aligned with the selected provider.
  *
  * It is a hook rather than part of the parameters view because the model is chosen in the
  * form now, where that view may never be opened; the pruning has to follow the choice
@@ -55,15 +54,13 @@ export default function useModelParameters() {
     [endpointsConfig, model, modelReasoning, provider, startupConfig, webSearchAllowed, webSearch],
   );
 
-  /**
-   * Prunes `model_parameters` entries that no longer have a visible control (e.g. a
-   * parameter newly added to the endpoint's `dropParams`), mirroring the conversation
-   * panel's pruning effect. Otherwise the stale value stays saved and silently reactivates
-   * if the endpoint config later stops dropping it, with no control to inspect or clear it.
-   */
   useEffect(() => {
     const currentParameters = getValues('model_parameters') ?? ({} as t.AgentModelParameters);
-    const prunedParameters = pruneAgentModelParameters(currentParameters, parameterSettings);
+    const prunedParameters = pruneAgentModelParameters(
+      currentParameters,
+      parameterSettings,
+      'draft',
+    );
     if (prunedParameters === currentParameters) {
       return;
     }
@@ -74,7 +71,10 @@ export default function useModelParameters() {
   return {
     model,
     provider,
-    modelParameters,
+    modelParameters: useMemo(
+      () => pruneAgentModelParameters(modelParameters, parameterSettings),
+      [modelParameters, parameterSettings],
+    ),
     endpointsConfig,
     startupConfig,
     parameterSettings,

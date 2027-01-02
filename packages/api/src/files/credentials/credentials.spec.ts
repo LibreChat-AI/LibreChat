@@ -519,4 +519,46 @@ describe('Content Credentials on generated images', () => {
       imageGeneration: { px: 512 },
     });
   });
+
+  it('closes the signing worker on graceful shutdown without hanging in-flight signs', async () => {
+    let onRequest: (() => void) | undefined;
+    const requested = new Promise<void>((resolve) => {
+      onRequest = resolve;
+    });
+    const server = createServer((_req, _res) => {
+      onRequest?.();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const [fresh, shutdown] = await Promise.all([
+          import('./index'),
+          import('../../app/shutdown'),
+        ]);
+        shutdown.__resetShutdownStateForTests();
+        try {
+          await fresh.configureImageCredentials({
+            enabled: true,
+            timestampUrl: `http://127.0.0.1:${port}`,
+          });
+          const image = { buffer: original, type: 'image/png' };
+          const pending = fresh.signImage({
+            image,
+            original: image,
+            toolName: 'image_gen_oai',
+            setting: settings({ timeoutMs: 10_000 }),
+          });
+          await requested;
+          await shutdown.runGracefulShutdown();
+          await expect(pending).resolves.toBeNull();
+        } finally {
+          shutdown.__resetShutdownStateForTests();
+        }
+      });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
 });

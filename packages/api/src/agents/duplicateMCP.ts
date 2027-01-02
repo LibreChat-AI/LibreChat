@@ -1,6 +1,8 @@
 import { Constants, splitMCPToolKey, buildServerNameAliases } from 'librechat-data-provider';
 import type { AgentMCPGrant } from '@librechat/data-schemas';
+import type { AdminToolFilterConfig } from '~/tools/filter';
 import type { AgentToolFilterDeps } from './attachable';
+import { hiddenSavedTools } from '~/tools/filter';
 import { retainAgentMCPGrants } from './grants';
 
 export interface DuplicateMCPInput {
@@ -21,8 +23,9 @@ export interface DuplicateMCPResult {
  */
 export async function prepareDuplicateMCP<T extends DuplicateMCPInput>(
   data: T,
-  source: Pick<DuplicateMCPInput, 'mcpServerNames' | 'mcpServerGrants'>,
+  source: Partial<DuplicateMCPInput>,
   deps: AgentToolFilterDeps,
+  config?: AdminToolFilterConfig,
 ): Promise<T & DuplicateMCPResult> {
   const [availableTools, configServers] = await Promise.all([
     deps.getCachedTools().then((tools) => tools ?? {}),
@@ -33,6 +36,7 @@ export async function prepareDuplicateMCP<T extends DuplicateMCPInput>(
   const tools = await deps.filterAuthorizedTools({
     tools: data.tools,
     existingTools: data.tools,
+    hiddenSavedTools: hiddenSavedTools(source.tools, config),
     copied: true,
     availableTools,
     configServers,

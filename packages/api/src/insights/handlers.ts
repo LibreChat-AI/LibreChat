@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  SystemRoles,
   INSIGHTS_SEARCH_MAX_LENGTH,
   INSIGHTS_SEARCH_MIN_LENGTH,
   INSIGHTS_AGENT_ID_MAX_LENGTH,
@@ -116,6 +117,8 @@ async function readRequest(
   }
   return {
     status: 200 as const,
+    selected:
+      scope === 'agents' && requestedAgentIds.length === 1 && req.user.role !== SystemRoles.ADMIN,
     options: {
       scope,
       agents: access.agents,
@@ -167,7 +170,17 @@ export function createInsightsHandler({
         res.status(request.status).json(refusals[request.status]);
         return;
       }
-      res.json(await getInsights(request.options));
+      const data = await getInsights(request.options);
+      if (request.selected) {
+        res.json({
+          ...data,
+          topAgents: [],
+          models: data.models.map(({ model, messages, cost }) => ({ model, messages, cost })),
+          churnedUsers: data.churnedUsers.map(({ firstSeen: _firstSeen, ...row }) => row),
+        });
+        return;
+      }
+      res.json(data);
     } catch (error) {
       logger.error('[Insights] Failed to load dashboard', error);
       res.status(500).json({ message: 'Failed to load insights' });
@@ -187,17 +200,23 @@ export function createInsightsConversationsHandler({
         return;
       }
       const requestedSearch = stringValue(req.query.search)?.slice(0, INSIGHTS_SEARCH_MAX_LENGTH);
-      res.json(
-        await getInsightsConversations({
-          ...request.options,
-          page: positiveInteger(req.query.page, 1),
-          pageSize: Math.min(50, Math.max(5, positiveInteger(req.query.pageSize, 10))),
-          search:
-            requestedSearch && requestedSearch.length >= INSIGHTS_SEARCH_MIN_LENGTH
-              ? requestedSearch
-              : undefined,
-        }),
-      );
+      const data = await getInsightsConversations({
+        ...request.options,
+        page: positiveInteger(req.query.page, 1),
+        pageSize: Math.min(50, Math.max(5, positiveInteger(req.query.pageSize, 10))),
+        search:
+          requestedSearch && requestedSearch.length >= INSIGHTS_SEARCH_MIN_LENGTH
+            ? requestedSearch
+            : undefined,
+      });
+      if (request.selected) {
+        res.json({
+          pages: data.pages,
+          conversations: data.conversations.map(({ agentId: _agentId, ...row }) => row),
+        });
+        return;
+      }
+      res.json(data);
     } catch (error) {
       logger.error('[Insights] Failed to load conversations', error);
       res.status(500).json({ message: 'Failed to load insights conversations' });

@@ -318,6 +318,42 @@ describe('ToolsSection', () => {
     );
   });
 
+  test('shows admin-hidden regular and ask-user tools as unavailable without changing agent.tools on load', () => {
+    mockCapabilities = ['tools', 'ask_user_question', 'actions'];
+    mockAgentTools = [
+      'calculator',
+      'ask_user_question',
+      'image_edit',
+      'ocr',
+      'lookup_action_example_com',
+    ];
+    mockFormValues = { tools: mockAgentTools };
+
+    render(<ToolsSection agentId="a" />);
+
+    expect(screen.getByRole('button', { name: 'remove-calculator' })).toHaveAttribute(
+      'data-status',
+      'needs_setup',
+    );
+    expect(screen.getByRole('button', { name: 'remove-ask_user_question' })).toHaveAttribute(
+      'data-status',
+      'needs_setup',
+    );
+    expect(screen.queryByRole('button', { name: 'remove-image_edit' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'remove-ocr' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'remove-lookup_action_example_com' }),
+    ).not.toBeInTheDocument();
+    expect(mockSetValue).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'remove-calculator' }));
+    expect(mockSetValue).toHaveBeenCalledWith(
+      'tools',
+      ['ask_user_question', 'image_edit', 'ocr', 'lookup_action_example_com'],
+      { shouldDirty: true },
+    );
+  });
+
   test('merges attached unlisted MCP servers into the sorted MCP group by display name', () => {
     mockAgentTools = ['search_mcp_shared-alpha', 'search_mcp_zebra'];
     mockMcpServers.set(

@@ -7,10 +7,11 @@ import {
 } from 'librechat-data-provider';
 import type {
   ChannelDeliveryReceipt,
-  ChannelRunTaskStatus,
+  ChannelPreviewConfig,
   ChannelInboundFileRef,
   ChannelInboundFileSkipReason,
   ChannelRunActivity,
+  ChannelRunLiveTask,
   ChannelDeliveryPart,
   ChannelRunPreview,
   ChannelRunView,
@@ -18,7 +19,16 @@ import type {
 } from 'librechat-data-provider';
 import type { Lease, Logger, ChannelBundle, ResponseGrant, ResponsePreparation } from './types';
 import type { SlackStreamChunk } from './slack';
+import type { PreviewStream } from './preview';
 import type { GatewayConfig } from './config';
+import {
+  escapeSlackText,
+  privateReason,
+  durableSlackMessage,
+  makeSlackPlan,
+  streamFinalization,
+  supportedRenderer,
+} from './render';
 import {
   Previews,
   buildTaskChunks,
@@ -27,13 +37,6 @@ import {
   previewRefusal,
   PREVIEW_LIFETIME_MS,
 } from './preview';
-import {
-  privateReason,
-  durableSlackMessage,
-  makeSlackPlan,
-  streamFinalization,
-  supportedRenderer,
-} from './render';
 import {
   buildHydratedThreadContext,
   fetchThreadMessages,
@@ -178,14 +181,19 @@ const activities: Record<ChannelRunActivity, string> = {
 };
 
 /** What the status message says of a working run: what it does and, until it writes, for how long. */
-export function liveStatusText(run: ChannelRunView, stepMs: number): string {
+export function liveStatusText(
+  run: ChannelRunView,
+  stepMs: number,
+  mode?: ChannelPreviewConfig['taskDisplayMode'],
+): string {
   const activity = run.live?.activity;
   const activeTask =
-    activity === 'tools'
+    activity === 'tools' && mode !== 'off'
       ? [...(run.live?.tasks ?? [])].reverse().find((task) => task.status === 'in_progress')
       : undefined;
   let text = workingText;
-  if (activeTask) text = `:hourglass_flowing_sand: Running ${formatTaskTitle(activeTask.name)}…`;
+  if (activeTask)
+    text = `:hourglass_flowing_sand: Running ${escapeSlackText(formatTaskTitle(activeTask.name))}…`;
   else if (activity) text = `:hourglass_flowing_sand: ${activities[activity]}`;
   const seconds = (Math.floor((run.snapshot?.elapsedMs ?? 0) / stepMs) * stepMs) / 1000;
   if (activity === 'writing' || !seconds) return text;
@@ -193,6 +201,36 @@ export function liveStatusText(run: ChannelRunView, stepMs: number): string {
   const rest = Math.floor(seconds % 60);
   const time = [minutes && `${minutes} min`, rest && `${rest} s`].filter(Boolean).join(' ');
   return `${text} ${time}`;
+}
+
+/**
+ * The cards to send as a stream closes. At a pause `tasks` are the handoffs made so far and every
+ * other card stays as it is; at the end an open card without an outcome has failed.
+ */
+function closingTasks(
+  stream: Pick<PreviewStream, 'taskDisplayMode' | 'tasks' | 'planAnnounced'>,
+  tasks: readonly ChannelRunLiveTask[] = [],
+  paused = false,
+): SlackStreamChunk[] {
+  if (!stream.taskDisplayMode) return [];
+  const sent: NonNullable<PreviewStream['tasks']> = stream.tasks ?? new Map();
+  const unseen = tasks.filter((task) => !sent.has(task.id));
+  const kept = new Set(unseen.slice(-MAX_FINALIZE_NEW_TASKS).map((task) => task.id));
+  const relevant = tasks.filter((task) => sent.has(task.id) || kept.has(task.id));
+  const { chunks } = buildTaskChunks(
+    relevant,
+    sent,
+    stream.taskDisplayMode,
+    stream.planAnnounced === true,
+  );
+  if (paused) return chunks;
+  // Old responses and interrupted runs can lack a final row for an open card.
+  const ended = new Set(tasks.map((task) => task.id));
+  for (const task of sent.values()) {
+    if (!ended.has(task.id) && (task.status === 'in_progress' || task.status === 'pending'))
+      chunks.push({ type: 'task_update', id: task.id, title: task.title, status: 'error' });
+  }
+  return chunks;
 }
 
 export function deliveryReceipt(run: ChannelRunView, operationId: string): ChannelDeliveryReceipt {
@@ -714,9 +752,11 @@ export class ChannelWorker {
       assertView(run, fence, this.config.CHANNEL_ID);
       if (grant && run.snapshot?.responseId && run.snapshot.responseId !== grant.responseId)
         throw new Error('Response projection changed');
-      if (run.tasks?.length) {
+      /** Only `advance` returns these; the run that a progress write returns has none. */
+      const { tasks } = run;
+      if (tasks?.length) {
         const stream = this.previews.stream(run.runId, Date.now());
-        if (stream) stream.terminalTasks = run.tasks;
+        if (stream) stream.terminalTasks = tasks;
       }
       if (run.plan) break;
       run = await syncProgress(run);
@@ -727,7 +767,7 @@ export class ChannelWorker {
       )
         run = await syncProgress(run);
       if (run.state !== 'delivering' || !run.snapshot) {
-        run = await this.preview(run, fence, bundle, signal, check);
+        run = await this.preview(tasks ? { ...run, tasks } : run, fence, bundle, signal, check);
         await this.liveStatus(run, bundle, signal, check);
       }
       if (run.state === 'delivering' && run.snapshot) {
@@ -945,7 +985,7 @@ export class ChannelWorker {
     const shown = this.previews.status(run.runId, run.progress.revision, now);
     const early = shown && now - shown.at < settings.statusIntervalMs;
     if (early && run.live?.activity !== 'writing') return;
-    const text = liveStatusText(run, settings.statusIntervalMs);
+    const text = liveStatusText(run, settings.statusIntervalMs, settings.taskDisplayMode);
     if (!shown && text === run.progress.text) return;
     await this.writeStatus(run, bundle, text, signal, check);
   }
@@ -1052,7 +1092,7 @@ export class ChannelWorker {
           );
           if (taskUpdates?.chunks.length) {
             stream.tasks ??= new Map();
-            for (const item of taskUpdates.updates) stream.tasks.set(item.id, item.status);
+            for (const item of taskUpdates.updates) stream.tasks.set(item.id, item);
             if (taskUpdates.planAdded) stream.planAnnounced = true;
           }
           if (next && textDelta) stream.shown = next.text;
@@ -1188,7 +1228,7 @@ export class ChannelWorker {
       throw error;
     }
     if (started && receipt.externalMessageKey) {
-      const sentTasks = new Map(initialTasks?.updates.map((u) => [u.id, u.status]) ?? []);
+      const sentTasks = new Map(initialTasks?.updates.map((u) => [u.id, u]) ?? []);
       this.previews.keep(run.runId, {
         key: receipt.externalMessageKey,
         team,
@@ -1249,22 +1289,6 @@ export class ChannelWorker {
       return null;
     const finalized = streamFinalization(run, parts, stream.shown, renderer, this.config.APP_TITLE);
     if (!finalized) return null;
-    const closingTasks: SlackStreamChunk[] = [];
-    if (stream.taskDisplayMode && stream.terminalTasks?.length) {
-      const sent = stream.tasks ?? new Map<string, ChannelRunTaskStatus>();
-      const unseen = stream.terminalTasks.filter((task) => !sent.has(task.id));
-      const keptUnseen = new Set(unseen.slice(-MAX_FINALIZE_NEW_TASKS).map((task) => task.id));
-      const relevant = stream.terminalTasks.filter(
-        (task) => sent.has(task.id) || keptUnseen.has(task.id),
-      );
-      const terminal = buildTaskChunks(
-        relevant,
-        sent,
-        stream.taskDisplayMode,
-        stream.planAnnounced === true,
-      );
-      closingTasks.push(...terminal.chunks);
-    }
     return {
       operationId: part.operationId,
       key,
@@ -1272,7 +1296,7 @@ export class ChannelWorker {
       ts: stream.ts,
       tail: finalized.tail,
       taskDisplayMode: stream.taskDisplayMode,
-      tasks: closingTasks,
+      tasks: closingTasks(stream, stream.terminalTasks),
       blocks: finalized.blocks,
     };
   }
@@ -1299,11 +1323,35 @@ export class ChannelWorker {
       closed: true,
     });
     try {
-      await this.slack.stopStream(
-        bundle.credentials.botToken,
-        { ...target, ...streamSession(run, bundle) },
-        AbortSignal.any([signal, AbortSignal.timeout(2000)]),
-      );
+      const session = { ...target, ...streamSession(run, bundle) };
+      const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+      const team = run.admission.actor.teamId;
+      const own = stream?.key === key ? stream : undefined;
+      const paused = run.snapshot?.status === 'requires_action';
+      // A handoff made before a pause is sent even to another process's stream: nothing can later.
+      const mode = bundle.delivery.preview?.taskDisplayMode;
+      const closing =
+        own ?? (paused && mode && mode !== 'off' ? { taskDisplayMode: mode } : undefined);
+      const tasks =
+        closing && (paused || terminalSnapshot(run)) && !this.previews.chunksRefusedBy(team, now)
+          ? closingTasks(closing, paused ? run.tasks : own?.terminalTasks, paused)
+          : [];
+      if (tasks.length) {
+        try {
+          await this.slack.finalizeStream(
+            bundle.credentials.botToken,
+            { ...session, text: '', taskDisplayMode: closing?.taskDisplayMode, tasks },
+            deadline(),
+          );
+          return;
+        } catch (error) {
+          // The cards are extra: whatever kept them out, the stream is still stopped below.
+          if (error instanceof SlackWriteError && chunkRejections.has(error.platform))
+            this.previews.refuseChunks(team, now);
+        }
+      }
+      // Its own time limit: a slow card write must not keep the stop from being sent.
+      await this.slack.stopStream(bundle.credentials.botToken, session, deadline());
     } catch {
       this.log.warn('optional_preview_stop_unavailable');
     }

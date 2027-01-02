@@ -12,6 +12,7 @@ import {
   PermissionBits,
   hasPermissions,
   PermissionTypes,
+  buildServerNameAliases,
 } from 'librechat-data-provider';
 import type {
   ToolFix,
@@ -30,6 +31,7 @@ import { useMCPServersQuery } from '~/data-provider';
 import { getResponseStatus } from '~/utils/errors';
 import { useUsagePeriod } from './period';
 import { exact } from '../format';
+import { cn } from '~/utils';
 import Card from '../Card';
 
 /** `server` marks what is set for a whole server. `check` marks an estimate from the ratings. */
@@ -50,16 +52,17 @@ const advice: Record<FixReason, Advice> = {
 };
 
 type Props = {
+  agentId?: string;
   range: TInsightsResponse['range'];
   period: TInsightsParams['range'];
   locale: string;
 };
 
 /** The few places where tool calls that missed have something in common, above the charts. */
-export default function Fixes({ range, period, locale }: Props) {
+export default function Fixes({ agentId, range, period, locale }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  const { selection, expired } = useUsagePeriod(range, period);
+  const { selection, expired } = useUsagePeriod(range, period, agentId);
   const scope = JSON.stringify([user?.tenantId, user?.id, user?.role, selection, range.to]);
   const query = useQuery<ToolFixes, { response?: { status?: number } }>(
     [QueryKeys.toolFixes, user?.tenantId, user?.id, user?.role, selection, range.to],
@@ -104,7 +107,14 @@ export default function Fixes({ range, period, locale }: Props) {
             : localize('com_ui_fixes_short', { days: data.minDays })}
         </p>
       )}
-      {data != null && data.items.length > 0 && <List items={data.items} locale={locale} />}
+      {data != null && data.items.length > 0 && (
+        <List
+          agentId={agentId}
+          items={data.items}
+          locale={locale}
+          canOpenAgent={query.isSuccess && data.canOpenAgent === true}
+        />
+      )}
     </Card>
   );
 }
@@ -123,7 +133,11 @@ function Help({ off }: { off: boolean }) {
 type Target = { to: string; label: TranslationKeys };
 
 /** Where a line's button leads. Only a page that the viewer can open is offered. */
-function useTarget(servers: MCPServersListResponse | undefined) {
+function useTarget(
+  servers: MCPServersListResponse | undefined,
+  canOpenAgent: boolean,
+  agentId?: string,
+) {
   /* Beside the chat these pages have no address: the route returns to the chat. */
   const workspace = useWorkspace();
   const sections = new Set(useUnifiedSidebarLinks().map(({ id }) => id));
@@ -136,8 +150,17 @@ function useTarget(servers: MCPServersListResponse | undefined) {
   });
   return ({ agent, server }: ToolFix): Target | undefined => {
     if (!workspace) return;
-    if (agent) {
-      const to = `/workspace/agents?agent=${encodeURIComponent(agent.id)}`;
+    const id = agent?.id ?? agentId;
+    if (
+      id &&
+      (agent ||
+        !server ||
+        !servers ||
+        !Object.hasOwn(servers, server) ||
+        !sections.has('mcp-builder'))
+    ) {
+      if (agentId && (!canOpenAgent || id !== agentId)) return;
+      const to = `/workspace/agents?agent=${encodeURIComponent(id)}`;
       return sections.has('agents') ? { to, label: 'com_ui_fixes_open_agent' } : undefined;
     }
     if (server == null || !servers || !Object.hasOwn(servers, server)) return;
@@ -153,31 +176,66 @@ function useTarget(servers: MCPServersListResponse | undefined) {
   };
 }
 
-function List({ items, locale }: { items: ToolFix[]; locale: string }) {
+function List({
+  items,
+  locale,
+  agentId,
+  canOpenAgent,
+}: {
+  items: ToolFixes['items'];
+  locale: string;
+  agentId?: string;
+  canOpenAgent: boolean;
+}) {
+  const localize = useLocalize();
   const { data: servers } = useMCPServersQuery();
-  const target = useTarget(servers);
+  const target = useTarget(servers, canOpenAgent, agentId);
+  // Selected reports carry only normalized tool suffixes. Restore names
+  // and destinations exclusively from servers this viewer can see.
+  const aliases = agentId && servers ? buildServerNameAliases(Object.keys(servers)) : undefined;
   return (
     <ul className="divide-border-light -my-2.5 flex flex-col divide-y">
-      {items.map((fix) => (
-        <Line
-          key={JSON.stringify([fix.reason, fix.server, fix.tool, fix.agent?.id])}
-          fix={fix}
-          locale={locale}
-          target={target(fix)}
-          server={(fix.server && servers?.[fix.server]?.title?.trim()) || fix.server}
-        />
-      ))}
+      {items.map((fix) => {
+        if (fix.reason === 'other') {
+          return (
+            <li key="other" className="flex items-center justify-between gap-3 py-2.5 text-sm">
+              <h3 className="font-medium">{localize('com_ui_schedule_consent_other_tools')}</h3>
+              <div className="text-end tabular-nums">
+                <div className="font-semibold">{exact(fix.count, locale)}</div>
+                {fix.calls > fix.count && (
+                  <div className="text-text-secondary text-xs">
+                    {localize('com_ui_fixes_of_calls', { calls: exact(fix.calls, locale) })}
+                  </div>
+                )}
+              </div>
+            </li>
+          );
+        }
+        const server = agentId && fix.server ? aliases?.get(fix.server) : fix.server;
+        return (
+          <Line
+            key={JSON.stringify([fix.reason, fix.server, fix.tool, fix.agent?.id])}
+            fix={fix}
+            selected={!!agentId}
+            locale={locale}
+            target={target({ ...fix, server })}
+            server={(server && servers?.[server]?.title?.trim()) || server}
+          />
+        );
+      })}
     </ul>
   );
 }
 
 function Line({
   fix,
+  selected,
   locale,
   server,
   target,
 }: {
   fix: ToolFix;
+  selected: boolean;
   locale: string;
   /** The name that the server has in the server list. */
   server?: string;
@@ -192,7 +250,8 @@ function Line({
   const calls = exact(fix.calls, locale);
 
   /** What the title names. The rest of the place goes with the facts. */
-  const subject = (wide ? server : tool) ?? tool ?? server ?? '';
+  const subject =
+    (wide ? server : tool) ?? tool ?? server ?? (fix.server ? localize('com_ui_mcp_server') : '');
   const heading =
     agent && tool != null
       ? localize('com_ui_fixes_by_agent', { agent: agent.name, name: tool })
@@ -200,8 +259,9 @@ function Line({
   const rest = tool ?? localize('com_ui_fixes_tools', { count: fix.tools });
   const place = !agent && subject === server ? rest : server;
   let who: string | undefined;
-  if (!agent && every) who = localize('com_ui_fixes_every_agent');
-  else if (!agent && agents > 0) who = localize('com_ui_fixes_agents', { count: agents });
+  if (!selected && !agent && every) who = localize('com_ui_fixes_every_agent');
+  else if (!selected && !agent && agents != null && agents > 0)
+    who = localize('com_ui_fixes_agents', { count: agents });
   const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const since =
     fix.since && localize('com_ui_fixes_since', { date: date.format(new Date(fix.since)) });
@@ -210,7 +270,14 @@ function Line({
   let Icon = server == null ? Wrench : SectionIcons.mcp;
   if (agent) Icon = SectionIcons.agents;
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 py-2.5 @xl/insights:grid-cols-[auto_minmax(0,1fr)_auto_8rem]">
+    <li
+      className={cn(
+        'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 py-2.5',
+        target
+          ? '@xl/insights:grid-cols-[auto_minmax(0,1fr)_auto_8rem]'
+          : '@xl/insights:grid-cols-[auto_minmax(0,1fr)_auto]',
+      )}
+    >
       <span className="bg-surface-tertiary text-text-secondary hidden size-8 items-center justify-center rounded-lg @xl/insights:flex">
         <Icon className="size-4" aria-hidden="true" />
       </span>
@@ -241,7 +308,7 @@ function Line({
           <Link
             className="no-underline"
             to={target.to}
-            aria-label={`${localize(target.label)}: ${agent?.name ?? server}`}
+            aria-label={`${localize(target.label)}: ${agent?.name ?? server ?? subject}`}
           >
             {localize(target.label)}
           </Link>

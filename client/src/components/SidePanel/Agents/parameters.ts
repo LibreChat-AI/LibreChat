@@ -1,10 +1,13 @@
 import keyBy from 'lodash/keyBy';
 import {
   agentParamSettings,
+  mistralAgentSettings,
+  clampSettingRange,
   tConversationSchema,
   EModelEndpoint,
   applyModelAwareDefaults,
-  getEndpointField,
+  agentParameterKey,
+  resolveAgentParameterProfile,
   getSettingsKeys,
   normalizeEndpointName,
   resolveModelCatalogKey,
@@ -12,6 +15,7 @@ import {
   ReasoningParameterFormat,
 } from 'librechat-data-provider';
 import type {
+  SettingRange,
   AgentModelParameters,
   SettingDefinition,
   TModelReasoning,
@@ -25,12 +29,7 @@ export type AgentParameterConfig = {
 };
 
 export type ResolvedAgentParameterSettings = {
-  /**
-   * Every parameter the endpoint schema defines after administrator drops. Pruning reads
-   * this, so a value hidden by the model or role is still recognised and preserved:
-   * dropping it here would delete another user's configuration on an unrelated
-   * save by someone without the permission.
-   */
+  /** Control definitions before model and role visibility rules are applied. */
   parameters: SettingDefinition[];
   /** Recognized keys, including provider fields without a control. */
   parameterKeys: ReadonlySet<string>;
@@ -39,9 +38,12 @@ export type ResolvedAgentParameterSettings = {
   /** Whether the agent or endpoint config currently requests provider-native web search. */
   nativeWebSearchRequested: boolean;
   schemaResolved: boolean;
+  profile: ReturnType<typeof resolveAgentParameterProfile>;
+  controlKey: (key: string) => string;
+  overrides: Record<string, { range?: SettingRange }>;
+  drops: ReadonlySet<string>;
 };
 
-const NON_CONTROL_PARAMETER_KEYS = new Set<keyof AgentModelParameters>(['model']);
 const REASONING_PARAMETER_KEYS = new Set([
   'include_reasoning',
   'reasoning_effort',
@@ -71,10 +73,37 @@ export function resolveAgentParameterSettings({
 }): ResolvedAgentParameterSettings {
   const resolvedEndpointsConfig = endpointsConfig ?? {};
   const parameterEndpoint = resolveModelCatalogKey(provider, resolvedEndpointsConfig);
-  const endpointType = getEndpointField(resolvedEndpointsConfig, parameterEndpoint, 'type');
-  const customParams = resolvedEndpointsConfig[parameterEndpoint]?.customParams;
-  const [combinedKey, endpointKey] = getSettingsKeys(endpointType ?? parameterEndpoint, model);
-  const overriddenEndpointKey = customParams?.defaultParamsEndpoint ?? endpointKey;
+  const config = resolvedEndpointsConfig[parameterEndpoint];
+  const customParams = config?.customParams;
+  const endpoint = config?.type ?? parameterEndpoint;
+  const profile = resolveAgentParameterProfile(
+    endpoint === EModelEndpoint.custom ? (config?.provider ?? provider) : endpoint,
+    customParams,
+    model,
+  );
+  const { family, openRouter, fields, maxTemperature } = profile;
+  // An absent custom catalog may still be loading, including its provider override.
+  const unresolved =
+    config == null &&
+    endpoint !== EModelEndpoint.bedrock &&
+    !Object.hasOwn(agentParamSettings, endpoint);
+  const configured = customParams?.defaultParamsEndpoint ?? endpoint;
+  let columns: string = family;
+  let controlFamily = family;
+  if (openRouter) {
+    columns = 'openrouter';
+  } else if (family === 'openai') {
+    columns =
+      configured === EModelEndpoint.openAI || configured === EModelEndpoint.azureOpenAI
+        ? configured
+        : EModelEndpoint.custom;
+  } else if (family === 'bedrock' && endpoint === EModelEndpoint.custom) {
+    // A custom endpoint named Bedrock need not have vendor.model IDs.
+    columns = configured;
+    controlFamily = resolveAgentParameterProfile(columns).family;
+  }
+  const [combinedKey, endpointKey] = getSettingsKeys(columns, model);
+  const canonical = (key: string) => agentParameterKey(key, controlFamily);
   const dropParamsMap = startupConfig?.endpointsDropParamsMap;
   const dropParamsEntry =
     dropParamsMap?.[provider] ??
@@ -84,12 +113,17 @@ export function resolveAgentParameterSettings({
     ? dropParamsEntry
     : dropParamsEntry?.[model];
   const dropParamsSet = resolveDropParamsUIKeys(
-    Array.isArray(resolvedDropParams) ? resolvedDropParams : undefined,
-    overriddenEndpointKey,
+    Array.isArray(resolvedDropParams) ? resolvedDropParams.map(canonical) : undefined,
+    endpointKey,
   );
-  const defaultParams =
-    agentParamSettings[combinedKey] ?? agentParamSettings[overriddenEndpointKey];
-  const overriddenParams = customParams?.paramDefinitions;
+  const defaults =
+    family === 'mistral'
+      ? mistralAgentSettings
+      : (agentParamSettings[combinedKey] ?? agentParamSettings[endpointKey]);
+  const defaultParams = unresolved ? undefined : defaults;
+  const overriddenParams = customParams?.paramDefinitions?.map((param) =>
+    param.key == null ? param : { ...param, key: canonical(param.key) },
+  );
   const overriddenParamsMap = keyBy(overriddenParams ?? [], 'key');
   /** Keep endpoint-recognized keys independent of model visibility. Only explicit
    * administrator drops remove keys from the schema used by both save paths. */
@@ -100,22 +134,45 @@ export function resolveAgentParameterSettings({
       param.component != null &&
       !Object.prototype.hasOwnProperty.call(tConversationSchema.shape, param.key),
   );
-  const endpointParams = [...(defaultParams ?? []), ...declaredExtras].filter(
-    (param) => param != null && !dropParamsSet.has(param.key),
-  );
-  const applyOverride = (param: SettingDefinition) =>
-    (overriddenParamsMap[param.key] as SettingDefinition) ?? param;
-  const parameters = endpointParams.map(applyOverride);
-  const parameterKeys = new Set(parameters.map((param) => param.key));
-  if (
-    endpointKey === EModelEndpoint.bedrock &&
-    !dropParamsSet.has('additionalModelRequestFields')
-  ) {
+  const parameterKeys = new Set([
+    ...Object.keys(fields).map(canonical),
+    ...declaredExtras.map(({ key }) => key),
+  ]);
+  if (family === 'bedrock') {
     parameterKeys.add('additionalModelRequestFields');
   }
+  for (const key of dropParamsSet) {
+    parameterKeys.delete(key);
+  }
+  const endpointParams = [...(defaultParams ?? []), ...declaredExtras].filter(
+    (param) => param != null && parameterKeys.has(param.key),
+  );
+  const applyOverride = (param: SettingDefinition) => {
+    const setting = (overriddenParamsMap[param.key] as SettingDefinition) ?? param;
+    // Google columns can supply an automatic budget that another provider refuses.
+    if (
+      setting.key === 'thinkingBudget' &&
+      setting.range &&
+      setting.range.min < 0 &&
+      !fields.thinkingBudget.safeParse(setting.range.min).success
+    ) {
+      return { ...setting, range: { ...setting.range, min: 0 } };
+    }
+    // A compact definition inherits the chat range, which can exceed the agent limit.
+    if (setting.key !== 'temperature' || !setting.range) {
+      return setting;
+    }
+    const min = Math.max(0, setting.range.min);
+    const max = Math.min(maxTemperature, setting.range.max);
+    if (min === setting.range.min && max === setting.range.max) {
+      return setting;
+    }
+    return { ...setting, range: { ...setting.range, min, max } };
+  };
+  const parameters = endpointParams.map(applyOverride);
   const visibleParameters = applyModelAwareDefaults(
     endpointParams,
-    overriddenEndpointKey,
+    endpointKey,
     model,
     resolvedEndpointsConfig[parameterEndpoint]?.responsesApiRouting,
     modelReasoning,
@@ -150,6 +207,10 @@ export function resolveAgentParameterSettings({
   }
 
   return {
+    profile,
+    controlKey: canonical,
+    overrides: overriddenParamsMap,
+    drops: dropParamsSet,
     schemaResolved,
     parameters,
     parameterKeys,
@@ -158,30 +219,66 @@ export function resolveAgentParameterSettings({
   };
 }
 
+function limitValue(value: unknown, key: string, settings: ResolvedAgentParameterSettings) {
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    return value;
+  }
+  const setting = settings.parameters.find((param) => param.key === key);
+  // Older agents can carry numeric input as text.
+  if (typeof value === 'string' && (setting?.type !== 'number' || value.trim() === '')) {
+    return value;
+  }
+
+  const { fields, family } = settings.profile;
+  const field = fields[agentParameterKey(key, family)];
+  const range = settings.overrides[key]?.range;
+  const number = Number(value);
+  const candidate = range ? clampSettingRange(number, range) : number;
+  // A generic UI range can be narrower than the provider's. Only clamp a
+  // stored value to it if the provider would otherwise refuse the value.
+  if (!field || field.safeParse(candidate).success) {
+    return candidate === number ? value : candidate;
+  }
+  if (setting?.range) {
+    const clamped = clampSettingRange(candidate, setting.range);
+    if (field.safeParse(clamped).success) {
+      return clamped;
+    }
+  }
+  return undefined;
+}
+
 export function pruneAgentModelParameters(
   currentParameters: AgentModelParameters | undefined,
   settings: ResolvedAgentParameterSettings,
+  mode: 'draft' | 'compare' | 'submit' = 'submit',
 ): AgentModelParameters {
-  const normalizedParameters = currentParameters ?? ({} as AgentModelParameters);
+  const current = currentParameters ?? ({} as AgentModelParameters);
   if (!settings.schemaResolved) {
-    return normalizedParameters;
+    return current;
   }
 
-  const currentKeys = Object.keys(normalizedParameters) as Array<keyof AgentModelParameters>;
-  let prunedParameters: Partial<AgentModelParameters> | undefined;
-
-  for (const key of currentKeys) {
-    if (
-      NON_CONTROL_PARAMETER_KEYS.has(key) ||
-      settings.parameterKeys.has(key) ||
-      normalizedParameters[key] == null
-    ) {
+  let result: Record<string, unknown> | undefined;
+  for (const [key, value] of Object.entries(current)) {
+    if (key === 'model' || value == null) continue;
+    const target = settings.controlKey(key);
+    if (!settings.parameterKeys.has(target)) {
+      // Remember inactive settings while switching providers. Only explicit drops
+      // and the reset action remove them from the open form.
+      if (mode === 'draft' && !settings.drops.has(target)) continue;
+      result ??= { ...current };
+      delete result[key];
       continue;
     }
 
-    prunedParameters ??= { ...normalizedParameters };
-    delete prunedParameters[key];
+    const next = mode === 'submit' ? limitValue(value, target, settings) : value;
+    if (key === target && next === value) continue;
+    result ??= { ...current };
+    delete result[key];
+    // Match the server: an explicit value under the target spelling wins.
+    if (next !== undefined && (key === target || result[target] == null)) {
+      result[target] = next;
+    }
   }
-
-  return (prunedParameters ?? normalizedParameters) as AgentModelParameters;
+  return (result ?? current) as AgentModelParameters;
 }

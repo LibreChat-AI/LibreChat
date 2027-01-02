@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Stopping the first message of a new chat in `ChatPanel` now cancels or fences that run by request ID. Leaving the chat keeps Stop in effect, including on older servers that need the stream ID from a late start. If Stop remains unconfirmed, sending retries Stop first and keeps the new draft in the box if that fails. The warning clears when the server refuses the start or the run ends. The panel checks for saved messages before returning the original text and offers Retry if it cannot read them.
+- Continuing a cut-off reply keeps the text, reasoning, tool calls, files and citations already written visible until the new reply starts streaming, in both `ChatPanel` and the main chat, and restores the prior branch if the server refuses the request.
+- In a wide browser window, a narrower `ChatPanel` now keeps its messages in line with the composer instead of letting them sit closer to the panel's sides.
 - An answer that is complete no longer says that it stopped before it finished when the page is loaded again in the moment it ends.
 - Two queued messages that are answered quickly one after the other no longer leave the chat at "Generating a reply…". It stayed there for half a minute or longer, and a message sent from the queue waited with it.
 

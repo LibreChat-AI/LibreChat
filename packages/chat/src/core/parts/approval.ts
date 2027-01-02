@@ -42,12 +42,29 @@ export interface ApprovalPreview {
   agent?: string;
   body: string;
   truncated: boolean;
+  /** The characters in the call that a reader cannot see, where it has any. */
+  hidden?: string[];
 }
 
 /* eslint-disable no-control-regex -- reviewing hidden controls requires matching the C0 ranges */
-const CONTROL_CHARACTERS =
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/g;
+/** What a reader cannot see: controls, a carriage return that ends no line, everything drawn with no
+ *  width, and what turns the direction of the text around it. An emoji is matched first, as a whole,
+ *  since such characters hold its parts together. */
+const HIDDEN_CHARACTERS =
+  /\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F)*(?:\u200D\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F)*)*|([\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f\ufff9-\ufffb]|\r(?!\n)|\p{Default_Ignorable_Code_Point})/gu;
 /* eslint-enable no-control-regex */
+
+const codeOf = (character: string): string =>
+  (character.codePointAt(0) ?? 0).toString(16).padStart(4, '0');
+
+/** The characters of a text that a reader cannot see, each named once. */
+export function hiddenCharacters(value: string): string[] {
+  const names = new Set<string>();
+  for (const [, hidden] of value.matchAll(HIDDEN_CHARACTERS)) {
+    if (hidden != null) names.add(`U+${codeOf(hidden).toUpperCase()}`);
+  }
+  return [...names];
+}
 
 type ApprovalDescriptionKey =
   | 'com_ui_approval_schedule_owner'
@@ -69,26 +86,26 @@ export function approvalDescriptionKey(
   return description == null ? undefined : DESCRIPTION_KEYS.get(description);
 }
 
-function revealControlCharacters(value: string): string {
-  return value.replace(CONTROL_CHARACTERS, (character) => {
-    const codePoint = character.codePointAt(0)?.toString(16).padStart(4, '0') ?? '????';
-    return `\\u${codePoint}`;
+/** Writes out what a reader could not see. */
+export function revealHidden(value: string): string {
+  return value.replace(HIDDEN_CHARACTERS, (match, hidden: string | undefined) => {
+    if (hidden == null) return match;
+    const code = codeOf(hidden);
+    return code.length > 4 ? `\\u{${code}}` : `\\u${code}`;
   });
 }
 
-/* eslint-disable no-control-regex -- headings must reveal even ordinary whitespace controls */
-const TARGET_CONTROL_CHARACTERS =
-  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/g;
-/* eslint-enable no-control-regex */
+/** What a heading reveals as well: the whitespace a text may keep. */
+const LINE_CHARACTERS = /[\t\n\r]/g;
 
 export function boundApprovalLabel(
   value: string,
   maxChars: number,
 ): { label: string; truncated: boolean } {
-  const revealed = value.replace(TARGET_CONTROL_CHARACTERS, (character) => {
-    const codePoint = character.codePointAt(0)?.toString(16).padStart(4, '0') ?? '????';
-    return `\\u${codePoint}`;
-  });
+  const revealed = revealHidden(value).replace(
+    LINE_CHARACTERS,
+    (character) => `\\u${codeOf(character)}`,
+  );
   return {
     label: revealed.slice(0, maxChars),
     truncated: revealed.length > maxChars,
@@ -100,9 +117,10 @@ function boundPreview(
   maxChars = MAX_PREVIEW_CHARS,
 ): { body: string; truncated: boolean } {
   const lines = value.split('\n');
-  const lineBounded = lines.length > MAX_PREVIEW_LINES ? lines.slice(0, MAX_PREVIEW_LINES) : lines;
+  const isLong = Number.isFinite(maxChars) && lines.length > MAX_PREVIEW_LINES;
+  const lineBounded = isLong ? lines.slice(0, MAX_PREVIEW_LINES) : lines;
   const rawBody = lineBounded.join('\n');
-  let body = revealControlCharacters(rawBody);
+  let body = revealHidden(rawBody);
   const truncatedByLines = lineBounded.length < lines.length;
   const truncatedByChars = body.length > maxChars;
   if (truncatedByChars) {
@@ -236,7 +254,8 @@ function changeDiff(
   return hunks.length > 0 ? { body: hunks.join('\n'), title } : undefined;
 }
 
-/** Build a bounded, inert preview from the exact effective arguments in the interrupt. */
+/** Build a bounded, inert preview from the exact effective arguments in the interrupt. Without a
+ *  limit (`Infinity`) nothing of it is cut. */
 export function buildApprovalPreview(
   request: Agents.ToolApprovalRequest,
   maxChars: number = MAX_PREVIEW_CHARS,
@@ -283,7 +302,7 @@ export function buildApprovalPreview(
   }
   const automation = schedule ?? subscribe;
   if (automation?.needs?.why != null) {
-    automation.needs.why = revealControlCharacters(automation.needs.why);
+    automation.needs.why = revealHidden(automation.needs.why);
   }
 
   /** A write to a skill's files reads as a change to that skill, in the diff the tool call shows. */
@@ -293,35 +312,36 @@ export function buildApprovalPreview(
   }
 
   /** A prompt runs later with nobody watching, so it is never cut; its length has a limit. */
-  const totalBudget = automation != null ? MAX_PREVIEW_CHARS : Math.max(0, maxChars);
+  const limit = (most: number) => (maxChars === Infinity ? Infinity : most);
+  const totalBudget = automation != null ? limit(MAX_PREVIEW_CHARS) : Math.max(0, maxChars);
   const workspace = request.source === 'librechat_code' ? stringField(parsed, 'workspace') : '';
   const boundedToolName = boundApprovalLabel(
     request.name,
-    Math.min(MAX_TOOL_NAME_CHARS, totalBudget),
+    Math.min(limit(MAX_TOOL_NAME_CHARS), totalBudget),
   );
   let remainingBudget = Math.max(0, totalBudget - boundedToolName.label.length);
   const boundedWorkspace = workspace
-    ? boundApprovalLabel(workspace, Math.min(MAX_TARGET_CHARS, remainingBudget))
+    ? boundApprovalLabel(workspace, Math.min(limit(MAX_TARGET_CHARS), remainingBudget))
     : undefined;
   remainingBudget = Math.max(0, remainingBudget - (boundedWorkspace?.label.length ?? 0));
   const boundedFolder = folder
-    ? boundApprovalLabel(folder, Math.min(MAX_TARGET_CHARS, remainingBudget))
+    ? boundApprovalLabel(folder, Math.min(limit(MAX_TARGET_CHARS), remainingBudget))
     : undefined;
   remainingBudget = Math.max(0, remainingBudget - (boundedFolder?.label.length ?? 0));
   const description = diff == null ? request.description : diff.title;
   const boundedDescription =
     description == null
       ? undefined
-      : boundApprovalLabel(description, Math.min(MAX_DESCRIPTION_CHARS, remainingBudget));
+      : boundApprovalLabel(description, Math.min(limit(MAX_DESCRIPTION_CHARS), remainingBudget));
   remainingBudget = Math.max(0, remainingBudget - (boundedDescription?.label.length ?? 0));
   const boundedTarget =
     target == null
       ? undefined
-      : boundApprovalLabel(target, Math.min(MAX_TARGET_CHARS, remainingBudget));
+      : boundApprovalLabel(target, Math.min(limit(MAX_TARGET_CHARS), remainingBudget));
   remainingBudget = Math.max(0, remainingBudget - (boundedTarget?.label.length ?? 0));
   const boundedBody =
     automation != null
-      ? { body: revealControlCharacters(rawBody), truncated: false }
+      ? { body: revealHidden(rawBody), truncated: false }
       : boundPreview(rawBody, remainingBudget);
   const reason = schedule != null ? readScheduleReason(boundedDescription?.label) : undefined;
   const follow = subscribe && readSubscribeReason(boundedDescription?.label);
@@ -333,6 +353,7 @@ export function buildApprovalPreview(
   }
   /** From the bounded label, so the name is shown with its controls revealed like the path. */
   const skill = diff != null ? skillOf(boundedTarget?.label) : undefined;
+  const hidden = hiddenCharacters([rawBody, target, workspace, folder, request.name].join('\n'));
   return {
     kind,
     toolName: boundedToolName.label,
@@ -345,6 +366,7 @@ export function buildApprovalPreview(
     ...(reason?.days != null && { days: reason.days }),
     ...(subscribe != null && { subscribe }),
     ...(agent != null && { agent }),
+    ...(hidden.length > 0 && { hidden }),
     body: boundedBody.body,
     truncated:
       boundedBody.truncated ||
@@ -356,8 +378,13 @@ export function buildApprovalPreview(
   };
 }
 
-/** Keep a large approval batch from multiplying per-action preview work in the composer. */
-export function buildApprovalPreviews(requests: Agents.ToolApprovalRequest[]): ApprovalPreview[] {
+/** Keep a large approval batch from multiplying per-action preview work in the composer. `whole`
+ *  cuts nothing, for a view in which one press decides on what it shows. */
+export function buildApprovalPreviews(
+  requests: Agents.ToolApprovalRequest[],
+  whole = false,
+): ApprovalPreview[] {
+  if (whole) return requests.map((request) => buildApprovalPreview(request, Infinity));
   let remainingChars = MAX_BATCH_PREVIEW_CHARS;
   return requests.map((request) => {
     const preview = buildApprovalPreview(request, Math.min(MAX_PREVIEW_CHARS, remainingChars));

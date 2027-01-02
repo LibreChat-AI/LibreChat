@@ -313,7 +313,12 @@ export function createHistoryPrompt({
       if (activeNote == null) {
         return 0;
       }
-      activeLedger?.setRetrievedContext?.(rag, ragFiles);
+      /** Loaded messages name only those of their files that still exist. */
+      const earlier = resendFiles === false ? [] : messages.flatMap(({ files }) => files ?? []);
+      const readable = earlier.flatMap(({ file_id }) =>
+        file_id != null && !excludedFiles?.includes(file_id) ? [file_id] : [],
+      );
+      activeLedger?.setRetrievedContext?.(rag, ragFiles, readable.concat(ragFiles ?? []));
       const notes = renderHistoryNotes({
         req,
         messages,

@@ -146,13 +146,13 @@ export function remember(path: string): void {
   }
 }
 
+const isConnectPath = (path: string): boolean => path.toLowerCase().includes('/events/connect');
+
 /** The remembered place, only when it is a path inside this app. */
 export function returnPath(): string | undefined {
   try {
     const path = window.sessionStorage.getItem(RETURN) ?? '';
-    return isSafeRedirect(path) && !path.toLowerCase().includes('/events/connect')
-      ? path
-      : undefined;
+    return isSafeRedirect(path) && !isConnectPath(path) ? path : undefined;
   } catch {
     return undefined;
   }
@@ -175,7 +175,15 @@ export function leave(url: string, go: (url: string) => void): boolean {
   } catch {
     return false;
   }
-  remember(`${window.location.pathname}${window.location.search}`);
+  if (!isConnectPath(window.location.pathname)) {
+    remember(`${window.location.pathname}${window.location.search}`);
+  } else if (!returnPath()) {
+    try {
+      window.sessionStorage.removeItem(RETURN);
+    } catch {
+      /* Tab storage may be unavailable. */
+    }
+  }
   go(url);
   return true;
 }

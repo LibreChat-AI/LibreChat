@@ -76,11 +76,11 @@ export function blockedServers({ targets, tools }: RunGrantView): string[] {
 }
 
 /** The tools a grant in force allows that are still on offer. */
-function heldTools(view: RunGrantView): string[] {
+function grantTools(view: RunGrantView, items: readonly string[]): string[] {
   const { state, everything, targets, tools, allowed } = view;
   if (state !== 'active') return [];
   if (everything) return offeredTools(view);
-  const held = new Set(tools.kept ?? tools.allowed);
+  const held = new Set(items);
   return [
     ...tools.offered.filter((tool) => held.has(tool)),
     ...declaredTools(targets, (tool, server) =>
@@ -90,8 +90,10 @@ function heldTools(view: RunGrantView): string[] {
 }
 
 export interface Asked {
-  /** What the agent has already. */
+  /** What every agent with the tool already has (for ticks and adding). */
   held: string[];
+  /** Every tool the grant in force allows the follow to use. */
+  allowed: string[];
   /** What it asks for besides, and could be given. */
   missing: string[];
   /** What it asks for and is not on offer. */
@@ -99,14 +101,16 @@ export interface Asked {
 }
 
 export function readAsked(view: RunGrantView | undefined, needs: readonly string[] = []): Asked {
-  if (!view) return { held: [], missing: [], absent: [] };
+  if (!view) return { held: [], allowed: [], missing: [], absent: [] };
   const offered = offeredTools(view);
   const asked = offeredItems(needs, offered, view.tools.servers);
-  const held = heldTools(view);
+  const held = grantTools(view, view.tools.kept ?? view.tools.allowed);
+  const allowed = grantTools(view, view.tools.allowed);
   const has = new Set(held);
   const open = new Set(offered);
   return {
     held,
+    allowed,
     missing: asked.filter((tool) => open.has(tool) && !has.has(tool)),
     absent: asked.filter((tool) => !open.has(tool)),
   };

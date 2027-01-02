@@ -4,7 +4,7 @@ import { compact, exact } from '../format';
 import { useLocalize } from '~/hooks';
 
 type Props = {
-  daily: ItemUsage['daily'];
+  daily: Pick<ItemUsage['daily'][number], 'date' | 'uses'>[];
   days: number;
   locale: string;
   end?: number;

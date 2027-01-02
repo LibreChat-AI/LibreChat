@@ -1,6 +1,7 @@
 const { getCachedTools, getAppConfig } = require('~/server/services/Config');
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     error: jest.fn(),
@@ -186,7 +187,7 @@ describe('PluginController', () => {
       await getAvailableTools(mockReq, mockRes);
 
       expect(mockRes.status).toHaveBeenCalledWith(500);
-      expect(mockRes.json).toHaveBeenCalledWith({ message: 'Cache error' });
+      expect(mockRes.json).toHaveBeenCalledWith({ message: 'Failed to retrieve available tools' });
     });
   });
 

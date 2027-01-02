@@ -1,17 +1,30 @@
 import { createElement, useCallback, useContext, useEffect, useRef } from 'react';
 import { request } from 'librechat-data-provider';
-import { atom, useAtomValue, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
 import type { BlockerFunction } from 'react-router-dom';
 import type { RefObject } from 'react';
 
-type LeaveGuard = (go: () => void, onCancel?: () => void, reason?: 'restore') => void;
+/**
+ * Asks, then calls `go`. An editor that must let go of its edits by hand passes `drop` to `go`,
+ * and it runs only once every other editor has let the move happen as well.
+ */
+type LeaveGuard = (
+  go: (drop?: () => void) => void,
+  onCancel?: () => void,
+  reason?: 'restore',
+  provider?: Set<symbol>,
+) => void;
 
 interface GuardEntry {
   id: symbol;
   guard: LeaveGuard;
   /** Mounted in the active sidebar section, so opening another section drops it. */
   panel: boolean;
+  /** Names a form that moves within its editor can replace, so such a move asks only it. */
+  form?: string;
+  /** A running save carries every edit, so replacing the form or signing out loses none. */
+  sending?: boolean;
 }
 
 interface RouterBlockerEntry {
@@ -83,21 +96,39 @@ export function useSaveShortcut(
   }, [busy, enabled, focusOnly, form, scope]);
 }
 
-/** Lets the browser ask before a reload or a closed tab would drop unsaved edits. */
-export function useUnloadGuard(active: boolean) {
-  useEffect(() => {
-    if (!active) {
-      return;
+// Each registered editor consumes its own approval on the first unload.
+// Dialogs without a leave guard always keep the browser's question.
+let approved = new Set<symbol>();
+
+export function leaveForProvider(url: string, guard: LeaveGuard | null) {
+  const asked = new Set<symbol>();
+  const go = () => {
+    approved = asked;
+    setTimeout(() => asked.clear(), 1000);
+    try {
+      window.location.assign(url);
+    } catch (error) {
+      asked.clear();
+      throw error;
     }
+  };
+  if (guard) guard(go, undefined, undefined, asked);
+  else go();
+}
+
+export function useUnloadGuard(active: boolean, guardId?: symbol) {
+  useEffect(() => {
+    if (!active) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (request.isAuthRedirectInProgress?.()) {
-        return;
-      }
-      event.preventDefault();
+      if (guardId && approved.delete(guardId)) return;
+      if (!request.isAuthRedirectInProgress?.()) event.preventDefault();
     };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [active]);
+    return () => {
+      if (guardId) approved.delete(guardId);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [active, guardId]);
 }
 
 const leaveGuardStackAtom = atom<GuardEntry[]>([]);
@@ -118,23 +149,37 @@ function composeGuardList(guards: readonly LeaveGuard[]): LeaveGuard | null {
   if (guards.length === 0) {
     return null;
   }
-  if (guards.length === 1) {
-    return guards[0];
-  }
-  return (go, onCancel, reason) => {
+  return (go, onCancel, reason, provider) => {
+    const drops: Array<() => void> = [];
     const run = (index: number) => {
       if (index < 0) {
+        drops.forEach((drop) => drop());
         go();
         return;
       }
-      guards[index](() => run(index - 1), onCancel, reason);
+      guards[index](
+        (drop) => {
+          if (drop) {
+            drops.push(drop);
+          }
+          run(index - 1);
+        },
+        onCancel,
+        reason,
+        provider,
+      );
     };
     run(guards.length - 1);
   };
 }
 
 function composeGuards(entries: readonly GuardEntry[]): LeaveGuard | null {
-  return composeGuardList(entries.map((entry) => entry.guard));
+  const ask = composeGuardList(entries.map((entry) => entry.guard));
+  if (!ask) return null;
+  return (go, cancel, reason, provider) => {
+    if (provider) for (const entry of entries) provider.add(entry.id);
+    ask(go, cancel, reason, provider);
+  };
 }
 
 type LeaveGuardUpdate = LeaveGuard | null | ((prev: LeaveGuard | null) => LeaveGuard | null);
@@ -166,12 +211,14 @@ export const leaveGuardAtom = atom<LeaveGuard | null, [LeaveGuardUpdate], void>(
 /**
  * Registers an editor's unsaved-changes guard while `active` is true, without clobbering sibling
  * editors. Returns the entry id for `LeaveHistoryGuard` and `useAskOtherLeaveGuards`. An editor
- * rendered inside a sidebar section passes `panel`, so opening another section asks it too.
+ * rendered inside a sidebar section passes `panel`, so opening another section asks it too, and
+ * one whose form other content can replace names it with `form`, for `useAskBeforeReplacing`.
+ * `sending` says a running save holds all of its edits.
  */
 export function useRegisterLeaveGuard(
   active: boolean,
   guard: LeaveGuard,
-  { panel = false }: { panel?: boolean } = {},
+  { panel = false, form, sending }: { panel?: boolean; form?: string; sending?: boolean } = {},
 ): symbol {
   const idRef = useRef<symbol>(Symbol('leave-guard'));
   const setStack = useSetAtom(leaveGuardStackAtom);
@@ -180,9 +227,12 @@ export function useRegisterLeaveGuard(
       return;
     }
     const id = idRef.current;
-    setStack((prev) => [...prev.filter((entry) => entry.id !== id), { id, guard, panel }]);
+    setStack((prev) => [
+      ...prev.filter((entry) => entry.id !== id),
+      { id, guard, panel, form, sending },
+    ]);
     return () => setStack((prev) => prev.filter((entry) => entry.id !== id));
-  }, [active, guard, panel, setStack]);
+  }, [active, guard, panel, form, sending, setStack]);
   return idRef.current;
 }
 
@@ -379,4 +429,40 @@ export function useAskBeforePanelSwitch() {
     },
     [stack],
   );
+}
+
+/**
+ * Asks the editors, or those of one `form`, whose edits no running save holds. The stack is read
+ * when called, so an editor that has just dropped its edits is not asked again.
+ */
+function useAskUnsent(form?: string) {
+  const store = useStore();
+  return useCallback(
+    (go: () => void, reason?: 'restore') => {
+      const guard = composeGuards(
+        store
+          .get(leaveGuardStackAtom)
+          .filter((entry) => !entry.sending && (form == null || entry.form === form)),
+      );
+      if (guard) {
+        guard(go, undefined, reason);
+      } else {
+        go();
+      }
+    },
+    [store, form],
+  );
+}
+
+/**
+ * Puts other content into the form named `form` at once, or after its editor's question when it
+ * holds unsaved edits. Other editors stay as they are, so they are not asked.
+ */
+export function useAskBeforeReplacing(form: string) {
+  return useAskUnsent(form);
+}
+
+/** Signs out at once, or after the question of each editor that holds unsaved edits. */
+export function useAskBeforeSigningOut() {
+  return useAskUnsent();
 }

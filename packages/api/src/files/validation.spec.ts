@@ -981,18 +981,29 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
   });
 
   describe('Edge cases', () => {
-    it('should handle zero-configured limit', async () => {
+    it('treats zero-configured limit as no admin cap while preserving the provider limit', async () => {
       const configuredLimit = 0;
-      const pdfBuffer = createMockPdfBuffer(1);
-      const result = await validatePdf(
-        pdfBuffer,
-        pdfBuffer.length,
+      const smallPdf = createMockPdfBuffer(1);
+      const smallResult = await validatePdf(
+        smallPdf,
+        smallPdf.length,
         Providers.OPENAI,
         configuredLimit,
       );
 
-      expect(result.isValid).toBe(false);
-      expect(result.error).toContain('0MB');
+      expect(smallResult.isValid).toBe(true);
+      expect(smallResult.error).toBeUndefined();
+
+      const oversizedPdf = createMockPdfBuffer(52);
+      const oversizedResult = await validatePdf(
+        oversizedPdf,
+        oversizedPdf.length,
+        Providers.OPENAI,
+        configuredLimit,
+      );
+
+      expect(oversizedResult.isValid).toBe(false);
+      expect(oversizedResult.error).toContain('50MB');
     });
 
     it('should handle very small PDF files', async () => {

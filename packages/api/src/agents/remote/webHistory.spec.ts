@@ -7,6 +7,7 @@ import type { WebMessageExtras } from '../responses/foreground';
 import type { InternalMessage } from '../responses/service';
 import type { ServerRequest } from '~/types/http';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
+import { AgentAttachmentPolicyError } from '../attachments';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
 import { restoreWebMessages } from './webHistory';
 
@@ -14,6 +15,8 @@ const pixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
 );
+const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+const audioBytes = Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00audio-bytes');
 const owner = { userId: 'owner', tenantId: 'tenant' };
 
 const notes = {
@@ -34,6 +37,24 @@ const picture = {
   height: 1,
   width: 1,
   bytes: pixel.length,
+} as IMongoFile;
+const pdf = {
+  file_id: 'report',
+  filename: 'report.pdf',
+  filepath: '/files/report.pdf',
+  storageKey: 'files/report.pdf',
+  type: 'application/pdf',
+  source: FileSources.s3,
+  bytes: pdfBytes.length,
+} as IMongoFile;
+const audio = {
+  file_id: 'clip',
+  filename: 'clip.mp3',
+  filepath: '/files/clip.mp3',
+  storageKey: 'files/clip.mp3',
+  type: 'audio/mpeg',
+  source: FileSources.s3,
+  bytes: audioBytes.length,
 } as IMongoFile;
 
 type Row = InternalMessage & WebMessageExtras;
@@ -157,3 +178,39 @@ it('sends no file that its owner no longer has', async () => {
   expect(result.messages[0].content).toBe('Look');
   expect(result.files).toEqual([]);
 });
+
+it.each([
+  ['PDF', Providers.OPENAI, pdf, pdfBytes, 'file'],
+  ['picture', Providers.OPENAI, picture, pixel, 'image_url'],
+  ['audio', Providers.GOOGLE, audio, audioBytes, 'media'],
+] as const)(
+  'refuses stored %s when a second recipient endpoint is disabled, and keeps it when enabled',
+  async (_label, primaryProvider, file, bytes, expectedBlockType) => {
+    const second = { provider: Providers.ANTHROPIC };
+    const makeHost = (disabled: boolean) => {
+      const created = createHost({ provider: primaryProvider }, [file]);
+      created.getDownloadStream.mockImplementation(async () => Readable.from([bytes]));
+      created.host.recipients = [created.host.primaryConfig, second];
+      created.host.req.config = {
+        ...created.host.req.config,
+        fileConfig: { endpoints: { [Providers.ANTHROPIC]: { disabled } } },
+      } as ServerRequest['config'];
+      return created;
+    };
+
+    const disabledHost = makeHost(true);
+    await expect(
+      restoreWebMessages([user('Check', attach(file))], disabledHost.host),
+    ).rejects.toBeInstanceOf(AgentAttachmentPolicyError);
+    expect(disabledHost.getDownloadStream).not.toHaveBeenCalled();
+
+    const enabledHost = makeHost(false);
+    const restored = await restoreWebMessages([user('Check', attach(file))], enabledHost.host);
+    expect(restored.files.map(({ file_id }) => file_id)).toEqual([file.file_id]);
+    expect(restored.messages[0].content).toEqual([
+      { type: 'text', text: 'Check' },
+      expect.objectContaining({ type: expectedBlockType }),
+    ]);
+    expect(enabledHost.getDownloadStream).toHaveBeenCalledTimes(1);
+  },
+);

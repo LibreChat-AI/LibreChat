@@ -767,6 +767,17 @@ describe('immutable Slack plans', () => {
       elapsedMs: 10,
     };
     expect(makeSlackPlan(vision, true).parts[0].text).toContain('vision enabled');
+
+    const limit = run();
+    limit.snapshot = {
+      status: 'failed',
+      failureCode: 'inbound_files_too_large',
+      text: '',
+      elapsedMs: 10,
+    };
+    const limitText = makeSlackPlan(limit, true).parts[0].text;
+    expect(limitText).toContain('size or text length limit');
+    expect(limitText).not.toContain('file size limit');
   });
 
   it('handles empty answers and unavailable attachments without claiming success text', () => {
@@ -1167,6 +1178,10 @@ it.each([
   ['tool_company_sign_in', 'failed', /company sign-in.*Ask the agent in Acme/, true],
   ['tool_company_sign_in', 'completed', /^I answered without.*company sign-in/, true],
   ['insufficient_quota', 'failed', /Acme balance is used up/, false],
+  ['terms_not_accepted', 'failed', /Open Acme, accept the terms of service/, false],
+  ['TWO_FACTOR_ENROLLMENT_REQUIRED', 'failed', /two-factor authentication in Acme/, false],
+  ['model_not_found', 'failed', /not available to you in Acme/, false],
+  ['start_refused', 'failed', /Open Acme to check your account/, false],
   ['tool_sign_in', 'completed', /^I answered without a tool that needs your sign-in/, true],
 ] as const)('tells the sender alone about %s on a %s run', (code, status, sentence, button) => {
   const shared = run();

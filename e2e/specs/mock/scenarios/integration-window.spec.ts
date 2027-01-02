@@ -220,6 +220,8 @@ test.describe('the GitHub window', () => {
     await accessible(page);
     await page.bringToFront();
 
+    await tabTo(page, 'Manage mona-lane');
+    await page.keyboard.press('Enter');
     await tabTo(page, 'Disconnect GitHub');
     await page.keyboard.press('Enter');
     const confirm = page.getByRole('dialog', { name: 'Disconnect GitHub?' });
@@ -231,7 +233,7 @@ test.describe('the GitHub window', () => {
 
     await page.keyboard.press('Escape');
     await expect(github).toBeHidden();
-    await expect(settings.getByText('acme-robotics')).toBeVisible();
+    await expect(settings.getByText('Your account isn’t connected')).toBeVisible();
     await expect(row).toBeFocused();
   });
 
@@ -273,7 +275,7 @@ test.describe('the GitHub window', () => {
     await accessible(page);
   });
 
-  test('a manager can add an organization from the menu @scenario:integration-window-add', async ({
+  test('a manager can add an organization or enter a token @scenario:integration-window-add', async ({
     page,
   }) => {
     await mockGitHub(page, {
@@ -283,30 +285,16 @@ test.describe('the GitHub window', () => {
     });
     const { github } = await openGitHub(page);
 
-    const add = await tabTo(page, 'Add Organizations');
+    await expect(github.getByRole('button', { name: 'Add organization' })).toBeVisible();
+    await expect(github.getByRole('button', { name: 'Link an existing install' })).toBeVisible();
+    await tabTo(page, 'Use a token');
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('menuitem')).toHaveText([
-      'Install on another organization',
-      'Link an existing install',
-      'Use a token',
-    ]);
-
-    /** The token form opens over the menu, and closing it leads back to the entry it came from. */
-    const token = page.getByRole('menuitem', { name: 'Use a token' });
-    await expect(
-      page.getByRole('menuitem', { name: 'Install on another organization' }),
-    ).toBeFocused();
-    await page.keyboard.press('End');
-    await expect(token).toBeFocused();
+    const form = page.getByRole('dialog', { name: 'Connect GitHub' });
+    await expect(form.getByLabel('Token', { exact: true })).toBeVisible();
+    await tabTo(page, 'Cancel');
     await page.keyboard.press('Enter');
-    const form = page.getByRole('dialog', { name: 'Connect GitHub with a token' });
-    await expect(form).toBeVisible();
-    await page.keyboard.press('Escape');
     await expect(form).toBeHidden();
-    await expect(token).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(github).toBeVisible();
-    await expect(add).toBeFocused();
+    await expect(github.getByRole('button', { name: 'Use a token' })).toBeVisible();
   });
 
   test('says what a connected account sends, and lists no removed connection @scenario:integration-window-truth', async ({
@@ -342,7 +330,8 @@ test.describe('the GitHub window', () => {
     await expect(listed(page)).toContainText('Not in use');
     await expect(github.getByText('Not in use on this server')).toBeVisible();
     await expect(github.getByText('LibreChat looks up pull requests as you')).toHaveCount(0);
-    await expect(github.getByRole('button', { name: 'Disconnect mona-lane' })).toBeEnabled();
+    await github.getByRole('button', { name: 'Manage mona-lane' }).click();
+    await expect(page.getByRole('button', { name: 'Disconnect mona-lane' })).toBeEnabled();
     await accessible(page);
   });
 
@@ -352,7 +341,8 @@ test.describe('the GitHub window', () => {
     await mockGitHub(page, { account: { connected: false }, organizations: [] });
     await mockSignIn(page, true);
     const { github } = await openGitHub(page);
-    const disconnect = github.getByRole('button', { name: 'Disconnect mona-lane' });
+    await github.getByRole('button', { name: 'Manage mona-lane' }).click();
+    const disconnect = page.getByRole('button', { name: 'Disconnect mona-lane' });
     const question = page.getByRole('alertdialog');
 
     await disconnect.focus();

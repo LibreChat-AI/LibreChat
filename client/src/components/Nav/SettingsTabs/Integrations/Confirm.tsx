@@ -73,7 +73,7 @@ export default function Confirm({
           )}
         </AlertDialogHeader>
         {error != null && <Alert variant="error">{error}</Alert>}
-        <AlertDialogFooter>
+        <AlertDialogFooter className="justify-between">
           <AlertDialogCancel asChild>
             <Button type="button" variant="outline" disabled={pending}>
               {localize('com_ui_cancel')}
@@ -84,6 +84,7 @@ export default function Confirm({
           <Button
             type="button"
             variant="destructive"
+            shape="nested"
             disabled={pending}
             aria-busy={pending}
             onClick={() => onConfirm()}

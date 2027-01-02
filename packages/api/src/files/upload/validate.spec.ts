@@ -156,6 +156,35 @@ describe('upload validation and refusal contracts', () => {
     );
   });
 
+  it('treats fileSizeLimit 0 as no admin per-file cap while keeping disabled endpoints turned off', () => {
+    const unlimitedConfig = mergeFileConfig({
+      endpoints: {
+        openAI: { fileSizeLimit: 0, supportedMimeTypes: ['^text/plain$'] },
+        anthropic: { disabled: true },
+      },
+    });
+
+    expect(() =>
+      validateUploadedFile({
+        file: { size: 10 * 1024 * 1024, mimetype: 'text/plain' },
+        body: { endpoint: 'openAI', file_id: VALID_UUID },
+        fileConfig: unlimitedConfig,
+      }),
+    ).not.toThrow();
+
+    const disabled = catchError(() =>
+      validateUploadedFile({
+        file: { size: 10, mimetype: 'text/plain' },
+        body: { endpoint: 'anthropic', file_id: VALID_UUID },
+        fileConfig: unlimitedConfig,
+      }),
+    ) as UploadRefusalError;
+    expect(resolveUploadErrorStatus(disabled)).toBe(403);
+    expect(resolveUploadErrorMessage(disabled, undefined, false)).toBe(
+      'com_ui_attach_error_disabled',
+    );
+  });
+
   it('allows avatar uploads without file_id or endpoint and bypasses endpoint disabled flags', () => {
     expect(() =>
       validateUploadedFile({

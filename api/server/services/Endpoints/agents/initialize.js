@@ -26,6 +26,7 @@ const {
   createA2AFileHost,
   createArtifactChannel,
   createToolProgressEmitter,
+  createTruncationSink,
   getCodeApiAuthHeaders,
   hasEntityEmbeddings,
   prepareChatRun,
@@ -120,6 +121,7 @@ const initializeClientWithProvider = async ({
   signal,
   endpointOption,
   executionContext: runContext,
+  scheduleJobIdentity,
   jobCreatedAt,
   checkpointNamespace,
   foregroundRunId,
@@ -417,7 +419,13 @@ const initializeClientWithProvider = async ({
   /** @type {Array<import('librechat-data-provider').TTokenUsageEvent>} */
   const usageEmitSink = [];
   /** @type {import('@librechat/api').OutputTruncationSink} */
-  const truncationSink = {};
+  const truncationSink = createTruncationSink({
+    intervention: scheduleJobIdentity?.providerBlock,
+    appConfig,
+    streamId,
+    jobCreatedAt,
+    jobUpdater: GenerationJobManager,
+  });
 
   const eventHandlers = getDefaultHandlers({
     res,

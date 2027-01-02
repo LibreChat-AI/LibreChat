@@ -19,6 +19,7 @@ import { isToolDeniedByApprovalPolicy } from '../hitl/policy';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getSessionOwner, isSessionOwner } from './owner';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isAdminToolAllowed } from '~/tools/filter';
 import { toToolParameters } from '~/tools/schema';
 import { sessionWritePolicyAllows } from './send';
 import { acceptsSessionCeiling } from './budget';
@@ -66,8 +67,9 @@ export function getSessionStartCatalogTools(
   type: 'function';
   function: { name: string; description: string; parameters?: object };
 }> {
-  if (included.length ? !included.includes(START_SESSION) : filtered.includes(START_SESSION))
+  if (!isAdminToolAllowed(START_SESSION, { includedTools: included, filteredTools: filtered })) {
     return [];
+  }
   return [
     {
       type: 'function',

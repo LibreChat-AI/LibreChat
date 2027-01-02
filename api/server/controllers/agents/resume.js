@@ -11,6 +11,8 @@ const {
 const {
   checkAccess,
   resumedPersistence,
+  providerBlockFields,
+  readReusableActorContext,
   isResumedUserStop,
   refreshResumedSignal,
   createHandoffResumeObserver,
@@ -47,6 +49,7 @@ const {
   stampApprovalDecisions,
   stampToolInputs,
   getUserFacingResumeError,
+  getPauseSaveErrorText,
   decrementPendingRequest,
   checkAndIncrementPendingRequest,
   isSteerPreemptSupported,
@@ -360,6 +363,7 @@ async function persistRePauseProgress({
     {
       messageId: responseMessageId,
       conversationId,
+      isCreatedByUser: false,
       ...(content.length > 0 && {
         content,
         ...resumedTokenCount(client, content),
@@ -371,6 +375,7 @@ async function persistRePauseProgress({
       user: userId,
     },
     {
+      ...providerBlockFields(client.truncationSink, true),
       context: 'api/server/controllers/agents/resume.js - re-pause progress persist',
       appendAttachments: append,
     },
@@ -616,6 +621,7 @@ async function finalizeResumedTurn({
       },
       responseMessage,
       {
+        ...providerBlockFields(client?.truncationSink, responseMessage.unfinished),
         context: 'api/server/controllers/agents/resume.js - resumed response end',
         appendAttachments: append,
       },
@@ -1662,7 +1668,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             readSuspension: () =>
               req._agentEventDetachedActionLifecycle?.readSuspension() ??
               client?.readEventActorSuspension(),
-            readResultContext: () => client?.getEventActorContext(),
+            readResultContext: () => readReusableActorContext(client),
           },
           {
             getSnapshot: getAgentEventActorSnapshot,
@@ -1923,6 +1929,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           seedContent,
           runSteps: resumeState?.runSteps ?? [],
           pause: pendingAction.payload,
+          questionAgentId: pendingAction.questionAgentId,
+          pendingQuestions: pendingAction.pendingQuestions,
           storedMessages,
           abortController: job.abortController,
           // Carry the user's MCP auth so approved MCP tools run with their credentials.
@@ -2067,7 +2075,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
                 (await GenerationJobManager.failPausePersistence(
                   streamId,
                   pauseActionId,
-                  getUserFacingResumeError(pausePersistenceError, req.config),
+                  getPauseSaveErrorText(),
                   pauseCreatedAt,
                   ...execution.provider,
                 )) === true;

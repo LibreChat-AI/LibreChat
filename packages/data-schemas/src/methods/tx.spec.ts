@@ -3551,16 +3551,16 @@ describe('endpointTokenConfig wildcard fallback - getCacheMultiplier', () => {
     const endpointTokenConfig = { '*': { prompt: 0, completion: 0 } };
     expect(
       getCacheMultiplier({ model: 'claude-sonnet-5-5', cacheType: 'write', endpointTokenConfig }),
-    ).toBeNull();
+    ).toBe(0);
     expect(
       getCacheMultiplier({ model: 'claude-sonnet-5-5', cacheType: 'read', endpointTokenConfig }),
-    ).toBeNull();
+    ).toBe(0);
     expect(
       getCacheMultiplier({ model: 'claude-sonnet-5-5', cacheType: 'write1h', endpointTokenConfig }),
     ).toBe(0);
     expect(
       getCacheMultiplier({ model: 'gpt-6-cyber', cacheType: 'write12h', endpointTokenConfig }),
-    ).toBeNull();
+    ).toBe(0);
   });
 
   it('should prefer model-specific cache rates and not mix wildcard write1h into a listed model', () => {
@@ -4118,5 +4118,245 @@ describe('Claude Mythos 5.2 pricing', () => {
     expect(tokenValues['claude-mythos-5']).toEqual({ prompt: 10, completion: 50 });
     expect(tokenValues['claude-mythos-5-1']).toEqual({ prompt: 10, completion: 50 });
     expect(cacheTokenValues['claude-mythos-5-1']).toEqual({ write: 12.5, read: 0.25 });
+  });
+});
+
+describe('admin tokenConfig derived cache pricing', () => {
+  it('scales built-in cache ratios to an admin input price while honoring explicit overrides and guards', () => {
+    // Input and output only: derives read (0.1x) and write (1.25x) from claude-sonnet-4-5 (3 / 0.3 / 3.75).
+    const base = { 'claude-sonnet-4-5': { prompt: 6, completion: 30 } };
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'read',
+        endpointTokenConfig: base,
+      }),
+    ).toBeCloseTo(0.6);
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'write',
+        endpointTokenConfig: base,
+      }),
+    ).toBeCloseTo(7.5);
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'write1h',
+        endpointTokenConfig: base,
+      }),
+    ).toBeCloseTo(12);
+
+    // Independent read/write overrides, explicit zero, and raw admin cacheRead/cacheWrite keys.
+    const readOnly = { 'claude-sonnet-4-5': { prompt: 6, completion: 30, read: 1.2 } };
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'read',
+        endpointTokenConfig: readOnly,
+      }),
+    ).toBe(1.2);
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'write',
+        endpointTokenConfig: readOnly,
+      }),
+    ).toBeCloseTo(7.5);
+
+    const writeOnly = { 'claude-sonnet-4-5': { prompt: 6, completion: 30, cacheWrite: 9 } };
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'read',
+        endpointTokenConfig: writeOnly,
+      }),
+    ).toBeCloseTo(0.6);
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'write',
+        endpointTokenConfig: writeOnly,
+      }),
+    ).toBe(9);
+
+    const allFour = {
+      'claude-sonnet-4-5': { prompt: 6, completion: 30, read: 0, write: 6 },
+    };
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'read',
+        endpointTokenConfig: allFour,
+      }),
+    ).toBe(0);
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'write',
+        endpointTokenConfig: allFour,
+      }),
+    ).toBe(6);
+
+    // Model alias matched by built-in rules, wildcard, unknown model, and model with no built-in cache prices.
+    const aliasConfig = { 'my-proxy/claude-sonnet-4-5-20250929': { prompt: 9, completion: 45 } };
+    expect(
+      getCacheMultiplier({
+        model: 'my-proxy/claude-sonnet-4-5-20250929',
+        cacheType: 'read',
+        endpointTokenConfig: aliasConfig,
+      }),
+    ).toBeCloseTo(0.9);
+    expect(
+      getCacheMultiplier({
+        model: 'my-proxy/claude-sonnet-4-5-20250929',
+        cacheType: 'write',
+        endpointTokenConfig: aliasConfig,
+      }),
+    ).toBeCloseTo(11.25);
+
+    const wildcard = { '*': { prompt: 6, completion: 30 } };
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'read',
+        endpointTokenConfig: wildcard,
+      }),
+    ).toBeCloseTo(0.6);
+
+    const unknown = { 'corp-custom-model': { prompt: 6, completion: 30 } };
+    expect(
+      getCacheMultiplier({
+        model: 'corp-custom-model',
+        cacheType: 'read',
+        endpointTokenConfig: unknown,
+      }),
+    ).toBeNull();
+    expect(
+      getCacheMultiplier({
+        model: 'corp-custom-model',
+        cacheType: 'write',
+        endpointTokenConfig: unknown,
+      }),
+    ).toBeNull();
+
+    const noCacheBuiltIn = { 'gpt-5-pro': { prompt: 20, completion: 100 } };
+    expect(
+      getCacheMultiplier({
+        model: 'gpt-5-pro',
+        cacheType: 'read',
+        endpointTokenConfig: noCacheBuiltIn,
+      }),
+    ).toBeNull();
+
+    // Free admin price (0): derived cache prices are 0 too.
+    const freeAdmin = { 'claude-sonnet-4-5': { prompt: 0, completion: 0 } };
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'read',
+        endpointTokenConfig: freeAdmin,
+      }),
+    ).toBe(0);
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'write',
+        endpointTokenConfig: freeAdmin,
+      }),
+    ).toBe(0);
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'write1h',
+        endpointTokenConfig: freeAdmin,
+      }),
+    ).toBe(0);
+
+    // Long-input tiered model (gpt-6-astra): admin flat prompt rate uses one consistent ratio above and below 272K.
+    const tiered = { 'gpt-6-astra': { prompt: 15, completion: 75 } };
+    for (const inputTokenCount of [10_000, 300_000]) {
+      expect(
+        getCacheMultiplier({
+          model: 'gpt-6-astra',
+          cacheType: 'read',
+          inputTokenCount,
+          endpointTokenConfig: tiered,
+        }),
+      ).toBeCloseTo(1.5);
+      expect(
+        getCacheMultiplier({
+          model: 'gpt-6-astra',
+          cacheType: 'write',
+          inputTokenCount,
+          endpointTokenConfig: tiered,
+        }),
+      ).toBeCloseTo(18.75);
+      expect(
+        getCacheMultiplier({
+          model: 'gpt-6-astra',
+          cacheType: 'write12h',
+          inputTokenCount,
+          endpointTokenConfig: tiered,
+        }),
+      ).toBeCloseTo(37.5);
+    }
+
+    // Explicit write price lets write12h fall back to null so an admin can pin write cost directly.
+    const pinnedWrite = { 'gpt-6-astra': { prompt: 15, completion: 75, write: 15 } };
+    expect(
+      getCacheMultiplier({
+        model: 'gpt-6-astra',
+        cacheType: 'write12h',
+        inputTokenCount: 10_000,
+        endpointTokenConfig: pinnedWrite,
+      }),
+    ).toBeNull();
+
+    // Fetched price list entries (`listed: 1`) do not inherit built-in cache ratios.
+    const fetchedEntry = { 'claude-sonnet-4-5': { prompt: 6, completion: 30, listed: 1 } };
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'read',
+        endpointTokenConfig: fetchedEntry,
+      }),
+    ).toBeNull();
+    expect(
+      getCacheMultiplier({
+        model: 'claude-sonnet-4-5',
+        cacheType: 'write',
+        endpointTokenConfig: fetchedEntry,
+      }),
+    ).toBeNull();
+
+    // Built-in input price 0 or missing: no division by zero, stays null.
+    const zeroPromptModel = '__synthetic-zero-prompt-model';
+    const missingPromptModel = '__synthetic-missing-prompt-model';
+    try {
+      tokenValues[zeroPromptModel] = { prompt: 0, completion: 1 };
+      cacheTokenValues[zeroPromptModel] = { read: 0.1, write: 1 };
+      cacheTokenValues[missingPromptModel] = { read: 0.1, write: 1 };
+      expect(
+        getCacheMultiplier({
+          valueKey: zeroPromptModel,
+          model: zeroPromptModel,
+          cacheType: 'read',
+          endpointTokenConfig: { [zeroPromptModel]: { prompt: 5, completion: 10 } },
+        }),
+      ).toBeNull();
+      expect(
+        getCacheMultiplier({
+          valueKey: missingPromptModel,
+          model: missingPromptModel,
+          cacheType: 'read',
+          endpointTokenConfig: { [missingPromptModel]: { prompt: 5, completion: 10 } },
+        }),
+      ).toBeNull();
+    } finally {
+      delete tokenValues[zeroPromptModel];
+      delete cacheTokenValues[zeroPromptModel];
+      delete cacheTokenValues[missingPromptModel];
+    }
   });
 });

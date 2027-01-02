@@ -1,8 +1,8 @@
 import { createRef } from 'react';
 import { Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { dataService, PermissionBits } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { dataService, PermissionBits, QueryKeys } from 'librechat-data-provider';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import type {
   AdminConnections,
@@ -77,11 +77,12 @@ const member = { read: false, manage: false, use: true };
 /** Rejections are part of these tests; keep React Query from logging each one. */
 const logger = { log: () => undefined, warn: () => undefined, error: () => undefined };
 
-const show = (props: Partial<ComponentProps<typeof Detail>> = {}) =>
+const show = (
+  props: Partial<ComponentProps<typeof Detail>> = {},
+  client = new QueryClient({ logger, defaultOptions: { queries: { retry: false } } }),
+) =>
   render(
-    <QueryClientProvider
-      client={new QueryClient({ logger, defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={client}>
       <Provider>
         <Detail
           open
@@ -106,39 +107,39 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
+const started = {
+  url: 'https://github.test/login/oauth/authorize',
+  flowId: 'flow-1',
+  expiresInSeconds: 600,
+};
+function offerSignIn() {
+  jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+    tokens: true,
+    connections: [],
+  } as unknown as AdminConnections);
+  jest.mocked(dataService.getIntegrations).mockResolvedValue(offered);
+  jest.mocked(dataService.connectIntegration).mockResolvedValue(started);
+  const popup = {
+    closed: false,
+    opener: {},
+    location: { href: '' },
+    close() {
+      this.closed = true;
+    },
+  };
+  jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  return popup;
+}
+
 describe('Detail', () => {
   it('signs in to GitHub in a popup, lists the account once it lands, and backs events with it', async () => {
-    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
-      tokens: true,
-      connections: [],
-    } as unknown as AdminConnections);
-    jest.mocked(dataService.getIntegrations).mockResolvedValue(offered);
-    jest.mocked(dataService.connectIntegration).mockResolvedValue({
-      url: 'https://github.test/login/oauth/authorize',
-      flowId: 'flow-1',
-      expiresInSeconds: 600,
-    });
+    const popup = offerSignIn();
     jest.mocked(dataService.createAgentEventTokenConnection).mockResolvedValue({} as never);
-    const popup = { closed: false, close: jest.fn(), opener: {}, location: { href: '' } };
-    jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <Provider>
-          <Detail
-            open
-            provider="github"
-            access={{ read: true, manage: true, use: true }}
-            pull={false}
-            onOpenChange={() => {}}
-            triggerRef={createRef()}
-          />
-        </Provider>
-      </QueryClientProvider>,
-    );
-    fireEvent.click(await screen.findByLabelText('com_ui_integrations_private'));
+    show();
+    fireEvent.click(await screen.findByLabelText('com_ui_github_private_short'));
     fireEvent.click(
       await screen.findByRole('button', {
-        name: 'com_ui_pr_account_connect_aria:com_ui_pr_provider_github',
+        name: 'com_ui_github_continue',
       }),
     );
     await waitFor(() =>
@@ -149,12 +150,7 @@ describe('Detail', () => {
       privateRepos: true,
     });
     expect(popup.opener).toBeNull();
-    expect(
-      await screen.findByText('com_ui_integrations_finish_sign_in:com_ui_pr_provider_github'),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: 'com_ui_integrations_start_again' }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'com_ui_github_waiting' })).toBeDisabled();
 
     jest.mocked(dataService.getIntegrations).mockResolvedValue({
       ...offered,
@@ -171,7 +167,8 @@ describe('Detail', () => {
       ],
     } as unknown as TIntegrationList);
     // The sign-in page, in the popup, announces how the flow settled.
-    window.dispatchEvent(
+    fireEvent(
+      window,
       new StorageEvent('storage', {
         key: OAUTH_SETTLED_CHANNEL,
         newValue: JSON.stringify({ outcome: 'succeeded', flowId: 'flow-1', announcement: 'a1' }),
@@ -211,12 +208,10 @@ describe('Detail', () => {
     await waitFor(() =>
       expect(dataService.markAgentEventConnection).toHaveBeenCalledWith('c1', { status: 'active' }),
     );
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    fireEvent.click(
-      await screen.findByRole('button', {
-        name: 'com_ui_add com_ui_integrations_organizations',
-      }),
-    );
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+    expect(screen.getByRole('button', { name: 'com_ui_manage octocat' })).toHaveFocus();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_github_add_account' }));
+    await userEvent.click(await screen.findByLabelText('com_ui_github_token'));
     expect(await screen.findByLabelText('com_ui_events_token_field')).toBeInTheDocument();
   });
 
@@ -306,12 +301,11 @@ describe('Detail', () => {
     fireEvent.error(row.querySelector('img') as HTMLImageElement);
     expect(within(row).getByText('mo')).toBeInTheDocument();
     expect(
-      within(row).getByRole('button', { name: `com_ui_pr_account_disconnect_aria:${GITHUB}` }),
+      within(row).getByRole('button', { name: 'com_ui_manage_var:mona-lane' }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole('heading', { name: 'com_ui_integrations_your_account' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('com_ui_integrations_account_about')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_manage acme-robotics' })).toBeInTheDocument();
     expect(await follow()).toHaveTextContent('com_ui_integrations_follow_ready');
   });
@@ -321,7 +315,7 @@ describe('Detail', () => {
       'no name is known',
       { connected: true },
       `com_ui_integrations_connected_to:${GITHUB}`,
-      `com_ui_pr_account_disconnect_aria:${GITHUB}`,
+      `com_ui_manage_var:${GITHUB}`,
       'com_ui_integrations_follow_ready',
     ],
     [
@@ -413,6 +407,8 @@ describe('Detail', () => {
       screen.queryByRole('button', { name: /com_ui_events_connection_resume/ }),
     ).not.toBeInTheDocument();
     expect(await follow()).toHaveTextContent('com_ui_integrations_follow_paused');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_manage acme-robotics' }));
+    expect(screen.getByRole('button', { name: 'com_ui_integrations_pause' })).toBeEnabled();
   });
 
   it.each([
@@ -428,10 +424,10 @@ describe('Detail', () => {
     show({ pull: true, follows: true, access: member });
     expect(await screen.findByText(text)).toBeInTheDocument();
     expect(await follow()).toHaveTextContent(line);
-    /** Their own Disconnect and the window's Close are all there is. */
+    /** Their own Manage and the window's Close are all there is. */
     expect(
       screen.getAllByRole('button').map((one) => one.getAttribute('aria-label') ?? one.textContent),
-    ).toEqual([`com_ui_pr_account_disconnect_aria:${GITHUB}`, expect.stringMatching(/close/i)]);
+    ).toEqual(['com_ui_close', 'com_ui_manage_var:mona-lane']);
   });
 
   it('shows someone without agent events only their account', async () => {
@@ -443,43 +439,75 @@ describe('Detail', () => {
     expect(dataService.getAgentEventSetupConnections).not.toHaveBeenCalled();
   });
 
-  it('offers both ways to add an organization from one menu, by keyboard', async () => {
+  it('offers both ways to add an organization by keyboard', async () => {
     both(connected);
     jest.mocked(dataService.startAgentEventInstall).mockResolvedValue({
       url: 'https://github.test/install',
       authorize: 'https://github.test/authorize',
     } as never);
     show({ pull: true });
-    const add = await screen.findByRole('button', {
-      name: 'com_ui_add com_ui_integrations_organizations',
-    });
+    const add = await screen.findByRole('button', { name: 'com_ui_github_add_org' });
+    expect(screen.getByRole('button', { name: 'com_ui_integrations_link_install' })).toBeEnabled();
     add.focus();
     await userEvent.keyboard('{Enter}');
-    const items = await screen.findAllByRole('menuitem');
-    expect(items.map((one) => one.textContent)).toEqual([
-      'com_ui_integrations_install_another',
-      'com_ui_integrations_link_install',
-    ]);
-    await userEvent.keyboard('{ArrowDown}{Enter}');
-    await waitFor(() => expect(leave).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(leave).toHaveBeenCalledWith('https://github.test/install', expect.any(Function)),
+    );
   });
 
-  it('returns focus to the menu entry that opened the token form', async () => {
-    both(connected, [acme()], true);
+  it('stops a cancelled start but keeps listening if GitHub isolates the next popup', async () => {
+    const cancelled = offerSignIn();
+    const pending = Promise.withResolvers<typeof started>();
+    jest.mocked(dataService.connectIntegration).mockReturnValueOnce(pending.promise);
+    show();
+    const proceed = await screen.findByRole('button', { name: 'com_ui_github_continue' });
+    await userEvent.click(proceed);
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+    pending.resolve(started);
+    await waitFor(() => expect(cancelled.closed).toBe(true));
+    expect(cancelled.location.href).toBe('');
+    const popup = offerSignIn();
+    await userEvent.click(proceed);
+    expect(await screen.findByRole('button', { name: 'com_ui_github_waiting' })).toBeDisabled();
+    popup.closed = true;
+    expect(await screen.findByRole('button', { name: 'com_ui_github_continue' })).toBeEnabled();
+    fireEvent(
+      window,
+      new StorageEvent('storage', {
+        key: OAUTH_SETTLED_CHANNEL,
+        newValue: JSON.stringify({
+          outcome: 'failed',
+          flowId: started.flowId,
+          error: 'connect_failed',
+        }),
+      }),
+    );
+    expect(await screen.findByText('com_ui_pr_account_connect_error')).toBeVisible();
+  });
+
+  it('keeps a token draft alongside Retry after a failed account refresh', async () => {
+    both({}, [], true);
+    const client = new QueryClient({ logger });
+    const read = jest.mocked(dataService.getIntegrations).mockResolvedValue(offered);
+    show({}, client);
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_github_add_account' }));
+    await userEvent.click(await screen.findByLabelText('com_ui_github_token'));
+    const token = await screen.findByLabelText('com_ui_events_token_field');
+    await userEvent.type(token, 'draft');
+    read.mockRejectedValueOnce(new Error('offline'));
+    await client.invalidateQueries([QueryKeys.integrations]);
+    expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeEnabled();
+    expect(screen.getByLabelText('com_ui_events_token_field')).toHaveValue('draft');
+  });
+
+  it('offers retry instead of a disconnected account when GitHub accounts cannot load', async () => {
+    both({}, []);
+    jest.mocked(dataService.getIntegrations).mockRejectedValueOnce(new Error('offline'));
     show({ pull: true });
-    const add = await screen.findByRole('button', {
-      name: 'com_ui_add com_ui_integrations_organizations',
-    });
-    add.focus();
-    await userEvent.keyboard('{Enter}');
-    const entry = await screen.findByRole('menuitem', { name: 'com_ui_events_way_github_token' });
-    expect(entry).toHaveAttribute('aria-haspopup', 'dialog');
-    await userEvent.keyboard('{End}{Enter}');
-    const form = await screen.findByRole('dialog', { name: 'com_ui_events_token_title' });
-    await waitFor(() => expect(form).toContainElement(document.activeElement as HTMLElement));
-    await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(form).not.toBeInTheDocument());
-    await waitFor(() => expect(entry).toHaveFocus());
+    expect(await screen.findByText('com_ui_integrations_accounts_error')).toBeVisible();
+    expect(screen.queryByText('com_ui_pr_account_not_connected')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByText('com_ui_pr_account_not_connected')).toBeVisible();
   });
 
   it('says what could not be read and reads it again', async () => {
@@ -508,13 +536,10 @@ describe('Detail', () => {
       accounts: [one('a1', 'mona-lane', true), one('a2', 'mona-oss', false)],
     } as unknown as TIntegrationList);
     show({ pull: true, follows: true });
-    expect(await screen.findByText('com_ui_integrations_used_pulls')).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { name: 'com_ui_integrations_your_accounts' }),
-    ).toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole('button', { name: 'com_ui_integrations_use_instead mona-oss' }),
-    );
+    const pulls = await screen.findByRole('combobox', { name: 'com_ui_github_pulls' });
+    expect(pulls).toHaveTextContent('mona-lane');
+    await userEvent.click(pulls);
+    await userEvent.click(await screen.findByRole('option', { name: 'mona-oss' }));
     expect(dataService.setIntegrationDefault).toHaveBeenCalledWith('a2', 'pulls');
   });
 
@@ -541,6 +566,7 @@ describe('Detail', () => {
     show();
     expect(await screen.findByText('com_ui_integrations_account_unused')).toBeInTheDocument();
     expect(screen.queryByText('com_ui_integrations_account_about')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_github_manage:octocat' }));
     expect(
       screen.getByRole('button', { name: 'com_ui_pr_account_disconnect_aria:octocat' }),
     ).toBeEnabled();
@@ -594,6 +620,9 @@ describe('Detail', () => {
         accounts: [mine({ pulls: true })],
       } as unknown as TIntegrationList);
       show({ pull: true });
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'com_ui_github_manage:octocat' }),
+      );
       const disconnect = await screen.findByRole('button', {
         name: 'com_ui_pr_account_disconnect_aria:octocat',
       });
@@ -615,8 +644,12 @@ describe('Detail', () => {
       .mockResolvedValue({ configured: true, provider: 'gitlab', ...connected });
     show({ provider: 'gitlab', pull: true });
     expect(await screen.findByText('mona-lane')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_integrations_account_about_merge')).toBeInTheDocument();
-    expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_manage_var:mona-lane' }));
+    expect(
+      await screen.findByRole('button', { name: /com_ui_pr_account_disconnect_aria/ }),
+    ).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+    expect(screen.getByRole('button', { name: 'com_ui_manage_var:mona-lane' })).toHaveFocus();
   });
 
   it('is the same window with one part for Linear', async () => {
@@ -629,14 +662,36 @@ describe('Detail', () => {
       authorize: 'https://linear.test/authorize',
     } as never);
     show({ provider: 'linear' });
-    expect(await screen.findByText('com_ui_integrations_workspaces_about')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_integrations_workspaces')).toBeInTheDocument();
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(1);
     expect(
       screen.queryByRole('button', { name: 'com_ui_integrations_link_install' }),
     ).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_integrations_install' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_slack_add_workspace' }));
     await waitFor(() =>
       expect(dataService.startAgentEventInstall).toHaveBeenCalledWith({ provider: 'linear' }),
     );
+  });
+
+  it('shows blocked popup once inside the account notice below Reconnect', async () => {
+    both({ connected: false }, []);
+    jest.mocked(dataService.getIntegrations).mockResolvedValue({
+      ...offered,
+      accounts: [{ ...mine({ pulls: true, events: true }), status: 'expired' }],
+    } as unknown as TIntegrationList);
+    const open = jest.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      show({ pull: true });
+      const reconnect = await screen.findByRole('button', {
+        name: 'com_ui_integrations_account_reconnect',
+      });
+      await userEvent.click(reconnect);
+      const msg = screen.getByText('com_ui_pr_account_popup_blocked');
+      expect(msg).toHaveAttribute('role', 'alert');
+      expect(reconnect).toBeEnabled();
+      expect(screen.getAllByText('com_ui_pr_account_popup_blocked')).toHaveLength(1);
+    } finally {
+      open.mockRestore();
+    }
   });
 });

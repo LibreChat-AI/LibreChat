@@ -190,6 +190,21 @@ describe('what a run spends', () => {
     expect(seen).toEqual(['record', 'debit']);
   });
 
+  it('retains the saved executor through the run host without changing the owner', async () => {
+    await asRun(() =>
+      host.bulkInsertTransactions([
+        {
+          user: userId,
+          tokenType: 'prompt',
+          rawAmount: -4,
+          tokenValue: -4,
+          agentId: 'agent_worker',
+        },
+      ]),
+    );
+    expect(await ledger()).toMatchObject([{ agentId: 'agent_worker', rawAmount: -4 }]);
+  });
+
   it('is booked on the key that its ticket was signed in with', async () => {
     const doc = { user: userId, conversationId: 'c-1', context: 'message' };
     const record = () =>

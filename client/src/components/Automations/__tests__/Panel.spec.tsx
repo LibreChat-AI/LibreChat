@@ -202,6 +202,7 @@ jest.mock('~/data-provider/Events', () => ({
     return mockSubsState;
   },
   useEventConnections: () => mockConnectionsState,
+  useEventSetupConnections: () => ({ data: { connections: [] } }),
   useEventSetupAccess: () => ({ data: { read: true, manage: true }, isError: false }),
   useEventGrant: () => ({ data: undefined }),
   useEventGrantStates: () => mockGrantStates,

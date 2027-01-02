@@ -12,6 +12,7 @@ import type { GetConvoContextAnchor, TurnContextMessage } from './anchor';
 import type { AnchorStoreDb, PendingContextAnchor } from './store';
 import type { AgentRunContext, AgentWithTools } from '../context';
 import type { ReusedUserMessage } from '~/messages/history';
+import type { AdminToolFilterConfig } from '~/tools/filter';
 import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
 import {
@@ -37,9 +38,10 @@ import { extractMCPServers } from '../context';
 /** The request fields the turn context reads and writes. */
 export interface TurnContextRequest extends SnapshotRequest {
   user?: MCPLookupUser | null;
-  config?: SnapshotRequest['config'] & {
-    summarization?: { reserveRatio?: number } | null;
-  };
+  config?: SnapshotRequest['config'] &
+    AdminToolFilterConfig & {
+      summarization?: { reserveRatio?: number } | null;
+    };
   /** The conversation as the ingress read it, with its anchor. */
   resolvedConversation?: { contextAnchor?: readonly ContextEntry[] | null } | null;
   /** Set here for the user message this turn sends, stored with it by the save. */
@@ -151,6 +153,7 @@ export async function sampleToolGroups(
     getHiddenServers,
   }: ToolGroupReaders,
   user?: MCPLookupUser | null,
+  adminToolFilter?: AdminToolFilterConfig | null,
 ): Promise<LiveToolGroups | undefined> {
   if (!hasSdkToolDispatcher()) {
     if (!warnedAboutSdk) {
@@ -178,6 +181,7 @@ export async function sampleToolGroups(
   };
   const groups = await collectToolGroups({
     agent,
+    ...(adminToolFilter != null && { adminToolFilter }),
     getHidden: () =>
       read<ReadonlySet<string>>(
         'hidden MCP servers',
@@ -376,7 +380,7 @@ async function planTurn({
       throw error;
     }),
     memoriesPromise,
-    sampleToolGroups(agent, resolveMCPConfig, readers, req.user),
+    sampleToolGroups(agent, resolveMCPConfig, readers, req.user, req.config),
   ]);
 
   const current = messages[index];

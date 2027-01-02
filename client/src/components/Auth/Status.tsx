@@ -2,8 +2,8 @@ import { createContext, useContext, useLayoutEffect } from 'react';
 import { Skeleton } from '@librechat/client';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode, Ref } from 'react';
+import { cn, manualLoginHref } from '~/utils';
 import Logo from '~/components/Brand/Logo';
-import { cn } from '~/utils';
 
 /** Set by the auth layout: a status screen brings its own mark and title, so while one is shown the
  *  layout drops the logo and heading it would otherwise draw above it. */
@@ -52,6 +52,11 @@ export function AuthLink({ href, children }: { href: string; children: ReactNode
       {children}
     </a>
   );
+}
+
+/** Link back to the waiting sign-in page without triggering automatic provider redirect. */
+export function SignInLink({ children }: { children: ReactNode }) {
+  return <AuthLink href={manualLoginHref()}>{children}</AuthLink>;
 }
 
 /** Holds the place of a screen's fields and buttons while the config they depend on loads. */

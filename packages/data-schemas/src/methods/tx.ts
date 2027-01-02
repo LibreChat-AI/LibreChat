@@ -824,6 +824,64 @@ function getOwnEntry<T>(config: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(config, key) ? config[key] : undefined;
 }
 
+const ADMIN_CACHE_KEYS: Partial<Record<CacheType, string>> = {
+  read: 'cacheRead',
+  write: 'cacheWrite',
+  write1h: 'cacheWrite1h',
+  write12h: 'cacheWrite12h',
+};
+
+function getConfiguredCacheRate(
+  entry: Record<string, number> | undefined,
+  cacheType: CacheType,
+): number | undefined {
+  if (entry == null) {
+    return undefined;
+  }
+  const direct = getOwnEntry(entry, cacheType);
+  if (direct != null) {
+    return direct;
+  }
+  const adminKey = ADMIN_CACHE_KEYS[cacheType];
+  return adminKey != null ? getOwnEntry(entry, adminKey) : undefined;
+}
+
+/**
+ * Scales a model's built-in cache rate by an admin's input price using the standard-tier ratio
+ * (`builtInCache / builtInPrompt`), so an admin override stating only input and output prices keeps
+ * the model's usual cache discount or write surcharge without mixing prompt-length tiers.
+ */
+function deriveCacheRate(
+  promptRate: number,
+  cacheType: 'write' | 'read' | 'write12h',
+  key?: string,
+): number | null {
+  if (!Number.isFinite(promptRate) || promptRate < 0 || !key) {
+    return null;
+  }
+  const builtInPrompt = getOwnEntry(tokenValues, key)?.prompt;
+  const builtInCache = getOwnEntry(cacheTokenValues, key)?.[cacheType];
+  if (
+    builtInCache == null ||
+    builtInPrompt == null ||
+    !Number.isFinite(builtInCache) ||
+    !Number.isFinite(builtInPrompt) ||
+    builtInPrompt <= 0
+  ) {
+    return null;
+  }
+  if (promptRate === 0) {
+    return 0;
+  }
+  if (promptRate === builtInPrompt) {
+    return builtInCache;
+  }
+  const scaled = promptRate * builtInCache;
+  return Number.isFinite(scaled)
+    ? scaled / builtInPrompt
+    : promptRate * (builtInCache / builtInPrompt);
+}
+
 /**
  * The entry of the model a routing suffix is on, when it comes from a fetched price list, which
  * marks its entries `listed`. An admin's prices apply to the names they are written for.
@@ -1057,6 +1115,9 @@ export function createTxMethods(
    * premium cache rate applies instead of the standard one. A `write1h`
    * rate comes from an explicit endpoint override, otherwise it is the
    * prompt rate of the same tier times {@link ONE_HOUR_CACHE_WRITE_FACTOR}.
+   * When an admin `endpointTokenConfig` entry sets an input price without a
+   * cache price, the missing read or write rate is scaled from the model's
+   * built-in ratio; fetched price lists (`listed`) keep only their stated rates.
    */
   function getCacheMultiplier({
     valueKey,
@@ -1073,21 +1134,16 @@ export function createTxMethods(
     endpointTokenConfig?: Record<string, Record<string, number>>;
     inputTokenCount?: number | null;
   }): number | null {
-    if (cacheType === 'write12h') {
-      const override = getEndpointTokenConfigEntry(endpointTokenConfig, model, inputTokenCount);
-      if (override != null && (override.write12h != null || override.prompt != null)) {
-        return override.write12h ?? null;
-      }
-      const key = valueKey ?? (model ? getValueKey(model, endpoint) : undefined);
-      if (!key) return null;
-      const premium = getPremiumCacheRate(key, cacheType, inputTokenCount);
-      return premium !== undefined ? premium : (cacheTokenValues[key]?.write12h ?? null);
+    if (!cacheType) {
+      return null;
     }
 
+    const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model, inputTokenCount);
+
     if (cacheType === 'write1h') {
-      const override = getEndpointTokenConfigEntry(endpointTokenConfig, model, inputTokenCount);
-      if (override?.write1h != null) {
-        return override.write1h;
+      const explicit = getConfiguredCacheRate(modelConfig, 'write1h');
+      if (explicit != null) {
+        return explicit;
       }
       if (isGpt6Cyber(valueKey ?? (model ? getValueKey(model, endpoint) : undefined))) {
         return null;
@@ -1103,30 +1159,30 @@ export function createTxMethods(
       return promptRate * ONE_HOUR_CACHE_WRITE_FACTOR;
     }
 
-    const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model, inputTokenCount);
+    const key = valueKey ?? (model ? getValueKey(model, endpoint) : undefined);
+    const explicit = getConfiguredCacheRate(modelConfig, cacheType);
     /** Models absent from a partial override fall through to standard cache
      *  rates unless a wildcard (`*`) supplies fallback rates. So does an entry
      *  with neither this cache price nor an input price. */
-    if (modelConfig && (modelConfig[cacheType as string] != null || modelConfig.prompt != null)) {
-      return modelConfig[cacheType as string] ?? null;
+    if (modelConfig && (explicit != null || modelConfig.prompt != null)) {
+      if (explicit != null) {
+        return explicit;
+      }
+      if (modelConfig.listed) {
+        return null;
+      }
+      if (cacheType === 'write12h' && getConfiguredCacheRate(modelConfig, 'write') != null) {
+        return null;
+      }
+      return deriveCacheRate(modelConfig.prompt, cacheType, key);
     }
 
-    if (valueKey && cacheType) {
-      const premium = getPremiumCacheRate(valueKey, cacheType, inputTokenCount);
-      return premium !== undefined ? premium : (cacheTokenValues[valueKey]?.[cacheType] ?? null);
-    }
-
-    if (!cacheType || !model) {
+    if (!key) {
       return null;
     }
 
-    valueKey = getValueKey(model, endpoint);
-    if (!valueKey) {
-      return null;
-    }
-
-    const premium = getPremiumCacheRate(valueKey, cacheType, inputTokenCount);
-    return premium !== undefined ? premium : (cacheTokenValues[valueKey]?.[cacheType] ?? null);
+    const premium = getPremiumCacheRate(key, cacheType, inputTokenCount);
+    return premium !== undefined ? premium : (cacheTokenValues[key]?.[cacheType] ?? null);
   }
 
   return {

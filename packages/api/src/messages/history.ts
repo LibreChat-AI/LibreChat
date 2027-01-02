@@ -3,6 +3,7 @@ import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
+import { beforeBlockedTurn, blockedSummary } from '../agents/intervention';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 /**
@@ -11,7 +12,7 @@ import { getSafeErrorMetadata } from '../utils/errors';
  * (`appendEvent`); nothing else of it reaches a model. `providerItems` are the provider output
  * items of the stored tool rounds, replayed to the model as it sent them.
  */
-const HISTORY_SELECT = '+privateTextTokens +trigger +providerItems';
+const HISTORY_SELECT = '+privateTextTokens +trigger +providerItems +providerBlock';
 
 /**
  * Share of a conversation's rows a branch-only read must skip to be worth issuing. The narrowed
@@ -117,10 +118,18 @@ export function indexHistoryRows<T extends StoredRow>(
   return byId;
 }
 
+type HistoryRow = TMessage & {
+  providerBlock?: string | null;
+  summary?: string;
+  summaryTokenCount?: number;
+};
+
 /** Follow the selected branch through omitted rows without putting them in the prompt. */
 export function orderHistory({
   messages,
   parentMessageId,
+  purpose,
+  replay,
   prepareRow,
   mapMethod,
   mapCondition,
@@ -128,7 +137,11 @@ export function orderHistory({
   reusedUserMessage,
   omit,
 }: {
-  messages?: readonly TMessage[] | null;
+  messages?: readonly HistoryRow[] | null;
+  /** Keep empty links until the next message has been attached to the saved branch tip. */
+  purpose?: 'load' | 'prompt';
+  /** Edit and Continue resubmit the original tip with its parent. */
+  replay?: boolean;
   parentMessageId?: string | null;
   prepareRow?: ((row: TMessage) => TMessage) | null;
   mapMethod?: ((row: TMessage) => TMessage) | null;
@@ -141,20 +154,66 @@ export function orderHistory({
   const byId = indexHistoryRows(messages, reusedUserMessage);
   const ordered: TMessage[] = [];
   const visited = new Set<string>();
+  const emit = (entry: TMessage, allowCheckpoint: boolean): boolean => {
+    if (omit?.(entry)) return false;
+    const prepared = prepareRow != null ? prepareRow(entry) : entry;
+    const checkpoint = allowCheckpoint ? checkpointFor?.(prepared) : null;
+    const resolved = checkpoint ?? prepared;
+    ordered.push(
+      mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,
+    );
+    return checkpoint != null;
+  };
   let id = parentMessageId;
   while (id && !visited.has(id)) {
-    const row = byId.get(id);
+    let row = byId.get(id);
     if (!row) break;
     visited.add(id);
-    if (!omit?.(row)) {
-      const prepared = prepareRow != null ? prepareRow(row) : row;
-      const checkpoint = checkpointFor?.(prepared);
-      const resolved = checkpoint ?? prepared;
-      ordered.push(
-        mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,
-      );
-      if (checkpoint) break;
+    if (purpose && row.providerBlock && !row.isCreatedByUser) {
+      if (replay && id === parentMessageId) {
+        row = { ...row };
+        delete row.providerBlock;
+      } else {
+        const { parent, rows } = beforeBlockedTurn(row, byId, visited);
+        const kept: HistoryRow[] = [];
+        for (const skipped of rows) {
+          const summary = blockedSummary(skipped, true);
+          if (summary) {
+            kept.push({
+              ...summary,
+              conversationId: summary.conversationId ?? row.conversationId,
+              parentMessageId: null,
+            });
+          }
+        }
+        // Keep only the branch link and summary points, never reply text, tools or files.
+        if (purpose === 'load' && kept[0]?.messageId !== row.messageId) {
+          kept.unshift({
+            messageId: row.messageId,
+            conversationId: row.conversationId,
+            parentMessageId: null,
+            isCreatedByUser: false,
+            text: '',
+            providerBlock: 'output',
+          });
+        }
+        let stopped = false;
+        for (let i = 0; i < kept.length; i++) {
+          const entry: HistoryRow = {
+            ...kept[i],
+            parentMessageId: kept[i + 1]?.messageId ?? parent ?? null,
+          };
+          if (emit(entry, true)) {
+            stopped = true;
+            break;
+          }
+        }
+        if (stopped) break;
+        id = parent === Constants.NO_PARENT ? null : parent;
+        continue;
+      }
     }
+    if (emit(row, !(replay && id === parentMessageId))) break;
     id = row.parentMessageId === Constants.NO_PARENT ? null : row.parentMessageId;
   }
   return ordered.reverse();

@@ -550,6 +550,78 @@ describe('ToolApproval', () => {
         'Review this request in the panel above the message box.',
       );
     });
+
+    test('a deferred thread card mounting last does not clear Always allow chosen in the panel', () => {
+      const store = createStore();
+      store.set(pendingApprovalActionFamily(conversationId), pendingAction);
+      store.set(approvalPanelOpenFamily(conversationId), true);
+      const followProps = {
+        approval: { ...approval(), allow_always: true },
+        toolCallId: 'call-1',
+        args: { item: 'acme/widget#42' },
+        subscribe: { item: 'acme/widget#42', agentId: 'agent_1', days: 7 },
+      };
+      let choiceReady = true;
+      function GateChoice({ onReady }: FollowChoiceProps) {
+        React.useLayoutEffect(() => {
+          onReady?.(choiceReady);
+        }, [onReady]);
+        return <div>follow choice</div>;
+      }
+      const renderChoice = (props: FollowChoiceProps) => <GateChoice {...props} />;
+      const tree = (showComposer: boolean, showThread: boolean) => (
+        <Provider store={store}>
+          <ChatContext.Provider value={{ conversation: { conversationId } } as never}>
+            <ApprovalProvider pendingAction={pendingAction}>
+              <ResumeHost>
+                {showComposer && (
+                  <div data-testid="composer">
+                    <ToolApproval
+                      {...followProps}
+                      surface="composer"
+                      renderFollowChoice={renderChoice}
+                    />
+                  </div>
+                )}
+                {showThread && (
+                  <div data-testid="thread">
+                    <ToolApproval {...followProps} renderFollowChoice={renderChoice} />
+                  </div>
+                )}
+                <DecisionProbe />
+              </ResumeHost>
+            </ApprovalProvider>
+          </ChatContext.Provider>
+        </Provider>
+      );
+
+      // Thread card mounts last while deferred under an open panel: keeps the panel's Always allow.
+      const view = render(tree(true, false));
+      fireEvent.click(
+        within(screen.getByTestId('composer')).getByRole('button', { name: 'Always allow' }),
+      );
+      expect(decisions()).toEqual([
+        { tool_call_id: 'call-1', decision: 'approve', scope: 'session' },
+      ]);
+
+      view.rerender(tree(true, true));
+      expect(decisions()).toEqual([
+        { tool_call_id: 'call-1', decision: 'approve', scope: 'session' },
+      ]);
+
+      // Even after the thread card previously saw an unready choice, deferring again must not clear Always allow.
+      choiceReady = false;
+      act(() => store.set(approvalPanelOpenFamily(conversationId), false));
+      view.rerender(tree(false, true));
+      expect(decisions()).toEqual([]);
+
+      choiceReady = true;
+      act(() => store.set(approvalPanelOpenFamily(conversationId), true));
+      view.rerender(tree(true, true));
+      expect(decisions()).toEqual([
+        { tool_call_id: 'call-1', decision: 'approve', scope: 'session' },
+      ]);
+    });
   });
 
   describe('submitting from a decision field', () => {
@@ -819,14 +891,17 @@ describe('the yes to follow something', () => {
     bots: false,
     agentId: 'agent_1',
   });
-  const renderFollowChoice = ({ subscribe, agent, onDecide }: FollowChoiceProps) => (
-    <div>
-      <p>{`${agent} asks for ${subscribe?.needs?.tools.join()}`}</p>
-      <button onClick={() => onDecide('approve')}>Only yes</button>
-      <button onClick={() => onDecide('approve', 'none')}>Without tools</button>
-      <button onClick={() => onDecide('reject')}>No</button>
-    </div>
-  );
+  function FollowStub({ subscribe, agent, onDecide }: FollowChoiceProps) {
+    return (
+      <div>
+        <p>{`${agent} asks for ${subscribe?.needs?.tools.join()}`}</p>
+        <button onClick={() => onDecide('approve')}>Only yes</button>
+        <button onClick={() => onDecide('approve', 'none')}>Without tools</button>
+        <button onClick={() => onDecide('reject')}>No</button>
+      </div>
+    );
+  }
+  const renderFollowChoice = (props: FollowChoiceProps) => <FollowStub {...props} />;
   const show = (name: string, allowAlways = false) =>
     renderCards(
       <MessagePartsHostProvider host={createMessagePartsHost({ renderFollowChoice })}>

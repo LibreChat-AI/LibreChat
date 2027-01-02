@@ -60,6 +60,7 @@ let grantPermission: jest.Mock<
 
 const managers = new Set<string>();
 const linked = new Set<string>();
+let sharing = true;
 /** The program of the Code API, reduced to a script that holds its sources. */
 const build = jest.fn<ReturnType<ArtifactBuilder['build']>, Parameters<ArtifactBuilder['build']>>(
   async (_caller, { files }) => ({
@@ -139,8 +140,10 @@ beforeAll(async () => {
     }),
     check: createArtifactAccess({ db, hasCapability }),
     builder: { build },
+    chats: { waiting: async () => 'no' },
     links: {
-      among: async (_config, asked) =>
+      enabled: () => sharing,
+      among: async (asked) =>
         new Set(asked.map(({ artifactId }) => artifactId).filter((id) => linked.has(id))),
     },
   });
@@ -173,6 +176,7 @@ beforeAll(async () => {
   router.patch('/:id', on(handlers.update));
   router.delete('/:id', on(handlers.remove));
   router.post('/:id/copy', on(handlers.copy));
+  router.get('/:id/archive', on(handlers.exposure));
   router.post('/:id/archive', on(handlers.archive));
   router.delete('/:id/archive', on(handlers.unarchive));
   router.get('/:id/versions', on(handlers.listVersions));
@@ -203,6 +207,7 @@ beforeEach(async () => {
   filters = undefined;
   managers.clear();
   linked.clear();
+  sharing = true;
   jest.clearAllMocks();
   await mongoose.connection.dropDatabase();
   await db.seedDefaultRoles();
@@ -325,6 +330,12 @@ describe('life of an artifact', () => {
     );
     expect((await call(user, 'get')).body.data).toEqual([]);
     expect((await call(user, 'get', '?archived=true')).body.data).toHaveLength(1);
+    const exposure = () => call(user, 'get', `${url}/archive`);
+    expect((await exposure()).body).toEqual({ waiting: 'no' });
+    linked.add(artifact.artifactId);
+    const latest = await exposure();
+    expect(latest.headers['cache-control']).toBe('private, no-store');
+    expect(latest.body).toEqual({ waiting: 'yes' });
     expect((await call(user, 'delete', `${url}/archive`)).body.archivedAt).toBeUndefined();
 
     const removed = await call(user, 'delete', url);
@@ -602,6 +613,7 @@ describe('access', () => {
     ['rename', 'patch', '', { expectedRevision: 1, title: 'Other' }],
     ['publish', 'post', '/versions', { baseVersion: 1, files: [text('b.css')] }],
     ['label', 'patch', '/versions/1', { label: 'Final' }],
+    ['exposure', 'get', '/archive'],
     ['archive', 'post', '/archive'],
     ['unarchive', 'delete', '/archive'],
     ['delete', 'delete', ''],
@@ -611,7 +623,7 @@ describe('access', () => {
   const saves = { report: 204, markup: 201 };
   const seen = { get: 200, versions: 200, version: 200, file: 200, notes: 200 };
   const reads = { ...seen, ...saves, ...looks };
-  const life = { archive: 200, unarchive: 200, delete: 204 };
+  const life = { exposure: 200, archive: 200, unarchive: 200, delete: 204 };
 
   it.each<[string, AccessRoleIds | 'manager' | null, Record<string, number>]>([
     ['nobody', null, all(404)],
@@ -694,6 +706,17 @@ describe('access', () => {
       expect((body.artifact ?? body.data[0]).managed).toBeUndefined();
     }
     expect((await call(manager, 'delete', url)).status).toBeLessThan(300);
+  });
+
+  it('asks a manager without a share grant unless sharing is off for everyone', async () => {
+    const { url } = await create(newUser());
+    const manager = newUser();
+    managers.add(manager);
+    await call(manager, 'post', `${url}/archive`);
+    const check = () => call(manager, 'get', `${url}/archive`);
+    expect((await check()).body).toEqual({ waiting: 'maybe' });
+    sharing = false;
+    expect((await check()).body).toEqual({ waiting: 'no' });
   });
 
   it('stops at an expired grant', async () => {

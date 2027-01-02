@@ -9,6 +9,7 @@ const {
   projectStoredMemories,
   renameMemoryByKey,
   createMemoryManagementHandlers,
+  sendSafeError,
 } = require('@librechat/api');
 const {
   PermissionTypes,
@@ -252,10 +253,13 @@ router.post('/', createMemoryMiddleware, async (req, res) => {
 
     res.status(201).json({ created: true, memory: newMemory });
   } catch (error) {
-    if (error.message && error.message.includes('already exists')) {
+    if (error?.message && error.message.includes('already exists')) {
       return res.status(409).json({ error: 'Memory with this key already exists.' });
     }
-    res.status(500).json({ error: error.message });
+    return sendSafeError(res, error, 'Failed to create memory.', {
+      field: 'error',
+      log: '[/memories] Error creating memory',
+    });
   }
 });
 
@@ -286,7 +290,10 @@ router.patch('/preferences', checkMemoryOptOut, async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return sendSafeError(res, error, 'Failed to update memory preferences.', {
+      field: 'error',
+      log: '[/memories/preferences] Error updating memory preferences',
+    });
   }
 });
 
@@ -406,7 +413,10 @@ router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
 
     res.json({ updated: true, memory: updatedMemory });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return sendSafeError(res, error, 'Failed to update memory.', {
+      field: 'error',
+      log: '[/memories/:key] Error updating memory',
+    });
   }
 });
 
@@ -428,7 +438,10 @@ router.delete('/:key', checkMemoryDelete, validateDeletedAgentPartition, async (
 
     res.json({ deleted: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return sendSafeError(res, error, 'Failed to delete memory.', {
+      field: 'error',
+      log: '[/memories/:key] Error deleting memory',
+    });
   }
 });
 

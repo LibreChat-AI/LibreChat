@@ -3,6 +3,7 @@ import { useSetAtom } from 'jotai';
 import { LockKeyhole } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
+import { SystemRoles } from 'librechat-data-provider';
 import { ErrorCard, Skeleton, EmptyState, SectionIcons } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -75,7 +76,9 @@ function Dashboard({
   panel,
   usage,
   fixes,
+  delegated,
 }: {
+  delegated: boolean;
   usage: ReactNode;
   fixes: ReactNode;
   data: TInsightsResponse;
@@ -84,16 +87,18 @@ function Dashboard({
   narrow: boolean;
   panel: boolean;
 }) {
-  const list = cards(data, params, locale, narrow);
+  const list = cards(data, params, locale, narrow).filter(
+    (card) => !delegated || card.id === 'models',
+  );
   /** Five cards read as three over two, with the heatmap taking the wider slot; four as a
    *  square; three as a row. */
   const columns = list.length === 4 ? '@4xl/insights:grid-cols-2' : '@4xl/insights:grid-cols-3';
   return (
     <div className={cn('flex flex-col gap-3', panel && 'px-3')}>
-      <Tiles data={data} locale={locale} />
+      <Tiles data={data} locale={locale} delegated={delegated} />
       {fixes}
-      <Activity data={data} locale={locale} />
-      <div className={cn('grid gap-3', columns)}>
+      {!delegated && <Activity data={data} locale={locale} />}
+      <div className={cn('grid gap-3', !delegated && columns)}>
         {list.map((card) => (
           <div
             key={card.id}
@@ -107,8 +112,10 @@ function Dashboard({
         ))}
       </div>
       {usage}
-      <People data={data} locale={locale} dense={panel} />
-      {!panel && <Conversations key={JSON.stringify(params)} params={params} locale={locale} />}
+      {!delegated && <People data={data} locale={locale} dense={panel} />}
+      {!delegated && !panel && (
+        <Conversations key={JSON.stringify(params)} params={params} locale={locale} />
+      )}
     </div>
   );
 }
@@ -134,9 +141,12 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
   const scopes = access.data?.scopes ?? [];
   const params = useInsightsParams(scopes);
   const insights = useInsightsQuery(params, { enabled: scopes.length > 0, retry: false });
-  const data = insights.data;
   const setFilters = useSetAtom(insightsFiltersAtom);
   const forbidden = insights.isError && responseStatus(insights.error) === 403;
+  const data =
+    forbidden || (insights.isError && responseStatus(insights.error) === 404)
+      ? undefined
+      : insights.data;
   const pickedAgent = (params.agentIds?.length ?? 0) > 0;
   const panel = !workspace;
   /** A phone and the side panel get short labels and the compact heatmap. */
@@ -171,6 +181,8 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
   const insightsError = useLoadFailure(insights, paramsKey);
   const refreshFailure = useQueryFailure(insights, paramsKey);
   const loading =
+    // Keep the picker available, but never show another agent's figures under the selected name.
+    (pickedAgent && insights.isPreviousData) ||
     (access.isLoading && !accessError) ||
     (scopes.length > 0 && insights.isLoading && !insightsError);
   const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
@@ -212,6 +224,9 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         />
       );
     }
+    if (!data && forbidden) {
+      return <EmptyState icon={LockKeyhole} title={localize('com_insights_forbidden')} />;
+    }
     if (insightsError && !data) {
       const refused = responseStatus(insightsError.error) === 403;
       return (
@@ -228,7 +243,18 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
      *  period still has its comparison and the people who stopped. */
     const idle = (summary: TInsightsResponse['summary']) =>
       summary.totalMessages === 0 && summary.totalConversations === 0;
-    const empty = idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0;
+    const agentId =
+      data.scope === 'agents' && params.scope === 'agents' && params.agentIds?.length === 1
+        ? params.agentIds[0]
+        : undefined;
+    const quiet = idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0;
+    const billed = (summary: TInsightsResponse['summary']) =>
+      summary.totalTokens > 0 || summary.totalCost != null;
+    const delegated =
+      quiet &&
+      data.scope === 'agents' &&
+      (billed(data.summary) || billed(data.previous) || data.models.length > 0);
+    const empty = quiet && !delegated;
     const fallback = empty ? (
       <EmptyState
         icon={SectionIcons.insights}
@@ -238,14 +264,34 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     ) : null;
     const counted =
       usageEnabled &&
-      data.scope === 'all' &&
-      params.scope === 'all' &&
-      scopes.includes('all') &&
+      (agentId
+        ? scopes.includes('agents')
+        : data.scope === 'all' && params.scope === 'all' && scopes.includes('all')) &&
       !insights.isPreviousData &&
       !insights.isError;
+    const disabled =
+      agentId && !usageEnabled ? (
+        <EmptyState
+          icon={SectionIcons.insights}
+          title={localize(
+            user?.role === SystemRoles.ADMIN
+              ? 'com_insights_usage_admin_off'
+              : 'com_insights_usage_off',
+          )}
+        />
+      ) : null;
     const usage = counted ? (
-      <Sections fallback={fallback} range={data.range} period={params.range} locale={locale} />
-    ) : null;
+      <Sections
+        agentId={agentId}
+        active={!idle(data.summary) || billed(data.summary)}
+        fallback={fallback}
+        range={data.range}
+        period={params.range}
+        locale={locale}
+      />
+    ) : (
+      disabled
+    );
     if (empty) {
       return (
         <>
@@ -254,8 +300,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         </>
       );
     }
-    /** While a new period or scope loads, the last one stays in place but recedes, so it is
-     *  never read as the answer to the new choice. */
+    /** The overview keeps its previous figures dimmed while the next period loads. */
     return (
       <div
         className={cn(
@@ -265,8 +310,13 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
       >
         {refreshError}
         <Dashboard
+          delegated={delegated}
           usage={usage}
-          fixes={counted && <Fixes range={data.range} period={params.range} locale={locale} />}
+          fixes={
+            counted && (
+              <Fixes agentId={agentId} range={data.range} period={params.range} locale={locale} />
+            )
+          }
           data={data}
           params={params}
           locale={locale}

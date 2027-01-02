@@ -253,6 +253,10 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     permissionBit: number,
     readPrimary?: boolean,
   ) => Promise<boolean>;
+  getAgentPermissionBits: (
+    principals: Array<{ principalType: PrincipalType; principalId?: string }>,
+    resourceId: string,
+  ) => Promise<number>;
   getEffectivePermissions: (
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
     resourceType: ResourceType,
@@ -262,6 +266,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
     resourceType: ResourceType,
     resourceIds: Array<string | Types.ObjectId>,
+    readPrimary?: boolean,
   ) => Promise<Map<string, number>>;
   grantPermission: (
     principalType: PrincipalType,
@@ -287,7 +292,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   ) => Promise<IAclEntry | null>;
   findAccessibleResources: (
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
-    resourceType: ResourceType,
+    resourceType: ResourceType | ResourceType[],
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
@@ -338,6 +343,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     ownerId: string,
     /** Count only grants that carry all of these bits, such as `PermissionBits.EDIT`. */
     requiredBits?: number,
+    readPrimary?: boolean,
   ) => Promise<string[]>;
   aggregateAclEntries: (pipeline: PipelineStage[]) => Promise<unknown[]>;
   findResourcePermissionEntries: (
@@ -490,6 +496,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
     resourceType: ResourceType,
     resourceIds: Array<string | Types.ObjectId>,
+    readPrimary?: boolean,
   ): Promise<Map<string, number>> {
     if (!Array.isArray(resourceIds) || resourceIds.length === 0) {
       return new Map();
@@ -499,12 +506,16 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     const principalsQuery = principalClauses(principalsList);
 
     // Batch query for all resources at once
-    const aclEntries = await AclEntry.find({
+    const query = AclEntry.find({
       $or: principalsQuery,
       resourceType,
       resourceId: { $in: resourceIds },
       ...activeGrantFilter(),
-    }).lean();
+    });
+    if (readPrimary) {
+      query.read('primary');
+    }
+    const aclEntries = await query.lean();
 
     // Compute effective permissions per resource
     const permissionsMap = new Map<string, number>();
@@ -655,7 +666,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   }
 
   /**
-   * Find all resources of a specific type that a set of principals has access to.
+   * Find accessible resources. Combine types only when they refer to the same underlying IDs.
    * See {@link permissionBitSupersets} for the Cosmos-compatible bit filter.
    * @param principalsList - List of principals, each containing { principalType, principalId }
    * @param resourceType - The type of resource
@@ -671,7 +682,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    */
   async function findAccessibleResources(
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
-    resourceType: ResourceType,
+    resourceType: ResourceType | ResourceType[],
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary = false,
@@ -679,10 +690,11 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   ): Promise<Types.ObjectId[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const principalsQuery = principalClauses(principalsList);
+    const types = Array.isArray(resourceType) ? { $in: resourceType } : resourceType;
     const filter = {
       $or: principalsQuery,
       ...(resourceIds !== undefined && { resourceId: { $in: resourceIds } }),
-      resourceType,
+      resourceType: types,
       permBits: { $in: permissionBitSupersets(requiredPermBit) },
       ...activeGrantFilter(),
     };
@@ -701,7 +713,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
       }
       const now = new Date();
       const base = {
-        resourceType,
+        resourceType: types,
         permBits: { $in: permSupersets },
         $nor: [{ expiredAt: { $lte: now } }],
       };
@@ -1110,6 +1122,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     resourceIds: readonly string[],
     ownerId: string,
     requiredBits?: number,
+    readPrimary?: boolean,
   ): Promise<string[]> {
     const ids = resourceIds
       .filter((id) => OBJECT_ID_HEX.test(id))
@@ -1118,7 +1131,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
       return [];
     }
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    const shared = await AclEntry.distinct('resourceId', {
+    const query = AclEntry.distinct('resourceId', {
       resourceType,
       resourceId: { $in: ids },
       $or: [
@@ -1128,6 +1141,10 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
       ...(requiredBits != null && { permBits: { $in: permissionBitSupersets(requiredBits) } }),
       ...activeGrantFilter(),
     });
+    if (readPrimary) {
+      query.read('primary');
+    }
+    const shared = await query;
     return shared.map((id) => String(id));
   }
 
@@ -1360,6 +1377,18 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     findEntriesByResource,
     findEntriesByPrincipalsAndResource,
     hasPermission,
+    getAgentPermissionBits(principals, resourceId) {
+      // The mixed ACL field stores users and groups as ObjectIds, roles as strings.
+      return getEffectivePermissions(
+        principals.map(({ principalType, principalId }) => ({
+          principalType,
+          principalId:
+            principalId == null ? undefined : normalizePrincipalId(principalId, principalType),
+        })),
+        ResourceType.AGENT,
+        resourceId,
+      );
+    },
     getEffectivePermissions,
     getEffectivePermissionsForResources,
     grantPermission,

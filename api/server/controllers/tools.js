@@ -7,6 +7,7 @@ const {
   isContentFilterError,
   isActiveExpirationDate,
   getConversationExpirationDate,
+  sendSafeError,
 } = require('@librechat/api');
 const {
   Tools,
@@ -66,8 +67,9 @@ const verifyWebSearchAuth = async (req, res) => {
       rerankerType: result.authResult.rerankerType,
     });
   } catch (error) {
-    console.error('Error in verifyWebSearchAuth:', error);
-    return res.status(500).json({ message: error.message });
+    return sendSafeError(res, error, 'Failed to verify web search authentication', {
+      log: '[verifyWebSearchAuth]',
+    });
   }
 };
 
@@ -100,7 +102,9 @@ const verifyToolAuth = async (req, res) => {
      */
     res.status(200).json({ authenticated: true, message: AuthType.SYSTEM_DEFINED });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendSafeError(res, error, 'Failed to verify tool authentication', {
+      log: '[verifyToolAuth]',
+    });
   }
 };
 

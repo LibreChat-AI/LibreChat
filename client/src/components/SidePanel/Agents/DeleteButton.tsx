@@ -37,7 +37,7 @@ function useDeleteAgent({
   const localize = useLocalize();
   const { user } = useAuthContext();
   const { agentsConfig } = useGetAgentsConfig();
-  const { reset } = useFormContext();
+  const { reset, getValues } = useFormContext();
   const { showToast } = useToastContext();
   const setConversation = useSetRecoilState(store.conversationByIndex(0));
   const conversationAgentId = useRecoilValue(store.conversationAgentIdByIndex(0));
@@ -53,6 +53,12 @@ function useDeleteAgent({
         message: localize('com_ui_agent_deleted'),
         status: 'success',
       });
+      /* Edits of a deleted agent have nowhere to go, so the move on does not ask about them.
+         Another agent opened meanwhile stays open, with its edits. */
+      const isOpen = getValues('id') === vars.agent_id;
+      if (isOpen) {
+        reset();
+      }
 
       if (createMutation.data?.id ?? '') {
         logger.log('agents', 'resetting createMutation');
@@ -60,7 +66,9 @@ function useDeleteAgent({
       }
 
       if (onDeleted) {
-        onDeleted();
+        if (isOpen) {
+          onDeleted();
+        }
         return;
       }
 
@@ -81,6 +89,10 @@ function useDeleteAgent({
 
       if (vars.agent_id === conversationAgentId) {
         setConversation((prev) => (prev ? { ...prev, model: '', agent_id: firstAgent.id } : prev));
+        return;
+      }
+
+      if (!isOpen) {
         return;
       }
 

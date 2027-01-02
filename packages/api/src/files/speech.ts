@@ -5,6 +5,7 @@ import {
   TTSProviders,
   getSpeechText,
   extractEnvVariable,
+  extractVariableName,
   findLastSeparatorIndex,
   MAX_TTS_PREFETCH_CHUNKS,
   isSpeechProviderConfigured,
@@ -23,11 +24,12 @@ import {
   PrefetchCanceledError,
   addConfiguredHeaders,
 } from '~/utils';
+import { guardStoredRequest, warnOnce } from '~/endpoints/address';
 import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
-import { guardStoredRequest } from '~/endpoints/address';
 import { sendOpenIDReauthResponse } from '~/utils/oidc';
 import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
+import { genAzureEndpoint } from '~/utils/azure';
 import { toSpokenText } from './spoken';
 
 const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
@@ -116,6 +118,29 @@ export interface OpenAITTSHeaders {
 }
 
 /**
+ * Drops blank values and unexpanded `${VAR}` placeholders after `resolveConfigSecret` so
+ * speech requests never emit `Bearer undefined` or literal `${VAR}` headers, logging once
+ * per unresolved variable name.
+ */
+export function normalizeSpeechApiKey(resolved?: string): string {
+  if (typeof resolved !== 'string') {
+    return '';
+  }
+  const trimmed = resolved.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const variable = extractVariableName(trimmed);
+  if (variable !== null) {
+    warnOnce(
+      `[Speech] Environment variable "${variable}" for speech apiKey is not set or not allowed; omitting the API key.`,
+    );
+    return '';
+  }
+  return trimmed;
+}
+
+/**
  * Prepares the URL, JSON payload, and headers for an OpenAI-compatible TTS request.
  */
 export function prepareOpenAITTSRequest(
@@ -142,12 +167,190 @@ export function prepareOpenAITTSRequest(
     backend: schema?.backend,
   };
 
-  const apiKey = resolveConfigSecret(schema?.apiKey) || '';
+  const apiKey = normalizeSpeechApiKey(resolveConfigSecret(schema?.apiKey));
   const baseHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
   };
   const headers = addConfiguredHeaders(baseHeaders, schema?.headers, user) as OpenAITTSHeaders;
+
+  return [url, data, headers];
+}
+
+export interface AzureOpenAITTSSchema {
+  instanceName?: string;
+  deploymentName?: string;
+  apiVersion?: string;
+  apiKey?: string;
+  model?: string;
+  voices?: string[];
+}
+
+export interface AzureOpenAITTSRequestData {
+  model?: string;
+  input: string;
+  voice?: string;
+}
+
+export interface AzureOpenAITTSHeaders {
+  'Content-Type': 'application/json';
+  'api-key'?: string;
+}
+
+/**
+ * Prepares the URL, JSON payload, and headers for an Azure OpenAI TTS request.
+ */
+export function prepareAzureOpenAITTSRequest(
+  schema: AzureOpenAITTSSchema | undefined,
+  input: string,
+  voice?: string,
+): [string, AzureOpenAITTSRequestData, AzureOpenAITTSHeaders] {
+  const url = `${genAzureEndpoint({
+    azureOpenAIApiInstanceName: extractEnvVariable(schema?.instanceName || ''),
+    azureOpenAIApiDeploymentName: extractEnvVariable(schema?.deploymentName || ''),
+  })}/audio/speech?api-version=${extractEnvVariable(schema?.apiVersion || '')}`;
+
+  if (
+    schema?.voices &&
+    schema.voices.length > 0 &&
+    (!voice || !schema.voices.includes(voice)) &&
+    !schema.voices.includes('ALL')
+  ) {
+    throw new Error(`Voice ${voice} is not available.`);
+  }
+
+  const data: AzureOpenAITTSRequestData = {
+    model: schema?.model != null ? extractEnvVariable(schema.model) : undefined,
+    input,
+    voice: schema?.voices && schema.voices.length > 0 ? voice : undefined,
+  };
+
+  const apiKey = normalizeSpeechApiKey(resolveConfigSecret(schema?.apiKey));
+  const headers: AzureOpenAITTSHeaders = {
+    'Content-Type': 'application/json',
+    ...(apiKey && { 'api-key': apiKey }),
+  };
+
+  return [url, data, headers];
+}
+
+export interface ElevenLabsVoiceSettings {
+  similarity_boost?: number;
+  stability?: number;
+  style?: number;
+  use_speaker_boost?: boolean;
+}
+
+export interface ElevenLabsTTSSchema {
+  url?: string;
+  apiKey?: string;
+  model?: string;
+  voices?: string[];
+  voice_settings?: ElevenLabsVoiceSettings;
+  pronunciation_dictionary_locators?: string[];
+}
+
+export interface ElevenLabsTTSRequestData {
+  model_id?: string;
+  text: string;
+  voice_settings: ElevenLabsVoiceSettings;
+  pronunciation_dictionary_locators?: string[];
+}
+
+export interface ElevenLabsTTSHeaders {
+  'Content-Type': 'application/json';
+  'xi-api-key'?: string;
+  Accept: 'audio/mpeg';
+}
+
+/**
+ * Prepares the URL, JSON payload, and headers for an ElevenLabs TTS request.
+ */
+export function prepareElevenLabsTTSRequest(
+  schema: ElevenLabsTTSSchema | undefined,
+  input: string,
+  voice?: string,
+  stream?: boolean,
+): [string, ElevenLabsTTSRequestData, ElevenLabsTTSHeaders] {
+  const url =
+    extractEnvVariable(schema?.url || '') ||
+    `https://api.elevenlabs.io/v1/text-to-speech/${voice}${stream ? '/stream' : ''}`;
+
+  const voices = schema?.voices ?? [];
+  if ((!voice || !voices.includes(voice)) && !voices.includes('ALL')) {
+    throw new Error(`Voice ${voice} is not available.`);
+  }
+
+  const data: ElevenLabsTTSRequestData = {
+    model_id: schema?.model,
+    text: input,
+    voice_settings: {
+      similarity_boost: schema?.voice_settings?.similarity_boost,
+      stability: schema?.voice_settings?.stability,
+      style: schema?.voice_settings?.style,
+      use_speaker_boost: schema?.voice_settings?.use_speaker_boost,
+    },
+    pronunciation_dictionary_locators: schema?.pronunciation_dictionary_locators,
+  };
+
+  const apiKey = normalizeSpeechApiKey(resolveConfigSecret(schema?.apiKey));
+  const headers: ElevenLabsTTSHeaders = {
+    'Content-Type': 'application/json',
+    ...(apiKey && { 'xi-api-key': apiKey }),
+    Accept: 'audio/mpeg',
+  };
+
+  return [url, data, headers];
+}
+
+export interface LocalAITTSSchema {
+  url?: string;
+  apiKey?: string;
+  voices?: string[];
+  backend?: string;
+}
+
+export interface LocalAITTSRequestData {
+  input: string;
+  model?: string;
+  backend?: string;
+}
+
+export interface LocalAITTSHeaders {
+  'Content-Type': 'application/json';
+  Authorization?: string;
+}
+
+/**
+ * Prepares the URL, JSON payload, and headers for a LocalAI TTS request.
+ */
+export function prepareLocalAITTSRequest(
+  schema: LocalAITTSSchema | undefined,
+  input: string,
+  voice?: string,
+): [string, LocalAITTSRequestData, LocalAITTSHeaders] {
+  const url = extractEnvVariable(schema?.url || '');
+
+  if (
+    schema?.voices &&
+    schema.voices.length > 0 &&
+    (!voice || !schema.voices.includes(voice)) &&
+    !schema.voices.includes('ALL')
+  ) {
+    throw new Error(`Voice ${voice} is not available.`);
+  }
+
+  const data: LocalAITTSRequestData = {
+    input,
+    model: schema?.voices && schema.voices.length > 0 ? voice : undefined,
+    backend: schema?.backend,
+  };
+
+  const apiKey = normalizeSpeechApiKey(resolveConfigSecret(schema?.apiKey));
+  const headers: LocalAITTSHeaders = {
+    'Content-Type': 'application/json',
+    ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+  };
 
   return [url, data, headers];
 }

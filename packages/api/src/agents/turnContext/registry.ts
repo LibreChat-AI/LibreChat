@@ -5,7 +5,13 @@ import type { IContextEntry } from '@librechat/data-schemas';
 import type { MemoryAccess } from 'librechat-data-provider';
 import type { LiveToolGroups, ToolPlanAgent } from './tools';
 import type { ContextAgent } from '../systemParts';
-import { TOOL_GROUP_PREFIX, findHiddenGroups, renderToolGroupUpdate } from './tools';
+import {
+  TOOL_GROUP_PREFIX,
+  findHiddenGroups,
+  isToolGroupKey,
+  listRemovableTools,
+  renderToolGroupUpdate,
+} from './tools';
 import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
 import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
@@ -231,6 +237,7 @@ const toolGroupSource: ContextSource = {
   keepOrder: true,
   collect: ({ toolGroups }) =>
     [...(toolGroups?.groups ?? [])].map(([key, { value }]): [string, string] => [key, value]),
+  items: (value, key) => listRemovableTools(key, value),
   renderAnchor: () => '',
   renderUpdate: renderToolGroupUpdate,
 };
@@ -416,9 +423,13 @@ export function findGone(
   live: ReadonlyMap<string, string>,
 ): Set<string> {
   const isGone = ({ key, value }: ContextEntry) => {
+    const now = live.get(key);
+    if (value === now || (now == null && isToolGroupKey(key))) {
+      return false;
+    }
     const items = (text?: string | null) =>
       text != null ? (findContextSource(key)?.items?.(text, key) ?? []) : [];
-    const left = new Set(items(live.get(key)));
+    const left = new Set(items(now));
     return items(value).some((item) => !left.has(item));
   };
   return new Set(told.filter(isGone).map(({ key }) => key));

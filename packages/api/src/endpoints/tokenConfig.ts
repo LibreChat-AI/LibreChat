@@ -16,7 +16,11 @@ import type { Response } from 'express';
 import type { EndpointTokenConfig, ServerRequest } from '~/types';
 import type { RequestModelsConfigResult } from './config/service';
 import type { TokenomicsDeps } from '~/endpoints/pricing';
-import { getTokenConfigKey, toFreeTokenConfig } from '~/endpoints/custom/initialize';
+import {
+  getTokenConfigKey,
+  toBillingTokenConfig,
+  toFreeTokenConfig,
+} from '~/endpoints/custom/initialize';
 import { getGoogleTokenConfig } from '~/endpoints/google/pricing';
 import { buildTokenConfigMap } from '~/endpoints/pricing';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -94,7 +98,9 @@ export async function resolveTokenConfigMap(
     }
     let resolvedConfig: EndpointTokenConfig | undefined;
     if (endpointConfig.tokenConfig != null) {
-      resolvedConfig = endpointConfig.tokenConfig as EndpointTokenConfig;
+      resolvedConfig = toBillingTokenConfig(
+        endpointConfig.tokenConfig as Record<string, Record<string, number>>,
+      );
     } else {
       /** Model fetches and chat initialization both store under this key,
        *  user-scoped whenever the fetched config can be user-specific */

@@ -128,6 +128,7 @@ export async function projectCanonicalResponseTurn(
           intent.skillCards,
         ),
         ...intent.trace,
+        ...(intent.providerBlock && { providerBlock: intent.providerBlock }),
         isCreatedByUser: false,
         sender: 'Agent',
         endpoint: EModelEndpoint.agents,

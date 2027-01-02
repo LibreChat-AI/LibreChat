@@ -4,7 +4,9 @@ import { createTransactionModel } from '../models/transaction';
 import { createConversationModel } from '../models/convo';
 import { createMessageModel } from '../models/message';
 import { createInsightsMethods } from './insights';
+import { createAgentModel } from '../models/agent';
 import { createUserModel } from '../models/user';
+import { createUsageMethods } from './usage';
 
 let mongoServer: MongoMemoryServer;
 const selectedAgents = [{ id: 'agent-a', name: 'Agent A' }];
@@ -1447,3 +1449,256 @@ describe('Insights methods', () => {
     }
   });
 });
+
+it('includes a child charge once without sharing its parent conversation or reassigning legacy spend', async () => {
+  const { getInsights } = createInsightsMethods(mongoose);
+  const user = new mongoose.Types.ObjectId();
+  const createdAt = new Date(Date.now() - 60000);
+  const conversationId = 'private-chat';
+  await fixtures.conversations.insertOne({ conversationId, createdAt, user: String(user) });
+  const charge = {
+    user,
+    createdAt,
+    conversationId,
+    tokenType: 'prompt',
+    rawAmount: -20,
+    tokenValue: -30,
+  };
+  await mongoose.models.Transaction.collection.insertMany([
+    { ...charge, agentId: 'agent-b', model: 'child' },
+    { ...charge, model: 'legacy' },
+    { ...charge, agentId: 'agent-a', model: 'parent' },
+  ]);
+  const read = (...agentIds: string[]) =>
+    getInsights({
+      scope: agentIds.length ? 'agents' : 'all',
+      agentIds,
+      agents: agentIds.map((id) => ({ id, name: id })),
+    });
+  const child = await read('agent-b');
+  expect(child.models).toMatchObject([{ model: 'child', promptTokens: 20 }]);
+  expect(child.summary).toMatchObject({ totalConversations: 0, totalUsers: 0, totalTokens: 20 });
+  expect(JSON.stringify(child)).not.toContain(conversationId);
+  const all = await read();
+  expect(all.summary.totalCost).toBeGreaterThan(0);
+  expect((await read('agent-a')).summary.totalCost).toBe(all.summary.totalCost);
+  expect((await read('agent-a', 'agent-b')).summary.totalCost).toBe(all.summary.totalCost);
+
+  await fixtures.conversations.insertOne({
+    conversationId: 'direct',
+    agent_id: 'agent-b',
+    createdAt,
+    user: String(user),
+  });
+  await mongoose.models.Transaction.collection.insertOne({
+    ...charge,
+    agentId: 'agent-b',
+    conversationId: 'direct',
+    model: 'child',
+  });
+  const mixed = await read('agent-b');
+  expect(mixed.models).toMatchObject([{ model: 'child', promptTokens: 40 }]);
+  expect(mixed.timeline.reduce((sum, point) => sum + point.totalTokens, 0)).toBe(20);
+  expect(mixed.summary.totalCost).toBe(2 * child.summary.totalCost!);
+  expect((await read('agent-a', 'agent-b')).summary.totalCost).toBe(
+    (await read()).summary.totalCost,
+  );
+});
+
+it('counts visible answers once alongside hidden calls and uncharged messages in both periods', async () => {
+  const { getInsights } = createInsightsMethods(mongoose);
+  const user = new mongoose.Types.ObjectId();
+  const conversationId = 'handoff';
+  const agentId = 'agent-b';
+  const createdAt = new Date('2026-01-03T12:00Z');
+  const previous = new Date('2026-01-02T12:00Z');
+  await fixtures.conversations.insertOne({
+    conversationId,
+    createdAt: previous,
+    user: String(user),
+  });
+  const answer = (messageId: string, at = createdAt) =>
+    fixtures.messages.insertOne({
+      conversationId,
+      messageId,
+      createdAt: at,
+      user: String(user),
+      model: agentId,
+      isCreatedByUser: false,
+      tokenCount: 7,
+    });
+  const charge = (messageId: string, prompt: number, at = createdAt) => {
+    const call = { user, agentId, conversationId, messageId, createdAt: at, model: 'model' };
+    return mongoose.models.Transaction.collection.insertMany([
+      { ...call, tokenType: 'prompt', rawAmount: -prompt },
+      { ...call, tokenType: 'completion', rawAmount: -7 },
+    ]);
+  };
+  const read = () =>
+    getInsights({
+      scope: 'agents',
+      agentIds: [agentId],
+      range: 'custom',
+      fromTimestamp: '2026-01-03T00:00:00Z',
+      toTimestamp: '2026-01-04T00:00:00Z',
+    });
+  await charge('hidden', 20);
+  expect((await read()).summary.totalTokens).toBe(27);
+  await answer('before', previous);
+  await charge('before', 3, previous);
+  await answer('visible');
+  await charge('visible', 3);
+  const mixed = await read();
+  expect([mixed.summary.totalTokens, mixed.previous.totalTokens]).toEqual([37, 10]);
+  await answer('legacy');
+  expect((await read()).summary.totalTokens).toBe(44);
+  await mongoose.models.Transaction.collection.insertOne({
+    user,
+    agentId,
+    conversationId,
+    messageId: 'visible',
+    createdAt,
+    model: 'second',
+    tokenType: 'completion',
+    rawAmount: -4,
+  });
+  expect((await read()).summary.totalTokens).toBe(48);
+
+  // Billing can precede the save or arrive late. The charge owns the tokens.
+  const before = new Date('2026-01-02T23:59:59Z');
+  const after = new Date('2026-01-03T00:00:01Z');
+  await charge('late-save', 20, before);
+  await answer('late-save', after);
+  const saved = await read();
+  expect([saved.summary.totalTokens, saved.previous.totalTokens]).toEqual([48, 37]);
+  const tokens = (line: typeof saved.timeline) =>
+    line.reduce((sum, point) => sum + point.totalTokens, 0);
+  expect([tokens(saved.timeline), tokens(saved.previousTimeline)]).toEqual([48, 37]);
+  await answer('late-charge', before);
+  await charge('late-charge', 20, after);
+  const charged = await read();
+  expect([charged.summary.totalTokens, charged.previous.totalTokens]).toEqual([75, 37]);
+  expect([tokens(charged.timeline), tokens(charged.previousTimeline)]).toEqual([75, 37]);
+  await charge('late-save', 3, after);
+  const split = await read();
+  expect([split.summary.totalTokens, split.previous.totalTokens]).toEqual([85, 37]);
+  expect([tokens(split.timeline), tokens(split.previousTimeline)]).toEqual([85, 37]);
+
+  // Both charges are on January 3 UTC, on opposite sides of midnight in Kolkata.
+  const midnight = new Date('2026-01-03T18:30:00Z');
+  await charge('midnight', 20, new Date(midnight.getTime() - 1));
+  await answer('midnight', midnight);
+  await charge('midnight', 3, midnight);
+  const local = await getInsights({
+    scope: 'agents',
+    agentIds: [agentId],
+    timeZone: 'Asia/Kolkata',
+    range: 'custom',
+    fromTimestamp: '2026-01-02T18:30:00Z',
+    toTimestamp: '2026-01-04T18:29:59Z',
+  });
+  expect(local.timeline).toMatchObject([
+    { date: '2026-01-03', totalTokens: 139 },
+    { date: '2026-01-04', totalTokens: 10 },
+  ]);
+  expect(local.summary.totalTokens).toBe(149);
+});
+
+it.each([
+  { name: 'legacy', chat: {}, listed: true, messages: 1, tokens: 7 },
+  { name: 'set', chat: { initial_agent_id: 'agent-a' }, listed: true, messages: 1, tokens: 7 },
+  { name: 'null', chat: { initial_agent_id: null }, listed: false, messages: 0, tokens: 27 },
+  {
+    name: 'imported',
+    chat: { initial_agent_id: null, importDigest: 'example' },
+    listed: false,
+    messages: 0,
+    tokens: 27,
+  },
+  {
+    name: 'switched',
+    chat: { initial_agent_id: 'agent-b' },
+    listed: false,
+    messages: 1,
+    tokens: 27,
+  },
+  {
+    name: 'child',
+    chat: { subagentThread: { parentConversationId: 'parent' } },
+    listed: false,
+    messages: 0,
+    tokens: 27,
+  },
+  { name: 'temporary', chat: { isTemporary: true }, listed: false, messages: 0, tokens: 0 },
+])(
+  'reconciles $name chat activity with the selected agent lists',
+  async ({ name, chat, listed, messages, tokens }) => {
+    const agentId = 'agent-a';
+    const user = new mongoose.Types.ObjectId();
+    const createdAt = new Date(Date.now() - 1000);
+    const base = { tenantId: name, createdAt, conversationId: name };
+    await fixtures.conversations.insertOne({ ...base, ...chat, user: String(user) });
+    const reply = { ...base, messageId: name };
+    await fixtures.messages.insertOne({
+      ...reply,
+      user: String(user),
+      isCreatedByUser: false,
+      tokenCount: 7,
+    });
+    const charge = { ...reply, user, agentId, model: 'example' };
+    await mongoose.models.Transaction.collection.insertMany([
+      { ...charge, tokenType: 'prompt', rawAmount: -20, tokenValue: -200000 },
+      { ...charge, tokenType: 'completion', rawAmount: -7, tokenValue: -70000 },
+    ]);
+    const usage = createUsageMethods(mongoose);
+    await createAgentModel(mongoose).collection.insertOne({ tenantId: name, id: agentId, name });
+    const scope = { tenantId: name, range: '7d' } as const;
+    const period = {
+      tenantId: name,
+      now: new Date(),
+      start: new Date(+createdAt - 86400000),
+      end: new Date(+createdAt + 86400000),
+      limit: 5,
+      configured: [],
+    };
+    // The history hint includes written child threads even though the chat list does not.
+    const [history] = await usage.getUsageSections({ ...period, agentId, start: period.now });
+    expect(history.empty).toBe(listed || name === 'child' ? 'outside' : 'unavailable');
+    await usage.recordItemUsage({
+      tenantId: name,
+      userId: String(user),
+      kind: 'agent',
+      itemId: agentId,
+      at: createdAt,
+      secret: 'test',
+    });
+    const db = createScopedInsightsMethods();
+    const [report, list, all, [runs], comparison] = await Promise.all([
+      db.getInsights(scope),
+      db.getInsightsConversations(scope),
+      db.getInsightsConversations({ ...scope, scope: 'all' }),
+      usage.getUsageSections({ ...period, agentId }),
+      usage.getUsageComparison({ ...period, kind: 'agent', page: 1 }),
+    ]);
+    const cost = tokens ? 0.27 : null;
+    expect(report.summary).toMatchObject({
+      totalMessages: messages,
+      totalTokens: tokens,
+      totalCost: cost,
+      totalConversations: Number(listed),
+    });
+    expect(report.timeline.reduce((n, row) => n + row.totalTokens, 0)).toBe(tokens);
+    expect(report.timeline.reduce((n, row) => n + row.messages, 0)).toBe(messages);
+    expect(report.models.map((row) => row.cost)).toEqual(cost ? [cost] : []);
+    expect(list.conversations).toMatchObject(
+      listed ? [{ agentId, messages, totalTokens: tokens }] : [],
+    );
+    const owner = listed ? agentId : '';
+    const root = name === 'switched' ? 'agent-b' : owner;
+    expect(all.conversations.map((row) => row.agentId)).toEqual(
+      name === 'child' || name === 'temporary' ? [] : [root],
+    );
+    expect(runs).toMatchObject({ uses: 1, daily: [{ uses: 1 }] });
+    expect(comparison.items).toMatchObject([{ itemId: agentId, uses: 1 }]);
+  },
+);

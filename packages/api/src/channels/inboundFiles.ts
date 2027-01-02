@@ -590,7 +590,12 @@ export function createChannelInboundFileService(
           buffer.length,
           provider,
           explicitFileSizeLimit,
-          { endpoint },
+          {
+            endpoint,
+            vertex:
+              endpoint === EModelEndpoint.anthropic &&
+              usesVertexAI(appConfig.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig),
+          },
         );
         if (!validation.isValid) {
           return skipResult(
@@ -648,7 +653,9 @@ export function createChannelInboundFileService(
           appConfig.fileConfig?.pdfPageCount,
           {
             endpoint,
-            vertex: usesVertexAI(appConfig.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig),
+            vertex:
+              endpoint === EModelEndpoint.anthropic &&
+              usesVertexAI(appConfig.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig),
           },
         );
         if (!validation.isValid) {

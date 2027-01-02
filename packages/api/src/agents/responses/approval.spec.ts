@@ -395,6 +395,7 @@ describe('an approval in a run whose agent works on a remote worker', () => {
   it('has no approved call after a plain question', async () => {
     const { options } = await start({ paused: {} });
     expect(options.sdkResumeState?.pause).toMatchObject({ action_requests: [] });
+    expect(options.resumeAction?.payload.type).toBe('ask_user_question');
   });
 
   it('runs no other call in place of the approved one', async () => {

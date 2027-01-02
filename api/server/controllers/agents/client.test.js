@@ -9631,6 +9631,7 @@ describe('AgentClient - titleConvo', () => {
           const messages = history();
           if (firstUpdates) {
             messages[0].contextUpdates = firstUpdates;
+            messages[0].files = [{ file_id: 'f1' }];
           }
           if (summary) {
             messages[1].content = [

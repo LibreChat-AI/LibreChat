@@ -15,6 +15,7 @@ const {
   resolveEmailChangeSettings,
   GenerationJobManager,
   getAppConfigOptionsFromUser,
+  getSafeErrorText,
   normalizeHttpError,
   getWebSearchInstallEntries,
   getWebSearchUninstallFields,
@@ -155,10 +156,8 @@ const createMCPServerCleanup = (userId) => ({
   findMCPServerViewerEntries: db.findMCPServerViewerEntries,
   findMCPServerViewerUserIds: db.findMCPServerViewerUserIds,
   mcpOAuth: {
-    getServerConfig: (serverName) =>
-      getMCPServersRegistry().getServerConfig(serverName, userId, undefined, undefined, {
-        includeHidden: true,
-      }),
+    getServerConfig: (_serverName, serverId) =>
+      getMCPServersRegistry().getStoredServerConfigById(serverId),
     getUserPrincipals: (candidateId) => db.getUserPrincipals({ userId: candidateId }),
     resolveAllowlists: (candidateId) =>
       getMCPServersRegistry().resolveAllowlists({ userId: candidateId }),
@@ -245,8 +244,12 @@ const updateUserPluginsController = async (req, res) => {
       });
       mcpCredentialMutationResults.push(...saved.results);
       if (saved.error) {
-        logger.error('[authService]', saved.error);
-        ({ status, message } = normalizeHttpError(saved.error));
+        logger.error(`[authService]: ${getSafeErrorText(saved.error)}`);
+        ({ status, message } = normalizeHttpError(
+          saved.error,
+          400,
+          'Failed to update plugin authentication',
+        ));
       }
     } else if (action === 'install') {
       for (const [field, value] of authEntries) {
@@ -261,8 +264,12 @@ const updateUserPluginsController = async (req, res) => {
                 appConfig?.credentials?.writeFormat,
               );
         if (authService instanceof Error) {
-          logger.error('[authService]', authService);
-          ({ status, message } = normalizeHttpError(authService));
+          logger.error(`[authService]: ${getSafeErrorText(authService)}`);
+          ({ status, message } = normalizeHttpError(
+            authService,
+            400,
+            'Failed to update plugin authentication',
+          ));
           if (pluginKey === Tools.web_search) {
             break;
           }
@@ -276,10 +283,13 @@ const updateUserPluginsController = async (req, res) => {
         authService = await deleteUserPluginAuth(user.id, null, true, pluginKey);
         if (authService instanceof Error) {
           logger.error(
-            `[authService] Error deleting all auth for MCP tool ${pluginKey}:`,
-            authService,
+            `[authService] Error deleting all auth for MCP tool ${pluginKey}: ${getSafeErrorText(authService)}`,
           );
-          ({ status, message } = normalizeHttpError(authService));
+          ({ status, message } = normalizeHttpError(
+            authService,
+            400,
+            'Failed to delete plugin authentication',
+          ));
         }
         mcpCredentialMutationResults.push(authService);
         mcpTeardown = true;
@@ -291,8 +301,14 @@ const updateUserPluginsController = async (req, res) => {
         for (const [field] of authEntries) {
           authService = await deleteUserPluginAuth(user.id, field, false, pluginKey);
           if (authService instanceof Error) {
-            logger.error('[authService] Error deleting specific auth key:', authService);
-            ({ status, message } = normalizeHttpError(authService));
+            logger.error(
+              `[authService] Error deleting specific auth key: ${getSafeErrorText(authService)}`,
+            );
+            ({ status, message } = normalizeHttpError(
+              authService,
+              400,
+              'Failed to delete plugin authentication',
+            ));
           }
           if (isMCPTool) {
             mcpCredentialMutationResults.push(authService);

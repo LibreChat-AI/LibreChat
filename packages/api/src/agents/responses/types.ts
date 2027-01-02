@@ -289,6 +289,8 @@ export interface MessageItem {
 
 /** Internal round metadata stays off the Responses wire. */
 export const responseToolRound: unique symbol = Symbol('responseToolRound');
+/** Terminal Slack cards restored only for the authorized channel projection. */
+export const responseHandoffs: unique symbol = Symbol('responseHandoffs');
 
 /** Function call output item */
 export interface FunctionCallItem {
@@ -583,6 +585,7 @@ export interface Response {
   [responseContextMeta]?: IAgentEventActorContextMeta;
   [responseSignatures]?: GoogleThoughtSignatures;
   [responseUsageRecord]?: UsageRecord;
+  [responseHandoffs]?: StoredResponseRecord['channelHandoffs'];
   [responseSummary]?: RunSummary;
   [responseSubagents]?: ReadonlyMap<string, SubagentBuffer>;
   [responseCauses]?: ReadonlyMap<string, ToolCause>;

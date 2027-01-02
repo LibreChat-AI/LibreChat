@@ -357,12 +357,12 @@ function SchedulePanelBody({
 
   const unsaved = pending && !readOnly;
   useSaveShortcut(formRef, page || !readOnly, readOnly || busy, page, sectionRef);
-  useUnloadGuard(unsaved);
 
   const registerGuard = useCallback((go: () => void, onCancel?: () => void, reason?: 'restore') => {
     setPendingLeave({ go: () => go(), cancel: onCancel, reason });
   }, []);
   const guardId = useRegisterLeaveGuard(unsaved, registerGuard, { panel: true });
+  useUnloadGuard(unsaved, guardId);
   const askBeforeLeaving = useAskBeforeLeaving();
   const askOtherLeaveGuards = useAskOtherLeaveGuards(guardId);
 

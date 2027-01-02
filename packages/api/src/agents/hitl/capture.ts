@@ -1,4 +1,5 @@
 import { MAX_SUBAGENT_GRAPH_NODES } from 'librechat-data-provider';
+import type { RunStepResumeState } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { PendingActionContext } from './policy';
@@ -6,11 +7,18 @@ import { captureRunToolApprovalBindings, describeRememberedToolApprovals } from 
 import { captureCodeExecutionApprovalBinding } from '../execution';
 import { isStatefulCodeEnvironmentToolName } from './byom';
 import { collectAllowAlwaysAliases } from './allow';
+import { captureQuestions } from './questions';
 import { getA2APausedTasks } from '../a2a/run';
 import { buildPendingAction } from './policy';
 
 export interface CaptureRunPendingActionInput {
-  run: object;
+  run: object & {
+    Graph?: {
+      createRunStepResumeState?: () => RunStepResumeState;
+      toolCallStepIds: ReadonlyMap<string, string>;
+      getRunStep: (stepId: string) => { agentId?: string } | undefined;
+    } | null;
+  };
   payload: Agents.HumanInterruptPayload;
   agents: Parameters<typeof captureCodeExecutionApprovalBinding>[0];
   /** Complete initialized graph, including lazy/executing child participants. */
@@ -63,6 +71,19 @@ export function captureRunPendingAction({
       a2aPausedTasks: getA2APausedTasks(run),
     },
   );
+  if (payload.type === 'ask_user_question' && payload.tool_call_id && !payload.subagent) {
+    // The chat's starting agent may have handed off before this call.
+    const step = run.Graph?.toolCallStepIds.get(payload.tool_call_id);
+    const pending = captureQuestions(
+      run,
+      run.Graph?.createRunStepResumeState?.(),
+      agents.length === 1 ? (agents[0]?.id ?? undefined) : undefined,
+    );
+    action.questionAgentId =
+      (step && run.Graph?.getRunStep(step)?.agentId) ??
+      pending.find(({ callId }) => callId === payload.tool_call_id)?.agentId;
+    if (pending.length) action.pendingQuestions = pending;
+  }
   action.toolApprovalBindings = toolApprovalBindings;
   return action;
 }

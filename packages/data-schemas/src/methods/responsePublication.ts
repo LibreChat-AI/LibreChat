@@ -231,11 +231,12 @@ async function fill(
       refs.push(String(row._id));
       continue;
     }
-    const { createdAt, contextUpdates, namedFiles, ...fields } = message;
+    const { createdAt, contextUpdates, namedFiles, providerBlock, ...fields } = message;
     const saved = await writers.saveMessage(writes.context, fields, {
       context: 'Responses API - commit canonical turn',
       ...(createdAt && { createdAtOnInsert: createdAt }),
       ...(contextUpdates && { contextUpdates }),
+      ...(providerBlock && { providerBlock }),
       ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
       ...(namedFiles && { namedFiles }),
       // A pause stored an unfinished reply: complete exactly that row, never a later version.

@@ -1433,19 +1433,20 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     },
     async authorize(request, check) {
       const { pending } = check;
+      const replaces = pending?.replaces;
       const options = pending ? { signal: check.signal } : check;
       if (options.signal?.aborted) return { state: 'cancelled' };
       if (
         pending &&
         (request.stage !== 'activation' ||
-          pending.scheduleRevision !== 0 ||
+          pending.scheduleRevision !== (replaces ? replaces.configRevision + 1 : 0) ||
           !('scheduleId' in request.identity) ||
           request.resource.credentialMode !== 'resource_bearer' ||
           request.definitions != null)
       )
         return denial('binding_mismatch');
       const [snapshot, allowed, mcp, limits] = await Promise.all([
-        pending ? null : deps.storage.readRunGrant(request.identity),
+        pending && !replaces ? null : deps.storage.readRunGrant(request.identity),
         deps.canUse(request.identity, options),
         deps.canUseMCP?.(request.identity, options) ?? true,
         deps.getLimits(request.identity),
@@ -1453,6 +1454,17 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       if (options.signal?.aborted) return { state: 'cancelled' };
       if (!limits.enabled || !deps.resolveEnrollment) return denial('provider_missing');
       if (!allowed || !mcp) return denial('rbac_denied');
+      // A replacement may renew expired consent or change agents. Only the original
+      // row and grant must still be current, including after the bearer lookup.
+      if (
+        replaces &&
+        (!snapshot ||
+          snapshot.compatible === false ||
+          snapshot.agentId !== replaces.agentId ||
+          snapshot.configRevision !== replaces.configRevision ||
+          (snapshot.enrollment?.revision ?? null) !== replaces.revision)
+      )
+        return denial('binding_mismatch');
       const enrollment = pending ?? snapshot?.enrollment;
       const consent = enrollment?.consents.find(
         (c) => c.resource.serverName === request.resource.serverName,
@@ -1519,8 +1531,8 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         )
       )
         return denial('tool_policy_denied');
-      // The create probe has no row to admit or tool definitions to pin. The writer
-      // inserts this grant with the schedule only after all readiness checks finish.
+      // The probe cannot admit or pin against an unsaved grant. The writer commits
+      // the grant and schedule together after all readiness checks finish.
       if (pending) {
         if (options.signal?.aborted) return { state: 'cancelled' };
         const lifetime = grantLifetime(pending);

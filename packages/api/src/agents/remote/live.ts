@@ -43,7 +43,7 @@ export interface LiveBefore {
 
 export type LiveAnswerManager = Pick<
   GenerationJobManagerClass,
-  'emitChunk' | 'setContentParts' | 'releaseContentParts'
+  'emitChunk' | 'setContentParts' | 'releaseContentParts' | 'flushCoalescedStreamBuffers'
 >;
 
 /**
@@ -275,7 +275,11 @@ export function createLiveAnswer({
     async flush() {
       release();
       try {
-        await withTimeout(pumping, limits.pauseWriteMs, 'The answer was not written in time');
+        // A trailing delta can still be in the Redis batch after emitChunk resolves.
+        const written = fold
+          ? pumping.then(() => manager.flushCoalescedStreamBuffers(runId))
+          : pumping;
+        await withTimeout(written, limits.pauseWriteMs, 'The answer was not written in time');
       } catch (error) {
         giveUp('The answer could not be written before the pause', error);
       }

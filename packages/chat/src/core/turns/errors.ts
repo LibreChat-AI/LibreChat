@@ -78,7 +78,15 @@ export const createErrorMessage = ({
   const errorText =
     (errorMetadata?.text || text || (error as Error | undefined)?.message) ??
     'Error cancelling request';
-  const streamedContent = getStreamedContent(latestMessage);
+  const keptPriorContinuedReply =
+    submission.isContinued === true &&
+    submission.editedContent == null &&
+    latestMessage != null &&
+    latestMessage.messageId !== submission.initialResponse.messageId &&
+    submission.regenerateMessages?.some(
+      (message) => message.messageId === latestMessage.messageId,
+    ) === true;
+  const streamedContent = keptPriorContinuedReply ? [] : getStreamedContent(latestMessage);
   if (latestMessage?.conversationId && latestMessage.messageId && streamedContent.length > 0) {
     /** The row keeps the envelope it streamed under (author, model, icon, creation time) and
      *  takes from the failure only what describes the failure: a server payload names `System`

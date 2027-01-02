@@ -4,18 +4,19 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
-  Constants,
-  FileSources,
-  PermissionBits,
-  channelConfigSchema,
-} from 'librechat-data-provider';
-import {
   createModels,
   createMethods,
   createResponseStorage,
   tenantStorage,
   runAsSystem,
 } from '@librechat/data-schemas';
+import {
+  Constants,
+  FileSources,
+  PermissionBits,
+  channelConfigSchema,
+  channelPreviewConfigSchema,
+} from 'librechat-data-provider';
 import type { StoredResponseRecord, ResponseStorage, IUser } from '@librechat/data-schemas';
 import type { RequestHandler, Request, Response } from 'express';
 import type { RunStreamConfig } from '@librechat/agents';
@@ -34,12 +35,18 @@ import {
   createResponseExecutionRelease,
   createResponseExecutionConfirmation,
 } from './completion';
+import {
+  createResponseContext,
+  convertInputToMessages,
+  createResponseAggregator,
+  buildAggregatedResponse,
+} from './service';
 import { buildPendingBackgroundResponse, createBackgroundResponseService } from './background';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
-import { createResponseContext, convertInputToMessages } from './service';
+import { createChannelResponseProjection } from '~/channels/responses';
 import { openSharedText } from '~/protection/private/keys.helper';
 import { createKeyRunRecorder, keyRunContext } from '../keyRuns';
 import { createRemoteAgentExecutor } from '../remote/executor';
@@ -48,12 +55,14 @@ import { createResponseExecutionRuntime } from './runtime';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createRemoteAgentPorts } from '../remote/express';
 import { createResponseResumeAdmission } from './resume';
+import { createResponseRetirement } from './retirement';
 import { formatResponseMessages } from './continuation';
 import { buildResponseInputChain } from './persistence';
 import { createResponseReasoning } from './reasoning';
 import { createAgentRunEnvelope } from '../envelope';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
+import { incompleteResponse } from './segments';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
 import { getBanIp } from '~/middleware/ban';
@@ -673,22 +682,37 @@ describe('background Responses execution handoff', () => {
     });
     const seen: Array<boolean> = [];
     let mode: 'auto' | 'off' = 'auto';
+    let taskDisplayMode: 'plan' | 'off' = 'plan';
+    const viewers = new Set<string>();
     const { app } = fixture(async (req, res) => {
       (req as ServerRequest).config = {
         config: {},
         fileStrategy: FileSources.local,
         imageOutputType: 'png',
-        endpoints: { agents: { channels: channelConfigSchema.parse({ preview: { mode } }) } },
+        endpoints: {
+          agents: {
+            channels: channelConfigSchema.parse({
+              preview: { mode, taskDisplayMode, intervalMs: 250 },
+            }),
+          },
+        },
       };
       const preview = createResponseExecutionRuntime(req, res, {
         describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
+        getRemoteAgentNames: async (targets, tenant, viewer) => {
+          viewers.add([targets.join(','), tenant, viewer.userId, mode, taskDisplayMode].join('/'));
+          return new Map([['child', 'Writer']]);
+        },
       }).answerPreview?.({ createdAt: 5 });
       seen.push(preview != null);
-      preview?.report('writing');
-      preview?.update([{ type: 'text', text: 'Partial' }]);
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      preview?.update([
+        { type: 'text', text: 'Partial' },
+        { type: 'tool_call', tool_call: { id: 'tc', name: 'lc_transfer_to_child', args: '{}' } },
+      ]);
+      if (preview) await new Promise((resolve) => setTimeout(resolve, 500));
+      preview?.close();
       res.json({ ok: true });
     });
     try {
@@ -700,19 +724,32 @@ describe('background Responses execution handoff', () => {
           .send({})
           .expect(200);
       }
-      mode = 'off';
+      expect(update).toHaveBeenLastCalledWith(
+        'resp_channel',
+        expect.objectContaining({
+          preview: 'Partial',
+          previewLength: 7,
+          previewTasks: [{ id: 'tc', name: 'Writer', status: 'in_progress' }],
+        }),
+        5,
+      );
+      taskDisplayMode = 'off';
       await request(app)
         .post('/')
         .set('x-lc-response-worker', '1')
         .auth(mintBackgroundResponseWorkerToken(channel, secret), { type: 'bearer' })
         .send({})
         .expect(200);
-      expect(seen).toEqual([false, true, false]);
-      expect(update).toHaveBeenLastCalledWith(
-        'resp_channel',
-        { preview: 'Partial', previewLength: 7, previewActivity: 'writing' },
-        5,
-      );
+      mode = 'off';
+      taskDisplayMode = 'plan';
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mintBackgroundResponseWorkerToken(channel, secret), { type: 'bearer' })
+        .send({})
+        .expect(200);
+      expect(seen).toEqual([false, true, true, false]);
+      expect(viewers).toEqual(new Set([`child/${owner.tenantId}/${owner.userId}/auto/plan`]));
       expect(new Set(update.mock.calls.map(([id]) => id))).toEqual(new Set(['resp_channel']));
     } finally {
       update.mockRestore();
@@ -1868,6 +1905,305 @@ describe('background Responses execution handoff', () => {
       });
     },
   );
+});
+
+describe('a handoff in a channel answer that ends before any text', () => {
+  /** Runs a channel response whose Agent hands over and then ends early, through the same turn
+   *  hooks and Stop owner as the server. */
+  async function handedOver(ending: 'stop_first' | 'stop' | 'failed' | 'cut_off', written = '') {
+    /* A name lookup that never answers: saving how the run ended must not wait for it. */
+    const lookup = jest.fn(() => new Promise<Map<string, string>>(() => {}));
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+      eventTransport: new InMemoryEventTransport(),
+    });
+    const channel = await scope(async () => {
+      const result = await storage.reserve({
+        ...owner,
+        responseId: 'resp_handoff',
+        requestKey: 'channel:run-1',
+        fingerprint: 'fingerprint',
+        agentId: 'agent',
+        sourceKeyId: 'original-key',
+        requestJSON: record.requestJSON,
+        conversationId: '3cb257b0-56a6-40a6-b096-cd6e05f26963',
+        parentMessageId: String(Constants.NO_PARENT),
+      });
+      if (!result.ok) throw new Error('Reservation failed');
+      return result.record;
+    });
+    const methods = createMethods(mongoose);
+    let handed!: () => void;
+    const transferred = new Promise<void>((resolve) => {
+      handed = resolve;
+    });
+    let end!: () => void;
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    let done!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const errors: unknown[] = [];
+    const { app } = fixture(async (req, res) => {
+      (req as ServerRequest).config = {
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: {
+          agents: {
+            channels: channelConfigSchema.parse({ preview: { intervalMs: 250 } }),
+            remoteApi: {
+              background: {
+                enabled: true,
+                acknowledgementTimeoutMs: 1000,
+                stoppedOutputTimeoutMs: 100,
+              },
+            },
+          },
+        },
+      };
+      const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
+        getMessage: async () => null,
+        jobs: GenerationJobManager,
+        getRemoteAgentNames: lookup,
+      });
+      const context = createResponseContext(req.body, channel.responseId);
+      const turn = createResponseTurn({
+        runtime,
+        context,
+        requestedStore: true,
+        logger: { error: jest.fn() },
+      });
+      const persistence = {
+        saveConvo: methods.saveConvo,
+        saveMessage: async (...args: Parameters<typeof methods.saveMessage>) => {
+          const saved = await methods.saveMessage(...args);
+          return saved
+            ? { messageId: saved.messageId, conversationId: saved.conversationId }
+            : null;
+        },
+        announceReply: async () => {},
+        resolveTitle: () => null,
+        traceFields: async () => ({ langfuseSampled: false }),
+      };
+      const aggregator = createResponseAggregator();
+      const turnInput = {
+        request: { user: { id: owner.userId }, body: {} },
+        conversationId: channel.conversationId,
+        agentId: channel.agentId,
+        agent: { id: channel.agentId },
+        agents: [],
+        ...buildResponseInputChain(
+          convertInputToMessages(JSON.parse(channel.requestJSON).input),
+          channel.parentMessageId,
+        ),
+      };
+      try {
+        await executeAgentRun({
+          envelope: createAgentRunEnvelope({
+            protocol: 'responses',
+            requestId: channel.responseId,
+            receivedAt: Date.now(),
+            principal: { id: owner.userId, tenantId: owner.tenantId },
+            payload: req.body,
+          }),
+          runId: channel.responseId,
+          conversationId: channel.conversationId,
+          ...turn.hooks,
+          afterSettle: async (execution, error) => {
+            if (ending === 'stop_first') await ended;
+            return turn.hooks.afterSettle(execution, error);
+          },
+          isPrincipalActive: async () => true,
+          onSettlementError: (error) => {
+            errors.push(error);
+          },
+          execute: async (execution) => {
+            runtime.seedAggregator(aggregator);
+            turn.open(
+              {
+                ...turnInput,
+                written: () => buildAggregatedResponse(context, aggregator),
+              },
+              persistence,
+            );
+            runtime.answerPreview?.(execution);
+            await runtime.processRun(
+              {
+                processStream: async () => {
+                  aggregator.toolCalls.set('handoff', {
+                    id: 'handoff',
+                    name: 'lc_transfer_to_child',
+                    arguments: '{}',
+                  });
+                  if (written) aggregator.addText(written);
+                  handed();
+                  if (ending === 'failed') throw new Error('The target model failed');
+                  if (ending === 'cut_off') return undefined;
+                  await new Promise((resolve) =>
+                    execution.signal.addEventListener('abort', resolve, { once: true }),
+                  );
+                  return undefined;
+                },
+                resume: async () => undefined,
+                getHandoffOutcome: () => ({
+                  executionId: 'execution',
+                  entryAgentId: 'agent',
+                  status: 'incomplete',
+                  reason: 'aborted',
+                  transitions: [
+                    {
+                      id: 'transition',
+                      depth: 0,
+                      scope: 'conversation',
+                      toolCallId: 'handoff',
+                      sourceAgentId: 'agent',
+                      targetAgentId: 'child',
+                    },
+                  ],
+                }),
+              },
+              { messages: [] },
+              { configurable: {}, version: 'v2' },
+            );
+            if (ending !== 'cut_off') return;
+            await turn.stage(
+              {
+                ...turnInput,
+                run: { getInterrupt: () => undefined },
+                execution,
+                transport: { type: 'json', response: res },
+                response: incompleteResponse(
+                  buildAggregatedResponse(context, aggregator),
+                  'length',
+                ),
+              },
+              persistence,
+            );
+          },
+        });
+      } catch {
+        /* The stored response says how the run ended. */
+      } finally {
+        done();
+      }
+    });
+    await request(app)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(channel, secret), { type: 'bearer' })
+      .send({})
+      .expect(202);
+    await transferred;
+    if (ending === 'stop' || ending === 'stop_first') {
+      const retire = createResponseRetirement({
+        storage,
+        jobs: GenerationJobManager,
+        cleanupCheckpoint: async () => {},
+      });
+      expect(await scope(() => retire(owner, channel.responseId))).toBe('stopped');
+    }
+    end();
+    await finished;
+    expect(errors).toEqual([]);
+    const saved = (await scope(() => storage.read(owner, channel.responseId)))!;
+    const chat = { user: owner.userId, conversationId: channel.conversationId };
+    expect(lookup).not.toHaveBeenCalled();
+    return {
+      card: () => scope(() => card(saved, lookup)),
+      saved,
+      response: JSON.parse(saved.responseJSON!) as ResponsesBody,
+      messages: await scope(() => mongoose.models.Message.find(chat).lean()),
+    };
+  }
+  const confirmed = [{ id: 'handoff', target: 'child', status: 'complete' }];
+
+  /** The task cards a channel reads of the ended response. */
+  async function card(saved: StoredResponseRecord, lookup: () => Promise<Map<string, string>>) {
+    const service = createBackgroundResponseService({
+      storage,
+      authorize: async () => true,
+      observe: async () => null,
+      recoverTerminal: createResponseCompletion({
+        storage,
+        cleanupCheckpoint: async () => {},
+        confirmExecution: createResponseExecutionConfirmation(GenerationJobManager),
+        releaseExecution: createResponseExecutionRelease(GenerationJobManager),
+      }).finish,
+      enqueue: async () => {
+        throw new Error('Projection must not enqueue');
+      },
+      resolveContinuation: async () => {
+        throw new Error('Projection must not rebuild history');
+      },
+      cancel: async () => {},
+    });
+    const project = createChannelResponseProjection({
+      storage,
+      readResponse: service.retrieve,
+      cancelResponse: service.cancel,
+      getRemoteAgentNames: lookup,
+    });
+    const run = {
+      tenantId: owner.tenantId,
+      agentId: saved.agentId,
+      runId: 'run-1',
+      receivedAt: Date.now(),
+      principal: { userId: owner.userId, channelRevision: 'revision' },
+      cancellationRequested: false,
+      execution: {
+        protocol: 'responses' as const,
+        responseId: saved.responseId,
+        requestId: 'run-1',
+        conversationId: saved.conversationId,
+        parentMessageId: saved.parentMessageId,
+      },
+    } as Parameters<typeof project>[0];
+    const result = await project(run, channelPreviewConfigSchema.parse({ intervalMs: 250 }));
+    return result.tasks?.();
+  }
+  const done = [{ id: 'handoff', name: 'Agent', status: 'complete' }];
+
+  it.each(['stop_first', 'stop'] as const)(
+    'keeps the written answer and the handoff after a Stop while a name lookup hangs (%s)',
+    async (ending) => {
+      const { saved, response, messages, card } = await handedOver(ending, 'Half an answer');
+      expect(saved.status).toBe('cancelled');
+      expect(saved.channelHandoffs).toEqual(confirmed);
+      expect(JSON.stringify(response.output)).toContain('Half an answer');
+      expect(JSON.stringify(messages)).toContain('Half an answer');
+      expect(await card()).toEqual(done);
+    },
+  );
+
+  it.each(['stop_first', 'stop'] as const)(
+    'keeps the handoff and stores no reply after a Stop (%s)',
+    async (ending) => {
+      const { saved, response, messages } = await handedOver(ending);
+      expect(saved.status).toBe('cancelled');
+      expect(saved.channelHandoffs).toEqual(confirmed);
+      expect(response).toMatchObject({ status: 'cancelled', output: [], error: null });
+      expect(messages).toEqual([]);
+    },
+  );
+
+  it('keeps the handoff of a run that failed', async () => {
+    const { saved, response, card } = await handedOver('failed');
+    expect(await card()).toEqual(done);
+    expect(saved.status).toBe('failed');
+    expect(saved.channelHandoffs).toEqual(confirmed);
+    expect(response.output).toEqual([]);
+  });
+
+  it('keeps the handoff of an answer that was cut off', async () => {
+    const { saved, response } = await handedOver('cut_off');
+    expect(saved.status).toBe('incomplete');
+    expect(saved.channelHandoffs).toEqual(confirmed);
+    expect(response.output).toEqual([]);
+  });
 });
 
 describe('a response somebody else publishes before its worker does', () => {

@@ -136,6 +136,12 @@ const shareSchema: Schema<ISharedLink> = new Schema(
   { timestamps: true },
 );
 
+shareSchema.index(
+  { 'artifacts.artifactId': 1, tenantId: 1 },
+  {
+    partialFilterExpression: { 'artifacts.artifactId': { $exists: true } },
+  },
+);
 shareSchema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
 shareSchema.index({ conversationId: 1, user: 1, targetMessageId: 1, tenantId: 1 });
 /** The sidebar's "shared" filter asks the opposite question of the index above: which

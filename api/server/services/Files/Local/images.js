@@ -3,12 +3,13 @@ const path = require('path');
 const {
   stripCacheBust,
   toLocalUrlPath,
-  resolveLocalFile,
+  resolvePublicFileForRead,
   avatarFileName,
   prepareImageUpload,
   sniffImageMimeType,
 } = require('@librechat/api');
 const { updateUser, updateFile } = require('~/models');
+const paths = require('~/config/paths');
 
 /**
  * Converts an image file to the target format. The function first resizes the image based on the specified
@@ -85,13 +86,12 @@ function encodeImage(imagePath) {
  */
 async function prepareImagesLocal(req, file) {
   const appConfig = req.config;
-  const { publicPath, imageOutput } = appConfig.paths;
-  const userPath = path.join(imageOutput, req.user.id);
+  const userPath = path.join(appConfig.paths.imageOutput, req.user.id);
 
   if (!fs.existsSync(userPath)) {
     fs.mkdirSync(userPath, { recursive: true });
   }
-  const filepath = await resolveLocalFile(publicPath, stripCacheBust(file.filepath));
+  const filepath = await resolvePublicFileForRead(appConfig.paths, stripCacheBust(file.filepath));
 
   const promises = [];
   promises.push(updateFile({ file_id: file.file_id }));
@@ -112,18 +112,7 @@ async function prepareImagesLocal(req, file) {
  * @throws {Error} - Throws an error if Firebase is not initialized or if there is an error in uploading.
  */
 async function processLocalAvatar({ buffer, userId, manual, agentId }) {
-  const userDir = path.resolve(
-    __dirname,
-    '..',
-    '..',
-    '..',
-    '..',
-    '..',
-    'client',
-    'public',
-    'images',
-    userId,
-  );
+  const userDir = path.join(paths.imageOutput, userId);
 
   const extension = sniffImageMimeType(buffer) === 'image/gif' ? 'gif' : 'png';
 

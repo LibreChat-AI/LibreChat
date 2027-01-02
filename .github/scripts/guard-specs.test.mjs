@@ -58,7 +58,8 @@ test('every spec that reads the repository through fs is listed as a guard or ex
     unlisted,
     [],
     `These specs read files with fs from a path anchored in the repository, so a change outside ` +
-      `their workflow's path filters could break them unseen. Add each to "guards" in ` +
+      `their workflow's path filters could break them unseen: ${unlisted.join(', ')}. ` +
+      `Add each to "guards" in ` +
       `${MANIFEST_PATH} with the repository paths it reads, or to "exempt" with the reason it ` +
       `reads no tracked file.`,
   );

@@ -41,6 +41,7 @@ describe('loadCustomEndpointsConfig – native provider param set', () => {
       },
     ] as unknown as TCustomEndpoints);
 
+    expect(config?.['Claude-Compatible']?.provider).toBe(EModelEndpoint.anthropic);
     expect(config?.['Claude-Compatible']?.customParams?.defaultParamsEndpoint).toBe(
       EModelEndpoint.google,
     );

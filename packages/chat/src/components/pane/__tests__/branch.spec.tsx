@@ -160,6 +160,8 @@ type Rerun = {
   start: () => void;
   /** The messages above the new ones, which stay. */
   above: string[];
+  /** What sits in the reply slot before the server streams the new answer. */
+  beforeStream?: string;
   /** The prompt that is answered, as the server has it. */
   asked: () => TMessage;
   turn?: object;
@@ -186,6 +188,7 @@ const reruns: [string, Rerun][] = [
     {
       start: () => press('Answer a5', 'com_ui_continue'),
       above: older.slice(0, -1),
+      beforeStream: 'a5',
       asked: () => chat[9],
       turn: { isRegenerate: true, isContinued: true, sourceMessageId: 'a5_' },
     },
@@ -203,15 +206,16 @@ const reruns: [string, Rerun][] = [
 describe('a turn that branches off', () => {
   it.each(reruns)(
     'shows its own branch alone, at every step, for %s',
-    async (_name, { start, above, asked, turn }) => {
+    async (_name, { start, above, beforeStream = '', asked, turn }) => {
       const answered = gate();
       routes['POST /api/agents/chat/agents'] = { ...started, held: answered.held };
       const steps = record(await open());
       start();
       await waitFor(() => expect(requests()).toHaveLength(1));
-      /* Before the server says anything: the new branch, with an empty reply on its way. */
-      expect(names()).toEqual([...above, '']);
-      const from = steps.findIndex((shown) => shown.join() === [...above, ''].join());
+      /* Before the server says anything: Regenerate and Edit draw an empty reply, while Continue
+         keeps the cut-off text in place until the new stream starts. */
+      expect(names()).toEqual([...above, beforeStream]);
+      const from = steps.findIndex((shown) => shown.join() === [...above, beforeStream].join());
 
       await act(async () => answered.release());
       await opened();
@@ -221,7 +225,7 @@ describe('a turn that branches off', () => {
         message: request,
         turn: { responseMessageId: 'new', ...turn },
       });
-      expect(names()).toEqual([...above, '']);
+      expect(names()).toEqual([...above, beforeStream]);
       await write(step, delta('Answer '));
       await write(delta('new'));
       await waitFor(() => expect(names()).toEqual([...above, 'new']));
@@ -235,12 +239,50 @@ describe('a turn that branches off', () => {
       );
       expect(names()).toEqual([...above, 'new']);
 
-      const gone = older.filter((name) => !above.includes(name));
+      const gone = older.filter((name) => !above.includes(name) && name !== beforeStream);
       const back = steps.slice(from).filter((shown) => shown.some((name) => gone.includes(name)));
       expect(back).toEqual([]);
       expect(steps.slice(from).flat()).not.toContain('b1');
     },
   );
+
+  it('keeps an older cut-off reply visible on Continue without flashing its sibling branch, and restores on 400 or 500', async () => {
+    for (const status of [400, 500]) {
+      saved = [chat[0], { ...chat[1], finish_reason: 'length' }, chat[2]];
+      const answered = gate();
+      routes['POST /api/agents/chat/agents'] = { status, body: {}, held: answered.held };
+      const controller = createChatController({ conversationId: id });
+      const { container } = render(
+        <ChatPanel
+          baseUrl="https://chat.example"
+          headers={() => ({})}
+          sessionKey="reader"
+          chat={controller}
+        />,
+      );
+      await screen.findByText('Answer b1');
+      await waitFor(() =>
+        expect(controller.getSnapshot()).toMatchObject({ status: 'ready', targetStatus: 'ready' }),
+      );
+      press('Answer b1', 'com_ui_previous_sibling');
+      await waitFor(() => expect(names()).toEqual(['q1', 'a1']));
+
+      const steps = record(container);
+      press('Answer a1', 'com_ui_continue');
+      await waitFor(() => expect(requests()).toHaveLength(1));
+      expect(names()).toEqual(['q1', 'a1']);
+
+      await act(async () => answered.release());
+      await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
+      expect(names()).toEqual(['q1', 'a1']);
+      expect(
+        within(rowOf('Answer a1')).getByRole('button', { name: 'com_ui_continue' }),
+      ).toBeVisible();
+      expect(steps.flat()).not.toContain('b1');
+      document.body.innerHTML = '';
+      server.calls.length = 0;
+    }
+  });
 
   it('keeps the prompt of an edit in one row from the click to the end', async () => {
     const answered = gate();

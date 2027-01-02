@@ -172,15 +172,20 @@ describe('prompt prefix of a chat with Claude', () => {
   };
   const send = async (chat, text, answers, rest) => {
     script = answers;
-    const { conversationId } = await api('POST', '/api/agents/chat/agents', {
-      text,
-      endpoint: 'agents',
-      agent_id: chat.agent ?? agent,
-      messageId: randomUUID(),
-      conversationId: chat.id ?? null,
-      parentMessageId: chat.parent ?? NO_PARENT,
-      ...rest,
-    });
+    const { conversationId } = await api(
+      'POST',
+      `/api/agents/chat/${chat.model ? 'Claude' : 'agents'}`,
+      {
+        text,
+        ...(chat.model
+          ? { endpoint: 'Claude', endpointType: 'custom', model: chat.model }
+          : { endpoint: 'agents', agent_id: chat.agent ?? agent }),
+        messageId: randomUUID(),
+        conversationId: chat.id ?? null,
+        parentMessageId: chat.parent ?? NO_PARENT,
+        ...rest,
+      },
+    );
     chat.id = conversationId;
     await settle(chat);
   };
@@ -404,30 +409,36 @@ describe('prompt prefix of a chat with Claude', () => {
     expect(findRewrites().map(({ request }) => request)).toEqual([1]);
   });
 
+  const upload = async (name, fields) => {
+    const form = new FormData();
+    Object.entries({
+      endpoint: 'agents',
+      file_id: randomUUID(),
+      message_file: 'true',
+      ...fields,
+    }).forEach(([k, v]) => form.append(k, v));
+    form.append('file', new Blob([`All about ${name}`], { type: 'text/plain' }), name);
+    const { 'content-type': _type, ...auth } = headers;
+    const response = await fetch(`${base}/api/files`, {
+      method: 'POST',
+      headers: auth,
+      body: form,
+    });
+    const body = await response.json();
+    expect(body).toMatchObject({ file_id: expect.any(String), embedded: true });
+    const { file_id, filepath, type, filename } = body;
+    return { file_id, filepath, type, filename };
+  };
+
   it('keeps what was sent while files are added, and lists none that was left out', async () => {
     const reader = { name: 'Reader', provider: 'Claude', model: 'claude-opus-5-6' };
     const made = await api('POST', '/api/agents', { ...reader, tools: ['file_search'] });
     const chat = { agent: made.id };
-    const upload = async (name) => {
-      const form = new FormData();
-      const fields = { endpoint: 'agents', tool_resource: 'file_search', message_file: 'true' };
-      Object.entries({ ...fields, file_id: randomUUID() }).forEach(([k, v]) => form.append(k, v));
-      form.append('file', new Blob([`All about ${name}`], { type: 'text/plain' }), name);
-      const { 'content-type': _type, ...auth } = headers;
-      const response = await fetch(`${base}/api/files`, {
-        method: 'POST',
-        headers: auth,
-        body: form,
-      });
-      const body = await response.json();
-      expect(body).toMatchObject({ file_id: expect.any(String), embedded: true });
-      const { file_id, filepath, type, filename } = body;
-      return { file_id, filepath, type, filename };
-    };
-    const plan = await upload('plan.txt');
+    const search = { tool_resource: 'file_search' };
+    const plan = await upload('plan.txt', search);
     await send(chat, 'First', [{ text: 'One' }], { files: [plan] });
     await send(chat, 'Second', [{ text: 'Two' }]);
-    await send(chat, 'Third', [{ text: 'Three' }], { files: [await upload('offer.txt')] });
+    await send(chat, 'Third', [{ text: 'Three' }], { files: [await upload('offer.txt', search)] });
     await send(chat, 'Fourth', [{ text: 'Four' }]);
     const listed = (request) =>
       [...JSON.stringify(request).matchAll(/\\t- (\w+\.txt)/g)].map(([, name]) => name);
@@ -442,6 +453,24 @@ describe('prompt prefix of a chat with Claude', () => {
     await send(chat, 'Sixth', [{ text: 'Six' }]);
     expect(requests.slice(4).map(listed)).toEqual([['offer.txt'], ['offer.txt']]);
     expect(findRewrites().map(({ request }) => request)).toEqual([4]);
+  });
+
+  it('keeps the passages found for each message, and sends none of a file that was left out', async () => {
+    const chat = { model: 'claude-opus-5-6' };
+    const passage = 'Either party may terminate';
+    const plan = await upload('plan.txt', { endpoint: 'Claude', tool_resource: 'file_search' });
+    await send(chat, 'First rag-hit', [{ text: 'One' }], { files: [plan] });
+    await send(chat, 'Second', [{ text: 'Two' }]);
+    const more = await upload('offer.txt', { endpoint: 'Claude', tool_resource: 'file_search' });
+    await send(chat, 'Third rag-hit', [{ text: 'Three' }], { files: [more] });
+    await send(chat, 'Fourth', [{ text: 'Four' }]);
+    const count = (request) => JSON.stringify(request).split(passage).length - 1;
+    expect(requests.map(count)).toEqual([1, 1, 2, 2]);
+    expect(findRewrites()).toEqual([]);
+    const change = { fileIds: [plan.file_id], excluded: true };
+    await api('POST', `/api/convos/${chat.id}/files/exclusion`, change);
+    await send(chat, 'Fifth', [{ text: 'Five' }]);
+    expect(count(requests[4])).toBe(1);
   });
 
   describe.each(['the web chat', 'the Responses API'])('with %s', (way) => {

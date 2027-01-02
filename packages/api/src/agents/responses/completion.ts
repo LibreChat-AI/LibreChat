@@ -246,6 +246,7 @@ function publishedReceipt(
     sameExecution(previous, current, receipt) &&
     current.status === receipt.status &&
     current.responseJSON === receipt.responseJSON &&
+    isDeepStrictEqual(current.channelHandoffs, receipt.channelHandoffs) &&
     !current.pendingTerminal &&
     !current.preparedTerminal
   );
@@ -276,6 +277,7 @@ function redactRetirement(record: ResponseCompletionRecord): ResponseCompletionR
     ...record,
     requestJSON: '',
     responseJSON: undefined,
+    channelHandoffs: undefined,
     review: undefined,
     resume: undefined,
     pendingTerminal: undefined,

@@ -210,7 +210,7 @@ describe('AgentClient retained answers', () => {
 
   const ROW_QUERY = [
     { conversationId: 'convo-123', user: 'user-123' },
-    'messageId parentMessageId content isCreatedByUser isUserSubmitted userSubmittedPaths userSubmittedMessageFieldPaths',
+    'messageId parentMessageId content isCreatedByUser isUserSubmitted userSubmittedPaths userSubmittedMessageFieldPaths providerBlock',
   ];
 
   beforeEach(() => {

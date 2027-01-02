@@ -4,11 +4,17 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { Readable } from 'node:stream';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
 import { tool } from '@langchain/core/tools';
+import { createHash, randomUUID } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMethods, logger, runAsSystem } from '@librechat/data-schemas';
-import { Constants, FileContext, FileSources, PermissionBits } from 'librechat-data-provider';
+import {
+  Constants,
+  ContentTypes,
+  FileContext,
+  FileSources,
+  PermissionBits,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Response } from 'express';
@@ -1962,4 +1968,285 @@ describe('a stored conversation that has outgrown the window', () => {
       expect((await reply())?.contextMeta).toMatchObject(learned);
     },
   );
+});
+
+describe('continuing a conversation by conversation id around stopped turns', () => {
+  const root = String(Constants.NO_PARENT);
+  const contentText = (value: unknown): string => {
+    if (typeof value === 'string') return value;
+    if (!Array.isArray(value)) return '';
+    return value
+      .map((part: { text?: string }) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('');
+  };
+
+  async function seedAndContinue(
+    rows: Array<Record<string, unknown>>,
+    expectedParent: string,
+    expectedTexts: string[],
+    forbiddenTexts: string[] = [],
+  ) {
+    const conversationId = randomUUID();
+    await runAsSystem(async () => {
+      await mongoose.models.Conversation.create({
+        conversationId,
+        user: user.id,
+        tenantId: TENANT,
+        endpoint: 'agents',
+        agent_id: 'agent_plain',
+        model: 'gpt-4o-mini',
+      });
+      await mongoose.models.Message.insertMany(
+        rows.map((row, index) => ({
+          conversationId,
+          user: user.id,
+          tenantId: TENANT,
+          endpoint: 'agents',
+          model: 'agent_plain',
+          sender: row.isCreatedByUser ? 'User' : 'Agent',
+          createdAt: new Date(Date.UTC(2026, 0, 5, 0, index)),
+          ...row,
+        })),
+      );
+    });
+
+    const before = asked.length;
+    const res = await request(createApp())
+      .post('/responses')
+      .send({
+        model: 'agent_plain',
+        previous_response_id: conversationId,
+        input: 'follow-up',
+        store: true,
+      })
+      .expect(200);
+    await settled;
+
+    const sentTexts = asked[before].messages.map((m) => contentText(m.content));
+    for (const expected of expectedTexts) {
+      expect(sentTexts.some((entry) => entry.includes(expected))).toBe(true);
+    }
+    for (const forbidden of forbiddenTexts) {
+      expect(sentTexts.some((entry) => entry.includes(forbidden))).toBe(false);
+    }
+
+    const stored = await runAsSystem(() =>
+      mongoose.models.Message.find({ conversationId }).sort({ createdAt: 1 }).lean(),
+    );
+    const followUp = stored.find((row) => row.isCreatedByUser && row.text === 'follow-up');
+    const reply = stored.find((row) => row.messageId === res.body.id);
+    expect(followUp?.parentMessageId).toBe(expectedParent);
+    expect(reply?.parentMessageId).toBe(followUp?.messageId);
+    return followUp?.parentMessageId;
+  }
+
+  it('hangs follow-ups under the real branch tip across stopped and unstopped conversation-id cases', async () => {
+    expect(
+      await seedAndContinue(
+        [
+          { messageId: 'u0', parentMessageId: root, isCreatedByUser: true, text: 'hello' },
+          { messageId: 'a0', parentMessageId: 'u0', isCreatedByUser: false, text: 'hi there' },
+          { messageId: 'u1', parentMessageId: 'a0', isCreatedByUser: true, text: 'stopped last q' },
+          {
+            messageId: 'a1',
+            parentMessageId: 'u1',
+            isCreatedByUser: false,
+            text: 'Unavailable',
+            providerBlock: 'input',
+          },
+        ],
+        'a1',
+        ['hello', 'hi there', 'follow-up'],
+        ['stopped last q', 'Unavailable'],
+      ),
+    ).toBe('a1');
+
+    await seedAndContinue(
+      [
+        { messageId: 'u0', parentMessageId: root, isCreatedByUser: true, text: 'hello' },
+        { messageId: 'a0', parentMessageId: 'u0', isCreatedByUser: false, text: 'hi there' },
+        { messageId: 'u1', parentMessageId: 'a0', isCreatedByUser: true, text: 'kept output q' },
+        {
+          messageId: 'a1',
+          parentMessageId: 'u1',
+          isCreatedByUser: false,
+          text: 'Unavailable',
+          providerBlock: 'output',
+        },
+      ],
+      'a1',
+      ['hello', 'hi there', 'kept output q', 'follow-up'],
+      ['Unavailable'],
+    );
+
+    await seedAndContinue(
+      [
+        { messageId: 'u0', parentMessageId: root, isCreatedByUser: true, text: 'first stopped q' },
+        {
+          messageId: 'a0',
+          parentMessageId: 'u0',
+          isCreatedByUser: false,
+          text: 'Unavailable',
+          providerBlock: 'input',
+        },
+      ],
+      'a0',
+      ['follow-up'],
+      ['first stopped q', 'Unavailable'],
+    );
+
+    await seedAndContinue(
+      [
+        { messageId: 'u0', parentMessageId: root, isCreatedByUser: true, text: 'middle stopped q' },
+        {
+          messageId: 'a0',
+          parentMessageId: 'u0',
+          isCreatedByUser: false,
+          text: 'Unavailable',
+          providerBlock: 'input',
+        },
+        { messageId: 'u1', parentMessageId: 'a0', isCreatedByUser: true, text: 'later q' },
+        { messageId: 'a1', parentMessageId: 'u1', isCreatedByUser: false, text: 'later a' },
+      ],
+      'a1',
+      ['later q', 'later a', 'follow-up'],
+      ['middle stopped q', 'Unavailable'],
+    );
+
+    const summaryPart = {
+      type: ContentTypes.SUMMARY,
+      content: [{ type: ContentTypes.TEXT, text: 'SAVED SUMMARY' }],
+      boundary: { messageId: 'm1', contentIndex: 0 },
+      tokenCount: 4,
+    };
+    const call = {
+      id: 'call-sum',
+      name: 'lookup',
+      args: '{}',
+      type: ContentTypes.TOOL_CALL,
+      clientToolCall: true,
+    };
+    await seedAndContinue(
+      [
+        { messageId: 'm0', parentMessageId: root, isCreatedByUser: true, text: 'old 0' },
+        { messageId: 'm1', parentMessageId: 'm0', isCreatedByUser: false, text: 'old 1' },
+        {
+          messageId: 'u1',
+          parentMessageId: 'm1',
+          isCreatedByUser: true,
+          isUserSubmitted: true,
+          text: 'look up',
+          metadata: { responseInputRole: 'user' },
+        },
+        {
+          messageId: 'r1',
+          parentMessageId: 'u1',
+          isCreatedByUser: false,
+          text: '',
+          content: [
+            summaryPart,
+            { type: ContentTypes.TEXT, text: 'Looking' },
+            { type: ContentTypes.TOOL_CALL, tool_call: call },
+          ],
+        },
+        {
+          messageId: 't1',
+          parentMessageId: 'r1',
+          isCreatedByUser: false,
+          isUserSubmitted: true,
+          text: '',
+          metadata: {
+            responseInputRole: 'assistant',
+            responseClientToolOrigin: { responseId: 'r1', callIds: ['call-sum'] },
+          },
+          content: [
+            {
+              type: ContentTypes.TOOL_CALL,
+              tool_call: { ...call, clientToolCall: undefined, output: 'tool out' },
+            },
+          ],
+        },
+        {
+          messageId: 'r2',
+          parentMessageId: 't1',
+          isCreatedByUser: false,
+          text: 'Unavailable',
+          providerBlock: 'input',
+        },
+      ],
+      'r2',
+      ['SAVED SUMMARY', 'follow-up'],
+      ['old 0', 'Looking', 'Unavailable'],
+    );
+
+    await seedAndContinue(
+      [
+        { messageId: 'm0', parentMessageId: root, isCreatedByUser: true, text: 'old 0' },
+        { messageId: 'm1', parentMessageId: 'm0', isCreatedByUser: false, text: 'old 1' },
+        {
+          messageId: 's1',
+          parentMessageId: 'm1',
+          isCreatedByUser: false,
+          text: '',
+          content: [summaryPart],
+        },
+      ],
+      's1',
+      ['SAVED SUMMARY', 'follow-up'],
+      ['old 0'],
+    );
+
+    await seedAndContinue(
+      [
+        { messageId: 'u0', parentMessageId: root, isCreatedByUser: true, text: 'plain q' },
+        { messageId: 'a0', parentMessageId: 'u0', isCreatedByUser: false, text: 'plain a' },
+      ],
+      'a0',
+      ['plain q', 'plain a', 'follow-up'],
+    );
+
+    await seedAndContinue(
+      [
+        {
+          messageId: 'c0',
+          parentMessageId: root,
+          isCreatedByUser: true,
+          isUserSubmitted: true,
+          sender: 'user',
+          text: 'My name is Ada',
+          content: [{ type: ContentTypes.TEXT, text: 'My name is Ada' }],
+        },
+        {
+          messageId: 'c1',
+          parentMessageId: 'c0',
+          isCreatedByUser: false,
+          isUserSubmitted: true,
+          sender: 'assistant',
+          text: 'Hello Ada',
+          content: [{ type: ContentTypes.TEXT, text: 'Hello Ada' }],
+        },
+        {
+          messageId: 'c2',
+          parentMessageId: 'c1',
+          isCreatedByUser: true,
+          isUserSubmitted: true,
+          sender: 'user',
+          text: 'stopped chat q',
+          content: [{ type: ContentTypes.TEXT, text: 'stopped chat q' }],
+        },
+        {
+          messageId: 'chatcmpl-1',
+          parentMessageId: 'c2',
+          isCreatedByUser: false,
+          isUserSubmitted: false,
+          sender: 'Assistant',
+          text: 'Unavailable',
+          providerBlock: 'input',
+        },
+      ],
+      'chatcmpl-1',
+      ['My name is Ada', 'Hello Ada', 'follow-up'],
+      ['stopped chat q', 'Unavailable'],
+    );
+  });
 });

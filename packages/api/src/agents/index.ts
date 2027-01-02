@@ -209,6 +209,7 @@ export * from './workspace';
 export * from './reasoningLabels';
 export * from './refusal';
 export * from './truncation';
+export { providerBlockFields } from './intervention';
 export * from './toolValidation';
 export * from './toolTiming';
 export * from './remote';

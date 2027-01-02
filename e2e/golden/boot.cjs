@@ -13,7 +13,7 @@ const paths = require('../../api/config/paths');
 if (process.env.GOLDEN_CLIENT !== 'true') {
   paths.dist = path.join(process.env.GOLDEN_HOME, 'dist');
 }
-/* Images are saved below `publicPath` and read from `imageOutput`, so the two move together. */
+/* Keep test output out of the checkout: images go to `imageOutput`, other files to `publicPath`. */
 const exhibit = path.join(process.env.GOLDEN_HOME, 'exhibit');
 /* A junction needs no special rights on Windows; other systems ignore the type. */
 if (!fs.existsSync(exhibit))

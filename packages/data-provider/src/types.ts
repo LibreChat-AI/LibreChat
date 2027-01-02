@@ -891,6 +891,8 @@ export type TConfig = {
   plugins?: Record<string, string>;
   name?: string;
   iconURL?: string;
+  /** Native client explicitly configured on a custom endpoint, independent of branding. */
+  provider?: EModelEndpoint.anthropic;
   /** Canonical provider identity resolved at config load, used for branding. */
   providerId?: ProviderId;
   version?: string;

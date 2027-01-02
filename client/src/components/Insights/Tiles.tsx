@@ -89,11 +89,21 @@ function Delta({
 }
 
 /** The headline numbers, each against the same length of time just before. */
-export default function Tiles({ data, locale }: { data: TInsightsResponse; locale: string }) {
+export default function Tiles({
+  data,
+  locale,
+  delegated,
+}: {
+  data: TInsightsResponse;
+  locale: string;
+  delegated?: boolean;
+}) {
   const localize = useLocalize();
-  const tiles = [users, conversations, messages, data.summary.totalCost != null ? spend : tokens];
+  const tiles = delegated
+    ? [tokens, spend]
+    : [users, conversations, messages, data.summary.totalCost != null ? spend : tokens];
   return (
-    <div className="grid grid-cols-2 gap-3 @5xl/insights:grid-cols-4">
+    <div className={cn('grid grid-cols-2 gap-3', !delegated && '@5xl/insights:grid-cols-4')}>
       {tiles.map((tile) => {
         const value = tile.value(data.summary) ?? 0;
         const previous = tile.value(data.previous) ?? 0;

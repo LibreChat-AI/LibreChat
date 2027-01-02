@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ExternalLink, Gitlab } from 'lucide-react';
 import { apiBaseUrl } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import { ExternalLink, Gitlab, Unplug } from 'lucide-react';
 import {
   Alert,
   Button,
@@ -15,7 +15,7 @@ import {
   Spinner,
 } from '@librechat/client';
 import type { PullRequestProvider } from 'librechat-data-provider';
-import type { ComponentType } from 'react';
+import type { ComponentType, MutableRefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import {
   useGetStartupConfig,
@@ -72,10 +72,16 @@ const DEFAULT_CONNECT_FLOW_SECONDS = 10 * 60;
 export default function ConnectedAccounts({
   compact = false,
   connectedOnly = false,
+  onManage,
+  connectRef,
+  managing = false,
 }: {
   compact?: boolean;
   /** Lists a connected account only, where another row offers connecting. */
   connectedOnly?: boolean;
+  onManage?: () => void;
+  connectRef?: MutableRefObject<HTMLButtonElement | null>;
+  managing?: boolean;
 }) {
   const localize = useLocalize();
   const rowId = useId();
@@ -125,6 +131,14 @@ export default function ConnectedAccounts({
       button.focus();
     }
   }, []);
+
+  const bindConnect = useCallback(
+    (button: HTMLButtonElement | null) => {
+      if (connectRef) connectRef.current = button;
+      bindAction(button);
+    },
+    [connectRef, bindAction],
+  );
 
   /** A disconnect that failed may still have ended the connection: once the status read after it
    *  says so, the confirmation closes as on success, and focus moves on the same way. */
@@ -310,6 +324,7 @@ export default function ConnectedAccounts({
           size="sm"
           aria-label={localize('com_ui_pr_account_disconnect_aria', { 0: name })}
         >
+          {managing && <Unplug className="size-4" aria-hidden />}
           {localize('com_ui_pr_account_disconnect')}
         </Button>
       </OGDialogTrigger>
@@ -328,7 +343,7 @@ export default function ConnectedAccounts({
     }
     action = (
       <Button
-        ref={bindAction}
+        ref={bindConnect}
         type="button"
         variant={signingIn ? 'outline' : 'submit'}
         size="sm"
@@ -387,6 +402,26 @@ export default function ConnectedAccounts({
     />
   );
 
+  const compactRow = () =>
+    managing && revocable ? (
+      <div className="flex justify-end">{action}</div>
+    ) : (
+      <Line live healthy={revocable ? !unused && statusFailure == null : undefined} {...line()}>
+        {revocable && onManage ? (
+          <Button
+            ref={bindConnect}
+            variant="outline"
+            size="sm"
+            onClick={onManage}
+            aria-label={localize('com_ui_manage_var', { 0: login ?? name })}
+          >
+            {localize('com_ui_manage')}
+          </Button>
+        ) : (
+          action
+        )}
+      </Line>
+    );
   return (
     <OGDialog
       open={confirmOpen}
@@ -414,11 +449,7 @@ export default function ConnectedAccounts({
         className="flex flex-col gap-3"
       >
         {compact ? (
-          (status.data != null || statusFailure == null) && (
-            <Line live {...line()}>
-              {action}
-            </Line>
-          )
+          (status.data != null || statusFailure == null) && compactRow()
         ) : (
           <div className="flex items-center gap-3">
             <span
@@ -453,11 +484,12 @@ export default function ConnectedAccounts({
         title={localize('com_ui_pr_account_disconnect_title', { 0: name })}
         description={localize('com_ui_pr_account_disconnect_description')}
         className="max-w-md"
+        footerClassName="justify-between"
         mainClassName={disconnectFailed ? undefined : 'hidden'}
         cancelDisabled={disconnectMutation.isLoading}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          const action = actionRef.current;
+          const action = actionRef.current ?? connectRef?.current;
           if (action?.isConnected === true) {
             action.focus();
           } else {

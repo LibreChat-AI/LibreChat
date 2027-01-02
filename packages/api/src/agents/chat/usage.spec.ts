@@ -1,5 +1,7 @@
+import mongoose from 'mongoose';
 import { ContentTypes } from 'librechat-data-provider';
-import { getKeyId, tenantStorage } from '@librechat/data-schemas';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { getKeyId, createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import type { EventHandler } from '@librechat/agents';
 import type { ResumedCharge, TurnUsage, UsageMethods } from './usage';
@@ -356,3 +358,133 @@ describe('resumedTokenCount', () => {
     expect(count([before])).toEqual({});
   });
 });
+
+it('stores the executor on standard, cached, stopped and detached charges', async () => {
+  const mongo = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(mongo.getUri());
+    const { User, Transaction } = createModels(mongoose);
+    const db = createMethods(mongoose);
+    const payer = await User.create({ email: requestUser.email, provider: 'local' });
+    const caller = { user: requestUser, config: { interfaceConfig: { usageStats: true } } };
+    const makeTurn = (messageId: string) => turn({ caller, user: String(payer._id), messageId });
+    const delayed = createDetachedSubagentUsageRecorder(
+      detachedUsageDeps(db),
+      detachedUsageParams(makeTurn('earlier')),
+    );
+    const bill = (messageId: string, collectedUsage: UsageMetadata[], context = 'message') =>
+      recordCollectedUsage(
+        usageDeps(db),
+        collectedUsageParams(makeTurn(messageId), { context, collectedUsage }),
+      );
+    await bill('first', [
+      { ...usage, agentId: 'agent_a' },
+      { ...usage, agentId: 'agent_b____1', usage_type: 'subagent' },
+      {
+        ...usage,
+        agentId: 'agent_b____2',
+        usage_type: 'subagent',
+        input_token_details: { cache_read: 10 },
+      },
+    ]);
+    await bill(
+      'second',
+      [
+        { ...usage, agentId: 'agent_a' },
+        { ...usage, agentId: 'agent_c', usage_type: 'sequential' },
+      ],
+      'abort',
+    );
+    await delayed({ ...usage, agentId: 'agent_b', usage_type: 'subagent' });
+
+    const rows = await Transaction.find({ user: payer._id })
+      .sort({ messageId: 1, context: 1 })
+      .lean();
+    for (const tokenType of ['prompt', 'completion']) {
+      const charges = rows
+        .filter((row) => row.tokenType === tokenType)
+        .map(({ messageId, context, agentId }) => [messageId, context, agentId]);
+      expect(charges).toEqual([
+        ['earlier', 'subagent', 'agent_b'],
+        ['first', 'message', 'agent_a'],
+        ['first', 'subagent', 'agent_b'],
+        ['first', 'subagent', 'agent_b'],
+        ['second', 'abort', 'agent_a'],
+        ['second', 'sequential', 'agent_c'],
+      ]);
+    }
+    expect(rows.find((row) => row.readTokens === -10)).toMatchObject({
+      tokenType: 'prompt',
+      agentId: 'agent_b',
+      messageId: 'first',
+    });
+  } finally {
+    await mongoose.disconnect();
+    await mongo.stop();
+  }
+}, 60_000);
+
+it('attributes estimated web answers and resumed text to a single saved agent', async () => {
+  const mongo = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(mongo.getUri());
+    const { Transaction } = createModels(mongoose);
+    const db = createMethods(mongoose);
+    await Tokenizer.initEncoding('o200k_base');
+    const before = { type: ContentTypes.TEXT, text: 'Before' };
+    const after = { type: ContentTypes.TEXT, text: 'After' };
+    for (const [usageStats, id, team, expected] of [
+      [false, 'agent_worker', false, undefined],
+      [undefined, 'agent_worker', false, undefined],
+      [true, 'temporary-model', false, undefined],
+      [true, 'agent_worker', true, undefined],
+      [true, 'agent_worker____2', false, 'agent_worker'],
+    ] as const) {
+      const user = new mongoose.Types.ObjectId().toString();
+      const client = {
+        user,
+        conversationId: 'continued',
+        responseMessageId: 'response',
+        options: {
+          req: { user: requestUser, config: { interfaceConfig: { usageStats } } },
+          agent: { id, model_parameters: { model: 'gpt-4' } },
+        },
+        agentConfigs: team ? new Map([['agent_other', {}]]) : new Map(),
+      };
+      await recordTurnFallbackUsage(db, turnUsage(client), {
+        model: 'gpt-4',
+        promptTokens: 10,
+        completionTokens: 5,
+        usage: { reasoning_tokens: 2 },
+      });
+      await recordResumedFallbackUsage(db, turnUsage(client), {
+        seeded: 1,
+        encoding: 'o200k_base',
+        contentParts: [before, after] as TMessageContentParts[],
+        collectedUsage: [],
+        aborted: true,
+      });
+      const rows = await Transaction.find({ user }).sort({ context: 1, tokenType: 1 }).lean();
+      expect(rows).toMatchObject([
+        {
+          context: 'abort',
+          tokenType: 'completion',
+          rawAmount: -countFormattedMessageTokens(
+            { role: 'assistant', content: [after] },
+            'o200k_base',
+          ),
+        },
+        { context: 'message', tokenType: 'completion', rawAmount: -5 },
+        { context: 'message', tokenType: 'prompt', rawAmount: -10 },
+        { context: 'reasoning', tokenType: 'completion', rawAmount: -2 },
+      ]);
+      for (const row of rows) {
+        if (expected) expect(row.agentId).toBe(expected);
+        else expect(row).not.toHaveProperty('agentId');
+      }
+    }
+  } finally {
+    await mongoose.disconnect();
+    await mongo.stop();
+  }
+}, 60_000);

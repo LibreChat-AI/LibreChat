@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { ApprovalEvents } from 'librechat-data-provider';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPauseOptions } from '~/stream/ApprovalLifecycle';
 import type { GenerationJobManagerClass } from '~/stream';
@@ -17,6 +18,8 @@ const ACCOUNT_DELETION_ERROR = 'Account deletion is in progress';
 const REMOTE_EXECUTION_ERROR = 'Remote agent execution failed';
 /** Interval between liveness touches while a remote execution is running (stale timeout is 20m). */
 const HEARTBEAT_INTERVAL_MS = 60_000;
+/** Wait before the one further try to read a pause, or to have pages connect again. */
+const PAUSE_RETRY_MS = 100;
 
 export class AgentExecutionAdmissionError extends Error {
   readonly code: 'ACCOUNT_DELETION_IN_PROGRESS' | 'RUN_REPLACED' | 'RUN_ALREADY_ADMITTED';
@@ -229,6 +232,7 @@ export class AgentExecutionEnrollment {
 
   /** Tells open pages that this run writes into its chat, once the chat can show its question. */
   async announceChat(questionId?: string): Promise<void> {
+    await this.stopWatching;
     await this.manager.updateMetadata(
       this.runId,
       { writesChat: true, ...(questionId && { questionId }) },
@@ -648,24 +652,61 @@ export class AgentExecutionEnrollment {
     });
   }
 
-  /** As in web chat, the pages that follow the run learn what it waits for. */
-  private showPause(): void {
-    if (!this.watched || !this.pausedFor) return;
-    void this.manager
-      .emitChunk(
-        this.runId,
-        {
-          event: ApprovalEvents.ON_PENDING_ACTION,
-          data: { ...toClientPendingAction(this.pausedFor) },
-        },
-        { expectedCreatedAt: this.createdAt, optional: true },
-      )
-      .catch((error) => {
+  /** Tells the pages that follow that the run waits. One that joined while the run went on
+   * reads nothing by itself, so where the pause may not have reached it, pages connect again.
+   * A page shows an action once however often it is sent. */
+  private async showPause(): Promise<void> {
+    if ((!this.stopWatching && !this.goesOn) || !this.pausedFor) return;
+    try {
+      if (this.watched || (await this.hasFollower())) {
+        // Resuming keeps the generation timestamp, but retires this action.
+        const current = await this.retried(() => this.manager.approvals.peek(this.runId));
+        if (current?.actionId !== this.pausedFor.actionId) return;
+        await this.manager.emitChunk(
+          this.runId,
+          {
+            event: ApprovalEvents.ON_PENDING_ACTION,
+            data: { ...toClientPendingAction(current) },
+          },
+          { expectedCreatedAt: this.createdAt, optional: true },
+        );
+        return;
+      }
+    } catch (error) {
+      logger.warn(
+        '[AgentExecutionEnrollment] Failed to tell an open chat that its run waits:',
+        getSafeErrorMetadata(error),
+      );
+    }
+    /** No follower is known, as after a lost lease claim with the watch signal still in flight,
+     * or the pause could not be confirmed or sent. Connecting again never shows one that is over. */
+    await this.retried(() => this.manager.reconnectPages(this.runId, this.createdAt)).catch(
+      (error) => {
         logger.warn(
-          '[AgentExecutionEnrollment] Failed to tell an open chat that its run waits:',
+          '[AgentExecutionEnrollment] Failed to have an open chat connect again:',
           getSafeErrorMetadata(error),
         );
-      });
+      },
+    );
+  }
+
+  private hasFollower(): Promise<boolean> {
+    return this.manager.hasActiveSubscriber(this.runId, this.createdAt).catch((error) => {
+      logger.warn(
+        '[AgentExecutionEnrollment] Failed to look for an open chat:',
+        getSafeErrorMetadata(error),
+      );
+      return true;
+    });
+  }
+
+  private async retried<T>(task: () => Promise<T>): Promise<T> {
+    try {
+      return await task();
+    } catch {
+      await delay(PAUSE_RETRY_MS);
+      return task();
+    }
   }
 
   private async settlePause(actionId: string): Promise<AgentExecutionSettlement> {
@@ -721,7 +762,7 @@ export class AgentExecutionEnrollment {
           throw releaseError ?? new Error('Agent approval persistence could not be confirmed');
       }
       this.paused = true;
-      this.showPause();
+      void this.showPause();
       return {};
     } catch (error) {
       try {

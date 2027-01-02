@@ -160,14 +160,14 @@ const OGDialogTemplate: ForwardRefExoticComponent<
       onClick={(e) => e.stopPropagation()}
     >
       {headerAction != null ? (
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {header}
           {headerAction}
         </div>
       ) : (
         header
       )}
-      <div className={cn('px-0', size === 'default' && 'py-2', mainClassName)}>
+      <div className={cn('min-w-0 px-0 break-words', size === 'default' && 'py-2', mainClassName)}>
         {main != null ? main : null}
       </div>
       <OGDialogFooter className={footerClassName}>

@@ -83,6 +83,7 @@ import type { InitializeAgentDbMethods, InitializeAgentParams } from '../initial
 import type { CodeExecutionContext } from '../execution';
 import type { GraphSubagentHostConfig } from '../discovery';
 import { executionFixture, readTool } from '~/agents/authority/execution.helper';
+import { formatFileSearchContext } from '~/files/rag/queued';
 import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
@@ -7064,8 +7065,7 @@ describe('initializeAgent — authorized run file snapshots', () => {
     loadTools.mockResolvedValue({
       toolDefinitions: [{ name: Tools.file_search }],
       dynamicToolContextMap: {
-        [Tools.file_search]:
-          '- Note: Semantic search is available through the file_search tool but no files are currently loaded. Request the user to upload documents to search through.',
+        [Tools.file_search]: formatFileSearchContext([], new Set()),
       },
     });
     const pptx = inputFile({

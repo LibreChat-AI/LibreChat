@@ -14,6 +14,7 @@ import {
   SystemCapabilities,
 } from '@librechat/data-schemas';
 import {
+  PermissionBits,
   Permissions,
   ResourceType,
   AccessRoleIds,
@@ -125,6 +126,7 @@ beforeEach(async () => {
   enabled = true;
   publicLinks = { enabled: true };
   process.env.ALLOW_SHARED_LINKS_PUBLIC = 'true';
+  env.ALLOW_SHARED_LINKS_PUBLIC = 'true';
   delete env.ALLOW_SHARED_LINKS;
   delete env.TENANT_ISOLATION_STRICT;
   banned.clear();
@@ -288,6 +290,206 @@ async function start() {
 }
 
 describe('an artifact that was shared with a chat', () => {
+  it('identifies an archived artifact that a public chat will show again', async () => {
+    const shared = await share();
+    const { artifactId } = shared.made;
+    const { ask } = await start();
+    await db.setArtifactArchived(artifactId, true);
+    expect((await ask(shared)).status).toBe(404);
+    const artifact = await db.getArtifact(artifactId);
+    if (!artifact) {
+      throw new Error('Missing archived artifact');
+    }
+    const other = await make(shared.owner, 'Other');
+    await models().SharedLink.updateOne({ _id: shared.linkId }, { $push: { artifacts: other } });
+    const waiting = await chats.waiting(artifact, configNow());
+    await db.setArtifactArchived(artifactId, false);
+    expect((await ask(shared)).status).toBe(200);
+    expect(waiting).toBe('yes');
+    await models().SharedLink.updateOne({ _id: shared.linkId }, { expiredAt: new Date(1) });
+    expect(await chats.waiting(artifact, configNow())).toBe('no');
+  });
+
+  async function restore(shared: Shared, reader: IUser) {
+    const { ask } = await start();
+    const { artifactId } = shared.made;
+    const artifact = await db.setArtifactArchived(artifactId, true);
+    if (!artifact) {
+      throw new Error('Missing archived artifact');
+    }
+    const archived = (await ask(shared, reader)).status;
+    const waiting = await chats.waiting(artifact, configNow());
+    await db.setArtifactArchived(artifactId, false);
+    return { archived, waiting, restored: (await ask(shared, reader)).status };
+  }
+
+  it.each([PrincipalType.USER, PrincipalType.GROUP, PrincipalType.ROLE])(
+    'asks before restoring a chat shared with a %s',
+    async (kind) => {
+      const reader = await join('reader');
+      const shared = await share(reader);
+      const { owner, linkId } = shared;
+      await setRole({ [Permissions.SHARE_PUBLIC]: false });
+      if (kind !== PrincipalType.USER) {
+        await revoke(ResourceType.SHARED_LINK, linkId);
+        const principal =
+          kind === PrincipalType.GROUP
+            ? (
+                await db.createGroup({ name: 'Team', source: 'local', memberIds: [reader.id] })
+              )._id.toString()
+            : ROLE;
+        await db.grantPermission(
+          kind,
+          principal,
+          ResourceType.SHARED_LINK,
+          linkId,
+          PermissionBits.VIEW,
+          owner.id,
+        );
+      }
+      expect(await restore(shared, reader)).toEqual({
+        archived: 404,
+        waiting: 'yes',
+        restored: 200,
+      });
+    },
+  );
+
+  it.each(['guest access', 'public artifact links'])(
+    'counts signed-in readers of a public chat with %s off',
+    async (setting) => {
+      if (setting === 'guest access') {
+        env.ALLOW_SHARED_LINKS_PUBLIC = process.env.ALLOW_SHARED_LINKS_PUBLIC = 'false';
+      } else {
+        publicLinks = { enabled: false };
+      }
+      const shared = await share();
+      expect(await restore(shared, await join('reader', 'b'))).toEqual({
+        archived: 404,
+        waiting: 'yes',
+        restored: 200,
+      });
+    },
+  );
+
+  it('uses the public share permission even when a public chat also names the reader', async () => {
+    const shared = await share();
+    const reader = await join('reader');
+    await grant(reader, ResourceType.SHARED_LINK, shared.linkId, AccessRoleIds.SHARED_LINK_VIEWER);
+    await setRole({ [Permissions.SHARE_PUBLIC]: false });
+    expect(await restore(shared, reader)).toEqual({ archived: 404, waiting: 'no', restored: 404 });
+  });
+
+  it('ignores a chat only its owner can open', async () => {
+    const shared = await share();
+    await revoke(ResourceType.SHARED_LINK, shared.linkId);
+    await grant(
+      shared.owner,
+      ResourceType.SHARED_LINK,
+      shared.linkId,
+      AccessRoleIds.SHARED_LINK_OWNER,
+    );
+    expect(await restore(shared, await join('reader'))).toEqual({
+      archived: 404,
+      waiting: 'no',
+      restored: 404,
+    });
+  });
+
+  it.each<Reason>([
+    ['the sharer is banned', ({ owner }) => banned.add(owner.id)],
+    ['the role loses sharing', () => setRole({ [Permissions.SHARE]: false })],
+    ['the artifact grant is revoked', ({ made }) => revoke(ResourceType.ARTIFACT, made.resource)],
+    [
+      'the chat grant expires',
+      ({ linkId }) =>
+        models().AclEntry.updateMany({ resourceId: linkId }, { expiredAt: new Date(1) }),
+    ],
+    ['shared links are off', () => (env.ALLOW_SHARED_LINKS = 'false')],
+    ['artifacts are off', () => (enabled = false)],
+  ])('does not ask about a named reader when %s', async (_reason, change) => {
+    const reader = await join('reader');
+    const shared = await share(reader);
+    await change(shared);
+    expect(await restore(shared, reader)).toEqual({ archived: 404, waiting: 'no', restored: 404 });
+  });
+
+  it('reads recent restricted chat and publisher grants from the primary before restoring', async () => {
+    const shared = await share(await join('reader'));
+    const artifact = await db.setArtifactArchived(shared.made.artifactId, true);
+    if (!artifact) {
+      throw new Error('Missing archived artifact');
+    }
+    const acl = models().AclEntry.collection;
+    const chatsRead = jest.spyOn(acl, 'distinct');
+    const grantsRead = jest.spyOn(acl, 'find');
+    const primary = expect.objectContaining({
+      readPreference: expect.objectContaining({ mode: 'primary' }),
+    });
+    expect(await chats.waiting(artifact, configNow())).toBe('yes');
+    expect(chatsRead).toHaveBeenCalledWith(
+      'resourceId',
+      expect.objectContaining({ resourceType: ResourceType.SHARED_LINK, $or: expect.any(Array) }),
+      primary,
+    );
+    expect(grantsRead).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceType: ResourceType.ARTIFACT }),
+      primary,
+    );
+  });
+
+  it('checks the artifact tenant when the restorer has no tenant context', async () => {
+    const shared = await tenantStorage.run({ tenantId: 'a' }, async () => {
+      await seed();
+      return share('everyone', 'a');
+    });
+    expect(await restore(shared, await join('reader', 'b'))).toEqual({
+      archived: 404,
+      waiting: 'yes',
+      restored: 200,
+    });
+  });
+
+  it('excludes other tenants before counting chats or checking for legacy shares', async () => {
+    const shared = await share();
+    await models().SharedLink.collection.insertOne({
+      user: shared.owner.id,
+      shareId: 'foreign',
+      conversationId: 'foreign',
+      artifacts: [shared.made],
+      tenantId: 'other',
+      isPublic: true,
+    });
+    publicLinks = { enabled: true, maxRestoreChats: 1 };
+    expect(await restore(shared, await join('reader'))).toEqual({
+      archived: 404,
+      waiting: 'yes',
+      restored: 200,
+    });
+  });
+
+  it('asks when the chat limit is exceeded or a legacy share needs migration', async () => {
+    const { made, owner } = await share();
+    const artifact = await db.setArtifactArchived(made.artifactId, true);
+    if (!artifact) {
+      throw new Error('Missing archived artifact');
+    }
+    await models().SharedLink.create({
+      user: owner.id,
+      shareId: 'another',
+      conversationId: 'another',
+      artifacts: [made],
+    });
+    publicLinks = { enabled: true, maxRestoreChats: 1 };
+    expect(await chats.waiting(artifact, configNow())).toBe('maybe');
+    publicLinks = { enabled: true };
+    await models().SharedLink.collection.updateOne(
+      { shareId: 'another' },
+      { $set: { isPublic: true } },
+    );
+    expect(await chats.waiting(artifact, configNow())).toBe('maybe');
+  });
+
   it.each<[string, (shared: Shared) => Promise<IUser | undefined>]>([
     ['a visitor without an account', async () => undefined],
     ['someone with an account', async () => join('reader')],
@@ -371,6 +573,14 @@ describe('an artifact that was shared with a chat', () => {
     expect((await ask(shared)).status).toBe(200);
     expect((await ask(shared, await join('reader', 'b'))).status).toBe(200);
     expect((await ask(shared, await join('stranger'))).status).toBe(404);
+    const reader = await join('visitor', 'b');
+    await tenantStorage.run({ tenantId: 'a' }, async () => {
+      expect(await restore(shared, reader)).toEqual({
+        archived: 404,
+        waiting: 'yes',
+        restored: 200,
+      });
+    });
   });
 
   /** Each of these alone closes an artifact for which everything else is in order. */

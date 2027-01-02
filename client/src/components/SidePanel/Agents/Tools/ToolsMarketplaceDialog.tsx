@@ -2,9 +2,7 @@ import { useState, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import { useFormContext } from 'react-hook-form';
 import { OGDialog, OGDialogContent, OGDialogDescription, useToastContext } from '@librechat/client';
 import {
-  isActionTool,
   MemoryAccess,
-  Constants,
   Permissions,
   PermissionTypes,
   AgentCapabilities,
@@ -36,6 +34,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import AddMcpServerDialog from './ItemDialog/AddMcpServerDialog';
+import { findUnavailableToolIds } from './items/unavailable';
 import { useGetToolFavoritesQuery } from '~/data-provider';
 import MarketplaceCatalog from './MarketplaceCatalog';
 import { useAgentPanelContext } from '~/Providers';
@@ -45,7 +44,6 @@ import { applyFilter } from './items/filtering';
 import { NEW_ACTION_ID } from './items/types';
 import { LoadError } from '~/components/ui';
 import { getMcpStatus } from './items/auth';
-import { builtinName } from './items/names';
 import { isEphemeralAgent } from '~/common';
 
 interface ToolsMarketplaceDialogProps {
@@ -147,22 +145,19 @@ export default function ToolsMarketplaceDialog({
     [agentId, localize, showToast],
   );
 
-  // A deleted plugin has no catalog entry. Only allow removing its stored
+  // A hidden or removed plugin has no catalog entry. Only allow removing its stored
   // selection. Server tokens and disabled native capabilities have their own rules.
   const [original] = useState(() => Array.from(new Set(tools)));
   const unavailable = useMemo(() => {
-    if (loading || failure || !agentsConfig?.capabilities?.includes(AgentCapabilities.tools))
+    if (loading || failure) {
       return [];
-    const known = new Set(catalog.map((item) => item.id));
-    return original.filter(
-      (id) =>
-        !known.has(id) &&
-        !isActionTool(id) &&
-        !mcpServersMap.has(id) &&
-        !builtinName(id) &&
-        !id.includes(Constants.mcp_delimiter) &&
-        !id.startsWith('mcp_'),
-    );
+    }
+    return findUnavailableToolIds({
+      tools: original,
+      catalog,
+      mcpServersMap,
+      capabilities: agentsConfig?.capabilities,
+    });
   }, [loading, failure, agentsConfig, catalog, original, mcpServersMap]);
 
   const selectedIds = useMemo(() => new Set(selectedItems.map(itemKey)), [selectedItems]);

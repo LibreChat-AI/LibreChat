@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import {
+  grantChoice,
   localInstant,
   simplifyCron,
   cadenceToCron,
@@ -281,7 +282,8 @@ async function create(
   const timing = readTiming(args, timezone, limits);
   if ('error' in timing) return timing;
   const access = (await readApproval(deps.jobs, run))?.access;
-  const { expectedRevision: _none, ...authorization } = typeof access === 'object' ? access : {};
+  const picked = grantChoice(access);
+  const { expectedRevision: _none, ...authorization } = picked ?? {};
   const payload = createSchedulePayloadSchema.safeParse({
     ...timing,
     timezone,
@@ -290,7 +292,7 @@ async function create(
     prompt: args.prompt,
     agent_id: agentId,
     ...(args.where === 'this_chat' && { target: 'fixed', targetConversationId: conversationId }),
-    ...(typeof access === 'object' && { authorization }),
+    ...(picked && { authorization }),
   });
   if (!payload.success) {
     const fields = payload.error.issues.map(({ path }) => path.join('.')).join(', ');

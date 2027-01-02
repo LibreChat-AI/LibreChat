@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { callerMay } from 'librechat-data-provider';
+import { Constants, callerMay } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
@@ -24,6 +24,7 @@ import type { ResponsesRunEnvelope } from '../envelope';
 import type { OpenAIRunContextParams } from './prompt';
 import type { SubagentBuffers } from '../aggregation';
 import type { RemoteRun, RemoteRunStep } from './run';
+import type { Intervention } from '../intervention';
 import type { Response } from '../responses/types';
 import {
   inspectContent,
@@ -565,6 +566,7 @@ export async function runRemoteResponse(
         },
       });
 
+      let durableParentId = previousMessageId;
       const previousMessages = request.previous_response_id
         ? await loadForegroundResponseHistory(
             {
@@ -572,6 +574,9 @@ export async function runRemoteResponse(
               userId: principal.userId,
               previousResponseId: previousMessageId,
               ownBranch,
+              onBranchTip: (tip) => {
+                if (durableParentId === Constants.NO_PARENT) durableParentId = tip;
+              },
             },
             { getMessages: deps.db.getMessages },
           )
@@ -596,7 +601,7 @@ export async function runRemoteResponse(
         pluginContext,
       );
       const inputChain = responseRuntime.inputChain(
-        buildResponseInputChain(submitted, previousMessageId, previousMessages),
+        buildResponseInputChain(submitted, durableParentId),
       );
       const { parentMessageId, lastStoredId } = inputChain;
       const requestBody = createMCPRuntimeRequestBody({
@@ -850,7 +855,14 @@ export async function runRemoteResponse(
       const tracker = helpers.createResponseTracker();
       responseRuntime.seedAggregator(aggregator);
 
+      let readRunIntervention: (() => Intervention | undefined) | undefined;
+      const readIntervention = (): Intervention | undefined =>
+        inputChain.intervention === 'input'
+          ? 'input'
+          : (readRunIntervention?.() ?? inputChain.intervention);
+
       const turnInput = {
+        intervention: readIntervention,
         agents: runAgents,
         request: services.turn,
         conversationId,
@@ -1015,7 +1027,7 @@ export async function runRemoteResponse(
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });
-        const { run, execute, ...answer } = await helpers.createRemoteRun(
+        const answer = await helpers.createRemoteRun(
           {
             ...step,
             runFiles,
@@ -1053,7 +1065,9 @@ export async function runRemoteResponse(
           },
           services,
         );
+        const { run, execute } = answer;
         isSpent = answer.isSpent;
+        readRunIntervention = () => answer.intervention;
         (aggregator ?? tracker).readUsage = answer.readUsage;
         const ending = await execute();
         context.refusedCalls = answer.readRefusals();
@@ -1063,6 +1077,7 @@ export async function runRemoteResponse(
           causes: answer.readCauses(),
           ratings: answer.readRatings(),
           forwards: answer.readForwards(),
+          intervention: readIntervention(),
           signatures: answer.readSignatures(),
           summary: answer.readSummary(),
           contextMeta: answer.readContextMeta(),
@@ -1078,6 +1093,7 @@ export async function runRemoteResponse(
           forwards,
           summary,
           signatures,
+          intervention,
           contextMeta,
         }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
@@ -1088,6 +1104,7 @@ export async function runRemoteResponse(
         return turn.stage(
           {
             ...turnInput,
+            intervention,
             run,
             execution,
             response: {
@@ -1104,7 +1121,7 @@ export async function runRemoteResponse(
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
             transport,
-            onStored: (stored) => title?.start(run, stored),
+            onStored: (stored) => (intervention ? title?.skip() : title?.start(run, stored)),
           },
           turnStorage,
         );

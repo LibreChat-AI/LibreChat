@@ -35,7 +35,8 @@ export interface SignJob {
   key: string;
   chain: string;
   timestampUrl?: string;
-  remainingMs: number;
+  /** Monotonic deadline in milliseconds shared with the parent thread. */
+  deadline: number;
 }
 
 /** The first two hold for the key and certificate whatever the image. */
@@ -64,6 +65,9 @@ const MAX_GROWTH_BYTES = 5 * 1024 * 1024;
 const MAX_STAMP_MS = 5_000;
 /** Kept back from the time stamp call so the image can still be finished before the deadline. */
 const FINISH_MS = 2_000;
+
+const NS_PER_MS = BigInt(1_000_000);
+const now = (): number => Number(process.hrtime.bigint() / NS_PER_MS);
 
 /** What the module reports for a file without a record, as opposed to one it cannot read. */
 const NO_RECORD = 'C2pa(JumbfNotFound)';
@@ -110,14 +114,14 @@ async function hasStampTime(image: Uint8Array, type: string): Promise<boolean> {
   }
 }
 
-function createStampRequest(url: string, deadline: number): StampRequest | undefined {
-  const remaining = deadline - performance.now();
-  const reserve = Math.min(FINISH_MS, remaining / 2);
-  const budget = Math.floor(Math.min(MAX_STAMP_MS, remaining - reserve));
-  if (budget <= 0) {
-    return undefined;
-  }
+function createStampRequest(url: string, deadline: number): StampRequest {
   return async (query) => {
+    const remaining = deadline - now();
+    const reserve = Math.min(FINISH_MS, remaining / 2);
+    const budget = Math.floor(Math.min(MAX_STAMP_MS, remaining - reserve));
+    if (budget <= 0) {
+      throw new Error('Not enough time left for a time stamp');
+    }
     const reply = await fetch(url, {
       method: 'POST',
       body: query,
@@ -243,12 +247,13 @@ async function signOnce(job: SignJob, lineage: Lineage, signer: CoseSigner): Pro
 }
 
 async function signJob(job: SignJob): Promise<{ image: Uint8Array; stamp?: boolean }> {
-  const deadline = performance.now() + job.remainingMs;
   const record = await readRecordState(job);
   let stamp: boolean | undefined;
 
   const run = async (lineage: Lineage): Promise<Uint8Array> => {
-    const request = job.timestampUrl ? createStampRequest(job.timestampUrl, deadline) : undefined;
+    const request = job.timestampUrl
+      ? createStampRequest(job.timestampUrl, job.deadline)
+      : undefined;
     stamp = job.timestampUrl ? false : undefined;
     const { alg, key, chain } = job;
     const onStamp = (ok: boolean): void => {

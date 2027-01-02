@@ -5,9 +5,9 @@ import { QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ConversationImportJob } from 'librechat-data-provider';
+import { changeLanguageSafely, initializeI18n } from '~/locales/i18n';
 import ImportConversations from '../ImportConversations';
 import { ImportMonitor } from '~/data-provider/Imports';
-import { initializeI18n } from '~/locales/i18n';
 
 jest.mock('~/hooks', () => ({
   useLocalize: jest.requireActual('~/hooks/useLocalize').default,
@@ -19,7 +19,8 @@ beforeAll(async () => {
   await initializeI18n();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await changeLanguageSafely('en');
   jest.restoreAllMocks();
   localStorage.clear();
   sessionStorage.clear();
@@ -73,6 +74,29 @@ it('recovers a lost confirmation response, refreshes file lists and dismisses th
   }
   fireEvent.click(screen.getByRole('button', { name: 'Done' }));
   expect(await screen.findByRole('button', { name: 'Choose file' })).toBeEnabled();
+  client.clear();
+});
+
+it('keeps both counts of a partial import in another language', async () => {
+  await changeLanguageSafely('de');
+  const client = new QueryClient();
+  const job: ConversationImportJob = {
+    id: 'partial',
+    state: 'completed',
+    total: 4,
+    imported: 3,
+    skipped: 1,
+  };
+  jest.spyOn(axios, 'get').mockResolvedValue({ data: { job } });
+  render(
+    <Provider>
+      <QueryClientProvider client={client}>
+        <ImportConversations />
+      </QueryClientProvider>
+    </Provider>,
+  );
+  const result = await screen.findByText(/3\D+1/);
+  expect(result).toHaveAttribute('role', 'status');
   client.clear();
 });
 

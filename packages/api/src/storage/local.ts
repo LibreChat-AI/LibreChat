@@ -10,6 +10,76 @@ import { stripCacheBust, toLocalUrlPath, fromLocalUrlPath } from './path';
 export interface LocalStoragePaths {
   publicPath: string;
   uploads: string;
+  imageOutput?: string;
+}
+
+/** `/images` is served from `imageOutput`, which defaults to `publicPath/images`. */
+function getImageDir(paths: LocalStoragePaths): string {
+  return paths.imageOutput ?? path.join(paths.publicPath, 'images');
+}
+
+/** The directory a user's files under the public `basePath` are written to. */
+export function getPublicDir(paths: LocalStoragePaths, basePath: string, userId: string): string {
+  return basePath === 'images'
+    ? path.join(getImageDir(paths), userId)
+    : path.join(paths.publicPath, basePath, userId);
+}
+
+/** The part of an `/images/...` URL path below the image directory. Legacy records may use `\`. */
+function getImageRelative(urlPath: string): string | undefined {
+  const sep = urlPath.startsWith('/images/') && !urlPath.includes('\\') ? '/' : path.sep;
+  const [base, subfolder] = urlPath.split(sep, 2);
+  return !base && subfolder === 'images' ? urlPath.slice('/images/'.length) : undefined;
+}
+
+/** Resolves a recorded public URL path, such as `/images/<user>/<file>`, to the file on disk. */
+export function resolvePublicFile(paths: LocalStoragePaths, urlPath: string): Promise<string> {
+  const image = getImageRelative(urlPath);
+  return image !== undefined
+    ? resolveLocalFile(getImageDir(paths), image)
+    : resolveLocalFile(paths.publicPath, urlPath);
+}
+
+/**
+ * Images saved before #21426 on an install whose `imageOutput` is not `publicPath/images` still sit
+ * under `publicPath/images`. Returns that copy of `urlPath` when it exists, inside `<owner>` when an
+ * owner is given.
+ *
+ * @deprecated TODO: remove this fallback and its callers in a later release, once such images have
+ * aged out.
+ */
+async function findLegacyImage(
+  paths: LocalStoragePaths,
+  urlPath: string,
+  ownerId?: string,
+): Promise<string | undefined> {
+  const image = getImageRelative(urlPath);
+  const legacyDir = path.join(paths.publicPath, 'images');
+  if (image === undefined || path.resolve(legacyDir) === path.resolve(getImageDir(paths))) return;
+  const legacy = await resolveLocalFile(legacyDir, image);
+  const root = ownerId ? path.join(legacyDir, ownerId) : legacyDir;
+  return isStrictlyWithin(root, legacy) && (await isFilePresent(legacy)) ? legacy : undefined;
+}
+
+/**
+ * Like `resolvePublicFile`, for reading only: a missing image is also looked up where it was saved
+ * before #21426.
+ *
+ * @deprecated TODO: switch callers back to `resolvePublicFile` when `findLegacyImage` goes.
+ */
+export async function resolvePublicFileForRead(
+  paths: LocalStoragePaths,
+  urlPath: string,
+): Promise<string> {
+  const filePath = await resolvePublicFile(paths, urlPath);
+  if (getImageRelative(urlPath) === undefined || (await exists(filePath))) return filePath;
+  return (await findLegacyImage(paths, urlPath)) ?? filePath;
+}
+
+function getSubfolderDir(paths: LocalStoragePaths, urlPath: string, subfolder: string): string {
+  return getImageRelative(urlPath) !== undefined
+    ? getImageDir(paths)
+    : path.join(paths.publicPath, subfolder);
 }
 
 interface LocalFile {
@@ -54,7 +124,7 @@ export function createLocalFileDeleter({
   };
 
   return async (req: LocalDeleteRequest, file: LocalFile): Promise<void> => {
-    const { publicPath, uploads } = req.config.paths;
+    const { uploads } = req.config.paths;
     const ownerId = req.user.id;
     const ragParams = {
       userId: ownerId,
@@ -93,8 +163,12 @@ export function createLocalFileDeleter({
       logger.warn(`Agent File ${file.file_id} is missing filepath, may have been deleted already`);
       return;
     }
-    const filePath = await resolveLocalFile(publicPath, cleanFilepath);
-    if (!subfolder || !isStrictlyWithin(path.join(publicPath, subfolder, ownerId), filePath)) {
+    if (!subfolder) {
+      throw new Error('Invalid file path');
+    }
+    const dir = getSubfolderDir(req.config.paths, cleanFilepath, subfolder);
+    const filePath = await resolvePublicFile(req.config.paths, cleanFilepath);
+    if (!isStrictlyWithin(path.join(dir, ownerId), filePath)) {
       throw new Error('Invalid file path');
     }
     if ((await deleteRagFile(ragParams)) === false) {
@@ -106,7 +180,9 @@ export function createLocalFileDeleter({
     ) {
       return;
     }
-    await unlinkStoredFile(filePath);
+    const legacy = await findLegacyImage(req.config.paths, cleanFilepath, ownerId);
+    if (legacy) await unlinkStoredFile(legacy);
+    if (!legacy || (await isFilePresent(filePath))) await unlinkStoredFile(filePath);
   };
 }
 
@@ -137,10 +213,16 @@ export async function hasLocalFile(
     const sep = clean.startsWith('/images/') && !clean.includes('\\') ? '/' : path.sep;
     const [, subfolder] = clean.split(sep, 2);
     if (!subfolder) return false;
-    root = path.join(paths.publicPath, subfolder, ownerId);
-    filePath = await resolveLocalFile(paths.publicPath, clean);
+    root = path.join(getSubfolderDir(paths, clean, subfolder), ownerId);
+    filePath = await resolvePublicFile(paths, clean);
   }
   if (!isStrictlyWithin(root, filePath)) return false;
+  if (await isFilePresent(filePath)) return true;
+  return (await findLegacyImage(paths, clean, ownerId)) !== undefined;
+}
+
+/** Whether a regular file exists. Only a missing path counts as absent, other errors propagate. */
+async function isFilePresent(filePath: string): Promise<boolean> {
   try {
     return (await stat(filePath)).isFile();
   } catch (error) {
@@ -263,7 +345,7 @@ export async function moveLocalFile(
 }
 
 /**
- * Saves a buffer under `publicPath/images/userId` (served statically) or `uploads/userId`
+ * Saves a buffer under the image directory's `userId` folder (served statically) or `uploads/userId`
  * (downloaded through the API) and returns its percent-encoded URL path. Rejects a `fileName`
  * that resolves outside that directory or below it, or that cannot be encoded, before touching the
  * file system.
@@ -283,7 +365,7 @@ export async function saveLocalBuffer({
 }): Promise<string> {
   const directory =
     basePath === 'images'
-      ? path.join(paths.publicPath, basePath, userId)
+      ? path.join(getImageDir(paths), userId)
       : path.join(paths.uploads, userId);
   const urlPath = toLocalUrlPath(basePath, userId, fileName);
   await writeLocalFile(directory, fileName, buffer);

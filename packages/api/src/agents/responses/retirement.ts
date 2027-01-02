@@ -255,6 +255,9 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       return {
         status: ending.status,
         responseJSON: JSON.stringify(response),
+        ...(current.review?.channelHandoffs && {
+          channelHandoffs: current.review.channelHandoffs,
+        }),
         ...(kept &&
           current.review?.stoppedTurnJSON != null && { turnJSON: current.review.stoppedTurnJSON }),
       };

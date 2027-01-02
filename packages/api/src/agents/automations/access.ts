@@ -1,4 +1,4 @@
-import { chosenItems, offeredItems } from 'librechat-data-provider';
+import { chosenItems, grantChoice, isKeepAccess, offeredItems } from 'librechat-data-provider';
 import type { ToolNeeds, FollowAccess } from 'librechat-data-provider';
 import type { IJobStore } from '~/stream/interfaces/IJobStore';
 import type { ToolRun } from './toolkit';
@@ -31,9 +31,10 @@ export function openNeeds(
   asked: ToolNeeds | undefined,
   access: FollowAccess | undefined,
 ): ToolNeeds | undefined {
-  if (!asked || access === 'none' || access === 'keep') return undefined;
+  if (!asked || access === 'none' || isKeepAccess(access)) return undefined;
   const needs = grantNeeds(asked);
-  const chosen = access && chosenItems(access);
+  const picked = grantChoice(access);
+  const chosen = picked && chosenItems(picked);
   const tools = chosen
     ? offeredItems(needs.tools, chosen).filter((tool) => chosen.includes(tool))
     : needs.tools;

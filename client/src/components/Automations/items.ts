@@ -217,6 +217,7 @@ export function eventItem(
   connectionText: (connection: ConnectionChoice) => string,
   localize: LocalizeFunction,
   { state: grantState, endsAt, givenAt }: Partial<GrantStanding> = {},
+  fault?: string,
 ): AutomationItem {
   const connection = connections.find((choice) => choice.id === subscription.connection);
   const undecided = decided != null && !decided.includes(subscription.actors);
@@ -225,8 +226,8 @@ export function eventItem(
       ? grantLabels[grantState as keyof typeof grantLabels]
       : undefined;
   let attention: AttentionState | undefined;
-  if (subscription.connectionRemoved) {
-    const label = localize('com_ui_events_connection_gone');
+  const label = subscription.connectionRemoved ? localize('com_ui_events_connection_gone') : fault;
+  if (label) {
     attention = { tone: 'warning', label, detail: label };
   } else if (subscription.suspended != null) {
     const count = subscription.suspended.failures;
@@ -271,7 +272,7 @@ export function eventItem(
       connection != null ? connectionText(connection) : localize('com_ui_events_connection_gone'),
     enabled:
       !subscription.connectionRemoved && subscription.enabled && subscription.suspended == null,
-    note: access,
+    note: label ?? access,
     attention,
     codeWorkspaces: connection?.shape?.codeWorkspaces === true,
     subscription,

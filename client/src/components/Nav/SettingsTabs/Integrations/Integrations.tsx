@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
-import { Plug, Webhook } from 'lucide-react';
+import { Plug, Webhook, ExternalLink } from 'lucide-react';
 import { AgentCapabilities } from 'librechat-data-provider';
 import {
   Button,
@@ -42,6 +42,7 @@ import { joinFailures, retryAction, useQueryFailure } from '~/hooks/useLoadFailu
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
+import { signInUse, accountName, useIntegrationSignIn } from './Accounts';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { useLinksSummary } from '~/components/Channels/links/queries';
 import DiscordSettings from '~/components/Channels/discord/Settings';
@@ -51,7 +52,6 @@ import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
 import SettingsRow from '~/components/Nav/Settings/Row';
 import Letters from '~/components/Events/Letters';
-import { signInUse } from './Accounts';
 import { setups } from './setups';
 import Webhooks from './Webhooks';
 import Detail from './Detail';
@@ -174,11 +174,35 @@ export default function Integrations() {
         one.provider === 'github' &&
         one.features.some((f) => f === 'pulls' || (f === 'events' && list.data?.tokens === true)),
     ) === true;
+  const reconnect = useIntegrationSignIn();
+  const expired = githubAccounts.filter(
+    (one) =>
+      !one.disconnecting &&
+      !one.disconnectFailed &&
+      (one.status === 'expired' || one.status === 'reconnect') &&
+      one.reason !== 'host_changed',
+  );
+  const recovered = githubAccounts.some(
+    (one) => one.id === reconnect.target && one.status === 'active',
+  );
+  const clearError = reconnect.clear;
+  useEffect(() => {
+    if (recovered && reconnect.error) clearError();
+  }, [recovered, reconnect.error, clearError]);
+  const repair = expired.length === 1 ? expired[0] : undefined;
+  const again =
+    integrations.data?.providers
+      .find((one) => one.provider === 'github')
+      ?.features.filter(
+        (feature) =>
+          repair?.features[feature] &&
+          (feature === 'pulls' || (feature === 'events' && canList && list.data?.tokens)),
+      ) ?? [];
   const githubNames =
     Array.from(
       new Set([
         ...(pullProvider === 'github' && pullName != null ? [pullName] : []),
-        ...githubAccounts.map((one) => one.account.login ?? one.account.name ?? one.account.id),
+        ...githubAccounts.map(accountName),
         ...named('github').map((one) => one.name ?? one.account.name),
       ]),
     ).join(', ') || undefined;
@@ -213,7 +237,7 @@ export default function Integrations() {
       : undefined) ??
     (idle ? localize('com_ui_pr_account_not_in_use') : undefined) ??
     attention('github') ??
-    (signsIn && githubAccounts.some((one) => one.status !== 'active')
+    (signsIn && githubAccounts.some((one) => !one.disconnectFailed && one.status !== 'active')
       ? localize('com_ui_integrations_account_reconnect_needed')
       : undefined) ??
     (pullProvider === 'github' ? pullAttention : undefined);
@@ -225,6 +249,12 @@ export default function Integrations() {
     (access.data?.manage === true &&
       setups(list.data).some((setup) => setup.provider === 'github' && setup.configured));
 
+  const setupGitHub =
+    access.data?.manage &&
+    eventsHere &&
+    !canConnect &&
+    integrations.isSuccess &&
+    !setups(list.data).some((setup) => setup.provider === 'github' && setup.configured);
   const entries: Entry[] = [];
   if (signIn.data?.enabled === true) {
     entries.push({
@@ -246,14 +276,7 @@ export default function Integrations() {
       key: 'github',
       name: localize('com_ui_pr_provider_github'),
       icon: <Mark Icon={GithubIcon} />,
-      detail: sharedOnly
-        ? localize(
-            canConnect
-              ? 'com_ui_integrations_github_shared_connect'
-              : 'com_ui_integrations_github_shared',
-            { names: githubNames },
-          )
-        : githubNames,
+      detail: sharedOnly ? localize('com_ui_integrations_github_shared') : githubNames,
       connected:
         named('github').length > 0 ||
         githubAccounts.length > 0 ||
@@ -390,8 +413,32 @@ export default function Integrations() {
     integrations.isInitialLoading ||
     slack.isInitialLoading ||
     discord.query.isInitialLoading;
+  const pullFailure = useQueryFailure(pull, principalKey);
+  const integrationsFailure = useQueryFailure(integrations, principalKey);
+  const accessFailure = useQueryFailure(access, principalKey);
+  const listFailure = useQueryFailure(list, principalKey);
+  const loadFailure = joinFailures(
+    integrationsFailure,
+    accessFailure,
+    pullFailure,
+    canList ? listFailure : null,
+  );
+
+  const accountsFailed = integrationsFailure != null;
+  const eventsFailed = accessFailure != null || (canList && listFailure != null);
+  const pullFailed = pullFailure != null;
+  const visible = entries.filter(({ key }) => {
+    if (key === 'github') {
+      if (githubAccounts.length || named('github').length || githubGrant) return true;
+      if (integrations.isInitialLoading || (accountsFailed && !integrations.data)) return false;
+      if (signsIn || (canList && githubOffered)) return true;
+    }
+    if (key === pullProvider && !pull.data && (pullFailed || pull.isInitialLoading)) return false;
+    if (key === 'linear') return access.data != null && list.data != null;
+    return true;
+  });
   const requested = request?.provider;
-  const present = entries.some((entry) => entry.key === requested);
+  const present = visible.some((entry) => entry.key === requested);
   /** A deep link opens its provider once the list knows it; one the caller cannot see is dropped. */
   useEffect(() => {
     if (request == null) {
@@ -405,23 +452,29 @@ export default function Integrations() {
     }
   }, [request, present, loading, setRequest]);
 
-  const connected = entries
+  const connected = visible
     .filter((entry) => entry.connected)
     .sort((a, b) => Number(b.attention != null) - Number(a.attention != null));
-  const available = entries.filter((entry) => !entry.connected);
+  const available = visible.filter((entry) => !entry.connected);
 
   const row = (entry: Entry) => {
     if (entry.row != null) {
       return <div key={entry.key}>{entry.row}</div>;
     }
     const titleId = `${id}-${entry.key}`;
+    const connect =
+      entry.key === 'github' && setupGitHub ? 'com_ui_slack_setup' : 'com_ui_pr_account_connect';
     return (
       <SettingsRow
         key={entry.key}
         id={titleId}
         heading="h4"
         label={entry.name}
-        description={entry.detail}
+        description={
+          entry.key === 'github' && repair && again.length
+            ? localize('com_ui_github_signed_out', { 0: accountName(repair) })
+            : entry.detail
+        }
         icon={
           entry.key === 'langfuse' ? (
             entry.icon
@@ -435,7 +488,18 @@ export default function Integrations() {
           )
         }
       >
-        {entry.attention != null && <Chip tone="warning">{entry.attention}</Chip>}
+        {entry.key === 'github' && repair && again.length ? (
+          <Button
+            variant="submit"
+            disabled={reconnect.busy}
+            onClick={() => reconnect.start(again, repair.id)}
+          >
+            {localize('com_ui_integrations_account_reconnect')}
+            <ExternalLink className="size-4" aria-hidden />
+          </Button>
+        ) : (
+          entry.attention != null && <Chip tone="warning">{entry.attention}</Chip>
+        )}
         <Button
           ref={(node) => triggers.current.set(entry.key, node)}
           type="button"
@@ -445,11 +509,7 @@ export default function Integrations() {
           data-testid={`integration-${entry.key}`}
           onClick={() => setOpen(entry.key)}
         >
-          {localize(
-            entry.connected || entry.key === 'webhook'
-              ? 'com_ui_manage'
-              : 'com_ui_pr_account_connect',
-          )}
+          {localize(entry.connected || entry.key === 'webhook' ? 'com_ui_manage' : connect)}
         </Button>
       </SettingsRow>
     );
@@ -479,27 +539,24 @@ export default function Integrations() {
     }
   };
 
-  const integrationsFailure = useQueryFailure(integrations, principalKey);
-  const accessFailure = useQueryFailure(access, principalKey);
-  const listFailure = useQueryFailure(list, principalKey);
-  const loadFailure = joinFailures(
-    integrationsFailure,
-    accessFailure,
-    canList ? listFailure : null,
-  );
-
-  /** A failed read hides what it would list, so it says so and offers to read again. */
+  /** Keep the retry action alongside any usable results. */
   const linkStatus = !hasSlackLinks && !hasDiscordLinks && accounts;
-  const failed = loadFailure && (
-    <ErrorCard
-      message={localize(
-        integrationsFailure != null
-          ? 'com_ui_integrations_accounts_error'
-          : 'com_ui_events_connections_error',
-      )}
-      manualRetryFailed={loadFailure.manualRetryFailed}
-      action={retryAction(loadFailure, localize('com_ui_retry'))}
-    />
+  const failure =
+    ([accountsFailed, eventsFailed, pullFailed].filter(Boolean).length > 1 &&
+      'com_ui_events_connections_error') ||
+    (accountsFailed && 'com_ui_integrations_accounts_error') ||
+    (eventsFailed && 'com_ui_events_connections_error') ||
+    (pullFailed && 'com_ui_pr_account_status_error');
+  const failed = loadFailure && failure && (
+    <div className="@container">
+      {' '}
+      <ErrorCard
+        className="@max-[12rem]:flex-wrap @max-[12rem]:[&_button]:ms-auto @max-[12rem]:[&>div]:-mx-2 @max-[12rem]:[&>div]:basis-full"
+        message={localize(failure)}
+        manualRetryFailed={loadFailure.manualRetryFailed}
+        action={retryAction(loadFailure, localize('com_ui_retry'))}
+      />
+    </div>
   );
 
   /** Failed deliveries stay reachable even when no provider is listed. */
@@ -510,7 +567,7 @@ export default function Integrations() {
       </div>
     );
 
-  if (entries.length === 0) {
+  if (visible.length === 0 && open == null) {
     return (
       <div className="flex flex-col gap-4">
         {linkStatus}
@@ -531,9 +588,10 @@ export default function Integrations() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 max-md:pe-1">
       {linkStatus}
       {failed}
+      {reconnect.error && <ErrorCard message={localize(reconnect.error)} />}
       {[
         ...group('connected', localize('com_ui_integrations_connected'), connected),
         ...group(

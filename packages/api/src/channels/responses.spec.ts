@@ -7,10 +7,20 @@ import {
   tenantStorage,
   runAsSystem,
 } from '@librechat/data-schemas';
+import {
+  PermissionBits,
+  PrincipalType,
+  PrincipalModel,
+  ResourceType,
+  ContentTypes,
+  channelPreviewConfigSchema,
+} from 'librechat-data-provider';
 import type {
   ChannelRunRecord,
   ResponseStorage,
   StoredResponseRecord,
+  ResponseHandoff,
+  AgentMethods,
 } from '@librechat/data-schemas';
 import type { Response } from '~/agents/responses/types';
 import type { ChannelGenerationJob } from './responses';
@@ -20,18 +30,26 @@ import {
   createResponseExecutionRelease,
 } from '~/agents/responses/completion';
 import {
+  incompleteResponse,
+  stoppedOutput,
+  stoppedResponse,
+  failedResponse,
+} from '~/agents/responses/segments';
+import {
   buildPendingBackgroundResponse,
   createBackgroundResponseService,
 } from '~/agents/responses/background';
 import { createChannelResponseProjection, createChannelResponseRetirement } from './responses';
+import { createHandoffTitles, handoffOutcomes } from '~/agents/remote/handoffs';
 import { createResponseRetirement } from '~/agents/responses/retirement';
+import { answerTasks } from '~/agents/remote/preview';
 import { GenerationJobManager } from '~/stream';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
 let stored: StoredResponseRecord;
 let run: ChannelRunRecord;
-const owner = { userId: 'user', tenantId: 'projection-test' };
+const owner = { userId: '000000000000000000000003', tenantId: 'projection-test' };
 const scoped = <T>(work: () => Promise<T>) => tenantStorage.run(owner, work);
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({
@@ -104,7 +122,10 @@ beforeEach(async () => {
     },
   };
 });
-function fixture(readJob?: (responseId: string) => Promise<ChannelGenerationJob | undefined>) {
+function fixture(
+  readJob?: (responseId: string) => Promise<ChannelGenerationJob | undefined>,
+  getRemoteAgentNames?: AgentMethods['getRemoteAgentNames'],
+) {
   let authorized = true;
   const cancel = jest.fn(async () => {});
   const service = createBackgroundResponseService({
@@ -131,6 +152,7 @@ function fixture(readJob?: (responseId: string) => Promise<ChannelGenerationJob 
       readResponse: service.retrieve,
       cancelResponse: service.cancel,
       readJob,
+      getRemoteAgentNames,
       now: () => 6000,
     }),
     cancel,
@@ -556,7 +578,7 @@ describe('the answer so far', () => {
       const readJob = jest.fn(async () => job());
       const result = await fixture(readJob).project(run);
       expect(result.live).toBeUndefined();
-      expect(result.tasks).toEqual([
+      expect(await result.tasks?.()).toEqual([
         { id: 'tc-failed', name: 'search_docs', status: 'error' },
         { id: 'tc-aborted', name: 'check_cache', status: 'error' },
         { id: 'tc-ok', name: 'fallback_docs', status: 'complete' },
@@ -564,6 +586,184 @@ describe('the answer so far', () => {
       expect(result.snapshot.text).toBe('Recovered answer');
       expect(readJob).not.toHaveBeenCalled();
     }));
+
+  const transfer = (id: string, target = 'child') => ({
+    type: 'function_call' as const,
+    id,
+    call_id: id,
+    name: `lc_transfer_to_${target}`,
+    arguments: '{}',
+    status: 'completed' as const,
+  });
+
+  it('does not count a transfer abandoned by the model before a fallback answer', () =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'completed',
+        completed_at: 5,
+        output: [transfer('abandoned')],
+      });
+      expect(await (await fixture().project(run)).tasks?.()).toEqual([
+        { id: 'abandoned', name: 'Agent', status: 'error' },
+      ]);
+    }));
+
+  /** Saves how a run ended the way its worker does, with the outcome of each handoff. */
+  async function endWith(
+    status: 'completed' | 'failed' | 'incomplete' | 'cancelled',
+    response: Response,
+    channelHandoffs: ResponseHandoff[] | undefined,
+  ) {
+    await running();
+    const receipt = {
+      generationCreatedAt: 1234,
+      providerExecutionId: 'provider',
+      status,
+      responseJSON: JSON.stringify(response),
+      channelHandoffs,
+    };
+    const prepared = await storage.prepareTerminal(
+      owner,
+      stored.responseId,
+      { execution: stored },
+      receipt,
+    );
+    if (!prepared.ok) throw new Error('Preparation failed');
+    const staged = await storage.stageTerminal(
+      owner,
+      stored.responseId,
+      { execution: prepared.record },
+      receipt,
+      { receipt },
+    );
+    if (!staged.ok) throw new Error('Staging failed');
+    const saved = await storage.finishTerminal(
+      owner,
+      stored.responseId,
+      staged.record.revision,
+      receipt,
+    );
+    if (!saved.ok) throw new Error('Publication failed');
+    return saved.record;
+  }
+
+  it('names a handoff target only while the asking person may see the Agent', () =>
+    scoped(async () => {
+      const agent = await mongoose.models.Agent.create({
+        id: 'child',
+        name: 'Team Writer',
+        author: new mongoose.Types.ObjectId(),
+        provider: 'openAI',
+        model: 'test',
+      });
+      const viewer = new mongoose.Types.ObjectId(owner.userId);
+      const calls = new Map([['handoff', transfer('handoff')]]);
+      await endWith(
+        'completed',
+        {
+          ...buildPendingBackgroundResponse(stored),
+          status: 'completed',
+          completed_at: 5,
+          output: [transfer('handoff')],
+        },
+        handoffOutcomes(calls, [{ toolCallId: 'handoff', targetAgentId: 'child' }]),
+      );
+      const read = createMethods(mongoose).getRemoteAgentNames;
+      const { project } = fixture(undefined, read);
+      const title = async () => (await (await project(run)).tasks?.())?.[0].name;
+      /** The card of a running answer, once the read for its target has answered. */
+      const card = async () => {
+        let answered: ReturnType<typeof read> | undefined;
+        const titles = createHandoffTitles(owner, (...query) => (answered = read(...query)));
+        const parts = [
+          {
+            type: ContentTypes.TOOL_CALL,
+            tool_call: { id: 'handoff', name: 'lc_transfer_to_child', args: '{}' },
+          },
+        ];
+        const shown = () => answerTasks(parts, titles.name)[0].name;
+        expect(shown()).toBe('Agent');
+        await new Promise((resolve) => setImmediate(resolve));
+        await answered;
+        return shown();
+      };
+      expect(await title()).toBe('Agent');
+      expect(await card()).toBe('Agent');
+      const grant = await mongoose.models.AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: viewer,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        permBits: PermissionBits.VIEW,
+        grantedBy: viewer,
+        grantedAt: new Date(),
+      });
+      expect(await title()).toBe('Team Writer');
+      expect(await card()).toBe('Team Writer');
+      await mongoose.models.AclEntry.updateOne(
+        { _id: grant._id },
+        { resourceType: ResourceType.REMOTE_AGENT },
+      );
+      expect(await title()).toBe('Team Writer');
+      await mongoose.models.AclEntry.updateOne({ _id: grant._id }, { permBits: 0 });
+      expect(await title()).toBe('Agent');
+      await mongoose.models.AclEntry.updateOne(
+        { _id: grant._id },
+        { permBits: PermissionBits.VIEW },
+      );
+      await runAsSystem(() =>
+        mongoose.models.Agent.updateOne({ _id: agent._id }, { tenantId: 'other' }).exec(),
+      );
+      expect(await title()).toBe('Agent');
+      expect(await card()).toBe('Agent');
+      await runAsSystem(() =>
+        mongoose.models.Agent.updateOne({ _id: agent._id }, { tenantId: owner.tenantId }).exec(),
+      );
+      expect(await title()).toBe('Team Writer');
+      await runAsSystem(() => mongoose.models.Agent.deleteOne({ _id: agent._id }).exec());
+      expect(await title()).toBe('Agent');
+    }));
+
+  it.each(['completed', 'failed', 'incomplete', 'cancelled'] as const)(
+    'closes only executed handoffs as complete after a %s answer',
+    (status) =>
+      scoped(async () => {
+        const calls = [transfer('switch'), transfer('abandoned')];
+        const whole: Response = {
+          ...buildPendingBackgroundResponse(stored),
+          status: 'completed',
+          completed_at: 5,
+          output: calls,
+        };
+        const stopped = stoppedOutput(whole.output);
+        const response = {
+          completed: whole,
+          incomplete: incompleteResponse(whole, 'length'),
+          cancelled: stoppedResponse(whole, stopped),
+          failed: failedResponse(whole, stopped, { type: 'server_error', message: 'Failed' }),
+        }[status];
+        if (status !== 'completed') expect(response.output).toEqual([]);
+        const record = await endWith(
+          status,
+          response,
+          handoffOutcomes(new Map(calls.map((call) => [call.id, call])), [
+            { toolCallId: 'switch', targetAgentId: 'child' },
+          ]),
+        );
+        expect(record.responseJSON).not.toContain('Writer');
+        const { project } = fixture(undefined, async () => new Map([['child', 'Writer']]));
+        expect(await (await project(run)).tasks?.()).toEqual([
+          { id: 'switch', name: 'Writer', status: 'complete' },
+          { id: 'abandoned', name: 'Writer', status: 'error' },
+        ]);
+        for (const settings of [{ mode: 'off' }, { taskDisplayMode: 'off' }]) {
+          const result = await project(run, channelPreviewConfigSchema.parse(settings));
+          expect(JSON.stringify(await result.tasks?.())).not.toContain('Writer');
+        }
+      }),
+  );
 
   const skipped = { server: 'files', status: 'mcp_unavailable', skipped: true } as const;
   it.each<[string, Partial<Response>, object]>([

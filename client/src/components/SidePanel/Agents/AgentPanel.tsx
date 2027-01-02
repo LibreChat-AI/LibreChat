@@ -1,5 +1,6 @@
 import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
 import isEqual from 'lodash/isEqual';
+import cloneDeep from 'lodash/cloneDeep';
 import { useNavigate } from 'react-router-dom';
 import { LockKeyhole, Plus } from 'lucide-react';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
@@ -21,9 +22,9 @@ import {
 } from 'librechat-data-provider';
 import type { Agent, AgentUpdateParams } from 'librechat-data-provider';
 import type { FieldNamesMarkedBoolean } from 'react-hook-form';
+import type { AgentParameterConfig, ResolvedAgentParameterSettings } from './parameters';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { TranslationKeys } from '~/hooks/useLocalize';
-import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
@@ -49,6 +50,7 @@ import {
   instructionsPromptErrorKeys,
 } from './instructionsPromptUtils';
 import { useAgentEditor, AgentEditorContext } from '~/components/Automations/useAgentEditor';
+import { useSaveShortcut, useAskBeforeReplacing } from '~/components/Workspace/Page/guard';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import useLoadFailure, { retryAction, useLoadFailures } from '~/hooks/useLoadFailure';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
@@ -58,7 +60,6 @@ import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
-import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
 import { agentAfterSave } from '~/data-provider/Agents/mutations';
@@ -319,6 +320,10 @@ export function composeAgentUpdatePayload(
   }
 
   return {
+    parameterDraft: modelParameterSettings && {
+      settings: modelParameterSettings,
+      values: currentModelParameters,
+    },
     payload: {
       name,
       artifacts,
@@ -421,7 +426,11 @@ export function computeInstructionsPromptChanged(
 
 /** PATCH only edits. A form reset fills defaults that older records never stored.
  * Sending a whole form also undoes unrelated edits made in another tab. */
-function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdateParams {
+export function agentChanges(
+  payload: AgentUpdateParams,
+  stored?: Agent,
+  draft?: { settings: ResolvedAgentParameterSettings; values: AgentForm['model_parameters'] },
+): AgentUpdateParams {
   if (!stored) return payload;
   const changes = { ...payload };
   for (const key of Object.keys(payload) as Array<keyof AgentUpdateParams & keyof Agent>) {
@@ -435,6 +444,18 @@ function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdatePa
   if (legacyPicks || skills.some((key) => key in changes)) {
     changes.skills_scope = payload.skills_scope;
     changes.skills_enabled = payload.skills_enabled;
+  }
+  // Compare accepted keys and aliases before applying limits. A user can edit
+  // an out-of-range value to the exact limit already displayed by the slider.
+  if (
+    draft &&
+    'model_parameters' in changes &&
+    isEqual(
+      pruneAgentModelParameters(draft.values, draft.settings, 'compare'),
+      pruneAgentModelParameters(stored.model_parameters, draft.settings, 'compare'),
+    )
+  ) {
+    delete changes.model_parameters;
   }
   // A second tab may have changed the other parts of this selection.
   if ('provider' in changes || 'model' in changes || 'model_parameters' in changes) {
@@ -807,6 +828,13 @@ function AgentPanelBody({
     current_agent_id ?? '',
   );
   const modelsError = selectedModelFailure != null;
+  /** The form as the last save sent it, copied because field edits change objects in place. */
+  const sentRef = useRef<AgentForm>();
+  const markSent = useCallback(() => {
+    /* The stored agent beside the fields holds rendered icons, which are not for copying. */
+    const { agent: _agent, ...fields } = getValues();
+    sentRef.current = cloneDeep(fields);
+  }, [getValues]);
   const submittedStartersRef = useRef<SubmittedStarters | null>(null);
   const submittedInstructionsRef = useRef<{
     agentId: string;
@@ -1089,8 +1117,8 @@ function AgentPanelBody({
       runAfterSave(data.id ?? agent_id);
     },
     onError: (err, variables) => {
-      if (!afterSave.current(variables)) return;
-      afterSave.drop();
+      /* Reported even after a switch: the form no longer holds the edits this save carried. */
+      if (afterSave.current(variables)) afterSave.drop();
       showToast({
         message: getSaveErrorToastMessage(err, 'com_agents_update_error', localize),
         status: 'error',
@@ -1119,8 +1147,7 @@ function AgentPanelBody({
       runAfterSave(data.id, leaving ? adopt : undefined);
     },
     onError: (err, variables) => {
-      if (!afterSave.current(variables)) return;
-      afterSave.drop();
+      if (afterSave.current(variables)) afterSave.drop();
       showToast({
         message: getSaveErrorToastMessage(err, 'com_agents_create_error', localize),
         status: 'error',
@@ -1198,6 +1225,9 @@ function AgentPanelBody({
         const changes = agentChanges(
           basePayload,
           isSavedAgentOption(data.agent, agent_id) ? data.agent : undefined,
+          dirtyFields.model_parameters && Object.keys(data.model_parameters ?? {}).length === 0
+            ? undefined
+            : composed.parameterDraft,
         );
         if (
           data.avatar_action === 'upload' &&
@@ -1206,6 +1236,7 @@ function AgentPanelBody({
           Object.keys(changes).every((key) => key === 'avatar_file')
         ) {
           try {
+            markSent();
             const uploaded = await handleAvatarUpload(agent_id);
             if (uploaded) {
               return 'saved';
@@ -1229,6 +1260,7 @@ function AgentPanelBody({
             : null;
         submittedStartersRef.current = { agentId: agent_id, starters: data.conversation_starters };
         promoteStarter();
+        markSent();
         await update.mutateAsync({ agent_id, data: changes }).catch(() => undefined);
         return 'pending';
       }
@@ -1272,6 +1304,7 @@ function AgentPanelBody({
       };
       submittedStartersRef.current = { agentId: '', starters: data.conversation_starters };
       promoteStarter();
+      markSent();
       await create
         .mutateAsync({
           ...basePayload,
@@ -1289,6 +1322,7 @@ function AgentPanelBody({
       endpointsConfig,
       handleAvatarUpload,
       instructionsPromptStatus,
+      markSent,
       models,
       isProviderReady,
       restoring,
@@ -1416,6 +1450,8 @@ function AgentPanelBody({
     update.isLoading ||
     isAvatarUploadInFlight ||
     uploadAvatarMutation.isLoading;
+  const sent =
+    create.isLoading || update.isLoading || isAvatarUploadInFlight ? sentRef.current : undefined;
   const saveFailed = create.isError || update.isError;
   const canChat = isPersistedAgent && !loading;
   /** Only a saved agent has a history. */
@@ -1484,6 +1520,12 @@ function AgentPanelBody({
     event.preventDefault();
     void saveThen();
   };
+  const askBeforeReplacing = useAskBeforeReplacing(EModelEndpoint.agents);
+  const startNewAgent = () =>
+    askBeforeReplacing(() => {
+      reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
+      setCurrentAgentId(undefined);
+    });
   const startChat = () =>
     !restoring &&
     automation.ask(() => {
@@ -1552,6 +1594,7 @@ function AgentPanelBody({
         <Back
           name={agentName ?? ''}
           isSaving={isSaving}
+          sent={sent}
           onSaveAndLeave={saveThen}
           onBack={secretsOpen ? closeSecrets : undefined}
         />
@@ -1684,7 +1727,7 @@ function AgentPanelBody({
 
   return (
     <FormProvider {...methods}>
-      <Leaving isSaving={isSaving} onSaveAndLeave={saveThen} />
+      <Leaving isSaving={isSaving} sent={sent} onSaveAndLeave={saveThen} />
       {secretsPage && (
         <PanelTransition id={Panel.secrets}>
           <div className="px-3 pt-2 pb-3">
@@ -1715,10 +1758,7 @@ function AgentPanelBody({
                   variant="outline"
                   className="w-full justify-center"
                   data-icon-motion="off"
-                  onClick={() => {
-                    reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
-                    setCurrentAgentId(undefined);
-                  }}
+                  onClick={startNewAgent}
                   disabled={agentQuery.isInitialLoading}
                   aria-label={localize('com_ui_create_new_agent')}
                 >

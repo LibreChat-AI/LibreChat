@@ -1,3 +1,4 @@
+import { atom, getDefaultStore, useAtomValue } from 'jotai';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, dataService, MutationKeys } from 'librechat-data-provider';
 import type {
@@ -107,6 +108,13 @@ export function useDefaultIntegrationMutation() {
   );
 }
 
+// A sign-in can publish its account before its event connection has been created.
+const setups = atom<string[]>([]);
+export function usePendingSetup(flow?: string) {
+  const pending = useAtomValue(setups, { store: getDefaultStore() });
+  return flow != null && pending.includes(flow);
+}
+
 /** Each popup outlives Settings, but never the user session that opened it. */
 export function watchIntegrationSignIn(
   queryClient: QueryClient,
@@ -122,6 +130,15 @@ export function watchIntegrationSignIn(
 ): () => void {
   const current = () => startedIn === pullRequestSignInSession();
   if (!current()) return () => undefined;
+  const store = getDefaultStore();
+  if (events) store.set(setups, (flows) => [...flows, flowId]);
+  let stopped = false;
+  let checking = 0;
+  function complete() {
+    if (events && stopped && !checking) {
+      store.set(setups, (flows) => flows.filter((id) => id !== flowId));
+    }
+  }
   let revision = 0;
   async function refresh(link: boolean) {
     const read = ++revision;
@@ -142,13 +159,22 @@ export function watchIntegrationSignIn(
     stop();
     await dataService.createAgentEventTokenConnection({ integration: account.id });
     // A failed setup leaves Enable events on the row for retry, without another sign-in.
-    if (current()) refreshConnections(queryClient);
+    if (current()) await refreshConnections(queryClient);
   }
-  const onFocus = () => void refresh(true).catch(() => undefined);
+  function check(link: boolean) {
+    checking++;
+    void refresh(link)
+      .catch(() => undefined)
+      .finally(() => {
+        checking--;
+        complete();
+      });
+  }
+  const onFocus = () => check(true);
   const stopSettlements = watchOAuthSettlements((settlement) => {
     if (settlement.flowId !== flowId) return;
+    check(settlement.outcome === 'succeeded');
     stop();
-    void refresh(settlement.outcome === 'succeeded').catch(() => undefined);
   });
   const expiry = setTimeout(() => stop(), expiresInSeconds * 1000);
   const closed = trackSignIn('account');
@@ -156,6 +182,8 @@ export function watchIntegrationSignIn(
   function stop() {
     clearTimeout(expiry);
     closed();
+    stopped = true;
+    complete();
     window.removeEventListener('focus', onFocus);
     stopSettlements();
     unsubscribe();

@@ -34,6 +34,8 @@ interface State {
   rag?: string;
   /** The files the passages were looked for in. */
   ragFiles?: string[];
+  /** The files of earlier messages that are still there. */
+  earlierFiles?: string[];
 }
 
 function buildAgent(state: State): TurnContextAgent {
@@ -132,7 +134,7 @@ class Conversation {
       snapshot: snapshotOf(state),
       currentIndex: messages.length - 1,
     });
-    plan.setRetrievedContext(state.rag, state.ragFiles);
+    plan.setRetrievedContext(state.rag, state.ragFiles, state.earlierFiles);
     const texts = renderUpdates(plan, messages);
     this.store(plan, user);
     const reply: Row = {
@@ -464,6 +466,16 @@ describe('planTurnContext', () => {
       }
     });
 
+    it('starts over once while code or file search is not there, and not when it is back', () => {
+      const convo = new Conversation();
+      const has = { ...base, files: list('a.csv') };
+      const resets = [has, base, base, has, has, has].map(
+        (state, i) => convo.send(state, minutes(i)).plan.reset,
+      );
+      const once = ['runtime:execute_code'];
+      expect(resets).toEqual([undefined, once, undefined, undefined, undefined, undefined]);
+    });
+
     it('tells a change in a note and keeps the start', () => {
       const convo = new Conversation();
       const had = { ...base, skills: catalog('bake'), files: list('a.csv') };
@@ -562,7 +574,7 @@ describe('planTurnContext', () => {
       expect(turn2.plan.ragTexts).toEqual(['Passage 7919 from report.pdf']);
 
       const turn3 = convo.send(
-        { ...base, rag: 'Passage 104729', ragFiles: ['report', 'plan'] },
+        { ...base, rag: 'Passage 104729', ragFiles: ['plan'], earlierFiles: ['report'] },
         minutes(2),
       );
       expect(turn3.texts[2]).toBe(last(turn2.texts));
@@ -570,8 +582,9 @@ describe('planTurnContext', () => {
       expect(turn3.plan.block).toBe(turn2.plan.block);
 
       /** The report was deleted, and the search finds nothing in what is left. */
-      const turn4 = convo.send({ ...base, ragFiles: ['plan'] }, minutes(3));
-      expect(turn4.texts.join('\n')).not.toContain('Passage');
+      const turn4 = convo.send({ ...base, earlierFiles: ['plan'] }, minutes(3));
+      expect(turn4.texts.join('\n')).not.toContain('Passage 7919');
+      expect(turn4.texts[4]).toBe(last(turn3.texts));
       expect(turn4.plan.block).toBe(turn2.plan.block);
     });
   });
