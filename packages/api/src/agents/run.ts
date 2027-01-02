@@ -8,7 +8,6 @@ import {
   Constants,
   GraphEvents,
   HookRegistry,
-  getDeferredToolsListing,
   ProviderTextProtectionError,
   ToolResultProtectionError,
 } from '@librechat/agents';
@@ -267,6 +266,7 @@ import {
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
+import { describeDeferredTools, getToolDispatch, listDeferredTools } from './turnContext/tools';
 import { isSessionReadTool, SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { joinBlocks, assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
@@ -318,7 +318,6 @@ import { getMaxQuestionRounds } from '~/mcp/questions';
 import { createRunFileMembers } from './files/members';
 import { getCustomEndpointConfig } from '~/app/config';
 import { applyRulesToCode } from '~/agents/hitl/code';
-import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createToolProfiler } from './hooks/profile';
@@ -3624,14 +3623,7 @@ function finalizeAgentInput(input: AgentInputs, handoffEdges?: readonly unknown[
   if (index < 0) {
     return;
   }
-  let listing: string;
-  try {
-    listing = getDeferredToolsListing(toolRegistry, true);
-  } catch {
-    // The SDK groups by server in a plain object. Names like "constructor" can break listing.
-    logger.warn('[createRun] Could not list deferred tools, keeping the search instructions');
-    return;
-  }
+  const listing = listDeferredTools(toolRegistry);
   if (!listing) {
     return;
   }
@@ -3641,7 +3633,7 @@ function finalizeAgentInput(input: AgentInputs, handoffEdges?: readonly unknown[
   input.toolDefinitions = toolDefinitions.slice();
   input.toolDefinitions[index] = {
     ...search,
-    description: `${search.description ?? ''}\n\nDeferred tools (search to load, … = has parameters):\n${listing}`,
+    description: `${search.description ?? ''}\n\n${describeDeferredTools(listing)}`,
   };
 }
 

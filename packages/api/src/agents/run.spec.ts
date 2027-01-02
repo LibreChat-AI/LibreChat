@@ -665,6 +665,31 @@ describe('createRun instructions with prompt caching', () => {
     expect(boundSearch?.description).toBe('Search tools.');
   });
 
+  it('gives a self-spawned copy the live list of deferred tools, once', async () => {
+    const late = { name: 'late_tool', description: 'Late', defer_loading: true };
+    const search = { name: 'tool_search', description: 'Search tools.' };
+    const input = await agentInput(Providers.ANTHROPIC, true, {
+      subagents: { enabled: true, allowSelf: true },
+      toolDispatch: true,
+      toolDefinitions: [{ ...search, description: 'Search tools. Anchored list' }],
+      toolRegistry: new Map(),
+      liveTools: {
+        toolDefinitions: [search, late],
+        toolRegistry: new Map([search, late].map((tool) => [tool.name, tool])),
+      },
+    });
+    const { subagentConfigs } = input as unknown as {
+      subagentConfigs: { self?: boolean; agentInputs: { toolDefinitions: (typeof search)[] } }[];
+    };
+    const copy = subagentConfigs.find(({ self }) => self === true);
+    expect(copy?.agentInputs.toolDefinitions.find(({ name }) => name === search.name)).toEqual({
+      ...search,
+      description:
+        'Search tools.\n\nDeferred tools (search to load, … = has parameters):\nother: late_tool',
+    });
+    expect(input.toolDefinitions?.[0].description).toBe('Search tools. Anchored list');
+  });
+
   it('restores live tools and clears toolDispatch on self-spawned subagent configs', async () => {
     const liveLateTool = {
       name: 'late_mcp_tool',

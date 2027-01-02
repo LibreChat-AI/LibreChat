@@ -13,7 +13,7 @@ import type { TurnContextMessage } from './anchor';
 import type { TurnContextPin } from './pin';
 import type { ToolPlan } from './tools';
 import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
-import { findHiddenGroups, isMcpKey, isToolGroupKey, planTools } from './tools';
+import { findHiddenGroups, isServerKey, isToolGroupKey, planTools } from './tools';
 import { collectLiveContext, createSendSnapshot, findGone } from './registry';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
 import { hydrateMissingMCPAccess, sampleToolGroups } from './prepare';
@@ -248,7 +248,7 @@ async function readPinnedContext({
     withheld.add(ContextPartKeys.skills);
   }
   const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);
-  if (!groups && updates.some(({ key, value }) => value != null && isMcpKey(key))) {
+  if (!groups && updates.some(({ key, value }) => value != null && isServerKey(key))) {
     throw Object.assign(
       new Error('Access to the MCP servers of this run could not be checked. Try again.'),
       { code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE, status: 503 },

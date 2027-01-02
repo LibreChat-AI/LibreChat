@@ -376,6 +376,37 @@ describe('prompt prefix of a chat with Claude', () => {
     expect(findRewrites()).toEqual([]);
   });
 
+  it('lists the tools to search for at the start, and tells a new one in a note', async () => {
+    const searcher = { name: 'Searcher', provider: 'Claude', model: 'claude-opus-5-6' };
+    const own = 'sys__server__sys_mcp_facts';
+    const defer = (...names) => ({
+      tools: [own, ...names],
+      tool_options: Object.fromEntries(names.map((name) => [name, { defer_loading: true }])),
+    });
+    const made = await api('POST', '/api/agents', { ...searcher, ...defer(recall) });
+    const change = (tools) => api('PATCH', `/api/agents/${made.id}`, tools);
+    const chat = { agent: made.id };
+    await send(chat, 'First', [{ text: 'One' }]);
+    await change(defer(recall, remember));
+    await send(chat, 'Second', [{ text: 'Two' }]);
+    await send(chat, 'Third', [{ text: 'Three' }]);
+    const readList = ({ tools }) =>
+      tools.find(({ name }) => name === 'tool_search').description.split('parameters):\n')[1];
+    expect(requests.map(readList)).toEqual(Array(3).fill('facts: recall_fact'));
+    const count = ({ messages }) => JSON.stringify(messages).split('remember_fact(…)').length - 1;
+    expect(requests.map(count)).toEqual([0, 1, 1]);
+    expect(findRewrites()).toEqual([]);
+
+    await change(defer(remember));
+    await send(chat, 'Fourth', [{ text: 'Four' }]);
+    await send(chat, 'Fifth', [{ text: 'Five' }]);
+    for (const request of requests.slice(3)) {
+      expect(readList(request)).toBe('facts: remember_fact(…)');
+      expect(JSON.stringify(request)).not.toContain('recall_fact');
+    }
+    expect(findRewrites().map(({ request }) => request)).toEqual([3]);
+  });
+
   it.each([['approve'], ['reject']])(
     'sends the model its call and the result, and nothing behind, after the person says %s',
     async (decision) => {

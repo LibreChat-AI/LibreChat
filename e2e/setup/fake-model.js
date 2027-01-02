@@ -3843,7 +3843,10 @@ function deferredHitlCallId(label, phase) {
   return `call_e2e_deferred_hitl_${phase}_${label}`;
 }
 
-/** The tools offered stay the same for the whole chat: a deferred one is not added when found. */
+/**
+ * The tools offered stay the same for the whole chat: the search lists both deferred tools once,
+ * and neither is added when it is found.
+ */
 function validateDeferredHitlTools(agentContext) {
   const tools = getGraphTools(agentContext);
   const missing = [TOOL_SEARCH_NAME, CALL_TOOL_NAME, ASK_USER_QUESTION_NAME]
@@ -3852,7 +3855,13 @@ function validateDeferredHitlTools(agentContext) {
   const added = [DEFERRED_HITL_TOOL_NAME, DEFERRED_HITL_CONTROL_TOOL_NAME]
     .filter((name) => tools.has(name))
     .map((name) => `${name} was provider-bound`);
-  return [...missing, ...added];
+  const catalog = tools.get(TOOL_SEARCH_NAME)?.description ?? '';
+  const listed = ['slow_echo(…)', 'recall_fact'].every((name) => catalog.split(name).length === 2);
+  return [
+    ...missing,
+    ...added,
+    ...(listed ? [] : ['The catalog should list both deferred tools once']),
+  ];
 }
 
 /** What the search tells of the found tool is all that the model knows of its parameters. */

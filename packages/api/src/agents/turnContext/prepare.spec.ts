@@ -44,7 +44,7 @@ const agent = () => ({
 
 const renderAll = (
   prepared: Awaited<ReturnType<typeof prepareTurnContext>>,
-  messages: ReturnType<typeof history>,
+  messages: readonly TurnContextMessage[],
 ) =>
   messages.map((message, i) =>
     message.isCreatedByUser ? prepared?.ledger.lines(message, i)?.join('\n') : undefined,
@@ -1527,6 +1527,169 @@ describe('turnContext tool groups integration (#19022)', () => {
       );
       before = told;
     }
+  });
+
+  describe('the list of deferred tools', () => {
+    const defer = <T extends object>(tool: T) => ({ ...tool, defer_loading: true as const });
+    const [find, make] = [mcpDef('find', 'docs'), mcpDef('make', 'docs')].map(defer);
+    const post = defer({ ...mcpDef('post', 'mail'), parameters: undefined });
+    const plan = defer({ name: 'plan_day', description: 'Plans' });
+    const search = { name: 'tool_search', description: 'Searches.' };
+    const LIST = 'Deferred tools (search to load, … = has parameters):\n';
+
+    const setup = (tools: { name: string }[]) => ({
+      id: 'a',
+      provider: 'anthropic',
+      toolDefinitions: [search, ...tools],
+      toolRegistry: new Map([search, ...tools].map((tool) => [tool.name, tool])),
+      selectedToolNames: [find, make, post, plan].map(({ name }) => name),
+    });
+    const describeSearch = (tools?: { name: string; description?: string }[]) =>
+      tools?.find(({ name }) => name === search.name)?.description;
+    /** A chat whose turns store what the server stores. */
+    const startChat = (contextAnchor: ContextEntry[] | null = null) => {
+      const rows: TurnContextMessage[] = [];
+      const access = { hidden: new Set<string>(), servers: new Set(['docs', 'mail']) };
+      const readers = {
+        getHiddenServers: async () => access.hidden,
+        getAccessibleServers: jest.fn(async () => access.servers),
+      };
+      const send = async (...tools: { name: string }[]) => {
+        jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+        const sent: TurnContextMessage = { messageId: `u${rows.length}`, isCreatedByUser: true };
+        const agent = setup(tools);
+        const req = request({ resolvedConversation: { contextAnchor } });
+        const messages = [...rows, sent];
+        const context = await prepareTurnContext({
+          req,
+          agent: agent as never,
+          messages,
+          memories: Promise.resolve(undefined),
+          readers,
+          conversationId: 'c1',
+          db: {},
+        });
+        const told = renderAll(context, messages).filter(Boolean).join('\n');
+        applyTurnContextToAgents(context);
+        const { pending, plan: turnPlan } = context!;
+        if (pending?.messageId === null) contextAnchor = pending.anchor as ContextEntry[];
+        rows.push(
+          {
+            ...sent,
+            contextUpdates: req.turnContextUpdates?.entries,
+            ...(pending?.messageId != null && { contextAnchor: pending.anchor }),
+          },
+          { messageId: `a${rows.length}`, isCreatedByUser: false },
+        );
+        return { start: describeSearch(agent.toolDefinitions), told, reset: turnPlan.reset };
+      };
+      return { send, access, readers, anchor: () => contextAnchor };
+    };
+
+    it('stays as it was sent, and tells what is new or away in a note', async () => {
+      const { send, readers } = startChat();
+      const first = await send(find, post, plan);
+      expect(first).toEqual({
+        start: `Searches.\n\n${LIST}docs: find(…)\nmail: post\nother: plan_day`,
+        told: '',
+        reset: undefined,
+      });
+      expect(await send(find, post, plan)).toEqual(first);
+      expect(readers.getAccessibleServers).not.toHaveBeenCalled();
+
+      const added = await send(find, make, post, plan);
+      const more = `Deferred tools of \`docs\` changed.\n${LIST}docs: find(…), make(…)`;
+      expect(added).toEqual({ ...first, told: more });
+      const down = await send(find, make, plan);
+      const away = 'Deferred tools of `mail` are not available for now.';
+      expect(down).toEqual({ ...first, told: `${more}\n${away}` });
+      expect(await send(find, make, plan)).toEqual(down);
+      const back = await send(find, make, post, plan);
+      expect(back.start).toBe(first.start);
+      expect(back.told.split(`${LIST}mail: post`)).toHaveLength(2);
+    });
+
+    it('starts over once without a tool that was removed', async () => {
+      const { send } = startChat();
+      await send(find, post, plan);
+      await send(find, make, post, plan);
+      const reduced = await send(find, post, plan);
+      expect(reduced.reset).toBeDefined();
+      expect(reduced.start).toContain('docs: find(…)\n');
+      expect(reduced.told).toBe('');
+      const without = await send(find, post);
+      expect(without.reset).toBeDefined();
+      expect(without.start).not.toContain('plan_day');
+      expect(await send(find, post)).toEqual({ ...without, reset: undefined });
+    });
+
+    it('starts over once without a server that is hidden or no longer allowed', async () => {
+      for (const lose of ['hidden', 'revoked']) {
+        const { send, access } = startChat();
+        await send(find, post);
+        if (lose === 'hidden') access.hidden.add('mail');
+        else access.servers.delete('mail');
+        const lost = await send(find);
+        expect(lost).toEqual({
+          start: `Searches.\n\n${LIST}docs: find(…)`,
+          told: '',
+          reset: ['mcp_hidden'],
+        });
+        expect(await send(find)).toEqual({ ...lost, reset: undefined });
+      }
+    });
+
+    it('is told once in a note where the stored start has none', async () => {
+      const earlier = startChat();
+      await earlier.send(find);
+      const old = earlier.anchor()!.filter(({ key }) => !key.startsWith('tool:search:'));
+      const { send } = startChat(old);
+      const first = await send(find);
+      expect(first).toEqual({ start: 'Searches.', told: `${LIST}docs: find(…)`, reset: undefined });
+      expect(await send(find)).toEqual(first);
+    });
+
+    it('leaves out what is gone when a paused run goes on', async () => {
+      const chat = startChat();
+      await chat.send(find, make, post);
+      const resume = async (
+        hidden: string[],
+        tools: { name: string }[],
+        updates?: ContextEntry[],
+      ) => {
+        const resumed = await prepareResumedTurnContext({
+          req: request(),
+          agent: setup(tools) as never,
+          conversationId: 'c1',
+          pin: {
+            messageId: null,
+            withheld: [],
+            anchor: chat.anchor() ?? [],
+            dispatch: true,
+            updates,
+          },
+          readers: {
+            getHiddenServers: async () => new Set(hidden),
+            getAccessibleServers: async () => new Set(['docs', 'mail']),
+          },
+          db: {},
+        });
+        return describeSearch(resumed?.tools?.()?.toolDefinitions);
+      };
+      expect(await resume([], [find, make, post])).toContain('docs: find(…), make(…)\nmail: post');
+      expect(await resume([], [find, make])).toContain('mail: post');
+      expect(await resume(['mail'], [find])).toBe(`Searches.\n\n${LIST}docs: find(…)`);
+      const told = [{ key: 'tool:search:mail', value: 'mail: post' }];
+      await expect(resume(['mail'], [find, make], told)).rejects.toThrow('revoked while it was');
+    });
+
+    it('is left out when names break it', () => {
+      const registry = new Map();
+      registry.values = () => {
+        throw new TypeError('push is not a function');
+      };
+      expect(toolGroupTools.listDeferredTools(registry)).toBe('');
+    });
   });
 
   describe('what a person may no longer use', () => {
