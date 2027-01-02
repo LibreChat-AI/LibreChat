@@ -1,7 +1,7 @@
 import React from 'react';
 import { RecoilRoot, useRecoilValue } from 'recoil';
 import { renderHook, act } from '@testing-library/react';
-import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, LocalStorageKeys } from 'librechat-data-provider';
 import type { TEphemeralAgent, TStartupConfig, TModelSpec } from 'librechat-data-provider';
 import { useApplyModelSpecEffects, useApplyAgentTemplate } from '../useApplyModelSpecAgents';
 import { ephemeralAgentByConvoId, useUpdateEphemeralAgent } from '~/store/agents';
@@ -143,6 +143,52 @@ describe('useApplyModelSpecEffects', () => {
     });
 
     expect(result.current.ephemeralAgent).toEqual(agent);
+  });
+
+  describe('stored spec no longer configured', () => {
+    const convoId = 'convo-removed-spec';
+    const withTools = (name: string, flags: Partial<TModelSpec>) =>
+      ({ ...createModelSpec(name), webSearch: true, ...flags }) as TModelSpec;
+
+    const apply = (list: TModelSpec[]) => {
+      const { result } = renderHook(() => useHarness(convoId), { wrapper: Wrapper });
+      act(() => {
+        result.current.applyModelSpecEffects({
+          convoId,
+          specName: 'removed-spec',
+          startupConfig: createStartupConfig(list),
+        });
+      });
+      return result.current.ephemeralAgent;
+    };
+
+    it('takes the tool defaults of the hard default spec', () => {
+      const agent = apply([
+        withTools('soft', { softDefault: true, webSearch: false }),
+        withTools('hard', { default: true, executeCode: true }),
+      ]);
+
+      expect(agent).toMatchObject({ web_search: true, execute_code: true });
+    });
+
+    it('takes the tool defaults of the soft default spec without a hard default', () => {
+      const agent = apply([createModelSpec('other'), withTools('soft', { softDefault: true })]);
+
+      expect(agent).toMatchObject({ web_search: true });
+    });
+
+    it('applies nothing when no default spec is configured', () => {
+      expect(apply([withTools('other', {})])).toBeNull();
+    });
+
+    it("keeps the chat's own stored toggle over the default spec's", () => {
+      localStorage.setItem(`${LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_}${convoId}`, 'false');
+
+      const agent = apply([withTools('hard', { default: true })]);
+
+      expect(agent).toMatchObject({ web_search: false });
+      localStorage.clear();
+    });
   });
 });
 
