@@ -20,7 +20,7 @@ const mockStripActivityLabelParts = jest.fn((payload) =>
   jest.requireActual('@librechat/api').stripActivityLabelParts(payload),
 );
 
-const { Providers } = require('@librechat/agents');
+const { Providers, HookRegistry } = require('@librechat/agents');
 const { getTenantId, tenantStorage } = require('@librechat/data-schemas');
 const { Constants, ContentTypes, EModelEndpoint, ErrorTypes } = require('librechat-data-provider');
 const {
@@ -3040,7 +3040,7 @@ describe('AgentClient - startup telemetry', () => {
   it('answers with a second run when the model of a direct chat refuses tools', async () => {
     const refusal = Object.assign(new Error('gemma3:4b does not support tools'), { status: 400 });
     const built = (processStream) => ({
-      Graph: {},
+      Graph: { hookRegistry: new HookRegistry() },
       processStream,
       getCalibrationRatio: jest.fn(() => 0),
       getInterrupt: jest.fn(() => undefined),
@@ -3057,14 +3057,18 @@ describe('AgentClient - startup telemetry', () => {
     const second = built(jest.fn().mockResolvedValue());
     mockCreateRun.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     const setGraph = jest.spyOn(GenerationJobManager, 'setGraph').mockImplementation(() => {});
-    const search = jest.fn(async () => '40 days');
+    const handle = jest.fn(async (_event, { resolve }) =>
+      resolve([{ status: 'success', content: '40 days' }]),
+    );
     const req = {
       user: { id: 'user-123' },
       body: {},
       config: {},
       ...asTurn({ streamId: 'refused-tools' }),
     };
-    updateChatTurnState(req, { fileSearch: { offered: true, fullContext: false, search } });
+    updateChatTurnState(req, {
+      fileSearch: { offered: true, fullContext: false, handler: { handle } },
+    });
     const contentParts = [];
     const client = new AgentClient({
       req,
@@ -3088,7 +3092,9 @@ describe('AgentClient - startup telemetry', () => {
 
     await client.chatCompletion({ payload: [] });
 
-    expect(search).toHaveBeenCalledWith('How long is the notice period?', expect.any(AbortSignal));
+    expect(handle.mock.calls[0][1].toolCalls[0].args).toEqual({
+      query: 'How long is the notice period?',
+    });
     expect(second.processStream).toHaveBeenCalledTimes(1);
     expect(second.processStream.mock.calls[0][0].messages).toEqual([]);
     expect(mockCreateRun.mock.lastCall[0].agents[0]).toMatchObject({

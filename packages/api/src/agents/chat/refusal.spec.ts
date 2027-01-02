@@ -11,15 +11,18 @@ import { EModelEndpoint, Tools } from 'librechat-data-provider';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { AddressInfo } from 'net';
+import type { PluginHookSourceOptions } from '~/agents/hooks/source';
 import type { ContextUsageSink } from '~/agents/meter';
 import type { TurnScope } from '~/agents/scope';
 import { createPromptSearch, createRefusals, preparePromptSearch } from './refusal';
 import { LazyMongoSaver, __resetCheckpointerForTests } from '~/agents/checkpointer';
 import { createTerminalRunErrorObserver } from '~/agents/failures';
+import { setPluginHookSource } from '~/agents/hooks/source';
 import { recordContextUsage } from '~/agents/meter';
 import { isToolsRefusal } from '~/agents/errors';
 import { createRunLoop } from '~/agents/loop';
 import { updateChatTurnState } from './state';
+import { createRun } from '~/agents/run';
 
 const REFUSAL = 'registry.ollama.ai/library/gemma3:4b does not support tools';
 const QUESTION = 'How long is the notice period?';
@@ -81,7 +84,11 @@ function setup({
   direct = true,
   outputProtection = false,
   pauses = false,
+  toolApproval,
+  filters,
   refusals = createRefusals(),
+  prepare = async () => undefined,
+  build,
   find = async () =>
     'File: terms.pdf\nAnchor: \\ue202turn0file0 (terms.pdf)\nRelevance: 0.9\nContent: 40 days\n',
 }: {
@@ -91,7 +98,12 @@ function setup({
   outputProtection?: boolean;
   /** Tools may wait for an approval, so the run gets a checkpointer. */
   pauses?: boolean;
+  toolApproval?: object;
+  filters?: object;
   refusals?: ReturnType<typeof createRefusals>;
+  prepare?: () => Promise<undefined>;
+  /** Told how many tools each run is built with. */
+  build?: (tools: number) => void;
   find?: (query: string) => Promise<string>;
 } = {}) {
   const { port } = server.address() as AddressInfo;
@@ -116,14 +128,18 @@ function setup({
   };
   const scope = {
     user: { id: 'user-1' },
-    config: outputProtection ? { config: { outputProtection: { version: 1 } } } : {},
+    config: { filters, ...(outputProtection && { config: { outputProtection: { version: 1 } } }) },
   } as unknown as TurnScope;
-  if (direct) updateChatTurnState(scope, { fileSearch: { offered: true, fullContext: false } });
+  if (direct) {
+    const fileSearch = { offered: true, fullContext: false };
+    updateChatTurnState(scope, { fileSearch, streamId: 'stream-1' });
+  }
   const query = jest.fn(find);
-  const provisionFiles = jest.fn(async () => undefined);
+  const provisionFiles = jest.fn(prepare);
   preparePromptSearch(scope, (compares ? [agent, agent] : [agent]) as never, {
     provisionFiles,
     loadTools: async () => ({
+      configurable: { req: scope },
       loadedTools: [
         tool(async (input: { query: string }) => [await query(input.query), undefined], {
           ...definition,
@@ -135,6 +151,13 @@ function setup({
   });
 
   const content: unknown[] = [];
+  const branchRows = [{ text: 'older' }, { text: QUESTION }];
+  const client: Parameters<typeof createPromptSearch>[1]['client'] = {
+    branchRows,
+    jobCreatedAt: 7,
+    contentParts: content,
+  };
+  const setGraph = jest.fn();
   const text: string[] = [];
   const usage: unknown[] = [];
   const settled: string[] = [];
@@ -159,8 +182,11 @@ function setup({
         appConfig: {
           endpoints: {
             [EModelEndpoint.agents]: pauses
-              ? { toolApproval: { enabled: true }, checkpointer: { type: 'mongo' } }
-              : {},
+              ? {
+                  toolApproval: { enabled: true, allow: [Tools.file_search] },
+                  checkpointer: { type: 'mongo' },
+                }
+              : { toolApproval },
           },
         },
         modelCallbacks: [observer.modelCallback],
@@ -185,12 +211,16 @@ function setup({
         },
       } as never,
       {
-        revise: createPromptSearch(scope, {
-          content,
+        ...createPromptSearch(scope, {
+          client,
           refusals,
-          rows: [{ text: 'older' }, { text: QUESTION }],
+          jobs: { setGraph },
           getModelError: observer.getUpstreamModelError,
         }),
+        createRun: (graph) => {
+          build?.(graph.agents[0].toolDefinitions?.length ?? 0);
+          return createRun(graph);
+        },
       },
     );
     await loop.execute(
@@ -211,7 +241,9 @@ function setup({
     query,
     finish,
     settled,
+    client,
     content,
+    setGraph,
     controller,
     provisionFiles,
   };
@@ -223,7 +255,7 @@ describe('a direct chat whose model refuses tools', () => {
   jest.setTimeout(30_000);
 
   it('is answered once, without the tool and with the search result in the prompt', async () => {
-    const { turn, text, usage, query, finish, settled, provisionFiles } = setup();
+    const { turn, text, usage, query, finish, settled, client, setGraph, provisionFiles } = setup();
     await turn();
 
     expect(offered()).toEqual([[Tools.file_search], []]);
@@ -237,6 +269,7 @@ describe('a direct chat whose model refuses tools', () => {
     expect(text.join('')).toBe('Forty days.');
     expect(usage).toEqual([expect.objectContaining({ input_tokens: 9, output_tokens: 3 })]);
     expect(settled).toEqual(['completed']);
+    expect(setGraph.mock.calls).toEqual([['stream-1', client.run?.Graph, 7]]);
     expect(finish).toHaveBeenCalledTimes(1);
   });
 
@@ -295,6 +328,123 @@ describe('a direct chat whose model refuses tools', () => {
     };
     await expect(started.turn()).rejects.toThrow();
     expect(requests).toHaveLength(1);
+  });
+});
+
+describe('the search for a model that refuses tools', () => {
+  jest.setTimeout(30_000);
+  const plugin = (register: (registry: PluginHookSourceOptions['registry']) => void) =>
+    setPluginHookSource({
+      hasHooks: () => true,
+      register: ({ registry }) => {
+        register(registry);
+        return 1;
+      },
+    });
+  afterEach(() => setPluginHookSource(undefined));
+
+  it.each<[string, object]>([
+    ['denied', { enabled: true, mode: 'bypass', deny: [Tools.file_search] }],
+    ['a question to the person', { enabled: true, mode: 'bypass', ask: [Tools.file_search] }],
+    ['a question by default', { enabled: true }],
+  ])('does not run where a call would be %s', async (_label, toolApproval) => {
+    const refusals = createRefusals();
+    for (let message = 0; message < 2; message++) {
+      requests.length = 0;
+      const { turn, query } = setup({ toolApproval, refusals });
+      await expect(turn()).rejects.toThrow('does not support tools');
+      expect(query).not.toHaveBeenCalled();
+      expect(offered()).toEqual([[Tools.file_search]]);
+    }
+  });
+
+  it.each<[string, () => Promise<object>]>([
+    ['blocks it', async () => ({ decision: 'deny' })],
+    ['fails', () => Promise.reject(new Error('guard is down'))],
+    ['ends the run', async () => ({ preventContinuation: true })],
+  ])('does not run where a guard of a plugin %s', async (_label, guard) => {
+    const seen = jest.fn(guard);
+    plugin((registry) => registry.register('PreToolUse', { hooks: [seen] }));
+    const { turn, query } = setup();
+    await expect(turn()).rejects.toThrow('does not support tools');
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolName: Tools.file_search,
+        toolInput: { query: QUESTION },
+        executingAgentId: 'ephemeral',
+      }),
+      expect.anything(),
+    );
+    expect(query).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('runs as hooks change it, and gives the model the result as they leave it', async () => {
+    plugin((registry) => {
+      registry.register('PreToolUse', {
+        hooks: [async () => ({ updatedInput: { query: 'notice' } })],
+      });
+      registry.register('PostToolUse', {
+        hooks: [async () => ({ updatedOutput: 'withheld', additionalContext: 'Checked.' })],
+      });
+    });
+    const { turn, query } = setup({
+      toolApproval: { enabled: true, mode: 'bypass', allow: [Tools.file_search] },
+    });
+    await turn();
+    expect(query.mock.calls).toEqual([['notice']]);
+    const prompt = JSON.stringify(requests[1].messages);
+    expect(prompt).toContain('withheld');
+    expect(prompt).toContain('Checked.');
+    expect(prompt).not.toContain('40 days');
+  });
+
+  it('holds back a result that the filter of tool results blocks', async () => {
+    const { turn, query } = setup({
+      filters: {
+        toolArguments: {
+          pii: {
+            fields: ['output'],
+            starterPatterns: [],
+            customPatterns: [{ id: 'days', label: 'days', regex: '40 days' }],
+          },
+        },
+      },
+    });
+    await turn();
+    expect(query).toHaveBeenCalledTimes(1);
+    const prompt = JSON.stringify(requests[1].messages);
+    expect(prompt).not.toContain('40 days');
+    expect(prompt).toContain('The files could not be searched.');
+  });
+
+  it.each<[string, 'prepare' | 'find']>([
+    ['the files are prepared', 'prepare'],
+    ['the search runs', 'find'],
+  ])('is not waited for once the person stops while %s', async (_label, step) => {
+    const begun = jest.fn(() => new Promise<never>(() => undefined));
+    const started = setup({ [step]: begun });
+    const ended = started.turn();
+    while (begun.mock.calls.length === 0) await new Promise((next) => setTimeout(next, 5));
+    started.controller.abort();
+    await expect(ended).rejects.toThrow();
+    expect(started.settled).toEqual(['stopped']);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('is followed by no request when the person stops right after it', async () => {
+    const refusals = createRefusals();
+    for (const sent of [1, 0]) {
+      requests.length = 0;
+      const started = setup({
+        refusals,
+        build: (tools) => void (tools === 0 && started.controller.abort()),
+      });
+      await expect(started.turn()).rejects.toThrow();
+      expect(started.query).toHaveBeenCalledTimes(1);
+      expect(requests).toHaveLength(sent);
+    }
   });
 });
 

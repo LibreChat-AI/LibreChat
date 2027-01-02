@@ -92,7 +92,7 @@ const createFileSearchTool = async ({
   appConfig,
 }) => {
   return tool(
-    ({ query }) =>
+    ({ query }, config) =>
       executeFileSearchQuery({
         query,
         userId,
@@ -101,6 +101,7 @@ const createFileSearchTool = async ({
         fileCitations,
         appConfig,
         ragApiUrl: process.env.RAG_API_URL,
+        signal: config?.signal,
         httpClient: axios,
         generateToken: generateRagToken,
         logAxiosError,

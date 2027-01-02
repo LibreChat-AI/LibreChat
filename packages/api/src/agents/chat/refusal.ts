@@ -1,17 +1,24 @@
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
+import {
+  GraphEvents,
+  executeHooks,
+  truncateToolResultContent,
+  calculateMaxToolResultChars,
+} from '@librechat/agents';
+import type { HookInput, EventHandler, HookRegistry, ToolExecuteResult } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
+import type { GenerationJobManager } from '~/stream/GenerationJobManager';
+import type { RunGraph, RunLoop, RunRevision } from '../loop';
 import type { ToolExecuteOptions } from '../handlers';
 import type { InitializedAgent } from '../initialize';
-import type { RunGraph, ReviseRun } from '../loop';
 import type { TurnScope } from '../scope';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { contributeContext, ContextPartKeys } from '../systemParts';
-import { FilesUnavailableError } from '~/files/provision/callback';
 import { readChatTurnState, updateChatTurnState } from './state';
+import { createToolExecuteHandler } from '../handlers';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { RAG_GUIDELINES } from '~/files/rag/context';
 import { getMessageFilterPii } from '../policy';
 import { isToolsRefusal } from '../errors';
@@ -51,8 +58,8 @@ const knownRefusals = createRefusals();
  */
 export function preparePromptSearch(
   scope: TurnScope,
-  agents: readonly Pick<InitializedAgent, 'id' | 'tools' | 'toolDefinitions'>[],
-  { loadTools, provisionFiles }: Pick<ToolExecuteOptions, 'loadTools' | 'provisionFiles'>,
+  agents: readonly Pick<InitializedAgent, 'tools' | 'toolDefinitions'>[],
+  options: ToolExecuteOptions,
 ): void {
   const { fileSearch } = readChatTurnState(scope);
   const [agent] = agents;
@@ -66,43 +73,76 @@ export function preparePromptSearch(
   ) {
     return;
   }
+  /** No callback: it would show the sources of a tool call that the answer does not have. */
+  const handler = createToolExecuteHandler({ ...options, toolEndCallback: undefined });
+  updateChatTurnState(scope, { fileSearch: { ...fileSearch, handler } });
+}
 
-  const search = async (query: string, signal?: AbortSignal): Promise<string> => {
-    try {
-      await provisionFiles?.([Tools.file_search], agent.id, signal).catch((error: unknown) => {
-        if (!(error instanceof FilesUnavailableError) || error.noteFor(Tools.file_search)) {
-          throw error;
-        }
-      });
-      const { loadedTools } = await loadTools(
-        [Tools.file_search],
-        agent.id,
-        undefined,
-        undefined,
-        signal,
-      );
-      const found: unknown = await loadedTools
-        .find(({ name }) => name === Tools.file_search)
-        ?.invoke({ query }, { signal });
-      return typeof found === 'string' ? found.replace(ANCHORS, '') : UNSEARCHED;
-    } catch (error) {
-      signal?.throwIfAborted();
-      logger.error('[file_search] The prompt goes without the files: the search failed', {
-        ...getSafeErrorMetadata(error),
-      });
-      const note =
-        error instanceof FilesUnavailableError ? error.noteFor(Tools.file_search) : undefined;
-      return note ?? UNSEARCHED;
-    }
-  };
-  updateChatTurnState(scope, { fileSearch: { ...fileSearch, search } });
+/**
+ * Makes the call of File Search that the model cannot make, under the hooks of its run and through
+ * the handler of its tools. Undefined where the model's own call would not simply run: nobody can
+ * be asked between two runs.
+ */
+async function callSearch(
+  handler: EventHandler,
+  hooks: HookRegistry,
+  query: string,
+  { agents: [agent], runId, conversationId: threadId, signal }: RunGraph,
+): Promise<string | undefined> {
+  const name = Tools.file_search;
+  const id = `${name}-${runId}`;
+  const args = { query };
+  const run = { runId: runId ?? '', threadId, executingAgentId: agent.id };
+  const call = { ...run, toolName: name, toolUseId: id };
+  const ask = (input: HookInput) =>
+    executeHooks({ input, registry: hooks, sessionId: runId, matchQuery: name, signal });
+  const before = await ask({ ...call, hook_event_name: 'PreToolUse', toolInput: args });
+  if (
+    (before.decision ?? 'allow') !== 'allow' ||
+    before.hasHookFailures === true ||
+    before.preventContinuation === true
+  ) {
+    logger.info('[file_search] No search for a model that refuses tools: a call may not just run');
+    return undefined;
+  }
+
+  const toolInput = before.updatedInput ?? args;
+  const [result] = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+    void handler.handle(GraphEvents.ON_TOOL_EXECUTE, {
+      signal,
+      resolve,
+      reject,
+      agentId: agent.id,
+      toolCalls: [{ id, name, args: toolInput }],
+      metadata: { run_id: runId, thread_id: threadId },
+    });
+  }).catch((): ToolExecuteResult[] => []);
+  if (result?.status !== 'success') {
+    return [UNSEARCHED, result?.errorMessage].filter(Boolean).join('\n');
+  }
+
+  const ended = { hook_event_name: 'PostToolUse' as const, toolOutput: result.content };
+  const after = await ask({ ...call, ...ended, toolInput });
+  if (after.preventContinuation === true) return undefined;
+  const output = after.updatedOutput ?? result.content;
+  const found = truncateToolResultContent(
+    typeof output === 'string' ? output : JSON.stringify(output),
+    agent.maxToolResultChars ?? calculateMaxToolResultChars(agent.maxContextTokens),
+  ).replace(ANCHORS, '');
+  return [found, ...before.additionalContexts, ...after.additionalContexts].join('\n\n');
 }
 
 interface PromptSearchRun {
-  /** The branch the turn answers, its user message last. */
-  rows?: readonly Pick<TMessage, 'text'>[];
-  /** What the answer holds so far. */
-  content: readonly unknown[];
+  /** The chat's client, which goes on with the run that answers. */
+  client: {
+    run?: RunLoop['run'] | null;
+    /** What the answer holds so far. */
+    contentParts: readonly unknown[];
+    /** The branch the turn answers, its user message last. */
+    branchRows?: readonly Pick<TMessage, 'text'>[];
+    jobCreatedAt?: number;
+  };
+  jobs: Pick<typeof GenerationJobManager, 'setGraph'>;
   /** The error of a model call that `error` comes from, if it comes from one. */
   getModelError: (error: unknown) => unknown;
   refusals?: Refusals;
@@ -114,32 +154,39 @@ interface PromptSearchRun {
  */
 export function createPromptSearch(
   req: { user?: { id?: string }; config?: AppConfig },
-  { rows, content, getModelError, refusals = knownRefusals }: PromptSearchRun,
-): ReviseRun | undefined {
-  const search = readChatTurnState(req).fileSearch?.search;
-  if (search == null) return undefined;
+  { jobs, client, getModelError, refusals = knownRefusals }: PromptSearchRun,
+): RunRevision | undefined {
+  const { streamId, fileSearch } = readChatTurnState(req);
+  const handler = fileSearch?.handler;
+  if (handler == null) return undefined;
+  let search: Promise<string | undefined> | undefined;
 
-  return async (graph, error) => {
-    const [agent] = graph.agents;
-    const endpoint = agent.endpoint ?? agent.provider;
-    const model = agent.model_parameters?.model ?? agent.model;
-    /** Per person, whose own key or address can decide what answers under a name. */
-    const key = JSON.stringify([req.user?.id, endpoint, model]);
-    if (graph.summarizeOnly === true) return undefined;
-    if (error === undefined) {
-      if (!refusals.has(key)) return undefined;
-    } else {
-      if (graph.signal?.aborted || content.length > 0 || !isToolsRefusal(getModelError(error))) {
-        return undefined;
+  return {
+    async revise(graph, hooks, error) {
+      const [agent] = graph.agents;
+      const endpoint = agent.endpoint ?? agent.provider;
+      const model = agent.model_parameters?.model ?? agent.model;
+      /** Per person, whose own key or address can decide what answers under a name. */
+      const key = JSON.stringify([req.user?.id, endpoint, model]);
+      if (graph.summarizeOnly === true || hooks == null) return undefined;
+      if (error === undefined) {
+        if (!refusals.has(key)) return undefined;
+      } else {
+        if (client.contentParts.length > 0 || !isToolsRefusal(getModelError(error))) {
+          return undefined;
+        }
+        refusals.add(key);
+        logger.info('[file_search] The model refuses tools', { endpoint, model });
       }
-      refusals.add(key);
-      logger.info('[file_search] The model refuses tools, so its prompt gets the search result', {
-        endpoint,
-        model,
-      });
-    }
-    const query = rows?.[rows.length - 1]?.text?.trim() || ATTACHMENT_ONLY_TEXT;
-    return withoutTools(graph, await search(query, graph.signal), req.config);
+      const query = client.branchRows?.[client.branchRows.length - 1]?.text?.trim();
+      search ??= callSearch(handler, hooks, query || ATTACHMENT_ONLY_TEXT, graph);
+      const found = await search;
+      return found === undefined ? undefined : withoutTools(graph, found, req.config);
+    },
+    follow(run) {
+      client.run = run;
+      if (streamId && run.Graph) jobs.setGraph(streamId, run.Graph, client.jobCreatedAt);
+    },
   };
 }
 

@@ -1,25 +1,34 @@
+import type { HookRegistry } from '@librechat/agents';
+import { detachOnAbort } from '~/utils/promises';
 import { isRunStopError } from '~/insights/stop';
 import { createRun } from './run';
 
 export type RunGraph = Parameters<typeof createRun>[0];
 type Run = Awaited<ReturnType<typeof createRun>>;
 
-/**
- * Another graph for the same run. It is asked before the start, and once more with the error if
- * the run fails. Undefined keeps the graph, or the error.
- */
-export type ReviseRun = (graph: RunGraph, error?: unknown) => Promise<RunGraph | undefined>;
+export interface RunRevision {
+  /**
+   * Another graph for the same run. It is asked before the start, and once more with the error if
+   * the run fails. Undefined keeps the graph, or the error. `hooks` are those of the built run.
+   */
+  revise: (
+    graph: RunGraph,
+    hooks: HookRegistry | undefined,
+    error?: unknown,
+  ) => Promise<RunGraph | undefined>;
+  /** Told of a run that takes over from one that has started. */
+  follow: (run: Run) => void;
+}
 
-interface RunHelpers {
+interface RunHelpers extends Partial<RunRevision> {
   createRun?: typeof createRun;
-  revise?: ReviseRun;
 }
 
 /** How a run ended. One that paused for an approval counts as completed. */
 export type RunOutcome = 'completed' | 'failed' | 'stopped';
 
 export interface RunLoop {
-  /** The built graph, before anything has run. `start` gets another if this one was revised. */
+  /** The built graph, or the one that took over from it. */
   run: Run;
   /**
    * Starts or resumes the run and waits for its end. `settle` is called once, however it ended,
@@ -37,7 +46,7 @@ export interface RunLoop {
  */
 export async function createRunLoop(
   graph: RunGraph,
-  { createRun: create = createRun, revise }: RunHelpers = {},
+  { createRun: create = createRun, revise, follow }: RunHelpers = {},
 ): Promise<RunLoop> {
   const build = async (input: RunGraph): Promise<Run> => {
     const built = await create(input);
@@ -46,21 +55,33 @@ export async function createRunLoop(
     }
     return built;
   };
-  const revised = revise && (await revise(graph));
-  const run = await build(revised ?? graph);
-  return {
-    run,
+  const { signal } = graph;
+  const first = await build(graph);
+  /** Read now, because a run that ends lets go of them. */
+  const hooks = first.Graph?.hookRegistry;
+  /** A stop ends the wait at once, and nothing starts after it. */
+  const replace = async (error?: unknown): Promise<Run | undefined> => {
+    const revised = await detachOnAbort(revise?.(graph, hooks, error), signal);
+    const run = revised && (await build(revised));
+    signal?.throwIfAborted();
+    return run;
+  };
+  const known = revise && (await replace());
+  const loop: RunLoop = {
+    run: known ?? first,
     execute: async (start, settle) => {
       let outcome: RunOutcome = 'failed';
       try {
-        await start(run).catch(async (error: unknown) => {
-          const second = revised ? undefined : await revise?.(graph, error);
+        await start(loop.run).catch(async (error: unknown) => {
+          const second = known || signal?.aborted ? undefined : await replace(error);
           if (!second) throw error;
-          await start(await build(second));
+          loop.run = second;
+          follow?.(second);
+          await start(second);
         });
         outcome = 'completed';
       } catch (error) {
-        if (isRunStopError(error, graph.signal)) {
+        if (isRunStopError(error, signal)) {
           outcome = 'stopped';
         }
         throw error;
@@ -71,4 +92,5 @@ export async function createRunLoop(
       }
     },
   };
+  return loop;
 }

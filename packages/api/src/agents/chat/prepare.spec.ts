@@ -192,7 +192,7 @@ describe('File Search in a chat without a saved agent', () => {
       toolDefinitions: [{ name: 'file_search' }],
     }));
     await prepareChatRun(run, deps);
-    expect(readChatTurnState(scope).fileSearch?.search).toEqual(expect.any(Function));
+    expect(readChatTurnState(scope).fileSearch?.handler).toBeDefined();
   });
 });
 
