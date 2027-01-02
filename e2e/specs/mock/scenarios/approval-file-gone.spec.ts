@@ -46,10 +46,24 @@ async function deleteInLibrary(page: Page, name: string) {
   await page.getByTestId('nav-user').click();
   await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
   const library = page.getByRole('dialog', { name: 'File library', exact: true });
-  await library.locator('#files-filter').fill(name);
+  /* The library searches a moment after the typing, and drops the selection when it does. */
+  await Promise.all([
+    page.waitForResponse(
+      (candidate) => {
+        const url = new URL(candidate.url());
+        return (
+          url.pathname === '/api/files' && url.searchParams.get('search') === name && candidate.ok()
+        );
+      },
+      { timeout: 15_000 },
+    ),
+    library.locator('#files-filter').fill(name),
+  ]);
   const row = library.getByRole('table').getByRole('row').filter({ hasText: name });
-  await row.getByRole('checkbox').click({ timeout: 15_000 });
-  await library.getByRole('button', { name: 'Delete', exact: true }).click();
+  const checkbox = row.getByRole('checkbox');
+  await checkbox.click({ timeout: 15_000 });
+  await expect(checkbox).toBeChecked();
+  await library.getByRole('button', { name: 'Delete', exact: true }).click({ timeout: 15_000 });
   const [response] = await Promise.all([
     page.waitForResponse(
       (candidate) =>

@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint, sendMessage } from '../helpers';
+import {
+  MOCK_ENDPOINTS,
+  NEW_CHAT_PATH,
+  selectMockEndpoint,
+  sendMessageAndWaitForCompletion,
+} from '../helpers';
 
 /** The reply's "More options" menu: Fork and the two ratings open a panel beside it, and Delete
  *  reads as one of its rows. */
@@ -13,8 +18,11 @@ async function openMenu(page: Page, name: string) {
   const reply = `E2E reply ${name}`;
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
-  expect((await sendMessage(page, `E2E_REPLY:${name}`)).ok()).toBeTruthy();
+  expect((await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${name}`)).ok()).toBeTruthy();
   await expect(messagesView(page).getByText(reply)).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden({
+    timeout: 30000,
+  });
   const row = page.locator('.message-render').filter({ hasText: reply }).last();
   await row.hover();
   const more = row.getByRole('button', { name: 'More options' });
@@ -67,6 +75,7 @@ test.describe('message menu side panels', () => {
     const panel = page.getByRole('menu', { name: 'Fork', exact: true });
     await expect(panel).toBeVisible();
     await expect(panel.getByRole('radio', { name: 'Up to here' })).toBeVisible();
+    await expect(panel).toBeFocused();
 
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu', { name: 'More options' })).toBeHidden();

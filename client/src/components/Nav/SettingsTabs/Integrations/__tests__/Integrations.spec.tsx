@@ -24,6 +24,7 @@ jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: '
 
 const mockHttp = {
   connectIntegration: jest.fn(),
+  clearIntegrationNotice: jest.fn(),
   updateLangfuseConnection: jest.fn(),
   getStartupConfig: jest.fn(),
   getPullRequestConnection: jest.fn(),
@@ -43,6 +44,7 @@ jest.mock('librechat-data-provider', () => ({
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
     connectIntegration: (...args: unknown[]) => mockHttp.connectIntegration(...args),
+    clearIntegrationNotice: (id?: string) => mockHttp.clearIntegrationNotice(id),
     getIntegrations: async () => mockState.integrations,
     getLangfuseConnection: () => mockHttp.getLangfuseConnection(),
     updateLangfuseConnection: (data: object) => mockHttp.updateLangfuseConnection(data),
@@ -465,5 +467,23 @@ describe('Integrations', () => {
     renderList(store);
     expect(await screen.findByTestId('integration-dialog-github')).toBeInTheDocument();
     await waitFor(() => expect(store.get(eventConnectionsDialogAtom)).toBeNull());
+  });
+
+  it('closes the GitHub dialog cleanly when dismissing the cleanup warning removes the only row', async () => {
+    mockAgents.agentsConfig = {};
+    mockHttp.clearIntegrationNotice.mockImplementation(async () => {
+      mockState.integrations = { providers: [], accounts: [] };
+    });
+    Object.assign(mockState, {
+      startup: { agentEventsEnabled: false },
+      pull: { connected: false, configured: false },
+      integrations: { providers: [], accounts: [], cleanupFailed: true },
+    });
+    renderList();
+    await userEvent.click(await screen.findByTestId('integration-github'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Dismiss' }));
+    expect(await screen.findByText('com_ui_integrations_empty')).toBeVisible();
+    expect(screen.queryByTestId('integration-dialog-github')).not.toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
   });
 });

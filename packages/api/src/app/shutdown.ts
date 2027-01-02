@@ -148,6 +148,22 @@ export function isShutdownInProgress(): boolean {
 }
 
 /**
+ * Resolves immediately while startup is running. Once graceful shutdown has begun, closes `server`
+ * if supplied and stays pending so startup steps do not advance while the shutdown coordinator
+ * drains and exits the process.
+ */
+export function continueStartup(server?: Server | null): Promise<void> {
+  if (!isShuttingDown) {
+    return Promise.resolve();
+  }
+  if (server != null) {
+    bindServer(server);
+    void startServerClose();
+  }
+  return new Promise<void>(() => {});
+}
+
+/**
  * Wires SIGTERM, SIGINT, SIGQUIT, and SIGHUP to a graceful shutdown
  * sequence: initiate HTTP server close to stop accepting new connections,
  * run pre-drain tasks while in-flight requests settle, await the HTTP drain,
@@ -389,7 +405,7 @@ function startServerClose(): Promise<void> {
   if (serverClosePromise != null) {
     return serverClosePromise;
   }
-  if (!httpServer) {
+  if (!httpServer || !httpServer.listening) {
     return Promise.resolve();
   }
   serverClosePromise = closeHttpServer().catch((err) => {
