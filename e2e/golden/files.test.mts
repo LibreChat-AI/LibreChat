@@ -384,6 +384,11 @@ test('background responses: code finds the named file before and after an approv
 
 /** Ways a file is gone for its person while the turn waits. */
 const GONE: Record<string, (file: Json) => Promise<unknown>> = {
+  'in Trash': ({ file_id }) =>
+    harness.client.expect(`/api/files/trash/${file_id}`, {
+      method: 'POST',
+      token: harness.owner.token,
+    }),
   deleted: ({ file_id, filepath }) =>
     harness.client.expect('/api/files', {
       method: 'DELETE',
@@ -440,16 +445,21 @@ for (const [name, remove] of Object.entries(GONE)) {
       });
       assert.equal(harness.provider.attempts.length, before + 2, 'the chat goes on');
     });
+  }
 
+  for (const when of ['this', 'an earlier', 'an earlier web chat'] as const) {
     test(`background responses: a turn that waited ends when a file of ${when} message is ${name}`, async () => {
       const current = begin();
       const agent = await current.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
       const file = await upload(agent);
       const input: Json = { input: naming(file.file_id) };
       let parent: Turn | undefined;
-      if (when === 'an earlier') {
+      if (when !== 'this') {
         current.script('main', { text: ['Seen'] });
-        parent = await ROUTES['background responses'](agent, undefined, input);
+        parent =
+          when === 'an earlier'
+            ? await ROUTES['background responses'](agent, undefined, input)
+            : await ROUTES['web chat'](agent, undefined, { files: [file] });
       }
       const before = harness.provider.attempts.length;
       harness.mcp.clear();
@@ -489,6 +499,28 @@ for (const [name, remove] of Object.entries(GONE)) {
       current.script('main', { text: ['Without it'] });
       await ROUTES['web chat'](agent, { conversation: text(reply, 'conversationId'), id });
       assert.equal(harness.provider.attempts.length, before + 2, 'the chat goes on');
+    });
+  }
+}
+
+for (const route of ['web chat', 'background responses'] as const) {
+  for (const [name, remove] of Object.entries(GONE)) {
+    test(`${route}: a file that was ${name} before the turn began ends nothing`, async () => {
+      const current = begin();
+      const agent = await current.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
+      const file = await upload(agent);
+      current.script('main', { text: ['Seen'] });
+      const parent = await ROUTES['web chat'](agent, undefined, { files: [file] });
+      await remove(file);
+      const before = harness.provider.attempts.length;
+      current.script('main', { tools: [guarded] }, { text: ['Done'] });
+      await APPROVED[route]({ agent, stops: 1, parent });
+      assert.equal(harness.provider.attempts.length, before + 2, 'the model went on');
+      const reply = await harness.store.db
+        .collection('messages')
+        .findOne({ isCreatedByUser: false }, { sort: { createdAt: -1 } });
+      const parts = ((reply?.content ?? []) as Json[]).filter((part) => part != null);
+      assert.deepEqual(parts.at(-1), { type: 'text', text: 'Done' });
     });
   }
 }

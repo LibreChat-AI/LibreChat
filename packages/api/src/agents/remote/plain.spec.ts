@@ -492,6 +492,7 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       graphMessages: (messages) => messages,
       pausedSkills: () => [],
       pausedContextMeta: () => undefined,
+      holdFiles: async () => undefined,
       keepAuthoredSkills: () => undefined,
       seedAggregator: () => undefined,
       composeResponse: (value) => value,

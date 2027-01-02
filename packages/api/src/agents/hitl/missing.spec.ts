@@ -1,7 +1,9 @@
 import { ContentTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
+import { applyResumeContext, buildPendingAction, toClientPendingAction } from './policy';
+import { endWithoutFile, listRunFiles, readPausedFiles } from './missing';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
-import { endWithoutFile } from './missing';
+import { buildToolApprovalPayload } from './__fixtures__/approval';
 
 describe('endWithoutFile', () => {
   const turn = (): TMessageContentParts[] => [
@@ -38,5 +40,50 @@ describe('endWithoutFile', () => {
     const content = turn();
     expect(endWithoutFile(new Error('down'), content)).toBe(false);
     expect(content).toEqual(turn());
+  });
+});
+
+describe('the files of a run that waits', () => {
+  const options = {
+    currentRequestAttachments: [{ file_id: 'sent' }],
+    excludedFiles: ['excluded'],
+  };
+  const contentParts: TMessageContentParts[] = [
+    { type: ContentTypes.STEER, steer: 'Use this one', files: [{ file_id: 'steered' }] },
+  ];
+
+  it('are those it found, each once, without what the conversation leaves out', () => {
+    const found = ['earlier', 'excluded', 'sent'].map((id): [string, object] => [id, {}]);
+    const authorizedHistoricalFiles = new Map(found);
+    expect(listRunFiles({ options, contentParts, authorizedHistoricalFiles })).toEqual([
+      'earlier',
+      'sent',
+      'steered',
+    ]);
+  });
+
+  it('stay the same over a second pause', () => {
+    const resumed = { options, contentParts, checkpointFileIds: ['named'] };
+    const listed = listRunFiles({ ...resumed, pausedFileIds: ['earlier'] });
+    expect(listed).toEqual(['earlier', 'sent', 'steered']);
+    expect(listRunFiles(resumed)).toEqual(['named', 'sent', 'steered']);
+  });
+
+  it('are kept on the server, and are nothing to a release that does not know them', () => {
+    const resumeContext = { model: 'one', fileIds: ['earlier'] };
+    const action = buildPendingAction(buildToolApprovalPayload([]), {
+      streamId: 'run',
+      resumeContext,
+    });
+    expect(readPausedFiles(action)).toEqual(['earlier']);
+    expect(JSON.stringify(toClientPendingAction(action))).not.toContain('earlier');
+    const body = {};
+    applyResumeContext(body, resumeContext);
+    expect(body).toEqual({ model: 'one' });
+  });
+
+  it('are unknown if an earlier release paused it', () => {
+    const action = buildPendingAction(buildToolApprovalPayload([]), { streamId: 'run' });
+    expect(readPausedFiles(action)).toBeUndefined();
   });
 });

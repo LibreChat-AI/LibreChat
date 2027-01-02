@@ -1,6 +1,7 @@
+import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes, ContentTypes } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { Agents, TMessageContentParts } from 'librechat-data-provider';
 import { isAttachmentObjectNotFoundError } from '~/files/encode/utils';
 
 /**
@@ -27,3 +28,29 @@ export function endWithoutFile(error: unknown, content: TMessageContentParts[]):
   });
   return true;
 }
+
+type FileRef = { file_id?: string };
+
+/** The files that a web chat run has when it pauses: of its message, of earlier ones, of steers. */
+export function listRunFiles(client: {
+  options: { currentRequestAttachments?: readonly FileRef[]; excludedFiles?: readonly string[] };
+  contentParts: readonly (TMessageContentParts | undefined)[];
+  /** The files of earlier messages that were found when the turn began. */
+  authorizedHistoricalFiles?: ReadonlyMap<string, unknown>;
+  /** A resumed run has its own list, or what its messages name if it was paused without one. */
+  pausedFileIds?: readonly string[];
+  checkpointFileIds?: Iterable<string>;
+}): string[] {
+  const { currentRequestAttachments = [], excludedFiles } = client.options;
+  const earlier = [...(client.authorizedHistoricalFiles?.keys() ?? [])];
+  const steered = client.contentParts.flatMap((part): readonly FileRef[] =>
+    part?.type === ContentTypes.STEER ? (part.files ?? []) : [],
+  );
+  const own = [...currentRequestAttachments, ...steered].flatMap(({ file_id }) => file_id ?? []);
+  const kept = client.pausedFileIds ?? client.checkpointFileIds ?? [];
+  return [...new Set([...kept, ...earlier.filter((id) => !excludedFiles?.includes(id)), ...own])];
+}
+
+/** The list that a pause kept. Earlier releases kept none. */
+export const readPausedFiles = (action?: Agents.PendingAction | null): string[] | undefined =>
+  z.array(z.string()).safeParse(action?.resumeContext?.fileIds).data;

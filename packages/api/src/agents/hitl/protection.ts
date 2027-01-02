@@ -239,6 +239,8 @@ export interface AssertResumeRuntimeContentAllowedInput
   > {
   readonly agents: NonNullable<ModelBoundContentInput['agents']>;
   readonly files: NonNullable<ModelBoundContentInput['files']>;
+  /** What the run had when it paused; without it, every file its messages name has to be there. */
+  readonly pausedFileIds?: readonly string[];
 }
 
 export type ResumeRuntimeContentProtectionDependencies = Pick<
@@ -1162,7 +1164,10 @@ export async function assertResumeRuntimeContentAllowed(
     }
   }
   const checkpointFileIdOccurrences = [...nonSteerCheckpointFileIds, ...checkpointSteerFileIds];
-  const checkpointFileIds = new Set(checkpointFileIdOccurrences);
+  const checkpointFileIds = new Set([
+    ...checkpointFileIdOccurrences,
+    ...(input.pausedFileIds ?? []),
+  ]);
   const resolvedFilesById = new Map(
     resolvedFiles
       .filter((file) => checkpointFileIds.has(file.file_id ?? '') && !isFileDeleting(file))
@@ -1192,12 +1197,10 @@ export async function assertResumeRuntimeContentAllowed(
   const checkpointFiles = checkpointFileIdOccurrences
     .map((fileId) => resolvedFilesById.get(fileId))
     .filter((file): file is NonNullable<typeof file> => file != null);
-  if ([...checkpointFileIds].some((fileId) => !resolvedFilesById.has(fileId))) {
-    const unresolvedFileId = [...checkpointFileIds].find(
-      (fileId) => !resolvedFilesById.has(fileId),
-    );
-    throw new AttachmentObjectNotFoundError(unresolvedFileId ?? 'unknown');
-  }
+  const unresolvedFileId = [...(input.pausedFileIds ?? checkpointFileIds)].find(
+    (fileId) => !resolvedFilesById.has(fileId),
+  );
+  if (unresolvedFileId != null) throw new AttachmentObjectNotFoundError(unresolvedFileId);
   return { resolvedFiles, checkpointFiles: applyCheckpointDelivery(checkpointFiles) };
 }
 
