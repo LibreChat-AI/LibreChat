@@ -20,6 +20,10 @@ const ben = id();
 const ana = id();
 const cem = id();
 const SECRET = 'internal-only-phrase';
+/** Contains `~`, which cannot appear in generated nanoid, ObjectId, UUID, or ISO date strings. */
+const CONVO = 'private~convo~1';
+const FIRST = 'private~msg~1';
+const SECOND = 'private~msg~2';
 const names = { [olga]: 'Olga', [ben]: 'Ben', [ana]: 'Ana', [cem]: 'Cem' };
 
 let server: MongoMemoryServer;
@@ -69,7 +73,7 @@ async function share(body: object = {}, user = ben): Promise<string> {
   const response = await request(app())
     .put(`/${projectId}/chats`)
     .set('user', user)
-    .send({ conversationId: 'c-1', ...body });
+    .send({ conversationId: CONVO, ...body });
   expect(response.status).toBe(200);
   return response.body.chatId;
 }
@@ -120,7 +124,7 @@ beforeEach(async () => {
   projectId = String(project._id);
   await Promise.all([letIn(ben), letIn(ana)]);
   await model('Conversation').create({
-    conversationId: 'c-1',
+    conversationId: CONVO,
     user: ben,
     title: 'Plan',
     endpoint: 'openAI',
@@ -129,7 +133,7 @@ beforeEach(async () => {
   await model('File').create({
     user: ben,
     file_id: 'f-1',
-    conversationId: 'c-1',
+    conversationId: CONVO,
     context: 'message_attachment',
     filename: 'notes.txt',
     filepath: '/private/notes.txt',
@@ -140,8 +144,8 @@ beforeEach(async () => {
   });
   await model('Message').create([
     {
-      messageId: 'm-1',
-      conversationId: 'c-1',
+      messageId: FIRST,
+      conversationId: CONVO,
       user: ben,
       text: 'hello team',
       isCreatedByUser: true,
@@ -151,13 +155,13 @@ beforeEach(async () => {
       files: [{ file_id: 'f-1', filepath: '/private/notes.txt', filename: 'notes.txt' }],
     },
     {
-      messageId: 'm-2',
-      conversationId: 'c-1',
+      messageId: SECOND,
+      conversationId: CONVO,
       user: ben,
       text: 'hello Ben',
       isCreatedByUser: false,
       sender: 'Assistant',
-      parentMessageId: 'm-1',
+      parentMessageId: FIRST,
       createdAt: new Date('2026-01-01T00:01:00Z'),
     },
   ]);
@@ -183,7 +187,7 @@ it('lets a member read what another member shares, and nobody else', async () =>
   ]);
   const sent = JSON.stringify([list.body, opened.body]);
   const row = await model('SharedLink').findById(chatId).lean<{ shareId: string }>();
-  for (const hidden of [ben, 'c-1', 'm-1', '/private/', row?.shareId]) {
+  for (const hidden of [ben, CONVO, FIRST, '/private/', row?.shareId]) {
     expect(sent).not.toContain(hidden);
   }
 
@@ -217,12 +221,17 @@ describe('sharing', () => {
     request(on).put(`/${projectId}/chats`).set('user', user).send(body);
 
   it.each([
-    ['somebody without the project', cem, { conversationId: 'c-1' }, 404],
-    ['a chat of somebody else', ana, { conversationId: 'c-1' }, 404],
+    ['somebody without the project', cem, { conversationId: CONVO }, 404],
+    ['a chat of somebody else', ana, { conversationId: CONVO }, 404],
     ['no chat', ben, {}, 400],
-    ['a target that is no text', ben, { conversationId: 'c-1', targetMessageId: 1 }, 400],
-    ['a target that is gone', ben, { conversationId: 'c-1', targetMessageId: 'm-9' }, 400],
-    ['files that are no switch', ben, { conversationId: 'c-1', files: 'yes' }, 400],
+    ['a target that is no text', ben, { conversationId: CONVO, targetMessageId: 1 }, 400],
+    [
+      'a target that is gone',
+      ben,
+      { conversationId: CONVO, targetMessageId: 'private~msg~9' },
+      400,
+    ],
+    ['files that are no switch', ben, { conversationId: CONVO, files: 'yes' }, 400],
   ])('refuses %s', async (_name, user, body, status) => {
     expect((await put(user, body)).status).toBe(status);
     expect(await rows()).toBe(0);
@@ -230,20 +239,20 @@ describe('sharing', () => {
 
   it('refuses a chat that is in no project, or in another', async () => {
     await model('Conversation').updateOne({}, { $unset: { chatProjectId: 1 } });
-    expect((await put(ben, { conversationId: 'c-1' })).body.code).toBe('not_found');
+    expect((await put(ben, { conversationId: CONVO })).body.code).toBe('not_found');
     await model('Conversation').updateOne({}, { $set: { chatProjectId: id() } });
-    expect((await put(ben, { conversationId: 'c-1' })).status).toBe(404);
+    expect((await put(ben, { conversationId: CONVO })).status).toBe(404);
   });
 
   it('refuses a temporary and an expired chat', async () => {
     await model('Conversation').updateOne({}, { $set: { isTemporary: true } });
-    expect((await put(ben, { conversationId: 'c-1' })).body).toMatchObject({ code: 'temporary' });
+    expect((await put(ben, { conversationId: CONVO })).body).toMatchObject({ code: 'temporary' });
     await model('Conversation').updateOne({}, { $set: { expiredAt: new Date(1) } });
-    expect((await put(ben, { conversationId: 'c-1' })).status).toBe(404);
+    expect((await put(ben, { conversationId: CONVO })).status).toBe(404);
   });
 
   it('tells its author what goes along and how far it is behind', async () => {
-    const status = () => get(ben, '/conversations/c-1/share?targetMessageId=m-2');
+    const status = () => get(ben, `/conversations/${CONVO}/share?targetMessageId=${SECOND}`);
     expect((await status()).body).toEqual({
       projectId,
       temporary: false,
@@ -253,11 +262,11 @@ describe('sharing', () => {
       canIncludeFiles: true,
       shared: null,
     });
-    const chatId = await share({ targetMessageId: 'm-1', files: false });
+    const chatId = await share({ targetMessageId: FIRST, files: false });
     const { body } = await status();
     expect(body.shared).toMatchObject({ chatId, projectId, files: false, newer: 1 });
     expect(JSON.stringify(body)).not.toContain(ben);
-    expect((await get(ana, '/conversations/c-1/share')).status).toBe(404);
+    expect((await get(ana, `/conversations/${CONVO}/share`)).status).toBe(404);
   });
 
   it('answers an outage with 500, never as a refusal', async () => {
@@ -270,7 +279,7 @@ describe('sharing', () => {
       expect(response.status).toBe(500);
       expect(JSON.stringify(response.body)).not.toContain('mongo');
     }
-    const response = await put(ben, { conversationId: 'c-1' }, app({ shareProjectChat: down }));
+    const response = await put(ben, { conversationId: CONVO }, app({ shareProjectChat: down }));
     expect(response.status).toBe(500);
   });
 
@@ -295,7 +304,7 @@ describe('the content policy', () => {
     ['in a part', { content: [{ type: 'text', text: `say ${SECRET}` }] }],
   ])('keeps a chat from being shared, and a shared one from opening: %s', async (_name, change) => {
     const chatId = await share();
-    await model('Message').updateOne({ messageId: 'm-1' }, { $set: change });
+    await model('Message').updateOne({ messageId: FIRST }, { $set: change });
     config = guarded;
     const opened = await get(ana, chatPath(chatId));
     expect(opened.status).toBe(400);
@@ -304,7 +313,7 @@ describe('the content policy', () => {
     const shared = await request(app())
       .put(`/${projectId}/chats`)
       .set('user', ben)
-      .send({ conversationId: 'c-1' });
+      .send({ conversationId: CONVO });
     expect(shared.status).toBe(400);
     expect(await rows()).toBe(0);
   });

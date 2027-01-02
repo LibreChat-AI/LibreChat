@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint, sendMessage } from '../helpers';
+import {
+  MOCK_ENDPOINTS,
+  NEW_CHAT_PATH,
+  selectMockEndpoint,
+  sendMessageAndWaitForCompletion,
+} from '../helpers';
 import { probeStyle } from './style.helpers';
 
 /** The fork and feedback actions `@librechat/chat` now renders on a reply, with the fork request
@@ -16,10 +21,14 @@ async function replyInNewChat(page: Page, label: string) {
   const reply = `E2E reply ${label}`;
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
-  const response = await sendMessage(page, `E2E_REPLY:${label}`);
+  const response = await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${label}`);
   expect(response.ok()).toBeTruthy();
   await expect(messagesView(page).getByText(reply)).toBeVisible({ timeout: 30000 });
   await expect(page).toHaveURL(/\/c\/(?!new)[^/]+$/);
+  /** Wait until the client stream settles so the row renders the finished More options menu. */
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden({
+    timeout: 30000,
+  });
   return reply;
 }
 
@@ -90,8 +99,13 @@ test.describe('fork and feedback actions', () => {
     const label = uniqueLabel('hover-tint');
     const first = await replyInNewChat(page, `${label}-first`);
     const secondReply = `E2E reply ${label}-second`;
-    expect((await sendMessage(page, `E2E_REPLY:${label}-second`)).ok()).toBeTruthy();
+    expect(
+      (await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${label}-second`)).ok(),
+    ).toBeTruthy();
     await expect(messagesView(page).getByText(secondReply)).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden({
+      timeout: 30000,
+    });
 
     /** The earlier reply's toolbar fades in and out; the latest one stays shown. Neither fades the
      *  tint a hovered button takes. */
@@ -130,16 +144,21 @@ test.describe('fork and feedback actions', () => {
     ]);
     /** A rated reply keeps one row, announced as selected, whose panel adds a note. */
     const item = page.getByRole('menuitem', { name: 'Needs improvement Selected' });
-    await expect(item).toBeFocused();
-    await item.press('Enter');
-    await page.getByRole('menuitem', { name: 'Add details' }).press('Enter');
+    const panel = page.getByRole('menu', { name: 'Needs improvement' });
     const dialog = page.getByRole('dialog', { name: 'Feedback' });
+    const openDetails = async () => {
+      await item.press('Enter');
+      /** The submenu puts focus on its first row once placed; a key pressed before that lands there instead of on Add details. */
+      await expect(panel.getByRole('menuitem').first()).toBeFocused();
+      await panel.getByRole('menuitem', { name: 'Add details' }).press('Enter');
+    };
+    await expect(item).toBeFocused();
+    await openDetails();
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     await expect(item).toBeFocused();
-    await item.press('Enter');
-    await page.getByRole('menuitem', { name: 'Add details' }).press('Enter');
+    await openDetails();
     await dialog.getByRole('button', { name: 'Remove rating' }).click();
     await expect(dialog).toBeHidden();
     const cleared = page.getByRole('menuitem', { name: 'Needs improvement', exact: true });
