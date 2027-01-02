@@ -814,6 +814,24 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "memory",
+            "value": "Persistent memory is available across conversations within the current memory scope. Saved memories, if any, are shown below. No entries shown here does not mean memory is unavailable. Use memory tools only if provided; claim a memory was saved or deleted only after the action is confirmed.\n\n# Existing memory about the user:\n1. [2026-01-01]. They like green paint"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -837,6 +855,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",

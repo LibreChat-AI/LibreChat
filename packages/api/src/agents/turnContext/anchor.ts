@@ -1,5 +1,4 @@
 import type { ContextEntry, TurnContextAgent } from './registry';
-import type { PromptCacheConfig } from '../promptCache';
 import type { ContextAgent } from '../systemParts';
 import type { ToolPlan } from './tools';
 import {
@@ -9,7 +8,6 @@ import {
   compareContextKeys,
 } from './registry';
 import { ContextPartKeys, contributeContext, setConversationContext } from '../systemParts';
-import { isStableContextEnabled } from '../promptCache';
 import { applyToolPlan } from './tools';
 
 /** The fields of a history row the turn context reads. */
@@ -32,13 +30,12 @@ export type GetConvoContextAnchor = (
 /** The request fields `readConversationAnchor` reads. */
 export interface AnchorReadRequest {
   user?: { id?: string } | null;
-  config?: PromptCacheConfig | null;
   resolvedConversation?: { contextAnchor?: readonly ContextEntry[] | null } | null;
 }
 
 /**
- * The anchor of the conversation's first context segment; null when none is stored or
- * `promptCache.stableContext` is off. Uses the conversation the ingress already read.
+ * The anchor of the conversation's first context segment; null when none is stored. Uses the
+ * conversation the ingress already read.
  */
 export async function readConversationAnchor({
   req,
@@ -49,9 +46,6 @@ export async function readConversationAnchor({
   conversationId?: string;
   db: { getConvoContextAnchor?: GetConvoContextAnchor };
 }): Promise<readonly ContextEntry[] | null> {
-  if (!isStableContextEnabled(req.config)) {
-    return null;
-  }
   const resolved = req.resolvedConversation;
   if (resolved === null) {
     return null;

@@ -8,6 +8,7 @@ import {
   COMMAND_RESULT_TRAILER,
   hasToolCallPreview,
   getPendingToolApproval,
+  resolveDisplayToolCall,
   toolCallPreviewsConfigSchema,
 } from 'librechat-data-provider';
 import type {
@@ -697,7 +698,8 @@ export function previewToolCallOutput(
   if (output.length <= maxChars) {
     return output;
   }
-  if (typeof toolCall.name === 'string' && HEADED_OUTPUT_TOOLS.has(toolCall.name)) {
+  const { name } = resolveDisplayToolCall(toolCall);
+  if (typeof name === 'string' && HEADED_OUTPUT_TOOLS.has(name)) {
     return previewOutputText(output, maxChars);
   }
   const parsed = parseJsonContainer(output);
@@ -705,14 +707,10 @@ export function previewToolCallOutput(
   if (shrunk != null) {
     return shrunk;
   }
-  if (
-    parsed !== undefined &&
-    typeof toolCall.name === 'string' &&
-    PARSED_OUTPUT_TOOLS.has(toolCall.name)
-  ) {
+  if (parsed !== undefined && typeof name === 'string' && PARSED_OUTPUT_TOOLS.has(name)) {
     return output;
   }
-  if (toolCall.name === Tools.web_search && LEGACY_SEARCH_ERROR.test(output)) {
+  if (name === Tools.web_search && LEGACY_SEARCH_ERROR.test(output)) {
     return output;
   }
   return previewOutputText(output, maxChars, commandTrailerLength(toolCall, output));
@@ -735,7 +733,8 @@ export function previewToolCall<T extends StoredToolCall>(
   if (!isAgentToolCall(toolCall) || !isSettled(toolCall) || !hasIdentity(toolCall)) {
     return toolCall;
   }
-  if (typeof toolCall.name === 'string' && FULL_CONTENT_TOOLS.has(toolCall.name)) {
+  const { name } = resolveDisplayToolCall(toolCall);
+  if (typeof name === 'string' && FULL_CONTENT_TOOLS.has(name)) {
     return toolCall;
   }
 

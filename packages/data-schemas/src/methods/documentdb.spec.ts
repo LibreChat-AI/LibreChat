@@ -404,10 +404,7 @@ function findPipelineUpdates(sourceFile: ts.SourceFile): string[] {
   return offenses;
 }
 
-/** Reports `$lookup` stages using the correlated `let`/`pipeline` form, which
- * Amazon DocumentDB 5.0 rejects. The marketplace author pipeline is checked
- * separately because tenant/probe.ts deliberately exercises that unsupported
- * form to verify its compatibility probe. */
+/** Reports `$lookup` stages using `let` or `pipeline`, which Amazon DocumentDB 5.0 rejects. */
 function findCorrelatedLookups(sourceFile: ts.SourceFile): string[] {
   const objects = collectObjectValuedNames(sourceFile);
   const offenses: string[] = [];
@@ -963,33 +960,26 @@ describe('Amazon DocumentDB compatibility', () => {
     expect(parsedSources.flatMap(findClashingFieldReads)).toEqual([]);
   });
 
-  it('keeps marketplace author lookups in the DocumentDB-compatible form', () => {
-    const agentSource = parsedSources.find(
-      (source) => source.fileName === 'packages/data-schemas/src/methods/agent.ts',
-    );
-    expect(agentSource).toBeDefined();
-    expect(agentSource ? findCorrelatedLookups(agentSource) : []).toEqual([]);
+  it('uses no correlated or pipeline $lookup stages, which DocumentDB 5.0 rejects', () => {
+    expect(parsedSources.flatMap(findCorrelatedLookups)).toEqual([]);
   });
 
-  it('keeps response artifact catalog reads in the DocumentDB-compatible form', () => {
-    const artifactSource = parsedSources.find(
-      (source) => source.fileName === 'packages/data-schemas/src/methods/artifacts.ts',
-    );
-    expect(artifactSource).toBeDefined();
-    expect(artifactSource ? findCorrelatedLookups(artifactSource) : []).toEqual([]);
-  });
-
-  it('flags a correlated $lookup let/pipeline form', () => {
-    const incompatible = parse(
+  it('flags correlated and pipeline $lookup forms', () => {
+    const correlated = parse(
       'fixture.ts',
       `Model.aggregate([{ $lookup: { from: 'users', let: { id: '$_id' }, pipeline: [], as: 'owner' } }]);`,
+    );
+    const localWithPipeline = parse(
+      'fixture.ts',
+      `Model.aggregate([{ $lookup: { from: 'conversations', localField: 'conversationId', foreignField: 'conversationId', pipeline: [], as: 'conversation' } }]);`,
     );
     const classic = parse(
       'fixture.ts',
       `Model.aggregate([{ $lookup: { from: 'users', localField: 'ownerId', foreignField: '_id', as: 'owner' } }]);`,
     );
 
-    expect(findCorrelatedLookups(incompatible)).not.toEqual([]);
+    expect(findCorrelatedLookups(correlated)).not.toEqual([]);
+    expect(findCorrelatedLookups(localWithPipeline)).not.toEqual([]);
     expect(findCorrelatedLookups(classic)).toEqual([]);
   });
 

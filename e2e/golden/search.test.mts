@@ -92,7 +92,8 @@ test('whole files: the text is in the prompt once, also after an approval', asyn
   const approve = await pause(whole, file, GUARDED, DONE);
   await approve();
   assert.deepEqual(counts(whole, file), [1, 1]);
-  assert.deepEqual(whole.search.asked, [{ file: file.file_id }, { file: file.file_id }]);
+  /** The prompt keeps what was read, so the file is not read again. */
+  assert.deepEqual(whole.search.asked, [{ file: file.file_id }]);
 });
 
 test('the tool: it is offered, and what it found is there once after an approval', async () => {

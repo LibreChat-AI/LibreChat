@@ -18,7 +18,6 @@ function buildHistoryContextUpdates(input: Parameters<typeof createHistoryContex
   return updates;
 }
 
-const stable = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 const dated = [{ dynamicToolContextMap: { [Tools.web_search]: 'Conversation Date & Time' } }];
 
 const user = (messageId: string, createdAt?: string): ContextUpdateMessage => ({
@@ -35,7 +34,6 @@ const build = (
 ) =>
   buildHistoryContextUpdates({
     req: {
-      config: stable,
       conversationCreatedAt,
       turnStartedAt: Date.parse('2026-03-12T12:00:00.000Z'),
       body: { timezone },
@@ -58,6 +56,14 @@ describe('formatRunDateContext', () => {
       '<context_update>\nCurrent date for this run: 2026-03-10 (Tuesday)\n</context_update>',
     );
     expect(formatRunDateContext({ turnStartedAt: clock.turnStartedAt })).toBeUndefined();
+  });
+
+  it('gives the time as well, also on the same day, to a run that does not see it', () => {
+    const body = { timezone: 'America/New_York' };
+    expect(formatRunDateContext({ ...clock, body }, true)).toBe(
+      '<context_update>\nCurrent date and time for this run: 2026-03-09 23:30:00 -04:00 (Monday)\n</context_update>',
+    );
+    expect(formatRunDateContext({ turnStartedAt: clock.turnStartedAt }, true)).toBeUndefined();
   });
 });
 
@@ -118,9 +124,7 @@ describe('buildHistoryContextUpdates', () => {
     const updates = buildHistoryContextUpdates({
       req: {
         config: {
-          endpoints: {
-            agents: { promptCache: { stableContext: true }, promptMessageTimestamps: true },
-          },
+          endpoints: { agents: { promptMessageTimestamps: true } },
         },
         conversationCreatedAt: '2026-03-01T00:00:00.000Z',
         turnStartedAt: Date.parse('2027-01-02T00:00:00.000Z'),
@@ -160,14 +164,26 @@ describe('buildHistoryContextUpdates', () => {
     expect([...build(messages, 'UTC').keys()]).toEqual([2]);
   });
 
-  it('adds nothing when neither setting is on or no prompt states a date', () => {
+  it('states when each message was sent once the instructions of an agent hold the time of day', () => {
+    const messages = [user('a', '2026-03-09T20:00:00.000Z'), reply('b'), user('c')];
+    const req = {
+      conversationCreatedAt: '2026-03-09T20:00:00.000Z',
+      turnStartedAt: Date.parse('2026-03-09T20:05:00.000Z'),
+      body: { timezone: 'UTC' },
+    };
+    const note = (statesTime: boolean) =>
+      buildHistoryContextUpdates({ req, messages, agents: [{}, { ...dated[0], statesTime }] });
+
+    expect(note(true).get(0)).toContain('Message sent: 2026-03-09 20:00:00 +00:00 (Monday)');
+    expect(note(true).get(2)).toContain('Message sent: 2026-03-09 20:05:00 +00:00 (Monday)');
+    expect(note(false).size).toBe(0);
+  });
+
+  it('adds nothing when no prompt states a date', () => {
     const messages = [user('a', '2026-03-09T20:00:00.000Z'), reply('b'), user('c')];
     const req = { turnStartedAt: Date.parse('2026-03-12T12:00:00.000Z'), body: {} };
 
-    expect(buildHistoryContextUpdates({ req, messages, agents: dated }).size).toBe(0);
-    expect(
-      buildHistoryContextUpdates({ req: { ...req, config: stable }, messages, agents: [{}] }).size,
-    ).toBe(0);
+    expect(buildHistoryContextUpdates({ req, messages, agents: [{}] }).size).toBe(0);
   });
 });
 
@@ -178,20 +194,12 @@ describe('splitConversationContext', () => {
     agent_temporal_instructions: 'Conversation started Monday.',
   };
 
-  it('leaves the whole map dynamic without stableContext', () => {
-    expect(splitConversationContext(map, false)).toEqual({ conversation: '', dynamic: map });
-    expect(splitConversationContext(undefined, true)).toEqual({
-      conversation: '',
-      dynamic: undefined,
-    });
-  });
-
   it('moves the conversation-dated entries out of the per-turn context', () => {
-    expect(splitConversationContext(map, true)).toEqual({
+    expect(splitConversationContext(map)).toEqual({
       conversation: 'Conversation Date & Time: anchor\nConversation started Monday.',
       dynamic: { [Tools.execute_code]: 'Workspace files' },
     });
-    expect(splitConversationContext({ [Tools.web_search]: '' }, true)).toEqual({
+    expect(splitConversationContext({ [Tools.web_search]: '' })).toEqual({
       conversation: '',
       dynamic: {},
     });

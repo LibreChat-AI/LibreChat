@@ -48,8 +48,10 @@ jest.mock('librechat-data-provider', () => ({
     getIntegrations: async () => ({ accounts: [], providers: [] }),
     getAgentEventSetupConnections: async () => ({ connections: [] }),
     getAgentEventSubscriptionGrant: jest.fn(),
+    getAgentEventSubscriptionOffer: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),
     getAgentEventSubscriptionReceipt: jest.fn(),
+    createAgentEventSubscription: jest.fn(),
     updateAgentEventSubscription: jest.fn(),
     runAgentEventSubscription: jest.fn(),
   },
@@ -107,6 +109,21 @@ describe('Event full-page route', () => {
     });
     service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [] });
     service.getAgentEventSubscriptionReceipt.mockResolvedValue({ status: 'pending' });
+    service.getAgentEventSubscriptionOffer.mockResolvedValue({
+      state: 'missing',
+      revision: null,
+      expiresAtMs: null,
+      targets: [],
+      allowed: {},
+      changed: {},
+      asking: {},
+      tools: { offered: [], allowed: [] },
+      everything: false,
+      approval: false,
+      required: false,
+      requireAfterMs: null,
+      offer: null,
+    });
   });
 
   function renderRunPage(
@@ -701,6 +718,99 @@ describe('Event full-page route', () => {
             'acme/*',
           ],
         },
+        expectedRevision: 1,
+      }),
+    );
+  });
+
+  it('requires repositories on new or emptied GitHub triggers and keeps legacy all-repository triggers editable', async () => {
+    const githubConnection: ConnectionChoice = {
+      id: 'conn-gh',
+      provider: 'github',
+      account: 'acme',
+      status: 'active',
+      shape: SUBSCRIPTION_SHAPES.github,
+    };
+    const githubSub: Subscription = {
+      ...linearSub,
+      id: 'sub-gh',
+      connection: 'conn-gh',
+      events: ['github.pull_request_review.submitted'],
+      filters: { repositories: ['acme/widgets'] },
+    };
+
+    // 1. New untouched GitHub App trigger: quiet hint, no alert, Save blocked; Ctrl+S reveals alert.
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [], manualRuns: false });
+    service.getAgentEventConnections.mockResolvedValue({ connections: [githubConnection] });
+    const newView = render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+            logger: { log: () => {}, warn: () => {}, error: () => {} },
+          })
+        }
+      >
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <Event id="new" provider="github" agentId="agent-1" onLeave={jest.fn()} />
+          </MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+    const newInput = await screen.findByLabelText('com_ui_events_filter_repositories');
+    expect(newInput).not.toHaveAttribute('aria-invalid', 'true');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_trigger_repo_required')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'com_ui_create' })[0]).toBeDisabled();
+
+    fireEvent.keyDown(newInput, { key: 's', ctrlKey: true });
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_trigger_repo_required');
+    expect(newInput).toHaveAttribute('aria-invalid', 'true');
+    expect(service.createAgentEventSubscription).not.toHaveBeenCalled();
+    newView.unmount();
+
+    // 2. Saved trigger with repositories: emptying the list shows alert and blocks Save/Ctrl+S.
+    const narrowedView = renderRunPage(githubSub, false, githubConnection);
+    const narrowedInput = await screen.findByLabelText('com_ui_events_filter_repositories');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_trigger_remove' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_trigger_repo_required');
+    expect(narrowedInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeDisabled();
+    fireEvent.keyDown(narrowedInput, { key: 's', ctrlKey: true });
+    expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
+    narrowedView.unmount();
+
+    // 3. Saved trigger without repositories: quiet all-repositories note; add+remove returns to it; edits save.
+    const legacySub: Subscription = { ...githubSub, id: 'sub-gh-all', filters: undefined };
+    service.updateAgentEventSubscription.mockResolvedValue({
+      ...legacySub,
+      prompt: 'Updated.',
+      revision: 2,
+    });
+    renderRunPage(legacySub, false, githubConnection);
+    const legacyInput = await screen.findByLabelText('com_ui_events_filter_repositories');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_trigger_repo_all')).toBeInTheDocument();
+
+    fireEvent.change(legacyInput, { target: { value: 'acme/widgets' } });
+    fireEvent.keyDown(legacyInput, { key: 'Enter' });
+    expect(screen.getByText('acme/widgets')).toBeVisible();
+    expect(screen.queryByText('com_ui_trigger_repo_all')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_trigger_remove' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_trigger_repo_all')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByDisplayValue(legacySub.prompt), {
+      target: { value: 'Updated.' },
+    });
+    const save = screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-gh-all', {
+        prompt: 'Updated.',
         expectedRevision: 1,
       }),
     );

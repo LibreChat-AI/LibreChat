@@ -25,8 +25,8 @@ export default function Rhythm({
       days: Array.from({ length: 7 }, (_, day) => weekday.format(new Date(2023, 0, 1 + day))),
       hour: (value: number) => hour.format(new Date(2023, 0, 1, value)),
       tick: (value: number) => String(value).padStart(2, '0'),
-      cell: (day: string, time: string, count: string) =>
-        localize('com_insights_rhythm_cell', { day, time, messages: count }),
+      cell: (day: string, time: string, messages: string, count: number) =>
+        localize('com_insights_rhythm_cell', { day, time, messages, count }),
       less: localize('com_insights_less'),
       more: localize('com_insights_more'),
     };

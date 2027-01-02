@@ -5925,7 +5925,6 @@
   "com_ui_command_out_of_memory": "Nepietiek atmiņas",
   "com_ui_context_cost_response": "Pēdējā atbilde",
   "com_ui_context_cost_so_far": "Līdzšinējās izmaksas",
-  "com_ui_context_reloaded": "Iepriekšējais konteksts ielādēts atkārtoti. Nākamā atbilde var aizņemt vairāk laika.",
   "com_ui_delete_agent_files": "Jūsu augšupielādētie faili, kurus vairs neizmanto, tiks pārvietoti uz atkritni.",
   "com_ui_delete_chat_files": "Pārvietot uz atkritni arī sarunas failus",
   "com_ui_delete_chat_files_info": "Tikai jūsu faili, kurus citur neizmanto. Tos var atjaunot no atkritnes.",

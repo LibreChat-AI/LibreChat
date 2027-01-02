@@ -5,6 +5,7 @@ import type { ResponseRefusalDependencies } from './refusal';
 import { createResponseRefusal, refusalError } from './refusal';
 import { SubmissionRefusedError } from '../hooks/refusal';
 import { RESPONSE_WORKER_TOKEN_EXPIRED } from './worker';
+import { FileInputError } from '../remote/documentUrl';
 import { backgroundFailure } from './runtime';
 import { SdkAgentRuntimeError } from '../sdk';
 import { A2ARunError } from '../a2a/errors';
@@ -95,5 +96,21 @@ describe('backgroundFailure', () => {
       code,
       message: error.message,
     });
+  });
+
+  it('gives a resumed run one code for a file that is gone or not theirs, without its name', () => {
+    const error = new FileInputError('File not found.', 404);
+    expect(backgroundFailure(error, 'table.csv', true)).toEqual({
+      type: 'invalid_request',
+      code: ErrorTypes.FILE_UNAVAILABLE,
+      message: 'A file this answer needs is no longer available.',
+    });
+    expect(backgroundFailure(error, error.message)).toMatchObject({ code: 'execution_failed' });
+  });
+
+  it('keeps other refusals of a file as they were', () => {
+    const error = new FileInputError('The PDF is locked.');
+    const failure = backgroundFailure(error, error.message, true);
+    expect(failure).toMatchObject({ code: 'execution_failed' });
   });
 });

@@ -3562,7 +3562,7 @@ describe('AgentClient - startup telemetry', () => {
   });
 
   describe('signed reasoning replay option', () => {
-    const formatWith = async ({ stableContext, provider, model_parameters }) => {
+    const formatWith = async ({ provider, model_parameters }) => {
       jest.clearAllMocks();
       mockIsHITLEnabled.mockReturnValue(false);
       mockFormatAgentMessages.mockReturnValueOnce({ messages: [], indexTokenCountMap: {} });
@@ -3576,13 +3576,7 @@ describe('AgentClient - startup telemetry', () => {
         req: {
           user: { id: 'user-123' },
           body: {},
-          config: {
-            endpoints: {
-              [EModelEndpoint.agents]: stableContext
-                ? { promptCache: { stableContext: true } }
-                : {},
-            },
-          },
+          config: { endpoints: { [EModelEndpoint.agents]: {} } },
           _resumableStreamId: 'replay-conv',
         },
         res: {},
@@ -3602,17 +3596,15 @@ describe('AgentClient - startup telemetry', () => {
       return mockFormatAgentMessages.mock.calls[0][4];
     };
 
-    it('passes replayProviderReasoning for Anthropic and Bedrock Claude only with stableContext', async () => {
+    it('passes replayProviderReasoning for Anthropic and Bedrock Claude', async () => {
       expect(
         await formatWith({
-          stableContext: true,
           provider: 'anthropic',
           model_parameters: { model: 'claude-test' },
         }),
       ).toMatchObject({ replayProviderReasoning: { provider: 'anthropic', model: 'claude-test' } });
       expect(
         await formatWith({
-          stableContext: true,
           provider: 'bedrock',
           model_parameters: { modelName: 'us.anthropic.claude-test-v1:0' },
         }),
@@ -3621,14 +3613,6 @@ describe('AgentClient - startup telemetry', () => {
       });
       expect(
         await formatWith({
-          stableContext: false,
-          provider: 'anthropic',
-          model_parameters: { model: 'claude-test' },
-        }),
-      ).not.toHaveProperty('replayProviderReasoning');
-      expect(
-        await formatWith({
-          stableContext: true,
           provider: 'anthropic',
           model_parameters: { model: 'claude-test', createClient: () => ({}) },
         }),
@@ -6790,7 +6774,7 @@ describe('AgentClient - titleConvo', () => {
             isCreatedByUser: true,
           },
         ],
-        null,
+        'msg-1',
         {},
       );
 
@@ -6801,10 +6785,10 @@ describe('AgentClient - titleConvo', () => {
       ragContext.resolve('Retrieved context');
       memoryContext.resolve(undefined);
       mcpConfig.resolve({});
-      await buildPromise;
+      const { prompt } = await buildPromise;
 
       expect(client.augmentedPrompt).toBe('Retrieved context');
-      expect(client.options.agent.additional_instructions).toContain('Retrieved context');
+      expect(JSON.stringify(prompt)).toContain('Retrieved context');
     });
 
     it('starts independent context and current-file work at their earliest dependency barriers', async () => {
@@ -7191,6 +7175,8 @@ describe('AgentClient - titleConvo', () => {
         agent: mockAgent,
         endpoint: EModelEndpoint.agents,
       });
+      /** The memory step is on. */
+      client.processMemory = jest.fn();
       client.conversationId = 'convo-123';
       client.responseMessageId = 'response-123';
       client.shouldSummarize = false;
@@ -9520,7 +9506,7 @@ describe('AgentClient - titleConvo', () => {
 
       beforeEach(() => {
         mockReq.config.endpoints = {
-          [EModelEndpoint.agents]: { promptCache: { stableContext: true } },
+          [EModelEndpoint.agents]: {},
         };
         mockReq.conversationCreatedAt = '2026-03-09T20:00:00.000Z';
         mockReq.turnStartedAt = Date.parse('2026-03-10T09:00:00.000Z');
@@ -9547,6 +9533,13 @@ describe('AgentClient - titleConvo', () => {
         expect(withoutDate.prompt[2].content).toBe('Next question');
       });
 
+      it('makes no memory copy of the same prompt while the memory step is off', async () => {
+        client.processMemory = undefined;
+        const { prompt } = await client.buildMessages(history(), 'msg-3', {});
+        expect(prompt[2].content).toContain('<context_update>');
+        expect(client.memoryPayload).toBeNull();
+      });
+
       it('reuses rows with no prompt-only content in the memory payload', async () => {
         const { prompt } = await client.buildMessages(history(), 'msg-3', {});
 
@@ -9564,12 +9557,12 @@ describe('AgentClient - titleConvo', () => {
           '<context_update>\nMessage sent: 2026-03-09 20:00:00 +00:00 (Monday)\n</context_update>\n\nFirst question',
         );
         expect(result.prompt[2].content).toBe(
-          '<context_update>\nMessage sent: 2026-03-10 09:00:00 +00:00 (Tuesday)\n</context_update>\n\nNext question',
+          '<context_update>\nCurrent date changed to: 2026-03-10 (Tuesday)\nMessage sent: 2026-03-10 09:00:00 +00:00 (Tuesday)\n</context_update>\n\nNext question',
         );
         expect(client.memoryPayload[0].content).toBe('First question');
       });
 
-      it('builds the prompt exactly as upstream without the settings', async () => {
+      it('builds the prompt, its counts and the memory copy in one turn', async () => {
         mockReq.config.endpoints = {};
         client.options.agent.additional_instructions = 'Agent context';
         client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
@@ -9589,7 +9582,7 @@ describe('AgentClient - titleConvo', () => {
           {
             "additional_instructions": "Agent context
 
-          Passage 7919
+          Conversation Date & Time: ...
 
           Persistent memory is available across conversations within the current memory scope. Saved memories, if any, are shown below. No entries shown here does not mean memory is unavailable. Use memory tools only if provided; claim a memory was saved or deleted only after the action is confirmed.
 
@@ -9601,11 +9594,10 @@ describe('AgentClient - titleConvo', () => {
             "indexTokenCountMap": {
               "0": 5,
               "1": 5,
-              "2": 10,
+              "2": 90,
             },
             "instructions": "Primary instructions",
-            "memoryPayload": null,
-            "prompt": [
+            "memoryPayload": [
               {
                 "content": "First question",
                 "messageId": "msg-1",
@@ -9618,6 +9610,28 @@ describe('AgentClient - titleConvo', () => {
               },
               {
                 "content": "Next question",
+                "messageId": "msg-3",
+                "role": "user",
+              },
+            ],
+            "prompt": [
+              {
+                "content": "First question",
+                "messageId": "msg-1",
+                "role": "user",
+              },
+              {
+                "content": "First answer",
+                "messageId": "msg-2",
+                "role": "assistant",
+              },
+              {
+                "content": "<context_update>
+          Current date changed to: 2026-03-10 (Tuesday)
+          Passage 7919
+          </context_update>
+
+          Next question",
                 "messageId": "msg-3",
                 "role": "user",
               },
@@ -9641,6 +9655,7 @@ describe('AgentClient - titleConvo', () => {
           const messages = history();
           if (firstUpdates) {
             messages[0].contextUpdates = firstUpdates;
+            messages[0].files = [{ file_id: 'f1' }];
           }
           if (summary) {
             messages[1].content = [
@@ -9680,6 +9695,8 @@ describe('AgentClient - titleConvo', () => {
           tools: [],
         });
 
+        const owned = (text, ...owners) => JSON.stringify({ owners, text });
+
         beforeEach(() => {
           mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
           mockAgent.dynamicToolContextMap = { web_search: WEB_SEARCH };
@@ -9695,6 +9712,7 @@ describe('AgentClient - titleConvo', () => {
 
         it('anchors a conversation without an anchor to this turn and keeps it for the next save', async () => {
           models().getConvoContextAnchor.mockResolvedValue(null);
+          mockReq.chatProjectContext = { projectId: 'p1' };
           api().contributeContext(mockAgent, 'project', PROJECT);
 
           const result = await client.buildMessages(history(), 'msg-3', {});
@@ -9703,7 +9721,7 @@ describe('AgentClient - titleConvo', () => {
             messageId: null,
             conversationId: 'convo-123',
             anchor: [
-              { key: 'project', value: PROJECT },
+              { key: 'project', value: owned(PROJECT, 'p1') },
               { key: 'runtime:web_search', value: WEB_SEARCH },
               { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
               { key: 'segment:agent', value: expect.any(String) },
@@ -9720,10 +9738,10 @@ describe('AgentClient - titleConvo', () => {
         });
 
         it('keeps the anchored system prompt and announces toggles in the sent message', async () => {
-          models().getConvoContextAnchor.mockResolvedValue([
-            { key: 'project', value: PROJECT },
-            ...ANCHOR,
-          ]);
+          const project = { key: 'project', value: owned(PROJECT, 'p1') };
+          models().getConvoContextAnchor.mockResolvedValue([project, ...ANCHOR]);
+          mockReq.chatProjectContext = { projectId: 'p1' };
+          api().contributeContext(mockAgent, 'project', PROJECT);
           const artifactsPrompt = toggleArtifacts();
 
           const result = await client.buildMessages(history(), 'msg-3', {});
@@ -9731,11 +9749,10 @@ describe('AgentClient - titleConvo', () => {
           expect(mockAgent.additional_instructions).toContain(PROJECT);
           expect(mockAgent.additional_instructions).not.toContain(artifactsPrompt);
           expect(promptText(result.prompt[2])).toBe(
-            `<context_update>\nArtifacts instructions:\n${artifactsPrompt}\nProject guidance no longer applies.\n</context_update>\n\nNext question`,
+            `<context_update>\nArtifacts instructions:\n${artifactsPrompt}\n</context_update>\n\nNext question`,
           );
           expect(mockReq.turnContextUpdates.entries).toEqual([
             { key: 'artifacts', value: 'default' },
-            { key: 'project', value: null },
           ]);
           expect(client.indexTokenCountMap[2]).toBe(90);
           expect(result.tokenCountMap['msg-3']).toBe(10);
@@ -9767,6 +9784,7 @@ describe('AgentClient - titleConvo', () => {
 
         it('keeps the anchor of the first turn when the first message is regenerated', async () => {
           models().getConvoContextAnchor.mockResolvedValue(null);
+          mockReq.chatProjectContext = { projectId: 'p1' };
           api().contributeContext(mockAgent, 'project', PROJECT);
           const first = history().slice(0, 1);
           await client.buildMessages(first, 'msg-1', {});
@@ -9837,34 +9855,53 @@ describe('AgentClient - titleConvo', () => {
           expect(mockReq.turnContextUpdates).toEqual({ messageId: 'msg-3', entries: [] });
         });
 
-        it('announces changed memory as a snapshot, keeping it out of the system prompt and the memory copy', async () => {
+        it('announces added memory, keeping it out of the system prompt and the memory copy', async () => {
           const anchoredMemory = api().formatMemoryContext('tea: yes');
           models().getConvoContextAnchor.mockResolvedValue([
             ...ANCHOR,
             { key: 'memory', value: anchoredMemory },
           ]);
-          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: yes\ncoffee: no' });
 
           const result = await client.buildMessages(history(), 'msg-3', {});
 
           expect(mockAgent.additional_instructions).toContain('tea: yes');
-          expect(mockAgent.additional_instructions).not.toContain('tea: no');
+          expect(mockAgent.additional_instructions).not.toContain('coffee: no');
           expect(promptText(result.prompt[2])).toContain('Memory about the user changed:');
-          expect(promptText(result.prompt[2])).toContain('Added:\ntea: no');
-          expect(promptText(result.prompt[2])).toContain('Removed:\ntea: yes');
+          expect(promptText(result.prompt[2])).toContain('Added:\ncoffee: no');
           expect(client.memoryPayload[2].content).toBe('Next question');
           expect(client.modelBoundMemoryContexts).toEqual(
-            expect.arrayContaining([anchoredMemory, expect.stringContaining('tea: no')]),
+            expect.arrayContaining([anchoredMemory, expect.stringContaining('coffee: no')]),
           );
         });
 
+        it('leaves nothing of a deleted memory in the prompt, and stores the new start', async () => {
+          models().getConvoContextAnchor.mockResolvedValue([
+            ...ANCHOR,
+            { key: 'memory', value: api().formatMemoryContext('tea: yes\ncity: Oslo') },
+          ]);
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: yes' });
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          const sent = JSON.stringify([mockAgent.additional_instructions, result.prompt]);
+          expect(sent).toContain('tea: yes');
+          expect(sent).not.toContain('Oslo');
+          expect(client.pendingContextAnchor).toMatchObject({ messageId: 'msg-3' });
+        });
+
         it('binds the retrieved context to the sent message, counted once, for every agent reading the conversation', async () => {
-          client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+          client.contextHandlers = {
+            createContext: jest.fn().mockResolvedValue('Passage 7919'),
+            fileIds: ['f1'],
+          };
           const handoffAgent = handoff();
           client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
 
           const result = await client.buildMessages(
-            conversationHistory({ firstUpdates: [{ key: 'rag', value: 'Passage 1' }] }),
+            conversationHistory({
+              firstUpdates: [{ key: 'rag', value: owned('Passage 1', 'f1') }],
+            }),
             'msg-3',
             {},
           );
@@ -9877,7 +9914,7 @@ describe('AgentClient - titleConvo', () => {
           );
           expect(client.indexTokenCountMap[2]).toBe(90);
           expect(mockReq.turnContextUpdates.entries).toEqual([
-            { key: 'rag', value: 'Passage 7919' },
+            { key: 'rag', value: owned('Passage 7919', 'f1') },
           ]);
           for (const agent of [mockAgent, handoffAgent]) {
             expect(agent.additional_instructions ?? '').not.toContain('Passage');
@@ -9892,33 +9929,18 @@ describe('AgentClient - titleConvo', () => {
           mockReq.config.memory = {
             agent: { enabled: true, provider: EModelEndpoint.openAI, model: 'gpt-4' },
           };
-          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: yes\n' });
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: yes\ncoffee: no' });
+          const anchored = api().formatMemoryContext('tea: yes');
           models().getConvoContextAnchor.mockResolvedValue([
             ...ANCHOR,
-            { key: 'memory', value: 'Anchored memory.' },
+            { key: 'memory', value: anchored },
           ]);
           const handoffAgent = handoff();
           client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
 
           await client.buildMessages(history(), 'msg-3', {});
 
-          expect(handoffAgent.additional_instructions).toBe('Anchored memory.');
-        });
-
-        it('keeps the prompt live and reads no anchor without stableContext', async () => {
-          mockReq.config.endpoints = { [EModelEndpoint.agents]: {} };
-          const artifactsPrompt = toggleArtifacts();
-          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
-
-          const result = await client.buildMessages(history(), 'msg-3', {});
-
-          expect(models().getConvoContextAnchor).not.toHaveBeenCalled();
-          expect(mockReq.turnContextUpdates).toBeUndefined();
-          expect(client.pendingContextAnchor).toBeUndefined();
-          expect(client.turnContextPin).toBeUndefined();
-          expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
-          expect(mockAgent.additional_instructions).toContain('tea: no');
-          expect(result.prompt[2].content).toBe('Next question');
+          expect(handoffAgent.additional_instructions).toBe(anchored);
         });
       });
 
@@ -12114,12 +12136,11 @@ describe('AgentClient - titleConvo', () => {
     });
 
     it.each([
-      ['stableContext off', false, '2026-12-22 (Tuesday)', false],
-      ['stableContext on', true, '2026-12-20 (Sunday)', false],
-      ['stableContext on reusing primary agent', true, '2026-12-20 (Sunday)', true],
+      ['an agent of its own', false],
+      ['the agent of the chat', true],
     ])(
-      'passes resolved custom temporal memory instructions to the memory processor (%s)',
-      async (_label, stableContext, expectedDate, reusePrimary) => {
+      'dates the memory instructions by the turn, as it does not see when messages were sent (%s)',
+      async (_label, reusePrimary) => {
         const { Run } = require('@librechat/agents');
         const { HumanMessage } = require('@librechat/agents/langchain/messages');
         const actualApi = jest.requireActual('@librechat/api');
@@ -12149,7 +12170,6 @@ describe('AgentClient - titleConvo', () => {
             endpoints: {
               [EModelEndpoint.agents]: {
                 allowedProviders: [EModelEndpoint.openAI],
-                promptCache: { stableContext },
               },
             },
           };
@@ -12193,7 +12213,7 @@ describe('AgentClient - titleConvo', () => {
 
           const graphInstructions = create.mock.calls[0]?.[0]?.graphConfig?.instructions;
           expect(graphInstructions).toBe(
-            `REPRO-MARKER-ONE. Today is ${expectedDate}. Save facts about the user.`,
+            `REPRO-MARKER-ONE. Today is 2026-12-22 (Tuesday). Save facts about the user.`,
           );
           expect(graphInstructions).not.toContain('UNRELATED-TAIL-CONTEXT');
         } finally {
@@ -12905,9 +12925,6 @@ describe('AgentClient - resumeCompletion content protection', () => {
         getCalibrationRatio: jest.fn(() => 0),
       });
       const context = makeContext();
-      context.options.req.config.endpoints[EModelEndpoint.agents].promptCache = {
-        stableContext: true,
-      };
       context.useMemory = jest.fn().mockResolvedValue(undefined);
       api().contributeContext(context.options.agent, 'project', 'Live project.');
       api().contributeContext(context.options.agent, 'artifacts', 'Live artifacts.');

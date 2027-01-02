@@ -109,6 +109,8 @@ const {
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
   stampPausedCalls,
+  settleAttachmentError,
+  listRunFiles,
   locateToolInputs,
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
@@ -2632,29 +2634,6 @@ class AgentClient extends BaseClient {
       orderedMessages,
       this.responseMessageId,
     );
-    const memoryPayload = history.memory(payload);
-    if (memoryPayload != null) {
-      /** The memory copy feeds `processMemory` through the same
-       *  `formatAgentMessages` replay, which reads `part.media`/`part.steer`
-       *  and ignores `part.quotes` — so a steer whose substance lives in its
-       *  quote must be quote-merged here too or memory extraction never sees
-       *  it. Quote merge only (`resendFiles: false`): file media is exactly
-       *  what the memory copy exists to exclude, and text-only stamps touch
-       *  no file fetch or encode. Runs after the fill above so late-built
-       *  copies are stamped too. */
-      const memorySteerTargets = collectSteerStampTargets(memoryPayload, false);
-      if (memorySteerTargets.length > 0) {
-        await stampSteerPartMedia({
-          client: this,
-          user: this.options.req?.user,
-          payload: memoryPayload,
-          targets: memorySteerTargets,
-          getFiles: db.getFiles,
-          resendFiles: false,
-        });
-      }
-    }
-    this.memoryPayload = memoryPayload;
     /** Read by the skill learning gate: formatting drops what these rows read from outside. */
     this.branchRows = orderedMessages;
     messages = orderedMessages;
@@ -2677,7 +2656,31 @@ class AgentClient extends BaseClient {
       indexTokenCountMap,
       augmentedPrompt,
       turnContext?.ledger,
+      this.contextHandlers?.fileIds,
     );
+    const memoryPayload = history.memory(payload, this.processMemory != null);
+    if (memoryPayload != null) {
+      /** The memory copy feeds `processMemory` through the same
+       *  `formatAgentMessages` replay, which reads `part.media`/`part.steer`
+       *  and ignores `part.quotes` — so a steer whose substance lives in its
+       *  quote must be quote-merged here too or memory extraction never sees
+       *  it. Quote merge only (`resendFiles: false`): file media is exactly
+       *  what the memory copy exists to exclude, and text-only stamps touch
+       *  no file fetch or encode. Runs after the fill above so late-built
+       *  copies are stamped too. */
+      const memorySteerTargets = collectSteerStampTargets(memoryPayload, false);
+      if (memorySteerTargets.length > 0) {
+        await stampSteerPartMedia({
+          client: this,
+          user: this.options.req?.user,
+          payload: memoryPayload,
+          targets: memorySteerTargets,
+          getFiles: db.getFiles,
+          resendFiles: false,
+        });
+      }
+    }
+    this.memoryPayload = memoryPayload;
 
     this.retainedAnswers = await retainedAnswersPromise;
     promptTokens = getAgentPromptTokenEstimate(
@@ -2947,6 +2950,7 @@ class AgentClient extends BaseClient {
         codeEnvAvailable: memoryCodeEnabled && memoryToolGrants?.runCode === true,
         statefulSessionsAvailable: memoryCapabilities.has(AgentCapabilities.stateful_code_sessions),
         useChatProjectContext: false,
+        datedByTurn: true,
         /** A saved memory agent may itself link its instructions to a native
          *  prompt group; without a resolver `initializeAgent` falls back to
          *  empty instructions for it. This path never counts a generation —
@@ -3214,7 +3218,6 @@ class AgentClient extends BaseClient {
      *   thoughtSignatures?: import('@librechat/api').GoogleThoughtSignatures,
      *   contextUsage?: import('librechat-data-provider').TContextUsageEvent,
      *   usage?: import('librechat-data-provider').TResponseUsage,
-     *   promptCacheReset?: string[],
      *   mcpRefused?: string[],
      *   pdfImageLimit?: import('@librechat/api').PdfImageLimitFile[],
      * }} */
@@ -3237,7 +3240,6 @@ class AgentClient extends BaseClient {
     );
     Object.assign(
       metadata,
-      this.turnContextMetadata,
       getMCPNote(this.options?.req),
       resolvePdfImageLimitNote(
         this.pdfImageLimitMetadata,
@@ -3684,6 +3686,7 @@ class AgentClient extends BaseClient {
     if (resumeModelParameters) {
       resumeContext.model_parameters = resumeModelParameters;
     }
+    resumeContext.fileIds = listRunFiles(this);
     stampPausedCalls(this, interrupt.payload);
     const reachableAgents = collectReachableAgents([
       this.options.agent,
@@ -4081,7 +4084,7 @@ class AgentClient extends BaseClient {
       };
       const formatOptions = {
         ...messageFormatOptions,
-        ...getReasoningReplayFormatOptions(this.options.req?.config, this.options.agent),
+        ...getReasoningReplayFormatOptions(this.options.agent),
         compactionSemanticIndex: {
           ...(this.eventActorContinuation === 'warm' && this.compactionSemanticIndexSnapshot != null
             ? { baseSnapshot: this.compactionSemanticIndexSnapshot }
@@ -4749,6 +4752,7 @@ class AgentClient extends BaseClient {
    * @param {Array<{callId: string, agentId: string, position?: number}>} [params.pendingQuestions]
    * @param {string} [params.questionAgentId] - the owner saved with the question
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
+   * @param {string[]} [params.pausedFileIds] - the files the run had when it paused
    * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
    * @param {import('@librechat/data-schemas').ICompactionSemanticIndexProjection} [params.compactionSemanticIndex]
@@ -4772,6 +4776,7 @@ class AgentClient extends BaseClient {
     discoveredToolNames,
     authoredSkills,
     invokedSkills,
+    pausedFileIds,
     turnContextPin,
     activityPhaseSnapshot,
     compactionSemanticIndex,
@@ -4783,6 +4788,7 @@ class AgentClient extends BaseClient {
     );
     /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
     this.invokedSkillNames = invokedSkills;
+    this.pausedFileIds = pausedFileIds;
     this.turnContextPin = turnContextPin;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
@@ -4927,6 +4933,8 @@ class AgentClient extends BaseClient {
           checkpointNamespace: this.checkpointNamespace,
           agents,
           files: [...modelBoundAgentFiles, ...dynamicToolContexts],
+          pausedFileIds,
+          excludedFiles: this.options.excludedFiles,
         },
         {
           getAgentCheckpointer,
@@ -4940,6 +4948,7 @@ class AgentClient extends BaseClient {
         ...resumeContentProjection.resolvedFiles,
       ];
       const checkpointFileIds = collectFileIds(resumeContentProjection.checkpointFiles);
+      this.checkpointFileIds = checkpointFileIds;
       const modelBoundRequestFiles = AgentClient.prototype.getModelBoundAttachmentsForEndpoint.call(
         this,
         requestFiles,
@@ -5309,16 +5318,7 @@ class AgentClient extends BaseClient {
       });
       settleA2AAnswer(this.run, this.contentParts);
     } catch (err) {
-      if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
-        logger.warn(
-          '[api/server/controllers/agents/client.js #resumeCompletion] Attachment rejected',
-          {
-            conversationId: this.conversationId,
-            ...getSafeErrorMetadata(err),
-          },
-        );
-        throw err;
-      }
+      if (settleAttachmentError(err, this.contentParts, this.conversationId)) return;
       if (isContentFilterError(err)) {
         logger.warn(
           '[api/server/controllers/agents/client.js #resumeCompletion] Blocked by content policy',

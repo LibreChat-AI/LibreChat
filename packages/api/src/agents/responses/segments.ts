@@ -16,12 +16,7 @@ import {
   composeResponseReasoning,
   composeResponseSubagents,
 } from './projectionState';
-import {
-  responseCacheReset,
-  responseContextMeta,
-  responsePrivateReasoning,
-  responseToolRound,
-} from './types';
+import { responseContextMeta, responsePrivateReasoning, responseToolRound } from './types';
 import { combineResponseAccounting } from './accounting';
 import { joinAnswer } from '~/agents/remote/preview';
 
@@ -274,7 +269,5 @@ export function combineResponseSegments(
   /** The later part started from the state of the one before it. */
   const contextMeta = current[responseContextMeta] ?? previous[responseContextMeta];
   if (contextMeta) result[responseContextMeta] = contextMeta;
-  const cacheReset = previous[responseCacheReset];
-  if (cacheReset) result[responseCacheReset] = cacheReset;
   return result;
 }

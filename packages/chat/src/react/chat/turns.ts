@@ -282,7 +282,6 @@ export function useTurns(
       routeProjectId: services.getRouteProjectId(),
       endpointsConfig,
       modelSpecs: services.modelSpecs,
-      user: services.user,
       isTemporary: services.isTemporary,
       ephemeralAgent: services.getEphemeralAgent(convoKey),
       getSender: (endpointOption) =>

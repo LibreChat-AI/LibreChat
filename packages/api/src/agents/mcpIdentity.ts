@@ -1,4 +1,9 @@
-import { Constants, normalizeServerName, splitMCPToolKey } from 'librechat-data-provider';
+import {
+  Constants,
+  splitMCPToolKey,
+  normalizeServerName,
+  resolveDisplayToolCall,
+} from 'librechat-data-provider';
 import type { ReachableAgent } from './traversal';
 import { collectReachableAgents } from './traversal';
 
@@ -22,6 +27,7 @@ export interface McpIdentityAgent extends ReachableAgent<McpIdentityAgent> {
 
 export interface PersistedMcpToolCall {
   name?: string;
+  args?: unknown;
   mcpServerName?: string;
   subagent_content?: PersistedMcpContentPart[];
 }
@@ -147,7 +153,7 @@ export function stampMcpServerIdentities({
       return;
     }
     const serverName = resolvePersistedServerName(
-      toolCall.name,
+      resolveDisplayToolCall(toolCall).name ?? toolCall.name,
       toolCall.mcpServerName,
       serverByToolName,
       knownNames,

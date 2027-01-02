@@ -44,10 +44,11 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 1,
+              "toolCount": 2,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_bound": "<estimate>"
               }
             },
@@ -196,10 +197,11 @@
                   "messageTokens": "<estimate>",
                   "summaryTokens": 0,
                   "systemMessageTokens": 0,
-                  "toolCount": 1,
+                  "toolCount": 2,
                   "toolMessageTokens": 0,
                   "toolSchemaTokens": "<estimate>",
                   "toolTokenCounts": {
+                    "call_tool": "<estimate>",
                     "echo_mcp_bound": "<estimate>"
                   }
                 },
@@ -296,7 +298,7 @@
       "model": "golden-other",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_bound"],
+      "tools": ["call_tool", "echo_mcp_bound"],
       "usage": {
         "input": 1301,
         "output": 301
@@ -309,6 +311,20 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:8>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -332,6 +348,24 @@
         "agent_id": "<agent other>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:bound",
+            "value": "{\"serverName\":\"bound\",\"tools\":[{\"name\":\"echo_mcp_bound\",\"description\":\"Returns its value (echo).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-other\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -356,6 +390,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:8>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -480,6 +515,7 @@
         "user": "<user>"
       },
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -530,10 +566,11 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": 0,
-              "toolCount": 1,
+              "toolCount": 2,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "echo_mcp_bound": "<estimate>"
               }
             },

@@ -581,6 +581,8 @@ export async function prepareRemoteResponsePrompt<
   PreparedResponseRunPrompt & {
     storedMessages: Omit<H, 'responseFileReplay'>[];
     inputChainMessages: T[];
+    /** The stored files of this message and of earlier ones that this turn found. */
+    fileIds: string[];
   }
 > {
   const turn = await prepareStoredResponseFileTurn({
@@ -623,5 +625,6 @@ export async function prepareRemoteResponsePrompt<
     ...prompt,
     storedMessages: turn.previousMessages,
     inputChainMessages: turn.messages,
+    fileIds: [...turn.files.flatMap(({ file_id }) => file_id ?? []), ...history.fileIds],
   };
 }

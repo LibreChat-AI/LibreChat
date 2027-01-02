@@ -382,6 +382,157 @@ test('background responses: code finds the named file before and after an approv
   assert.deepEqual((await harness.code.inputs()).slice(before), [['table.csv'], ['table.csv']]);
 });
 
+/** Ways a file is gone for its person while the turn waits. */
+const GONE: Record<string, (file: Json) => Promise<unknown>> = {
+  'in Trash': ({ file_id }) =>
+    harness.client.expect(`/api/files/trash/${file_id}`, {
+      method: 'POST',
+      token: harness.owner.token,
+    }),
+  deleted: ({ file_id, filepath }) =>
+    harness.client.expect('/api/files', {
+      method: 'DELETE',
+      token: harness.owner.token,
+      body: { files: [{ file_id, filepath }] },
+    }),
+  'no longer theirs': ({ file_id }) =>
+    harness.store.db.collection('files').updateOne({ file_id }, { $set: { user: new ObjectId() } }),
+  'left out of the chat': async ({ file_id }) => {
+    const chats = harness.store.db.collection('conversations');
+    const chat = await chats.findOne({}, { sort: { createdAt: -1 } });
+    await harness.client.expect(`/api/convos/${text(chat, 'conversationId')}/files/exclusion`, {
+      token: harness.owner.token,
+      body: { fileIds: [file_id], excluded: true },
+    });
+  },
+};
+
+const UNAVAILABLE = '{"type":"file_unavailable"}';
+
+for (const [name, remove] of Object.entries(GONE)) {
+  for (const when of ['this', 'an earlier'] as const) {
+    test(`web chat: a turn that waited ends when a file of ${when} message is ${name}`, async () => {
+      const current = begin();
+      const agent = await current.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
+      const file = await upload(agent);
+      const files: Json = { files: [file] };
+      let parent: Turn | undefined;
+      if (when === 'an earlier') {
+        current.script('main', { text: ['Seen'] });
+        parent = await ROUTES['web chat'](agent, undefined, files);
+      }
+      const before = harness.provider.attempts.length;
+      await harness.store.mark();
+      harness.mcp.clear();
+      current.script('main', { tools: [guarded] });
+      await APPROVED['web chat']({
+        agent,
+        stops: 1,
+        parent,
+        ...(!parent && { extra: files }),
+        waiting: () => remove(file),
+      });
+
+      assert.equal(harness.provider.attempts.length, before + 1, 'the model is not asked again');
+      assert.deepEqual(harness.mcp.toolCalls(), [], 'what was approved did not run');
+      assert.equal((await harness.store.fresh('transactions')).length, 2, 'one call was charged');
+      const reply = await harness.store.db
+        .collection('messages')
+        .findOne({ isCreatedByUser: false }, { sort: { createdAt: -1 } });
+      const parts = ((reply?.content ?? []) as Json[]).filter((part) => part != null);
+      assert.deepEqual(parts.at(-1), { type: 'error', error: UNAVAILABLE });
+      const call = at(parts[0], 'tool_call');
+      assert.match(text(call, 'output'), /^Blocked: /);
+      assert.equal(at(call, 'awaitingApproval'), undefined);
+      assert.equal(reply?.unfinished, false);
+
+      current.script('main', { text: ['Without it'] });
+      await ROUTES['web chat'](agent, {
+        conversation: text(reply, 'conversationId'),
+        id: text(reply, 'messageId'),
+      });
+      assert.equal(harness.provider.attempts.length, before + 2, 'the chat goes on');
+    });
+  }
+
+  for (const when of ['this', 'an earlier', 'an earlier web chat'] as const) {
+    test(`background responses: a turn that waited ends when a file of ${when} message is ${name}`, async () => {
+      const current = begin();
+      const agent = await current.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
+      const file = await upload(agent);
+      const input: Json = { input: naming(file.file_id) };
+      let parent: Turn | undefined;
+      if (when !== 'this') {
+        current.script('main', { text: ['Seen'] });
+        parent =
+          when === 'an earlier'
+            ? await ROUTES['background responses'](agent, undefined, input)
+            : await ROUTES['web chat'](agent, undefined, { files: [file] });
+      }
+      const before = harness.provider.attempts.length;
+      harness.mcp.clear();
+      current.script('main', { tools: [guarded] });
+      const body = ask('responses', agent, 'Go on', {
+        ...(!parent && input),
+        ...(parent && { previous_response_id: parent.id }),
+        store: true,
+        background: true,
+      });
+      const id = text((await remote.post('responses', body)).body, 'id');
+      const path = `/api/agents/responses/${id}/review`;
+      const { token } = harness.owner;
+      const pending = await asked(
+        async () => (await harness.client.send(path, { token })).body,
+        undefined,
+      );
+      await remove(file);
+      await harness.client.expect(path, { token, body: approval(pending) });
+      const { body: ended } = await remote.poll(id, over);
+
+      assert.equal(at(ended, 'status'), 'failed');
+      assert.equal(at(ended, 'error', 'code'), 'file_unavailable');
+      assert.doesNotMatch(JSON.stringify(at(ended, 'error')), new RegExp(`table|${file.file_id}`));
+      assert.equal(harness.provider.attempts.length, before + 1, 'the model is not asked again');
+      assert.deepEqual(harness.mcp.toolCalls(), [], 'what was approved did not run');
+
+      const messages = harness.store.db.collection('messages');
+      let reply = await messages.findOne({ messageId: id });
+      await harness.store.settled(async () => {
+        reply = await messages.findOne({ messageId: id });
+        return reply?.finish_reason === 'failed';
+      });
+      assert.deepEqual(reply?.content, [{ type: 'error', error: UNAVAILABLE }]);
+      assert.equal(reply?.unfinished, false);
+
+      current.script('main', { text: ['Without it'] });
+      await ROUTES['web chat'](agent, { conversation: text(reply, 'conversationId'), id });
+      assert.equal(harness.provider.attempts.length, before + 2, 'the chat goes on');
+    });
+  }
+}
+
+for (const route of ['web chat', 'background responses'] as const) {
+  for (const [name, remove] of Object.entries(GONE)) {
+    test(`${route}: a file that was ${name} before the turn began ends nothing`, async () => {
+      const current = begin();
+      const agent = await current.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
+      const file = await upload(agent);
+      current.script('main', { text: ['Seen'] });
+      const parent = await ROUTES['web chat'](agent, undefined, { files: [file] });
+      await remove(file);
+      const before = harness.provider.attempts.length;
+      current.script('main', { tools: [guarded] }, { text: ['Done'] });
+      await APPROVED[route]({ agent, stops: 1, parent });
+      assert.equal(harness.provider.attempts.length, before + 2, 'the model went on');
+      const reply = await harness.store.db
+        .collection('messages')
+        .findOne({ isCreatedByUser: false }, { sort: { createdAt: -1 } });
+      const parts = ((reply?.content ?? []) as Json[]).filter((part) => part != null);
+      assert.deepEqual(parts.at(-1), { type: 'text', text: 'Done' });
+    });
+  }
+}
+
 /** What people see of the file that a question names, wherever its chat can be read. */
 interface Views {
   /** For its owner, as stored. */

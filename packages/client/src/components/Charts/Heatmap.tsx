@@ -19,7 +19,7 @@ export interface HeatmapLabels {
   /** The axis label under every sixth hour. */
   tick: (hour: number) => string;
   /** "Tuesday at 14:00: 12 messages". */
-  cell: (day: string, hour: string, count: string) => string;
+  cell: (day: string, hour: string, formatted: string, count: number) => string;
   less: string;
   more: string;
 }
@@ -83,12 +83,9 @@ export const Heatmap: React.FC<{
   React.useEffect(() => {
     placed.current = ring != null;
   }, [ring]);
+  const count = focus ? (values[focus.day]?.[focus.hour] ?? 0) : 0;
   const caption = focus
-    ? labels.cell(
-        labels.days[focus.day],
-        labels.hour(focus.hour),
-        format(values[focus.day]?.[focus.hour] ?? 0),
-      )
+    ? labels.cell(labels.days[focus.day], labels.hour(focus.hour), format(count), count)
     : '';
 
   return (

@@ -268,6 +268,7 @@ export async function subscribe(
       'github.pull_request_review_comment.created',
       'github.check_suite.completed',
     ],
+    filters: { repositories: [REPO] },
     prompt: EVENT_PROMPT,
     actors: 'write',
     group: { by: 'event' },

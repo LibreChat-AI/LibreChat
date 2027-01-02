@@ -492,6 +492,7 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       graphMessages: (messages) => messages,
       pausedSkills: () => [],
       pausedContextMeta: () => undefined,
+      holdFiles: async () => undefined,
       keepAuthoredSkills: () => undefined,
       seedAggregator: () => undefined,
       composeResponse: (value) => value,
@@ -869,9 +870,9 @@ describe('what a Responses caller asks of the model', () => {
   });
 });
 
-describe('instructions that hold the time, with a stable context', () => {
+describe('instructions that hold the time', () => {
   const config = {
-    endpoints: { agents: { capabilities: [], promptCache: { stableContext: true } } },
+    endpoints: { agents: { capabilities: [] } },
   } as unknown as AppConfig;
   const days = ['2026-03-09', '2026-03-10'];
   const at = (day: string, time = '10:00:00') => Date.parse(`${day}T${time}.000Z`);

@@ -396,16 +396,22 @@ describe('EventPanelEditor', () => {
   it('waits for an explicit choice before saving a replacement for a removed connection', async () => {
     const user = userEvent.setup();
     const subscription = { ...existingSub, connectionRemoved: true };
+    const replacement = { ...githubConnection, kind: 'github_token' as const, id: 'conn-new' };
     service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [subscription] });
-    renderEditor({
+    const first = renderEditor({
       subscription,
-      connections: [{ ...githubConnection, kind: 'github_token', id: 'conn-new' }],
+      connections: [replacement],
     });
     expect(screen.queryByText('Listening for events')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_trigger_repo_all')).toBeInTheDocument();
     const save = screen.getByRole('button', { name: 'Save' });
     expect(save).toBeDisabled();
     await user.click(screen.getByText('Choose a connection'));
     await user.click(await screen.findByText(/acme-org/));
+    expect(screen.queryByText('com_ui_trigger_repo_all')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_trigger_repo_required')).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Repositories'), { target: { value: 'acme/web' } });
     await waitFor(() => expect(save).toBeEnabled());
     await user.click(save);
     await waitFor(() =>
@@ -413,10 +419,23 @@ describe('EventPanelEditor', () => {
         existingSub.id,
         expect.objectContaining({
           replacement: 'conn-new',
+          filters: { repositories: ['acme/web'] },
           expectedRevision: existingSub.revision,
         }),
       ),
     );
+    first.unmount();
+
+    const followed: Subscription = {
+      ...subscription,
+      madeBy: 'agent',
+      group: { by: 'item', only: true },
+    };
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [followed] });
+    renderEditor({ subscription: followed, connections: [replacement] });
+    await user.click(screen.getByText('Choose a connection'));
+    await user.click(await screen.findByText(/acme-org/));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
   });
 
   it('edits multi-event subscription losslessly, toggles Active, opens real Tool access/Test, expands, and deletes via AlertDialog', async () => {
@@ -722,7 +741,8 @@ describe('EventPanelEditor', () => {
     const createBtn = screen.getByRole('button', { name: 'Create' });
     expect(createBtn).toBeDisabled();
 
-    // Pick event from MultiSelect
+    // Pick repository and event
+    await user.type(screen.getByLabelText('Repositories'), 'acme/widgets');
     await user.click(screen.getByRole('combobox', { name: 'Start a run when' }));
     await user.click(
       await screen.findByRole('option', { name: 'A pull request review is submitted' }),
@@ -745,6 +765,7 @@ describe('EventPanelEditor', () => {
           connection: 'conn-gh',
           agentId: 'agent-1',
           events: ['github.pull_request_review.submitted'],
+          filters: { repositories: ['acme/widgets'] },
           prompt: 'Check every review.',
           window: { ms: 6000 },
           group: { by: 'item' },
@@ -914,6 +935,7 @@ describe('EventPanelEditor', () => {
       agentId: 'agent-1',
     });
     expect(second.jotaiStore.get(leaveGuardAtom)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Repositories'), { target: { value: 'acme/widgets' } });
     fireEvent.click(screen.getByRole('combobox', { name: 'Start a run when' }));
     fireEvent.click(screen.getByRole('option', { name: 'A pull request review is submitted' }));
     fireEvent.change(screen.getByLabelText('Instructions'), {

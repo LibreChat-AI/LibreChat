@@ -21,7 +21,6 @@ import { createHistoryContextNote } from './contextUpdates';
 import { partitionRequestAttachments } from './attachments';
 import { dropUnusableSummaryParts } from './compaction';
 import { filterPluginNotes } from './hooks/submission';
-import { isStableContextEnabled } from './promptCache';
 import { describeToolFiles } from '~/files/context';
 import { sentFileIds } from '~/files/encode/utils';
 import { readTextPolicy } from './policy';
@@ -107,7 +106,8 @@ export function renderHistoryNotes({
 }): Map<number, string> {
   const { messages, ledger } = history;
   const shown = [...indices].filter((i) => prompt[i] != null);
-  if (ledger?.setTokenCounts != null) {
+  /** The counts tell which earlier messages still fit, so a first message needs none. */
+  if (messages.length > 1 && ledger?.setTokenCounts != null) {
     const estimated: Record<number, number> = { ...counts };
     const preview =
       ledger.previewLines &&
@@ -178,17 +178,23 @@ export function createHistoryPrompt({
     prompt: number;
     recounted: boolean;
   };
-  memory: (prompt: PromptRow[]) => PromptRow[] | null;
+  /**
+   * The history for the memory step, without what only the model is told. Null when that step is
+   * off or can read the prompt itself. Call it after `complete`, which adds such text.
+   */
+  memory: (prompt: PromptRow[], active?: boolean) => PromptRow[] | null;
   /** Renders deferred context updates (and any late ledger) after retrieval; returns added tokens. */
   complete: (
     prompt: PromptRow[],
     counts: Record<number, number>,
     rag?: string,
     lateLedger?: HistoryLedger,
+    /** The files that `rag` was looked for in. */
+    ragFiles?: readonly string[],
   ) => number;
 } {
   const policy = readTextPolicy(req?.config);
-  const deferAll = ledger == null && isStableContextEnabled(req?.config);
+  const deferAll = ledger == null;
   const note = deferAll ? undefined : createHistoryContextNote({ req, messages, agents, ledger });
   const deferred = ledger?.deferredIndex;
   const deferredIndices = new Set<number>(deferred != null ? [deferred] : []);
@@ -250,8 +256,7 @@ export function createHistoryPrompt({
         droppedSummary ||
         droppedToolCalls ||
         context != null;
-      needsMemory ||=
-        hasFile || event.memoryCopy || context != null || isDeferred || hasSteerNotes(before);
+      needsMemory ||= hasFile || event.memoryCopy || context != null || hasSteerNotes(before);
 
       const db = positiveCount(Number(row.tokenCount));
       const recounted =
@@ -283,8 +288,8 @@ export function createHistoryPrompt({
         recounted,
       };
     },
-    memory(prompt) {
-      if (!needsMemory) return null;
+    memory(prompt, active = true) {
+      if (!active || !needsMemory) return null;
       return stripUnresolvedToolCallParts(
         prompt.map((message, i) => {
           if (copies[i] != null) return copies[i];
@@ -296,7 +301,7 @@ export function createHistoryPrompt({
         }),
       );
     },
-    complete(prompt, counts, rag, lateLedger) {
+    complete(prompt, counts, rag, lateLedger, ragFiles) {
       if (deferredIndices.size === 0) {
         return 0;
       }
@@ -308,7 +313,12 @@ export function createHistoryPrompt({
       if (activeNote == null) {
         return 0;
       }
-      activeLedger?.setRetrievedContext?.(rag);
+      /** Loaded messages name only those of their files that still exist. */
+      const earlier = resendFiles === false ? [] : messages.flatMap(({ files }) => files ?? []);
+      const readable = earlier.flatMap(({ file_id }) =>
+        file_id != null && !excludedFiles?.includes(file_id) ? [file_id] : [],
+      );
+      activeLedger?.setRetrievedContext?.(rag, ragFiles, readable.concat(ragFiles ?? []));
       const notes = renderHistoryNotes({
         req,
         messages,
@@ -321,6 +331,7 @@ export function createHistoryPrompt({
         encoding,
         countTokens,
       });
+      needsMemory ||= notes.size > 0;
       let total = 0;
       for (const [i, context] of notes) {
         const message = prompt[i];

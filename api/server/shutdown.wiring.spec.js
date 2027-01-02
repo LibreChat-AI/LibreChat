@@ -806,11 +806,24 @@ describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
     onApiRequire,
     requireRedisError,
     streams = { isRedis: true },
+    apiOverrides = {},
+    authService,
     clock = Date,
   }) {
     const events = [];
     const exportsObj = {};
     const moduleObj = { exports: exportsObj };
+    const apiModule = {
+      setupGracefulShutdown,
+      registerShutdownTask,
+      runFailureShutdown,
+      isShutdownInProgress,
+      ioredisClient: requireRedisError
+        ? { ping: async () => Promise.reject(requireRedisError) }
+        : { ping: async () => 'PONG' },
+      GenerationJobManager: streams,
+      ...apiOverrides,
+    };
 
     runInNewContext(
       readFileSync(startServerFile, 'utf8'),
@@ -868,6 +881,9 @@ describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
           if (toPosixPath(id).endsWith('server/services/Schedules')) {
             return { initializeScheduleEngine: async () => ({ runTick: async () => {} }) };
           }
+          if (toPosixPath(id).endsWith('server/services/AuthService') && authService) {
+            return authService;
+          }
           if (id === 'mongodb-memory-server') {
             return {
               MongoMemoryServer: {
@@ -896,19 +912,10 @@ describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
             return { stopMongo, createFolder: async () => 'librechat-e2e-mongo-test' };
           }
           if (id === '@librechat/api') {
-            return {
-              setupGracefulShutdown,
-              registerShutdownTask,
-              runFailureShutdown,
-              isShutdownInProgress,
-              ioredisClient: requireRedisError
-                ? { ping: async () => Promise.reject(requireRedisError) }
-                : { ping: async () => 'PONG' },
-              GenerationJobManager: streams,
-            };
+            return apiModule;
           }
           if (toPosixPath(id).endsWith('api/server/index.js')) {
-            onApiRequire?.(events);
+            onApiRequire?.(events, apiModule);
             return {};
           }
           throw new Error(`Unexpected require in test: ${id}`);
@@ -1117,6 +1124,35 @@ describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
       __resetShutdownStateForTests();
       process.removeAllListeners('SIGTERM');
       originalSigterm.forEach((l) => process.on('SIGTERM', l));
+    }
+  });
+
+  it('injects skipSessionCheck and setAuthTokens into createLocalRefreshHandler only under NODE_ENV=CI', async () => {
+    const setAuthTokens = jest.fn();
+    for (const [nodeEnv, expectInjected] of [
+      ['CI', true],
+      ['production', false],
+    ]) {
+      const baseCreate = jest.fn((deps) => deps);
+      const apiOverrides = { createLocalRefreshHandler: baseCreate };
+      let capturedDeps;
+      const { startServer } = loadE2eLauncher({
+        env: { NODE_ENV: nodeEnv },
+        apiOverrides,
+        authService: { setAuthTokens },
+        onApiRequire: (_events, loadedApi) => {
+          capturedDeps = loadedApi.createLocalRefreshHandler({ findSession: jest.fn() });
+        },
+      });
+      await startServer();
+      expect(baseCreate).toHaveBeenCalledTimes(1);
+      if (expectInjected) {
+        expect(capturedDeps).toMatchObject({ skipSessionCheck: true, setAuthTokens });
+      } else {
+        expect(capturedDeps).not.toHaveProperty('skipSessionCheck');
+        expect(capturedDeps).not.toHaveProperty('setAuthTokens');
+      }
+      __resetShutdownStateForTests();
     }
   });
 });

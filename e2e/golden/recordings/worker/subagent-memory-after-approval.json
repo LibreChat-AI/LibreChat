@@ -32,10 +32,11 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "guarded_mcp_plain": "<estimate>",
                 "subagent": "<estimate>"
@@ -275,13 +276,14 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokenCounts": {
                 "guarded_mcp_plain": "<estimate>"
               },
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "guarded_mcp_plain": "<estimate>",
                 "subagent": "<estimate>"
@@ -734,7 +736,7 @@
               "messageTokens": "<estimate>",
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokenCounts": {
                 "guarded_mcp_plain": "<estimate>",
                 "subagent": "<estimate>"
@@ -742,6 +744,7 @@
               "toolMessageTokens": "<estimate>",
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "guarded_mcp_plain": "<estimate>",
                 "subagent": "<estimate>"
@@ -940,10 +943,11 @@
                   "messageTokens": 0,
                   "summaryTokens": 0,
                   "systemMessageTokens": "<estimate>",
-                  "toolCount": 3,
+                  "toolCount": 4,
                   "toolMessageTokens": 0,
                   "toolSchemaTokens": "<estimate>",
                   "toolTokenCounts": {
+                    "call_tool": "<estimate>",
                     "check_background_task": "<estimate>",
                     "guarded_mcp_plain": "<estimate>",
                     "subagent": "<estimate>"
@@ -1018,7 +1022,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "guarded_mcp_plain", "subagent"],
+      "tools": ["call_tool", "check_background_task", "guarded_mcp_plain", "subagent"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -1058,7 +1062,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "guarded_mcp_plain", "subagent"],
+      "tools": ["call_tool", "check_background_task", "guarded_mcp_plain", "subagent"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -1138,7 +1142,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "guarded_mcp_plain", "subagent"],
+      "tools": ["call_tool", "check_background_task", "guarded_mcp_plain", "subagent"],
       "usage": {
         "input": 1103,
         "output": 103
@@ -1151,6 +1155,28 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
+        "contextAnchor": [
+          {
+            "key": "tool:mcp:plain",
+            "value": "{\"serverName\":\"plain\",\"tools\":[{\"name\":\"guarded_mcp_plain\",\"description\":\"Returns its value (guarded).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}]}"
+          },
+          {
+            "key": "memory",
+            "value": "Persistent memory is available across conversations within the current memory scope. Saved memories, if any, are shown below. No entries shown here does not mean memory is unavailable. Use memory tools only if provided; claim a memory was saved or deleted only after the action is confirmed.\n\n# Existing memory about the user:\n1. [2026-01-01]. They like green paint"
+          },
+          {
+            "key": "segment:model",
+            "value": "[\"openAI\",\"Golden\",\"golden-main\"]"
+          },
+          {
+            "key": "segment:agent",
+            "value": "<hash:1>"
+          },
+          {
+            "key": "segment:provider_tools",
+            "value": "[]"
+          }
+        ],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -1174,6 +1200,7 @@
     "keyRuns": [],
     "messages": [
       {
+        "contextUpdates": [],
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -1277,10 +1304,11 @@
               "messageTokens": 0,
               "summaryTokens": 0,
               "systemMessageTokens": "<estimate>",
-              "toolCount": 3,
+              "toolCount": 4,
               "toolMessageTokens": 0,
               "toolSchemaTokens": "<estimate>",
               "toolTokenCounts": {
+                "call_tool": "<estimate>",
                 "check_background_task": "<estimate>",
                 "guarded_mcp_plain": "<estimate>",
                 "subagent": "<estimate>"

@@ -617,12 +617,14 @@ describe('agentsEndpointSchema', () => {
     expect(agentsEndpointSchema.safeParse({ secrets: { maxPerAgent: 21 } }).success).toBe(false);
   });
 
-  it('parses the stable prompt context setting, off by default', () => {
-    expect(agentsEndpointSchema.parse({ promptCache: {} }).promptCache?.stableContext).toBe(false);
-    expect(
-      agentsEndpointSchema.parse({ promptCache: { stableContext: true } }).promptCache
-        ?.stableContext,
-    ).toBe(true);
+  it.each([true, false])('accepts the retired prompt cache setting (%s) without effect', (on) => {
+    const config = {
+      version: '1.3.19',
+      endpoints: { agents: { promptCache: { stableContext: on } } },
+    };
+    const parsed = configSchema.strict().safeParse(config);
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.endpoints?.agents).not.toHaveProperty('promptCache');
   });
 
   it('defaults and bounds Code API upload recovery controls', () => {

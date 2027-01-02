@@ -228,6 +228,10 @@ describe('the Conditions section in EventPanelEditor', () => {
     const add = within(editor).getByRole('button', { name: 'com_ui_events_condition_add' });
     expect(add).toBeDisabled();
 
+    await userEvent.type(
+      within(editor).getByLabelText('com_ui_events_filter_repositories'),
+      'acme/widgets',
+    );
     await pickEvent('com_ui_events_type_review');
     await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Fix it.');
     await userEvent.click(add);
@@ -254,6 +258,10 @@ describe('the Conditions section in EventPanelEditor', () => {
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     const editor = renderEditor();
     await openConditions(editor);
+    await userEvent.type(
+      within(editor).getByLabelText('com_ui_events_filter_repositories'),
+      'acme/widgets',
+    );
     await pickEvent('com_ui_events_type_review');
     await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Fix it.');
     await userEvent.click(
@@ -333,6 +341,10 @@ describe('the Conditions section in EventPanelEditor', () => {
     expect(
       within(editor).queryByRole('button', { name: 'com_ui_events_condition_add' }),
     ).not.toBeInTheDocument();
+    await userEvent.type(
+      within(editor).getByLabelText('com_ui_events_filter_repositories'),
+      'acme/widgets',
+    );
     await pickEvent('com_ui_events_type_review');
     await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Fix it.');
     await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));

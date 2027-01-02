@@ -181,8 +181,9 @@ test('an action function that a search finds runs, and one that is not in the li
   await ways['web chat'](agent);
 
   finished(1);
+  /** The list stays as it was: the found function runs without joining it. */
   const offered = provider.attempts.map(({ tools }) => tools.includes(listed));
-  assert.deepEqual(offered, [false, true, true]);
+  assert.deepEqual(offered, [false, false, false]);
   const [, ran, refused] = told('main');
   assert.match(ran, RAN);
   assert.match(refused, REFUSED);

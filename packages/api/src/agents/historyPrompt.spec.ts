@@ -56,6 +56,68 @@ describe('the copy of a history that memory learns from', () => {
     const { memory } = await build(answer(steer));
     expect(memory).toBeNull();
   });
+
+  it('is made only once something is added to a message, and only for a step that is on', () => {
+    const told = (sent: string) => {
+      const row: Row = {
+        ...words,
+        role: 'user',
+        isCreatedByUser: true,
+        messageId: 'm1',
+        createdAt: sent,
+      };
+      const history = createHistoryPrompt({
+        req: { conversationCreatedAt: '2026-03-09T10:00:00.000Z', body: { timezone: 'UTC' } },
+        agents: [{ dynamicToolContextMap: { web_search: 'Started on 2026-03-09' } }],
+        messages: [row],
+        encoding: 'o200k_base',
+        countTokens: () => 5,
+      });
+      const prompt = [history.format(row, 0).message];
+      history.complete(prompt, { 0: 5 });
+      return { prompt, on: history.memory(prompt), off: history.memory(prompt, false) };
+    };
+    expect(told('2026-03-09T11:00:00.000Z').on).toBeNull();
+    const later = told('2026-03-10T11:00:00.000Z');
+    expect(later.prompt[0].content).toContain('Current date changed to');
+    expect(later.on?.[0].content).toBe(words.text);
+    expect(later.off).toBeNull();
+  });
+});
+
+describe('the estimate of which earlier messages still fit', () => {
+  it.each([
+    [1, 0],
+    [2, 1],
+  ])('with %i messages is made %i times', (length, times) => {
+    const messages = Array.from(
+      { length },
+      (_, i): Row => ({
+        ...words,
+        role: 'user',
+        messageId: `m${i}`,
+        isCreatedByUser: true,
+      }),
+    );
+    const setTokenCounts = jest.fn();
+    const ledger = {
+      segment: { carrier: -1, visibleFrom: 0 },
+      lines: () => ['A new tool.'],
+      previewLines: () => ['A new tool.'],
+      setTokenCounts,
+    };
+    const history = createHistoryPrompt({
+      req: {},
+      agents: [],
+      messages,
+      encoding: 'o200k_base',
+      countTokens: () => 5,
+    });
+    const prompt = messages.map((row, i) => history.format(row, i).message);
+    history.complete(prompt, {}, undefined, ledger);
+    expect(setTokenCounts).toHaveBeenCalledTimes(times);
+    expect(prompt[length - 1].content).toContain('A new tool.');
+  });
 });
 
 const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,abc' } };

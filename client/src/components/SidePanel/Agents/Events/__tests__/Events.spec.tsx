@@ -195,6 +195,10 @@ describe('event subscription editor invariants', () => {
     const save = within(editor).getByRole('button', { name: 'com_ui_create' });
     expect(save).toBeDisabled();
 
+    await userEvent.type(
+      within(editor).getByLabelText('com_ui_events_filter_repositories'),
+      'acme/widgets',
+    );
     await pickEvent('com_ui_events_type_checks');
     await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Fix the build.');
     await openConditions(editor);
@@ -212,7 +216,7 @@ describe('event subscription editor invariants', () => {
         prompt: 'Fix the build.',
         actors: 'write',
         bots: false,
-        filters: { branches: ['main', 'release'] },
+        filters: { repositories: ['acme/widgets'], branches: ['main', 'release'] },
         watch: false,
       }),
     );
@@ -232,6 +236,10 @@ describe('event subscription editor invariants', () => {
       }) as RunGrantView;
     const box = (tool: string) => screen.findByRole('checkbox', { name: tool });
     const fill = async (editor: HTMLElement) => {
+      await userEvent.type(
+        within(editor).getByLabelText('com_ui_events_filter_repositories'),
+        'acme/widgets',
+      );
       await pickEvent('com_ui_events_type_checks');
       await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Fix it.');
     };
@@ -385,6 +393,10 @@ describe('event subscription editor invariants', () => {
       }),
     );
     const editor = renderEditor();
+    await userEvent.type(
+      within(editor).getByLabelText('com_ui_events_filter_repositories'),
+      'acme/widgets',
+    );
     await pickEvent('com_ui_events_type_review');
     await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
     await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
@@ -416,6 +428,10 @@ describe('event subscription editor invariants', () => {
       service.listProjects.mockResolvedValue({ projects: [project], nextCursor: null });
       service.createAgentEventSubscription.mockResolvedValue(subscription);
       const editor = renderEditor({ connections: [supported] });
+      await userEvent.type(
+        within(editor).getByLabelText('com_ui_events_filter_repositories'),
+        'acme/widgets',
+      );
       await userEvent.click(within(editor).getByRole('combobox', { name: 'com_ui_project' }));
       await userEvent.click(await screen.findByRole('option', { name: project.name }));
       await pickEvent('com_ui_events_type_review');
@@ -465,6 +481,10 @@ describe('event subscription editor invariants', () => {
       await userEvent.click(
         within(group).getByRole('checkbox', { name: 'com_ui_events_group_only' }),
       );
+      await userEvent.type(
+        within(editor).getByLabelText('com_ui_events_filter_repositories'),
+        'acme/widgets',
+      );
       await pickEvent('com_ui_events_type_review');
       await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
       await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
@@ -489,6 +509,10 @@ describe('event subscription editor invariants', () => {
     it('validates gather window decimals and bounds before allowing save', async () => {
       service.createAgentEventSubscription.mockResolvedValue(subscription);
       const editor = renderEditor();
+      await userEvent.type(
+        within(editor).getByLabelText('com_ui_events_filter_repositories'),
+        'acme/widgets',
+      );
       await pickEvent('com_ui_events_type_review');
       await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
       await openDelivery(editor);
@@ -554,6 +578,10 @@ describe('event subscription editor invariants', () => {
 
     it('refuses disallowed text placeholders and allows safe ones', async () => {
       const editor = renderEditor({ placeholders: true });
+      await userEvent.type(
+        within(editor).getByLabelText('com_ui_events_filter_repositories'),
+        'acme/widgets',
+      );
       await pickEvent('com_ui_events_type_review');
       const prompt = within(editor).getByLabelText('com_ui_events_prompt');
       fireEvent.change(prompt, { target: { value: 'Read {{ title }} and {{body}} on {{repo}}.' } });

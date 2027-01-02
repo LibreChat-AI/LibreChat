@@ -458,6 +458,38 @@ it('rejects user-submitted assistant-shaped replies in source lookup and every f
       responseId: mapping.responseId,
       messageId: mapping.messageId,
     });
+    // Ambiguous runs for one externalMessageKey or expired messages must return null.
+    await mongoose.models.ChannelRun.create({
+      ...delivered,
+      runId: 'duplicate-run',
+      sequence: 2,
+      admission: { ...delivered.admission, eventId: 'event-2' },
+    });
+    expect(await storage.readReplySource(actor, mapping.externalMessageKey)).toBeNull();
+    await mongoose.models.ChannelRun.deleteOne({ runId: 'duplicate-run' });
+    await mongoose.models.Message.updateOne(
+      { messageId: mapping.messageId, user: userId },
+      {
+        $set: {
+          langfuseRunId: 'lf-run',
+          langfuseCentralTraceExportEnabled: true,
+          langfuseSampled: true,
+          langfuseDestinationIds: ['dest-1'],
+          expiredAt: new Date(Date.now() - 1000),
+        },
+      },
+    );
+    expect(await storage.readReplySource(actor, mapping.externalMessageKey)).toBeNull();
+    await mongoose.models.Message.updateOne(
+      { messageId: mapping.messageId, user: userId },
+      { $set: { expiredAt: null } },
+    );
+    expect(await storage.readReplySource(actor, mapping.externalMessageKey)).toMatchObject({
+      langfuseRunId: 'lf-run',
+      centralTraceExportEnabled: true,
+      sampled: true,
+      destinationIds: ['dest-1'],
+    });
     await persist();
     await mongoose.models.Message.updateOne(
       { messageId: mapping.messageId, user: userId },

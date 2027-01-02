@@ -4,7 +4,9 @@ import type { NextFunction, Request, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import type { StoredTwoFactorAccount, TokenIssuance } from './twoFactor';
 import type { CloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
+import type { OpenIDSessionBinding } from './openid/reuseCredential';
 import type { ServerRequest } from '~/types/http';
+import { matchesOpenIDSessionOwner, verifyOpenIDReuseMarker } from './openid/reuseCredential';
 import { isTokenRetired, isTwoFactorEnrollmentRequired } from './twoFactor';
 import { clearEnrollmentViewer, isAnonymousViewer } from './gates';
 import { tenantContextMiddleware } from '~/middleware/tenant';
@@ -29,7 +31,7 @@ type ShareUser = Pick<
 type ShareRequest = Request & {
   user?: ShareUser;
   authStrategy?: string;
-  session?: { openidTokens?: { refreshToken?: string } };
+  session?: { openidTokens?: OpenIDSessionBinding };
 };
 type VerifiedUser = TokenIssuance & { userId: string };
 
@@ -96,11 +98,27 @@ export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {
     ) {
       return null;
     }
-    const sessionRefreshToken = req.session?.openidTokens?.refreshToken;
-    if (!parsed.refreshToken || parsed.refreshToken !== sessionRefreshToken) {
+    const refreshToken = parsed.refreshToken;
+    const sessionTokens = req.session?.openidTokens;
+    if (!refreshToken || !sessionTokens) {
       return null;
     }
-    return verifySignedUser(parsed.openid_user_id);
+    const marker = verifyOpenIDReuseMarker(
+      parsed.openid_user_id,
+      process.env.JWT_REFRESH_SECRET,
+      refreshToken,
+    );
+    if (
+      marker.status === 'invalid' ||
+      !matchesOpenIDSessionOwner(sessionTokens, refreshToken, marker.userId)
+    ) {
+      return null;
+    }
+    return {
+      userId: marker.userId,
+      issuedAt: marker.issuedAt,
+      issuedAtMs: marker.issuedAtMs,
+    };
   };
 
   const clearCookies = (res: Response, user: ShareUser): void => {
