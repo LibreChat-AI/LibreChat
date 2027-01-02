@@ -86,7 +86,8 @@ test.describe('connected accounts', () => {
     const row = await openConnectedAccounts(page);
 
     await expect(row.getByRole('status')).toHaveText('mona-lane');
-    await row.getByRole('button', { name: 'Disconnect GitHub' }).click();
+    await row.getByRole('button', { name: 'Manage mona-lane' }).click();
+    await page.getByRole('button', { name: 'Disconnect GitHub' }).click();
     const confirm = page.getByRole('dialog', { name: 'Disconnect GitHub?' });
     await expect(confirm).toBeVisible();
     await confirm.getByRole('button', { name: 'Disconnect', exact: true }).click();
@@ -107,7 +108,8 @@ test.describe('connected accounts', () => {
     );
     const row = await openConnectedAccounts(page);
 
-    const trigger = row.getByRole('button', { name: 'Disconnect GitHub' });
+    await row.getByRole('button', { name: 'Manage mona-lane' }).click();
+    const trigger = page.getByRole('button', { name: 'Disconnect GitHub' });
     await trigger.click();
     const confirm = page.getByRole('dialog', { name: 'Disconnect GitHub?' });
     await confirm.getByRole('button', { name: 'Disconnect', exact: true }).click();
@@ -117,6 +119,7 @@ test.describe('connected accounts', () => {
     await confirm.getByRole('button', { name: 'Cancel' }).click();
     await expect(confirm).toBeHidden();
     await expect(trigger).toBeFocused();
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(row.getByRole('status')).toHaveText('mona-lane');
   });
 
@@ -134,7 +137,7 @@ test.describe('connected accounts', () => {
     await retry.click();
 
     await expect(row.getByRole('status')).toHaveText('mona-lane');
-    await expect(row.getByRole('button', { name: 'Disconnect GitHub' })).toBeFocused();
+    await expect(row.getByRole('button', { name: 'Manage mona-lane' })).toBeFocused();
   });
 
   test('a connect request the server rejects explains the failure in the row @scenario:connected-accounts-connect-failed', async ({
