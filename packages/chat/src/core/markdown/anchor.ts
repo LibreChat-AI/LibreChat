@@ -14,6 +14,23 @@ const NATIVELY_FOCUSABLE =
   'a[href], area[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]';
 const ANSWER_SCOPE = '[data-fold-column], [data-testid="message-body"], .message-render';
 const MIN_CLEARANCE = 16;
+const JUMP_SETTLE_MS = 700;
+const activeJumps = new WeakMap<HTMLElement, { from: number; clear: () => void }>();
+
+function stopActiveJump(container: HTMLElement): void {
+  const active = activeJumps.get(container);
+  if (!active) {
+    return;
+  }
+  active.clear();
+  const top = container.scrollTop;
+  container.scrollTop = top;
+  container.dispatchEvent(
+    new CustomEvent<AnchorJumpDetail>(ANCHOR_JUMP, {
+      detail: { from: active.from, top, smooth: false },
+    }),
+  );
+}
 
 const prefersReducedMotion = (): boolean =>
   typeof window !== 'undefined' &&
@@ -237,6 +254,7 @@ function scrollToTarget(target: HTMLElement): void {
       targetRect.top >= containerRect.top + clearance &&
       targetRect.bottom <= containerRect.bottom
     ) {
+      stopActiveJump(container);
       return;
     }
     const offset = Math.max(clearance, (container.clientHeight - targetRect.height) / 2);
@@ -245,11 +263,26 @@ function scrollToTarget(target: HTMLElement): void {
     const top = Math.max(0, Math.min(raw, max));
     const from = container.scrollTop;
     if (Math.abs(from - top) < 1) {
+      stopActiveJump(container);
       return;
     }
     const smooth = !reduced && typeof container.scrollTo === 'function';
     const detail: AnchorJumpDetail = { from, top, smooth };
+    activeJumps.get(container)?.clear();
     if (smooth) {
+      const onEnd = () => {
+        if (container.scrollTop !== from) {
+          clear();
+        }
+      };
+      const clear = () => {
+        clearTimeout(timer);
+        container.removeEventListener('scrollend', onEnd);
+        activeJumps.delete(container);
+      };
+      const timer = setTimeout(clear, JUMP_SETTLE_MS);
+      container.addEventListener('scrollend', onEnd);
+      activeJumps.set(container, { from, clear });
       container.dispatchEvent(new CustomEvent<AnchorJumpDetail>(ANCHOR_JUMP, { detail }));
       container.scrollTo({ top, behavior: 'smooth' });
     } else {

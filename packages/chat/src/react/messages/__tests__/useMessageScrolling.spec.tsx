@@ -5,7 +5,7 @@ import { createContext, useContext } from 'react';
 import { Provider, createStore } from 'jotai';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
+import type { ReactNode, SetStateAction } from 'react';
 import type { MessageScrollingInput } from '../useMessageScrolling';
 
 type MockScrollToBottom = jest.Mock & {
@@ -1548,6 +1548,142 @@ describe('useMessageScrolling resize reconciliation', () => {
 
       grow(scrollable, 1200);
       expect(scrollable.scrollTop).toBe(1000);
+    });
+
+    it('clears a late abort flag on a zero-delta follow scroll so a post-answer footer stays in view', () => {
+      let abortScroll = false;
+      const setAbortScroll = jest.fn((next: SetStateAction<boolean>) => {
+        abortScroll = typeof next === 'function' ? next(abortScroll) : next;
+      });
+      const renderTree = (isSubmitting: boolean, msg = message) => (
+        <ScrollingInputsContext.Provider
+          value={createContextValue({ isSubmitting, abortScroll, setAbortScroll })}
+        >
+          <ScrollingHarness messagesTree={[msg]} />
+        </ScrollingInputsContext.Provider>
+      );
+
+      const view = render(renderTree(true));
+      const scrollable = screen.getByTestId('scrollable');
+      mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+      grow(scrollable, 1020);
+      expect(scrollable.scrollTop).toBe(820);
+
+      /* Reader wheels down at the end, then useMessageProcess's 500ms trailing throttle raises abortScroll. */
+      fireEvent.wheel(scrollable, { deltaY: 120 });
+      abortScroll = true;
+      view.rerender(renderTree(true));
+
+      /* Follow writes scrollTop and lastScrollTopRef; its browser scroll event has zero delta. */
+      grow(scrollable, 1060);
+      expect(scrollable.scrollTop).toBe(860);
+      fireEvent.scroll(scrollable);
+      view.rerender(renderTree(true));
+
+      /* Answer ends and a footer/notice grows the thread: end must stay in view. */
+      view.rerender(renderTree(false, { ...message, unfinished: true }));
+      grow(scrollable, 1124);
+      expect(scrollable.scrollTop).toBe(924);
+    });
+
+    it('stays detached when a zero-delta scroll event fires after an upward instant jump', () => {
+      const originalMatchMedia = window.matchMedia;
+      window.matchMedia = jest.fn().mockReturnValue({ matches: true }) as typeof window.matchMedia;
+      try {
+        renderScrolling({
+          children: (
+            <div className="markdown">
+              <h2 id="nearby-heading">Nearby</h2>
+              <a href="#nearby-heading" data-testid="jump-nearby">
+                Nearby
+              </a>
+            </div>
+          ),
+        });
+        const scrollable = screen.getByTestId('scrollable');
+        mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+        setRect(document.getElementById('nearby-heading') as HTMLElement, {
+          top: -12,
+          bottom: 12,
+          height: 24,
+        });
+
+        act(() => {
+          jumpToAnchor(screen.getByTestId('jump-nearby') as HTMLAnchorElement, '#nearby-heading');
+        });
+        expect(scrollable.scrollTop).toBe(700);
+
+        fireEvent.scroll(scrollable);
+        grow(scrollable, 1200);
+        expect(scrollable.scrollTop).toBe(700);
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it('stops a running smooth anchor jump when a second click targets an element already in view', () => {
+      renderScrolling({
+        children: (
+          <div className="markdown">
+            <h2 id="top-heading">Top</h2>
+            <h2 id="mid-heading">Mid</h2>
+            <a href="#top-heading" data-testid="jump-top">
+              Top
+            </a>
+            <a href="#mid-heading" data-testid="jump-mid">
+              Mid
+            </a>
+          </div>
+        ),
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      mountScrollable(scrollable, { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+      let smoothCancelled = false;
+      let currentTop = 800;
+      let runningTarget: number | null = null;
+      Object.defineProperty(scrollable, 'scrollTop', {
+        configurable: true,
+        get: () => currentTop,
+        set: (value: number) => {
+          currentTop = value;
+          if (runningTarget != null) {
+            smoothCancelled = true;
+            runningTarget = null;
+          }
+        },
+      });
+      scrollable.scrollTo = ((options?: ScrollToOptions | number) => {
+        runningTarget = typeof options === 'number' ? 0 : (options?.top ?? 0);
+      }) as typeof scrollable.scrollTo;
+
+      setRect(document.getElementById('top-heading') as HTMLElement, {
+        top: -800,
+        bottom: -776,
+        height: 24,
+      });
+      act(() => {
+        jumpToAnchor(screen.getByTestId('jump-top') as HTMLAnchorElement, '#top-heading');
+      });
+
+      currentTop = 300;
+      setRect(document.getElementById('mid-heading') as HTMLElement, {
+        top: 60,
+        bottom: 84,
+        height: 24,
+      });
+      act(() => {
+        jumpToAnchor(screen.getByTestId('jump-mid') as HTMLAnchorElement, '#mid-heading');
+      });
+
+      if (!smoothCancelled && runningTarget != null) {
+        currentTop = runningTarget;
+        fireEvent.scroll(scrollable);
+        fireEvent(scrollable, new Event('scrollend'));
+      }
+      expect(scrollable.scrollTop).toBe(300);
+
+      grow(scrollable, 1200);
+      expect(scrollable.scrollTop).toBe(300);
     });
   });
 });

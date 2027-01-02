@@ -286,7 +286,7 @@ export default function useMessageScrolling({
      *  up and away from the stream, is swallowed: a single PageUp reads as an
      *  arrival and leaves the thread riding the answer. Take this one as the
      *  baseline and judge direction from the next. */
-    if (previousTop < 0 || top === previousTop) {
+    if (previousTop < 0) {
       return;
     }
 
@@ -305,7 +305,7 @@ export default function useMessageScrolling({
         fingerRef.current == null
           ? distance <= attachThreshold
           : Math.min(distance, drawn - top - scrollEl.clientHeight) <= touchThreshold;
-      if (arrived) {
+      if (arrived && (top > previousTop || isStuckRef.current)) {
         isStuckRef.current = true;
         if (fingerRef.current) {
           fingerRef.current.up = false;
