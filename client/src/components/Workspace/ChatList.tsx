@@ -7,9 +7,10 @@ import type { ReactNode } from 'react';
 import type { ChatTab, ChatSort } from '~/components/Conversations/chatFilters';
 import type { GridMeasurements } from '~/components/ui/VirtualGrid';
 import type { TranslationKeys } from '~/hooks';
-import { formatProjectRelativeDate, resolveProjectTimestamp } from '~/components/Projects/format';
 import { runningChats, waitingChats, besideChats } from '~/components/Conversations/running';
+import { resolveProjectTimestamp } from '~/components/Projects/format';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
+import { formatChatDate } from '~/components/Conversations/date';
 import { useRelativeClock } from '~/components/Projects/clock';
 import { useKeptFailure } from '~/hooks/useLoadFailure';
 import { useRefresh } from '~/components/ui/Refresh';
@@ -259,7 +260,7 @@ function ChatList({
               isWorking={besideIds.has(convo.conversationId ?? '')}
               isWaiting={waitingIds.has(convo.conversationId ?? '')}
               date={
-                formatProjectRelativeDate(timestamps[index], {
+                formatChatDate(timestamps[index], {
                   locale,
                   now,
                   justNowLabel: localize('com_ui_just_now'),
