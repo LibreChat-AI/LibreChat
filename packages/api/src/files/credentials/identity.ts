@@ -46,6 +46,8 @@ const DAY_MS = 86_400_000;
 const EXPIRY_WARNING_MS = 30 * DAY_MS;
 const MAX_FILE_BYTES = 64 * 1024;
 const MAX_NAME_LENGTH = 120;
+/** Control characters (C0 and C1, including U+0085), Unicode line breaks, and bidi marks. */
+const UNSEEN = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
 /** A file this fresh may change again without its size or time showing it, so it is read again. */
 const SETTLE_MS = 2_000;
 
@@ -57,13 +59,23 @@ interface CertificateLabel {
 
 interface LoadedIdentity {
   identity: SigningIdentity;
-  /** The certificate in the signing chain with the earliest `notAfter`. */
+  /** The certificate in the active signing chain with the earliest `notAfter`. */
   expiring: CertificateLabel;
 }
 
 interface IdentityFailure {
   code: IdentityProblem;
   certificate?: CertificateLabel;
+}
+
+interface ChainNode {
+  certificate: X509Certificate;
+  label: CertificateLabel;
+  validFrom: number;
+  validTo: number;
+  spki: string;
+  selfSigned: boolean;
+  valid: boolean;
 }
 
 const CURVES: Record<string, SigningAlgorithm | undefined> = {
@@ -96,25 +108,19 @@ function attempt<T>(code: IdentityProblem, read: () => T): T {
 }
 
 function sanitizeName(value: string): string | undefined {
-  let clean = '';
-  let spaced = false;
-  for (const char of value) {
-    const code = char.charCodeAt(0);
-    if (code < 0x20 || code === 0x7f) {
-      if (!spaced) {
-        clean += ' ';
-        spaced = true;
-      }
-      continue;
-    }
-    clean += char;
-    spaced = false;
-  }
-  clean = clean.trim();
+  const clean = value.replace(UNSEEN, ' ').replace(/\s+/g, ' ').trim();
   if (!clean) {
     return undefined;
   }
-  return clean.length > MAX_NAME_LENGTH ? `${clean.slice(0, MAX_NAME_LENGTH - 3)}...` : clean;
+  if (clean.length <= MAX_NAME_LENGTH) {
+    return clean;
+  }
+  let end = MAX_NAME_LENGTH - 3;
+  const last = clean.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return `${clean.slice(0, end).trimEnd()}...`;
 }
 
 function certificateName(certificate: X509Certificate): string | undefined {
@@ -168,20 +174,21 @@ function isIssuedBy(certificate: X509Certificate, issuer: X509Certificate): bool
   return certificate.checkIssued(issuer) && verifySignature(certificate, issuer);
 }
 
-function isSelfSignedRoot(certificate: X509Certificate): boolean {
-  return certificate.ca && isIssuedBy(certificate, certificate);
+/** Recognises a root by being self-signed rather than by Basic Constraints, covering v1 roots. */
+function isSelfSigned(certificate: X509Certificate): boolean {
+  return isIssuedBy(certificate, certificate);
 }
 
-/**
- * Walks from the signing certificate (place 1) up through its issuers in the file, regardless of
- * their order. Stops before any self-signed root, because readers anchor against their own trust
- * store and an expired root in the file must not stop signing. Exact duplicates and unrelated
- * certificates outside the signing chain are ignored.
- */
-function collectChain(
-  certificates: X509Certificate[],
-): { certificate: X509Certificate; label: CertificateLabel }[] {
-  const unique: { certificate: X509Certificate; place: number }[] = [];
+function parseTime(value: string): number {
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) {
+    throw new IdentityError('invalid_certificate');
+  }
+  return time;
+}
+
+function buildNodes(certificates: X509Certificate[], now: number): ChainNode[] {
+  const nodes: ChainNode[] = [];
   const fingerprints = new Set<string>();
   for (let i = 0; i < certificates.length; i++) {
     const certificate = certificates[i];
@@ -190,48 +197,185 @@ function collectChain(
       continue;
     }
     fingerprints.add(fingerprint);
-    unique.push({ certificate, place: i + 1 });
-  }
-
-  const leaf = unique[0].certificate;
-  const chain = [{ certificate: leaf, label: { place: 1, name: certificateName(leaf) } }];
-  if (isSelfSignedRoot(leaf)) {
-    return chain;
-  }
-
-  const visited = new Set<number>([0]);
-  let current = leaf;
-  while (true) {
-    const candidates: number[] = [];
-    for (let i = 1; i < unique.length; i++) {
-      if (!visited.has(i) && isIssuedBy(current, unique[i].certificate)) {
-        candidates.push(i);
-      }
-    }
-    if (
-      candidates.length === 0 ||
-      candidates.some((i) => isSelfSignedRoot(unique[i].certificate))
-    ) {
-      break;
-    }
-    const nextIndex = candidates[0];
-    visited.add(nextIndex);
-    const next = unique[nextIndex];
-    current = next.certificate;
-    chain.push({
-      certificate: current,
-      label: { place: next.place, name: certificateName(current) },
+    const validFrom = parseTime(certificate.validFrom);
+    const validTo = parseTime(certificate.validTo);
+    nodes.push({
+      certificate,
+      label: { place: i + 1, name: certificateName(certificate) },
+      validFrom,
+      validTo,
+      spki: certificate.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+      selfSigned: isSelfSigned(certificate),
+      valid: validFrom <= now && now < validTo,
     });
   }
-  return chain;
+  return nodes;
 }
 
-function parseTime(certificate: X509Certificate, field: 'validFromDate' | 'validToDate'): number {
-  const time = certificate[field].getTime();
-  if (!Number.isFinite(time)) {
-    throw new IdentityError('invalid_certificate');
+/**
+ * Searches every issuer path from the signing certificate (place 1) upward in bounded O(M^2) time
+ * via widest-path Dijkstra. Prefers the valid path that stays valid longest and stops before any
+ * self-signed root (including v1 roots without Basic Constraints). Exact duplicates and unrelated
+ * certificates outside the signing chain are ignored. Throws only when no valid path exists,
+ * naming the certificate blocking the best valid prefix.
+ */
+function resolveChain(
+  certificates: X509Certificate[],
+  now: number,
+): { notAfter: number; expiring: CertificateLabel } {
+  const nodes = buildNodes(certificates, now);
+  const leaf = nodes[0];
+  if (leaf.validFrom > now) {
+    throw new IdentityError('not_yet_valid', leaf.label);
   }
-  return time;
+  if (leaf.validTo <= now) {
+    throw new IdentityError('expired', leaf.label);
+  }
+  if (leaf.selfSigned) {
+    return { notAfter: leaf.validTo, expiring: leaf.label };
+  }
+
+  const issuerCache = new Map<number, number[]>();
+  const issuersOf = (index: number): number[] => {
+    const cached = issuerCache.get(index);
+    if (cached) {
+      return cached;
+    }
+    const child = nodes[index].certificate;
+    const verifiedByKey = new Map<string, boolean>();
+    const matches: number[] = [];
+    for (let i = 1; i < nodes.length; i++) {
+      if (i === index) {
+        continue;
+      }
+      const candidate = nodes[i];
+      if (!child.checkIssued(candidate.certificate)) {
+        continue;
+      }
+      let ok = verifiedByKey.get(candidate.spki);
+      if (ok === undefined) {
+        ok = verifySignature(child, candidate.certificate);
+        verifiedByKey.set(candidate.spki, ok);
+      }
+      if (ok) {
+        matches.push(i);
+      }
+    }
+    issuerCache.set(index, matches);
+    return matches;
+  };
+
+  const isTerminal = (index: number): boolean => {
+    const next = issuersOf(index);
+    return next.length === 0 || next.some((i) => nodes[i].selfSigned);
+  };
+
+  const bestNotAfter = new Array<number>(nodes.length).fill(-1);
+  const bestExpiring = new Array<CertificateLabel | undefined>(nodes.length);
+  const bestDepth = new Array<number>(nodes.length).fill(-1);
+  bestNotAfter[0] = leaf.validTo;
+  bestExpiring[0] = leaf.label;
+  bestDepth[0] = 0;
+
+  const settled = new Set<number>();
+  while (settled.size < nodes.length) {
+    let current = -1;
+    for (let i = 0; i < nodes.length; i++) {
+      if (settled.has(i) || bestNotAfter[i] < 0) {
+        continue;
+      }
+      if (
+        current === -1 ||
+        bestNotAfter[i] > bestNotAfter[current] ||
+        (bestNotAfter[i] === bestNotAfter[current] &&
+          nodes[i].label.place < nodes[current].label.place)
+      ) {
+        current = i;
+      }
+    }
+    if (current === -1) {
+      break;
+    }
+    settled.add(current);
+    const currentExpiring = bestExpiring[current] ?? leaf.label;
+    if (isTerminal(current)) {
+      return { notAfter: bestNotAfter[current], expiring: currentExpiring };
+    }
+    for (const next of issuersOf(current)) {
+      if (!nodes[next].valid || nodes[next].selfSigned || settled.has(next)) {
+        continue;
+      }
+      const nextNotAfter = Math.min(bestNotAfter[current], nodes[next].validTo);
+      const nextDepth = bestDepth[current] + 1;
+      if (
+        nextNotAfter > bestNotAfter[next] ||
+        (nextNotAfter === bestNotAfter[next] && nextDepth < bestDepth[next])
+      ) {
+        bestNotAfter[next] = nextNotAfter;
+        bestExpiring[next] =
+          nodes[next].validTo < bestNotAfter[current] ? nodes[next].label : currentExpiring;
+        bestDepth[next] = nextDepth;
+      }
+    }
+  }
+
+  /* If leaf can still reach a closed cycle of valid intermediates, take its earliest expiry. */
+  const alive = new Set(settled);
+  let pruned = true;
+  while (pruned) {
+    pruned = false;
+    for (const index of alive) {
+      if (!issuersOf(index).some((i) => alive.has(i))) {
+        alive.delete(index);
+        pruned = true;
+      }
+    }
+  }
+  if (alive.has(0)) {
+    let notAfter = leaf.validTo;
+    let expiring = leaf.label;
+    for (const index of alive) {
+      if (nodes[index].validTo < notAfter) {
+        notAfter = nodes[index].validTo;
+        expiring = nodes[index].label;
+      }
+    }
+    return { notAfter, expiring };
+  }
+
+  const reached = [...settled];
+  const deadEnds = reached.filter(
+    (index) => !issuersOf(index).some((i) => nodes[i].valid && !nodes[i].selfSigned),
+  );
+  const sources = deadEnds.length > 0 ? deadEnds : reached;
+
+  let blocker: { node: ChainNode; depth: number; gap: number } | undefined;
+  for (const source of sources) {
+    const depth = bestDepth[source];
+    for (const target of issuersOf(source)) {
+      const node = nodes[target];
+      if (node.valid || node.selfSigned) {
+        continue;
+      }
+      const gap = node.validFrom > now ? node.validFrom - now : now - node.validTo;
+      if (
+        !blocker ||
+        depth > blocker.depth ||
+        (depth === blocker.depth &&
+          (gap < blocker.gap ||
+            (gap === blocker.gap && node.label.place < blocker.node.label.place)))
+      ) {
+        blocker = { node, depth, gap };
+      }
+    }
+  }
+  if (blocker) {
+    throw new IdentityError(
+      blocker.node.validFrom > now ? 'not_yet_valid' : 'expired',
+      blocker.node.label,
+    );
+  }
+  throw new IdentityError('expired', leaf.label);
 }
 
 function resolveAlgorithm(key: KeyObject): SigningAlgorithm {
@@ -262,22 +406,7 @@ function parseIdentity(key: string, chain: string, now: number): LoadedIdentity 
   if (!certificates[0].checkPrivateKey(privateKey)) {
     throw new IdentityError('mismatch');
   }
-  const entries = collectChain(certificates);
-  let notAfter = Infinity;
-  let expiring = entries[0].label;
-  for (const { certificate, label } of entries) {
-    if (parseTime(certificate, 'validFromDate') > now) {
-      throw new IdentityError('not_yet_valid', label);
-    }
-    const validTo = parseTime(certificate, 'validToDate');
-    if (validTo <= now) {
-      throw new IdentityError('expired', label);
-    }
-    if (validTo < notAfter) {
-      notAfter = validTo;
-      expiring = label;
-    }
-  }
+  const { notAfter, expiring } = resolveChain(certificates, now);
   return { identity: { alg, key, chain, notAfter }, expiring };
 }
 
@@ -333,7 +462,9 @@ export function createIdentityStore(
   const replaceLoaded = (next: LoadedIdentity | null): void => {
     if (
       loaded?.identity.key !== next?.identity.key ||
-      loaded?.identity.chain !== next?.identity.chain
+      loaded?.identity.chain !== next?.identity.chain ||
+      loaded?.identity.notAfter !== next?.identity.notAfter ||
+      loaded?.expiring.place !== next?.expiring.place
     ) {
       warnedAt = 0;
     }
@@ -370,7 +501,7 @@ export function createIdentityStore(
     const files = await Promise.all([inspect(keyPath), inspect(chainPath)]);
     const current = files.map((file) => file.version).join('|');
     seen = current;
-    if (current === version && !problem) {
+    if (current === version && !problem && (!loaded || loaded.identity.notAfter > Date.now())) {
       return;
     }
     const [key, chain] = await Promise.all([
@@ -438,7 +569,9 @@ export function createIdentityStore(
       const days = Math.ceil((loaded.identity.notAfter - now) / DAY_MS);
       const subject = describeCertificate(loaded.expiring);
       const label = `${subject[0].toUpperCase()}${subject.slice(1)}`;
-      logger.warn(`[imageCredentials] ${label} in the certificate file expires in ${days} day(s)`);
+      logger.warn(
+        `[imageCredentials] ${label} of the certificate chain in use expires in ${days} day(s)`,
+      );
     }
     return loaded?.identity ?? null;
   };
