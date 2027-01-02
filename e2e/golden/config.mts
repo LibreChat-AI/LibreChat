@@ -197,7 +197,7 @@ export function createConfig(
       },
     }),
     /* And more in a minute than a person may. */
-    ...(shown && { rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } } }),
+    ...((shown || code) && { rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } } }),
     ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
     ...(bounded && {
       memory: {
