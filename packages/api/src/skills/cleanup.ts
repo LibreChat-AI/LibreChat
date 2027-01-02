@@ -1,5 +1,13 @@
 import type { DeleteSkillCleanupStep, DeleteSkillResult } from '@librechat/data-schemas';
 
+export type LegacySkillDeletionResult = DeleteSkillResult & {
+  /** Durable deletion marked the skill deleted (`deletingAt`, `__deleted__<id>`), so it is hidden even before physical removal finishes. */
+  skillHidden?: boolean;
+  /** Finalization is turned off (`skillDeletion.finalizationEnabled !== true`), so cleanup waits by design. */
+  cleanupDeferred?: true;
+  blobCleanupManaged?: boolean;
+};
+
 const CLEANUP_STEPS: DeleteSkillCleanupStep[] = [
   'agent_allowlists',
   'skill_files',
@@ -41,13 +49,14 @@ export function mergeDeleteSkillResults(
 }
 
 /** Retry an idempotent cascade once when the skill row is already gone. */
-export async function deleteSkillWithRetry(
-  deleteSkill: (id: string) => Promise<DeleteSkillResult>,
+export async function deleteSkillWithRetry<T extends DeleteSkillResult>(
+  deleteSkill: (id: string) => Promise<T>,
   id: string,
-): Promise<DeleteSkillResult> {
+): Promise<T> {
   const result = await deleteSkill(id);
   if (!result.skillAbsent || result.cleanupComplete) {
     return result;
   }
-  return mergeDeleteSkillResults(result, await deleteSkill(id));
+  const retried = await deleteSkill(id);
+  return { ...result, ...retried, ...mergeDeleteSkillResults(result, retried) };
 }

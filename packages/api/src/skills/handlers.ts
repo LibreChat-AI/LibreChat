@@ -49,11 +49,11 @@ import type {
   ListSkillsByAccessParams,
   UpdateSkillResult,
   ValidationIssue,
-  DeleteSkillResult,
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { Types } from 'mongoose';
 import type { ServerRequest, StrategyFunctions } from '~/types';
+import type { LegacySkillDeletionResult } from './cleanup';
 import type { SkillDeletionProgress } from './deletion';
 import type { SkillRevisionDeps } from './revisions';
 import { extractSkillContent, inspectContentWithTraversal } from '~/protection';
@@ -106,7 +106,7 @@ export interface SkillsHandlersDeps
     expectedVersion: number;
     update: UpdateSkillInput;
   }) => Promise<UpdateSkillResult>;
-  deleteSkill: (id: string) => Promise<DeleteSkillResult>;
+  deleteSkill: (id: string) => Promise<LegacySkillDeletionResult>;
   deleteSkillById: (id: string) => Promise<SkillDeletionProgress>;
   listSkillFiles: (
     skillId: string | Types.ObjectId,
@@ -615,9 +615,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         );
         try {
           const deletion = await deleteSkillWithRetry(deleteSkill, skill._id.toString());
-          if (!deletion.cleanupComplete) {
+          if (!deletion.cleanupComplete && !deletion.cleanupDeferred) {
             logger.error(
-              `[POST /skills] Compensating delete incomplete for orphaned skill ${skill._id.toString()}: ${deletion.failedCleanupSteps.join(', ')}`,
+              `[POST /skills] Compensating delete incomplete for orphaned skill ${skill._id.toString()}: ${deletion.failedCleanupSteps.join(', ') || 'pending'}`,
             );
           }
         } catch (rollbackError) {

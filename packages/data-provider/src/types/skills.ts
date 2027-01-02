@@ -640,12 +640,12 @@ export type TSkillImportFailedFile = {
 /**
  * Response from a failed `POST /api/skills/import` of an archive.
  *
- * `skill_import_incomplete` (422) means at least one bundled file failed and
- * everything the import created was rolled back. `skill_import_rollback_failed`
- * (500) means the same failure occurred but the partially created skill could
- * not be removed, so it may still be listed and needs deleting by hand.
- * `skill_import_cleanup_incomplete` (500) means the Skill row was removed but
- * dependent database or blob cleanup did not finish.
+ * `skill_import_incomplete` (422) means a bundled file failed and the skill was
+ * removed or hidden for deferred cleanup (the row may still exist, hidden).
+ * `skill_import_rollback_failed` (500) means the skill could not be removed or
+ * hidden, so it may still be listed and need manual deletion.
+ * `skill_import_cleanup_incomplete` (500) means the skill was removed or hidden,
+ * but dependent database or blob cleanup did not finish.
  */
 export type TSkillImportFailedResponse = {
   error:
