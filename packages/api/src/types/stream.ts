@@ -1,5 +1,6 @@
 import type {
   Agents,
+  ChatCreatedTurn,
   CodeApprovalMode,
   ChannelRunActivity,
   ChannelRunLiveTask,
@@ -70,9 +71,13 @@ export interface GenerationJobMetadata {
   responseMessageId?: string;
   /** Whether this generation replaces an existing assistant branch. */
   isRegenerate?: boolean;
+  /** Whether this generation continues an existing assistant message. */
+  isContinued?: boolean;
   /** Whether this generation is a manual context compaction; the abort paths
    * read it to stamp the stopped row with the compaction's identity. */
   compact?: boolean;
+  /** The turn's shape as the `created` event recorded it. */
+  createdTurn?: ChatCreatedTurn;
   /** Exact normalized MCP placeholder identity for this turn. Persisted so HITL
    * resume does not reconstruct a different parent or overridden conversation. */
   mcpRequestBody?: MCPRuntimeRequestBody;

@@ -1966,6 +1966,7 @@ async function continueRequest({
          *  no user message of its own, the response parented onto an
          *  existing message. A reconnecting client rebuilds it that way. */
         ...((isRegenerate || isCompaction) && { isRegenerate: true }),
+        ...(isContinued && { isContinued: true }),
         /** The job record is where the abort paths learn the turn was a
          *  compaction: they run after the request that created the job. */
         ...(isCompaction && { compact: true }),
@@ -3169,6 +3170,9 @@ async function continueRequest({
               }
               throw pausePersistenceError;
             }
+            title?.stop();
+            resolveConvoReady();
+            await title?.release();
             await client.exposePendingApproval?.();
             const released = await GenerationJobManager.approvals.finishPausePersistence(
               streamId,
@@ -3199,6 +3203,7 @@ async function continueRequest({
           }
           title?.stop();
           resolveConvoReady();
+          await title?.release();
           // handleRunInterrupt already released the concurrency slot the moment it paused
           // (so a fast /resume isn't 429'd); only release here if that didn't happen.
           // Always run the MCP request-context cleanup.

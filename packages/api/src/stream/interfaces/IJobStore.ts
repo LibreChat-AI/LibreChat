@@ -236,6 +236,8 @@ export interface SerializableJobData {
 
   /** Whether this generation replaces an existing assistant branch. */
   isRegenerate?: boolean;
+  /** Whether this generation continues an existing assistant message. */
+  isContinued?: boolean;
   /** Whether this generation is a manual context compaction; the abort paths
    * read it to stamp the stopped row with the compaction's identity. */
   compact?: boolean;
@@ -621,6 +623,7 @@ export type JobMetadataPatch = Partial<
     SerializableJobData,
     | 'responseMessageId'
     | 'isRegenerate'
+    | 'isContinued'
     | 'compact'
     | 'mcpRequestBody'
     | 'ephemeralRun'

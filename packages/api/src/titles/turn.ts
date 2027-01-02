@@ -2,8 +2,9 @@ import { Constants, ContentTypes, EModelEndpoint, isFailurePart } from 'librecha
 import type { AppConfig } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
 import type { TitleClient, TitleEnvironment, TitleGeneration, TitleRequest } from './generate';
+import type { GenerationJobMetadata } from '~/types/stream';
 import type { TitleTasks } from './task';
-import { isOwnQueuedTurn, isTriggered } from '~/agents/chat/origin';
+import { AGENT_QUEUED_TURN_EVENT, isOwnQueuedTurn, isTriggered } from '~/agents/chat/origin';
 import { getConversationWriteContext } from '~/conversations/save';
 import { readSessionStartTitle } from '~/agents/sessions/origin';
 import { allowsAgentTitle, isTitleBlocked } from './generate';
@@ -122,21 +123,66 @@ function isFailedReply(content?: ReadonlyArray<ReplyPart> | null, text?: string 
   );
 }
 
+/** The stored generation-job metadata fields a resumed title decision inspects. */
+export type ResumedTitleMetadata = Pick<
+  GenerationJobMetadata,
+  | 'trigger'
+  | 'scheduleId'
+  | 'agentEventDeliveryKey'
+  | 'agentEventBindingId'
+  | 'compact'
+  | 'isContinued'
+  | 'createdTurn'
+  | 'mcpRequestBody'
+>;
+
+function isOwnQueuedTurnTrigger(trigger: ResumedTitleMetadata['trigger']): boolean {
+  return (
+    trigger != null &&
+    trigger.subject == null &&
+    trigger.origin == null &&
+    trigger.delivery?.event.type === AGENT_QUEUED_TURN_EVENT
+  );
+}
+
+function readResumedTurnFlags(meta?: ResumedTitleMetadata | null) {
+  if (meta == null) return undefined;
+  return {
+    triggered:
+      meta.scheduleId != null ||
+      meta.agentEventDeliveryKey != null ||
+      meta.agentEventBindingId != null ||
+      (meta.trigger != null && !isOwnQueuedTurnTrigger(meta.trigger)),
+    compact: meta.compact === true || meta.createdTurn?.compact === true,
+    editedContent:
+      meta.createdTurn?.editedContent != null ||
+      (meta.mcpRequestBody?.parentMessageId != null &&
+        meta.mcpRequestBody.parentMessageId === meta.mcpRequestBody.messageId),
+    isContinued: meta.isContinued === true || meta.createdTurn?.isContinued === true,
+  };
+}
+
 /** Shared retry eligibility gate for both live turns and resumed approval turns. */
 function canRetryConversationTitle(input: {
   conversation?: TurnTitleConversation | null;
   req?: TurnTitleRequest;
+  meta?: ResumedTitleMetadata | null;
   triggered?: boolean;
   compact?: boolean;
   editedContent?: boolean;
   isContinued?: boolean;
 }): boolean {
   const convo = input.conversation;
+  const fromMeta = readResumedTurnFlags(input.meta);
   const triggered =
-    input.triggered ?? (input.req != null && isTriggered(input.req) && !isOwnQueuedTurn(input.req));
-  const compact = input.compact ?? input.req?.body?.compact === true;
-  const edited = input.editedContent ?? input.req?.body?.editedContent != null;
-  const continued = input.isContinued ?? input.req?.body?.isContinued === true;
+    input.triggered ??
+    fromMeta?.triggered ??
+    (input.req != null && isTriggered(input.req) && !isOwnQueuedTurn(input.req));
+  const compact = input.compact ?? fromMeta?.compact ?? input.req?.body?.compact === true;
+  const edited =
+    input.editedContent ?? fromMeta?.editedContent ?? input.req?.body?.editedContent != null;
+  const continued =
+    input.isContinued ?? fromMeta?.isContinued ?? input.req?.body?.isContinued === true;
   return (
     convo?.titleDue === true &&
     !hasTitle(convo) &&
@@ -152,6 +198,7 @@ function canRetryConversationTitle(input: {
 /** The user text to title a resumed approval turn from, or `undefined` when it gets no title. */
 export function getResumedTitleText(input: {
   req?: TurnTitleRequest;
+  meta?: ResumedTitleMetadata | null;
   interrupted?: boolean;
   isFirstTurn: boolean;
   isTemporary?: boolean;
@@ -181,6 +228,75 @@ export function getResumedTitleText(input: {
   if (!eligible) return undefined;
   const text = input.userMessage?.text || getAttachmentTitleText(input.userMessage?.files);
   return text.trim() ? text : undefined;
+}
+
+export type ResumedTitleEvent = {
+  conversationId: string;
+  title: string;
+  titleSetByUser?: boolean;
+  titleRevision?: number;
+};
+
+/** Generates and publishes a resumed approval turn's title. Retries claim atomically via
+ *  `tasks.admit(owner, { ifIdle: true })` so a live attempt on any replica is never duplicated;
+ *  a resumed first turn keeps running as before without blocking on its own paused turn. */
+export async function runResumedTurnTitle<R extends TurnTitleRequest>(
+  deps: {
+    tasks: Pick<TitleTasks, 'admit'>;
+    generate?: (req: R, input: TitleGeneration) => Promise<string | undefined>;
+    publish?: (
+      req: R,
+      input: {
+        text: string;
+        conversationId: string;
+        client?: TitleClient | null;
+        onTitleGenerated?: (event: ResumedTitleEvent) => Promise<void> | void;
+      },
+    ) => Promise<void>;
+  },
+  input: Parameters<typeof getResumedTitleText>[0] & {
+    req: R;
+    conversationId: string;
+    client?: TitleClient | null;
+    onTitleGenerated?: (event: ResumedTitleEvent) => Promise<void> | void;
+  },
+): Promise<void> {
+  const text = getResumedTitleText(input);
+  if (!text) return;
+  const { req, conversationId, client, isFirstTurn, onTitleGenerated } = input;
+  const userId = req.user?.id;
+  if (!userId) return;
+  if (isFirstTurn) {
+    if (deps.publish != null) {
+      await deps.publish(req, { text, conversationId, client, onTitleGenerated });
+    }
+    return;
+  }
+  const owner = {
+    userId,
+    tenantId: req.user?.tenantId || undefined,
+    conversationId,
+    ctx: getConversationWriteContext(req),
+  };
+  const attempt = await deps.tasks.admit(owner, { ifIdle: true });
+  if (attempt == null) return;
+  if (deps.generate != null) {
+    const saved = await attempt.run({
+      timeoutMs: getOutboundTimeoutMs(req.config, 'titleMs'),
+      generate: (signal) => deps.generate!(req, { text, client, signal }),
+    });
+    if (saved?.title) await onTitleGenerated?.(saved);
+    return;
+  }
+  if (deps.publish == null) {
+    await attempt.release();
+    return;
+  }
+  try {
+    await deps.publish(req, { text, conversationId, client, onTitleGenerated });
+  } finally {
+    await attempt.release();
+  }
 }
 
 /**
@@ -238,7 +354,7 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
   }
   let disabled = false;
   let released = false;
-  let running: Promise<void> | undefined;
+  let running: Promise<unknown> | undefined;
   let detach = (): void => undefined;
   const release = () => {
     if (released) {

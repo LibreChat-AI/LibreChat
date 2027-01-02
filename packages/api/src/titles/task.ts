@@ -67,8 +67,8 @@ export type TitleRun = {
 
 export type TitleAttempt = {
   readonly id: string;
-  /** Generates, saves, then settles. Never rejects; resolves once the attempt is settled. */
-  run: (input: TitleRun) => Promise<void>;
+  /** Generates, saves, then settles. Never rejects; resolves with the saved title once settled. */
+  run: (input: TitleRun) => Promise<TitleResult | undefined | void>;
   /** Cancels a generation still in flight. A title that already finished is still saved. */
   stop: () => void;
   /** Cancels the attempt outright: nothing it generates is saved. */
@@ -264,8 +264,12 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
       }
     };
 
-    const run = async ({ generate, ready, timeoutMs }: TitleRun) => {
-      if (state !== 'admitted') return;
+    const run = async ({
+      generate,
+      ready,
+      timeoutMs,
+    }: TitleRun): Promise<TitleResult | undefined> => {
+      if (state !== 'admitted') return undefined;
       state = 'running';
       let result: TitleResult | undefined;
       try {
@@ -302,6 +306,7 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
           }
         }
       }
+      return result;
     };
 
     return {

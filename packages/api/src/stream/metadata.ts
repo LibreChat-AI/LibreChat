@@ -150,6 +150,9 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.isRegenerate !== undefined) {
     patch.isRegenerate = metadata.isRegenerate;
   }
+  if (metadata.isContinued !== undefined) {
+    patch.isContinued = metadata.isContinued;
+  }
   if (metadata.compact !== undefined) {
     patch.compact = metadata.compact;
   }

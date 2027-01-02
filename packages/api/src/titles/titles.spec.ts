@@ -25,7 +25,7 @@ import { createConversationClaims } from '~/schedules/claim';
 import { createTitleTasks, TITLE_LEASE_MS } from './task';
 import { createTitleStreamHandler } from './route';
 import { createTitleService } from './service';
-import { admitTurnTitle } from './turn';
+import { admitTurnTitle, runResumedTurnTitle } from './turn';
 
 type Methods = Pick<
   ConversationMethods,
@@ -903,9 +903,9 @@ describe('title stream route', () => {
     };
     const makeRedisMarkers = () => {
       const adapter = new KeyvRedis(fakeRedisClient as never);
+      const cache = new Keyv({ store: adapter, namespace: 'TITLE_TASKS' });
       adapter.namespace = 'lc';
       adapter.keyPrefixSeparator = '::';
-      const cache = new Keyv({ store: adapter, namespace: 'TITLE_TASKS' });
       return createKeyvTitleMarkers(() => cache);
     };
     const stream = new TitleStream(new InMemoryEventTransport());
@@ -997,6 +997,56 @@ describe('title stream route', () => {
     expect(
       (await methods.getConvo(crashedTarget.userId, crashedTarget.conversationId))?.title,
     ).toBe('After Expiry Title');
+
+    // Resumed retry on Server B while Server A holds a live marker in Redis: skipped until expired.
+    const resumedTarget = owner();
+    await createRow(resumedTarget);
+    await serverA.admit({ ...resumedTarget, ctx: ctxFor(resumedTarget) });
+    const genResumed = jest.fn(async () => 'Resumed After Expiry');
+    const onTitle = jest.fn();
+    await runResumedTurnTitle(
+      { tasks: serverB, generate: genResumed },
+      {
+        req: { user: { id: resumedTarget.userId }, body: {}, config: {} },
+        conversationId: resumedTarget.conversationId,
+        isFirstTurn: false,
+        conversation: { title: 'New Chat', titleDue: true },
+        userMessage: { text: 'Resumed follow-up' },
+        onTitleGenerated: onTitle,
+      },
+    );
+    expect(genResumed).not.toHaveBeenCalled();
+    expect(onTitle).not.toHaveBeenCalled();
+
+    const resumedKey = `lc::TITLE_TASKS:${titleKey(resumedTarget)}`;
+    kv.set(resumedKey, {
+      value: JSON.stringify({
+        value: { attempt: 'stale', expiresAt: Date.now() - 1 },
+        expires: Date.now() + 60_000,
+      }),
+      expiresAt: Date.now() + 60_000,
+    });
+    await runResumedTurnTitle(
+      { tasks: serverB, generate: genResumed },
+      {
+        req: { user: { id: resumedTarget.userId }, body: {}, config: {} },
+        conversationId: resumedTarget.conversationId,
+        isFirstTurn: false,
+        conversation: { title: 'New Chat', titleDue: true },
+        userMessage: { text: 'Resumed follow-up' },
+        onTitleGenerated: onTitle,
+      },
+    );
+    expect(genResumed).toHaveBeenCalledTimes(1);
+    expect(onTitle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: resumedTarget.conversationId,
+        title: 'Resumed After Expiry',
+      }),
+    );
+    expect(
+      (await methods.getConvo(resumedTarget.userId, resumedTarget.conversationId))?.title,
+    ).toBe('Resumed After Expiry');
   });
 });
 
