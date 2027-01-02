@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { programServiceSchema } from 'librechat-data-provider';
+import { programServiceSchema, StdioOptionsSchema } from 'librechat-data-provider';
 import type { ProgramServiceConfig } from 'librechat-data-provider';
 import type { RunHostSettings } from '~/agents/host/settings';
 import type { HostPrograms } from '~/agents/host/recovery';
@@ -54,13 +54,14 @@ export function readServicePlace(
 export const createServiceStarter =
   (place: ProgramPlace): ProgramStarter =>
   ({ serverName, user, server, env, personal }) => {
-    const { command, args, cwd, maxBufferSize } = server;
+    const { command, args, cwd, stderr, maxBufferSize } = server;
     const request: ServiceRequest = {
       server: serverName,
       command,
       pingMs: place.pingMs,
       idleMs: place.idleMs,
       ...(args && { args }),
+      ...(stderr !== undefined && { stderr: StdioOptionsSchema.shape.stderr.parse(stderr) }),
       ...(env && { env }),
       ...(typeof cwd === 'string' && { cwd }),
       ...(personal && user?.id && { person: user.id }),

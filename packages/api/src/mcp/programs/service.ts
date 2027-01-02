@@ -2,6 +2,7 @@ import { z } from 'zod';
 import express from 'express';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Express, RequestHandler } from 'express';
+import type { StdioOptions } from '~/mcp/types';
 import type { ProgramCommand } from './launch';
 import type { ProgramServer } from './server';
 import type { Places } from './places';
@@ -11,6 +12,7 @@ import { readLaunch } from './launch';
 /** Starts a program: the finished command, for this service has no settings of LibreChat. */
 export interface ServiceRequest extends ProgramCommand {
   server: string;
+  stderr?: StdioOptions['stderr'];
   /** Set where the program runs with values of one person. */
   person?: string;
   maxBufferSize?: number;
@@ -25,6 +27,10 @@ const requestSchema: z.ZodType<ServiceRequest> = z.object({
   args: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()).optional(),
   cwd: z.string().min(1).optional(),
+  // Only standard descriptors have the same meaning across processes. Others belong to the service.
+  stderr: z
+    .union([z.enum(['pipe', 'ignore', 'inherit']), z.number().int().min(0).max(2)])
+    .optional(),
   maxBufferSize: z.number().int().positive().optional(),
   pingMs: z.number().int().positive(),
   idleMs: z.number().int().positive(),
@@ -61,11 +67,13 @@ export function createProgramService({ verifiers, places, groups, warn }: Progra
     pingMs: 15_000,
     idleMs: 45_000,
     schema: requestSchema,
-    prepare: async ({ server, person, command, args, env, cwd, pingMs, idleMs }) => {
+    log: warn,
+    prepare: async ({ server, person, command, args, env, cwd, stderr, pingMs, idleMs }) => {
       const place = await places.enter(server, person);
       const release = () => places.leave(server, person);
       try {
         const parameters = readLaunch({ command, args, env, cwd }, place, groups);
+        if (stderr !== undefined) parameters.stderr = stderr;
         return { parameters, pingMs, idleMs, release };
       } catch (error) {
         await release();

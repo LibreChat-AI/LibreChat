@@ -10,6 +10,7 @@ import { GRAPH_TOKEN_PLACEHOLDER, OPENID_TOKEN_FIELDS } from '~/utils/oidc';
 export const readProgramParameters = (options: StdioOptions): StdioServerParameters => ({
   command: options.command,
   args: options.args,
+  ...(options.stderr !== undefined && { stderr: options.stderr }),
   // workaround bug of mcp sdk that can't pass env:
   // https://github.com/modelcontextprotocol/typescript-sdk/issues/216
   env: { ...getDefaultEnvironment(), ...(options.env ?? {}) },

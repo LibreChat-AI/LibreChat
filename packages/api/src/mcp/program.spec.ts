@@ -196,6 +196,12 @@ describe('where a program starts', () => {
     ]);
   });
 
+  it('passes the configured stderr to the program and leaves the default to the SDK', () => {
+    for (const stderr of [undefined, 'pipe', 'ignore', 'inherit', 0, 3] as const) {
+      expect(readProgramParameters(program({ stderr })).stderr).toBe(stderr);
+    }
+  });
+
   it('finds a program by its bare name, whose own variables count more than ours', () => {
     const { PATH } = process.env;
     expect(readProgramParameters(program({ command: 'node' }))).toMatchObject({

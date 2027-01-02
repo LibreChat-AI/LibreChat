@@ -64,6 +64,7 @@ export function createProgramRunner(
     idleMs: programIdleMs,
     schema: programSchema,
     prepare: async (request) => ({ parameters: readProgramParameters(await resolve(request)) }),
+    log: (message) => logger.info(`[agent host] ${message}`),
     warn: (message, details, error) =>
       void logger.warn(`[agent host] ${message}`, { ...details, ...getSafeErrorMetadata(error) }),
   });

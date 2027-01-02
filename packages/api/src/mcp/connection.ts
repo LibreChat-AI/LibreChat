@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { logger } from '@librechat/data-schemas';
 import { MCP_UI_EXTENSION_ID } from 'librechat-data-provider';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici';
 import {
   Client,
@@ -95,6 +94,7 @@ import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { DispatchedWebSocketTransport } from './websocket';
+import { createStdioTransport } from './programs/stdio';
 import { askInCall, getKeptStreamSignal } from './kept';
 import { isOAuthServer, isToolAllowed } from './utils';
 import { DEFAULT_MAX_TOOL_TIMEOUT } from './deadline';
@@ -1491,7 +1491,8 @@ export class MCPConnection extends EventEmitter {
     if (this.resolveRequestHeaders) this.requestAuthorizationController = new AbortController();
     this.serverName = params.serverName;
     this.startProgram =
-      params.startProgram ?? ((server): Transport => new StdioClientTransport(server));
+      params.startProgram ??
+      ((server) => createStdioTransport(server, (message) => logger.info(message)));
     this.capabilityProfile = params.capabilityProfile ?? STANDARD_MCP_CAPABILITY_PROFILE;
     this.operationLimits = params.operationLimits;
     this.userId = params.userId;
