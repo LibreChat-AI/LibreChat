@@ -6,8 +6,8 @@ import {
   MeterSwatch,
   SegmentedMeter,
 } from '@librechat/client';
-import type { TInsightsResponse } from 'librechat-data-provider';
-import { currency, exact, percent } from './format';
+import type { TEndpointsConfig, TInsightsResponse } from 'librechat-data-provider';
+import { currency, exact, modelKey, modelLabel, percent } from './format';
 import { agentAvatar } from './avatar';
 import { useLocalize } from '~/hooks';
 import Card from './Card';
@@ -31,7 +31,15 @@ const tolerance = 1e-10;
  * The list is trimmed to the ranking limit, so the whole comes from the period's own totals and
  * Other holds everything the named models do not.
  */
-export function Models({ data, locale }: { data: TInsightsResponse; locale: string }) {
+export function Models({
+  data,
+  locale,
+  endpointsConfig,
+}: {
+  data: TInsightsResponse;
+  locale: string;
+  endpointsConfig?: TEndpointsConfig;
+}) {
   const localize = useLocalize();
   const priced = data.models.some((row) => row.cost != null);
   const measure = (row: TInsightsResponse['models'][number]) =>
@@ -45,8 +53,10 @@ export function Models({ data, locale }: { data: TInsightsResponse; locale: stri
   const rest = total - shown.reduce((sum, row) => sum + measure(row), 0);
   const display = (value: number) => (priced ? currency(value, locale) : exact(value, locale));
   const slices = shown.map((row, index) => ({
-    id: row.model || 'unknown',
-    label: row.model || localize('com_insights_unknown'),
+    id: modelKey(row, 'unknown'),
+    label:
+      modelLabel(row.model, row.endpoint, endpointsConfig, priced) ||
+      localize(row.unavailableAgent ? 'com_ui_agent_unavailable' : 'com_insights_unknown'),
     value: measure(row),
     display: display(measure(row)),
     slot: index + 1,
@@ -107,14 +117,17 @@ export function Agents({
         <BarList
           striped
           label={localize('com_insights_top_agents')}
-          rows={rows.map((row) => ({
-            id: row.id,
-            label: row.name,
-            leading: agentAvatar({ id: row.id, name: row.name, avatar: avatars.get(row.id) }),
-            value: row.conversations,
-            display: exact(row.conversations, locale),
-            detail: localize('com_insights_agent_users', { count: row.users }),
-          }))}
+          rows={rows.map((row) => {
+            const name = row.name.trim() || localize('com_ui_agent_unavailable');
+            return {
+              id: row.id,
+              label: name,
+              leading: agentAvatar({ id: row.id, name, avatar: avatars.get(row.id) }),
+              value: row.conversations,
+              display: exact(row.conversations, locale),
+              detail: localize('com_insights_agent_users', { count: row.users }),
+            };
+          })}
         />
       )}
     </Card>

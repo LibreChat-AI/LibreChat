@@ -1,5 +1,9 @@
 import { useEffect, useId, useState } from 'react';
-import { INSIGHTS_SEARCH_MAX_LENGTH, INSIGHTS_SEARCH_MIN_LENGTH } from 'librechat-data-provider';
+import {
+  isAgentsEndpoint,
+  INSIGHTS_SEARCH_MAX_LENGTH,
+  INSIGHTS_SEARCH_MIN_LENGTH,
+} from 'librechat-data-provider';
 import {
   SectionIcons,
   EmptyState,
@@ -14,11 +18,11 @@ import {
   TableHeader,
   Table,
 } from '@librechat/client';
-import type { TInsightsParams } from 'librechat-data-provider';
+import type { TEndpointsConfig, TInsightsParams } from 'librechat-data-provider';
 import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useInsightsConversationsQuery } from '~/data-provider';
+import { compact, exact, modelLabel } from './format';
 import { formatRecentChatDate } from './dates';
-import { compact, exact } from './format';
 import { useLocalize } from '~/hooks';
 import Truncated from './Truncated';
 import Card from './Card';
@@ -73,9 +77,11 @@ function Placeholder() {
 export default function Conversations({
   params,
   locale,
+  endpointsConfig,
 }: {
   params: TInsightsParams;
   locale: string;
+  endpointsConfig?: TEndpointsConfig;
 }) {
   const localize = useLocalize();
   const inputId = useId();
@@ -204,7 +210,17 @@ export default function Conversations({
               {!loading &&
                 rows.map((row) => {
                   const name = row.name.trim() || localize('com_insights_unknown_user');
-                  const source = row.agentName || row.model || row.endpoint;
+                  const displayModel = row.model
+                    ? modelLabel(row.model, row.endpoint, endpointsConfig)
+                    : '';
+                  const source =
+                    row.agentName ||
+                    (row.agentId
+                      ? localize('com_ui_agent_unavailable')
+                      : displayModel ||
+                        (isAgentsEndpoint(row.endpoint)
+                          ? localize('com_ui_agent_unavailable')
+                          : row.endpoint));
                   return (
                     <TableRow key={`${row.conversationId}:${row.userId}`}>
                       <TableCell size="dense" className="hidden @xl/insights:table-cell">

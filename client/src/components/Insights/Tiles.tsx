@@ -2,7 +2,7 @@ import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { Sparkbars, SegmentedMeter } from '@librechat/client';
 import type { TInsightsPoint, TInsightsResponse } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import { change, compact, currency, exact, percent } from './format';
+import { change, compact, currency, exact, modelKey, percent } from './format';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -151,7 +151,7 @@ export default function Tiles({
                   striped
                   max={Math.max(value, Number.EPSILON)}
                   segments={data.models.slice(0, 4).map((model, index) => ({
-                    id: model.model,
+                    id: modelKey(model, String(index)),
                     value: model.cost ?? 0,
                     slot: index + 1,
                   }))}
