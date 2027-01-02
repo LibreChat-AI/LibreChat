@@ -917,7 +917,7 @@ registration:
 #     prefetchChunks: 1 # chunk requests kept in flight during chunked read aloud (1 to 32; 1 keeps synthesis serial, raise e.g. to 4 to prefetch ahead)
 #     openai:
 #       url: ''
-#       apiKey: '${TTS_API_KEY}' # optional for local OpenAI-compatible servers without auth
+#       apiKey: '${TTS_API_KEY}' # optional when url points to a self-hosted server without auth
 #       model: ''
 #       voices: ['']
 #       headers: # optional custom headers forwarded to OpenAI-compatible TTS endpoints (supports env vars and {{LIBRECHAT_USER_*}} placeholders)
@@ -929,7 +929,7 @@ registration:
 #   stt:
 #     openai:
 #       url: ''
-#       apiKey: '${STT_API_KEY}' # optional for local OpenAI-compatible servers without auth
+#       apiKey: '${STT_API_KEY}' # optional when url points to a self-hosted server without auth
 #       model: 'gpt-transcribe' # OpenAI default. Set a model for custom URLs.
 #       # OpenAI retires whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe and gpt-4o-transcribe-diarize on February 26, 2027.
 #       language: 'en' # optional ISO-639-1 / locale fallback (e.g. 'pl', 'en-US') when client sends none (OpenAI only)

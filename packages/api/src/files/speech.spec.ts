@@ -911,10 +911,11 @@ describe('prepareOpenAITTSRequest', () => {
   it('omits Authorization header when apiKey is missing, empty, or an unset env variable', () => {
     const envName = 'UNSET_TTS_OPENAI_API_KEY_SPEC';
     const setEnvName = 'SET_TTS_OPENAI_API_KEY_SPEC';
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
     delete process.env[envName];
     process.env[setEnvName] = 'sk-tts-env';
     try {
-      for (const apiKey of [undefined, '', '   ', `\${${envName}}`]) {
+      for (const apiKey of [undefined, '', '   ', `\${${envName}}`, ` \${${envName}} `]) {
         const [, , headers] = prepareOpenAITTSRequest(
           {
             url: 'http://localhost:8020/v1/audio/speech',
@@ -940,7 +941,14 @@ describe('prepareOpenAITTSRequest', () => {
         'alloy',
       );
       expect(resolvedHeaders.Authorization).toBe('Bearer sk-tts-env');
+
+      const unsetWarnings = warn.mock.calls
+        .map(([msg]) => String(msg))
+        .filter((msg) => msg.includes(envName));
+      expect(unsetWarnings).toHaveLength(1);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('sk-tts-env');
     } finally {
+      warn.mockRestore();
       delete process.env[envName];
       delete process.env[setEnvName];
     }

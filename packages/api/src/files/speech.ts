@@ -2,10 +2,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { logger, scopedCacheKey } from '@librechat/data-schemas';
 import {
   Time,
-  envVarRegex,
   TTSProviders,
   getSpeechText,
   extractEnvVariable,
+  extractVariableName,
   findLastSeparatorIndex,
   MAX_TTS_PREFETCH_CHUNKS,
   isSpeechProviderConfigured,
@@ -24,8 +24,8 @@ import {
   PrefetchCanceledError,
   addConfiguredHeaders,
 } from '~/utils';
+import { guardStoredRequest, warnOnce } from '~/endpoints/address';
 import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
-import { guardStoredRequest } from '~/endpoints/address';
 import { sendOpenIDReauthResponse } from '~/utils/oidc';
 import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
@@ -118,14 +118,22 @@ export interface OpenAITTSHeaders {
 
 /**
  * Drops blank values and unexpanded `${VAR}` placeholders after `resolveConfigSecret` so
- * speech requests never emit `Bearer undefined` or literal `${VAR}` headers.
+ * speech requests never emit `Bearer undefined` or literal `${VAR}` headers, logging once
+ * per unresolved variable name.
  */
 export function normalizeSpeechApiKey(resolved?: string): string {
   if (typeof resolved !== 'string') {
     return '';
   }
   const trimmed = resolved.trim();
-  if (!trimmed || envVarRegex.test(trimmed)) {
+  if (!trimmed) {
+    return '';
+  }
+  const variable = extractVariableName(trimmed);
+  if (variable !== null) {
+    warnOnce(
+      `[Speech] Environment variable "${variable}" for speech apiKey is not set or not allowed; omitting the API key.`,
+    );
     return '';
   }
   return trimmed;

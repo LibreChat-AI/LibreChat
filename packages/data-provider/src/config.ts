@@ -4532,14 +4532,21 @@ export type TAnthropicEndpoint = z.infer<typeof anthropicEndpointSchema>;
  * reads can show which key is configured without returning the secret. */
 const apiKeyPreviewSchema = z.string().optional();
 
-const ttsOpenaiSchema = z.object({
-  url: z.string().optional(),
-  headers: z.record(z.string(), z.string()).optional(),
-  apiKey: z.string().optional(),
-  apiKeyPreview: apiKeyPreviewSchema,
-  model: z.string(),
-  voices: z.array(z.string()),
-});
+const ttsOpenaiSchema = z
+  .object({
+    url: z.string().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    apiKey: z.string().optional(),
+    apiKeyPreview: apiKeyPreviewSchema,
+    model: z.string(),
+    voices: z.array(z.string()),
+  })
+  // Report on apiKey, so a partial override that sets only model still merges with another layer.
+  .refine((schema) => schema.apiKey !== undefined || Boolean(schema.url?.trim()), {
+    path: ['apiKey'],
+    message:
+      'speech.tts.openai.apiKey is required when speech.tts.openai.url is not set (OpenAI requires an API key; set url for a self-hosted server)',
+  });
 
 const ttsAzureOpenAISchema = z.object({
   instanceName: z.string(),
@@ -4648,6 +4655,12 @@ const sttOpenaiSchema = z
   .refine((schema) => resolveOpenAISTTModel(schema) != null, {
     path: ['model'],
     message: 'speech.stt.openai.model is required when speech.stt.openai.url is set',
+  })
+  // Report on apiKey, so a partial override that sets only model still merges with another layer.
+  .refine((schema) => schema.apiKey !== undefined || Boolean(schema.url?.trim()), {
+    path: ['apiKey'],
+    message:
+      'speech.stt.openai.apiKey is required when speech.stt.openai.url is not set (OpenAI requires an API key; set url for a self-hosted server)',
   });
 
 /** Note: language and extraParams are only supported for the OpenAI provider. */
