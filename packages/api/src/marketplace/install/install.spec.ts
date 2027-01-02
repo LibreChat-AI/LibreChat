@@ -685,10 +685,99 @@ describe('marketplace install', () => {
     expect(hidden.body.requirements[0]).toMatchObject({
       state: 'installed',
       kind: 'skill',
-      activates: true,
       capabilities: ['executableFiles'],
     });
+    expect(hidden.body.requirements[0].activates).toBeUndefined();
     expect(hidden.body.requirements[0].name).toBeUndefined();
+  });
+
+  it('marks a skill dependency as activating only when an install will switch it on', async () => {
+    const skill = await seedSkill('dep-skill');
+    const ownSkill = await seedSkill('own-skill');
+    const prompt = await seedListing('prompt', 'dep-prompt', promptPayload);
+    const mcp = await seedListing('mcpServer', 'dep-mcp', {
+      title: 'Docs',
+      type: 'streamable-http',
+      url: 'https://docs.example.com/mcp',
+    });
+    const makeAgent = (slug: string, skillId: string, extras: string[] = []) =>
+      seedListing(
+        'agent',
+        slug,
+        {
+          ...agentPayload(new Types.ObjectId().toString()),
+          tools: ['calculator'],
+          mcpServers: [],
+          skills: [{ listingId: skillId, minVersion: 1 }],
+        },
+        {
+          requires: [skillId, ...extras].map((listingId) => ({ listingId, minVersion: 1 })),
+        },
+      );
+    const agent = await makeAgent('coach-one', skill, [prompt, mcp]);
+    const second = await makeAgent('coach-two', skill);
+    const ownAgent = await makeAgent('coach-own', ownSkill);
+    const reqFor = async (listingId: string, depId: string) => {
+      const res = await request(app())
+        .get(`/api/marketplace/listings/${listingId}/install`)
+        .expect(200);
+      return res.body.requirements.find((item: { listingId: string }) => item.listingId === depId);
+    };
+
+    // Not installed: skill installs and turns on; prompt and MCP never set activates.
+    const before = await request(app())
+      .get(`/api/marketplace/listings/${agent}/install`)
+      .expect(200);
+    expect(before.body.requirements).toEqual([
+      expect.objectContaining({ listingId: skill, state: 'installable', activates: true }),
+      expect.not.objectContaining({ activates: true }),
+      expect.not.objectContaining({ activates: true }),
+    ]);
+
+    // Missing skill-create permission makes it unavailable without activates.
+    role = 'NO_SKILLS';
+    expect(await reqFor(agent, skill)).toMatchObject({ state: 'unavailable', forbidden: true });
+    expect((await reqFor(agent, skill)).activates).toBeUndefined();
+    role = 'MARKET';
+
+    // Installing the agent turns the skill on: neither the installed agent nor a second agent says "Will be turned on".
+    await post(`/listings/${agent}/install`, { idempotencyKey: 'k-agent-on' }).expect(200);
+    const installedSkill = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
+      targetId: Types.ObjectId;
+    }>();
+    expect(await reqFor(agent, skill)).toMatchObject({ state: 'installed' });
+    expect((await reqFor(agent, skill)).activates).toBeUndefined();
+    expect((await reqFor(second, skill)).activates).toBeUndefined();
+
+    // Turning alwaysApply on while active keeps activates unset.
+    await mongoose.models.Skill.updateOne({ _id: installedSkill!.targetId }, { alwaysApply: true });
+    expect((await reqFor(agent, skill)).activates).toBeUndefined();
+
+    // User switches the skill off while the first agent stays installed: the already-installed agent still omits activates.
+    await mongoose.models.User.updateOne(
+      { _id: VIEWER },
+      { $set: { [`skillStates.${installedSkill!.targetId}`]: false } },
+    );
+    expect((await reqFor(agent, skill)).activates).toBeUndefined();
+
+    // Uninstalling the agent leaves the dependency-owned skill off: installing an agent will turn it back on.
+    await request(app())
+      .delete(`/api/marketplace/listings/${agent}/install`)
+      .send({ deleteCopy: true })
+      .expect(200);
+    expect(await reqFor(agent, skill)).toMatchObject({ state: 'installed', activates: true });
+
+    // A skill installed directly by the user keeps its own state, whether off or turned on (default-active override cleared).
+    const own = await post(`/listings/${ownSkill}/install`, { idempotencyKey: 'k-own-off' }).expect(
+      200,
+    );
+    expect(await reqFor(ownAgent, ownSkill)).toMatchObject({ state: 'installed' });
+    expect((await reqFor(ownAgent, ownSkill)).activates).toBeUndefined();
+    await mongoose.models.User.updateOne(
+      { _id: VIEWER },
+      { $unset: { [`skillStates.${own.body.targetId}`]: '' } },
+    );
+    expect((await reqFor(ownAgent, ownSkill)).activates).toBeUndefined();
   });
 
   it('retries skill override cleanup after the copy disappears', async () => {

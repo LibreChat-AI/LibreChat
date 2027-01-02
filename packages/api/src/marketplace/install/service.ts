@@ -23,6 +23,7 @@ import type { ListingReadDeps } from '../read';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
+import { resolveSkillActive } from '~/agents/skills';
 import { InstallPendingError } from './types';
 
 /** An install row with plain string ids. */
@@ -620,8 +621,12 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
   async function requirements(
     caller: InstallCaller,
     requires: NonNullable<InstallableVersion['requires']>,
+    context: { actionable?: boolean; parentTargetId?: string } = {},
   ): Promise<Array<TListingRequirement & { kind?: ListingKind }>> {
+    const { actionable = false, parentTargetId } = context;
     const viewer = { userId: caller.user.id, principals: caller.principals };
+    let states: Promise<Record<string, boolean>> | undefined;
+    const skillStates = () => (states ??= db.getSkillStates(caller.user.id));
     /** Bounded: an agent may name many dependencies, and the detail view polls this. */
     return mapWithConcurrency(
       requires,
@@ -667,6 +672,23 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           }
         }
         const kind = found.ok ? found.value.listing.kind : installer?.kind;
+        let activates = false;
+        if (kind === 'skill' && actionable) {
+          if (state === 'installable') {
+            activates = true;
+          } else if (
+            state === 'installed' &&
+            status.install?.activatedBy !== undefined &&
+            (parentTargetId == null || !status.install.activatedBy.includes(parentTargetId))
+          ) {
+            const active = resolveSkillActive({
+              skill: { _id: status.install.targetId, author: caller.user.id },
+              userId: caller.user.id,
+              skillStates: await skillStates(),
+            });
+            activates = !active;
+          }
+        }
         return {
           listingId: id,
           minVersion,
@@ -676,8 +698,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           ...(state === 'installed'
             ? { kind, capabilities: status.capabilities ?? [] }
             : found.ok && { capabilities: found.value.version.capabilities ?? [] }),
-          /** Installing an agent switches its dependency skills on for the user; the dialog says so. */
-          ...(kind === 'skill' && state !== 'unavailable' && { activates: true }),
+          /** Only a skill the install will actually switch on says so; one already on or user-owned keeps its state. */
+          ...(activates && { activates: true }),
           ...(state === 'installable' &&
             found.ok && { versionId: found.value.version._id.toString() }),
           ...(state === 'installed' && { versionId: status.versionId }),
@@ -984,22 +1006,33 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         ),
       ]);
       const needs = found.ok ? (found.value.version.requires ?? []) : [];
-      /** While the install itself is pending its own result is what the dialog waits for. */
-      const listed =
-        needs.length > 0 && status.install?.state !== 'pending'
-          ? { requirements: await requirements(caller, needs) }
-          : {};
       if (!status.install) {
+        const listed =
+          needs.length > 0
+            ? { requirements: await requirements(caller, needs, { actionable: true }) }
+            : {};
         return { installed: false, updateAvailable: false, ...listed };
       }
       const install = await describe(status.install, status.version, status.latest?.version);
       const installer = deps.installers.forResource(status.install.targetType);
       const target = { targetId: status.install.targetId, userId: caller.user.id, listingId };
       /** A deleted copy is reported as not installed, so the client offers a reinstall; the row is left as is. */
-      if (install.installed && installer && !(await installer.exists(target))) {
-        return { ...install, installed: false, updateAvailable: false, ...listed };
-      }
-      return { ...install, ...listed };
+      const gone = install.installed && installer != null && !(await installer.exists(target));
+      const installed = install.installed && !gone;
+      const updateAvailable = installed && install.updateAvailable;
+      /** While the install itself is pending its own result is what the dialog waits for. */
+      const listed =
+        needs.length > 0 && status.install.state !== 'pending'
+          ? {
+              requirements: await requirements(caller, needs, {
+                actionable: !installed || updateAvailable,
+                parentTargetId: installed ? status.install.targetId : undefined,
+              }),
+            }
+          : {};
+      return gone
+        ? { ...install, installed: false, updateAvailable: false, ...listed }
+        : { ...install, ...listed };
     },
 
     async uninstall(caller, listingId, options) {
