@@ -30,6 +30,7 @@ import {
 import { isStartRefusal, parseSSEErrorData, getSSEErrorText } from '../../core/resumable/errors';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
 import { toStartGenerationError } from '../../core/resumable/start';
+import { siblingIdxFamily, siblingKey } from '../../react/thread';
 import { withdrawnTurnMessages } from '../../core/turns/prepare';
 import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
@@ -393,6 +394,8 @@ function Recovery({
   const restored = useRef<Branch | undefined>(undefined);
   /** Ends the reply that runs. */
   const halt = useRef<() => Promise<void>>(async () => undefined);
+  /** In-flight stop settlement awaited by `submit` before reporting the turn's outcome. */
+  const halting = useRef<Promise<void> | undefined>(undefined);
   const [chat, setChat] = useState<Chat>();
   const [attachments, setAttachments] = useState<ReadonlyMap<string, TAttachment[]>>(
     () => new Map(),
@@ -414,6 +417,10 @@ function Recovery({
     let began = true;
     /** Whether the reader stopped the turn sent last. */
     let halted = false;
+    /** Whether a new-chat stop is still confirming with the server before settling the turn. */
+    let settlingStop = false;
+    /** Whether the current turn's HTTP start request has been handed to `backend.sendMessages`. */
+    let posted = false;
     /** LibreChat's code for the last failure, if it has one. */
     let code: string | undefined;
     /** What lies behind that failure, if the reader can do something about it. */
@@ -476,13 +483,13 @@ function Recovery({
         );
       }
     }
-    async function reconcile(probingReplacement = false) {
-      if (disposed || follow.conversationId === Constants.NEW_CONVO) return;
+    async function reconcile(probingReplacement = false, targetId?: string) {
+      const conversation = targetId ?? follow.conversationId;
+      if (disposed || conversation === Constants.NEW_CONVO) return;
       refreshing.set(true);
       setFailed(false);
       setUnreadError(undefined);
       try {
-        const conversation = follow.conversationId;
         const result = await (conversation === id
           ? refetch()
           : client
@@ -650,6 +657,7 @@ function Recovery({
           refreshedWithoutStream = false;
           began = false;
           halted = false;
+          posted = false;
           why = undefined;
           setFailed(false);
           setUnread(undefined);
@@ -668,6 +676,7 @@ function Recovery({
           const preset = turn?.spec ? await host.current.route?.preset?.(turn.spec) : undefined;
           request.abortSignal?.throwIfAborted();
           const payload = { ...preset, ...request.payload };
+          posted = true;
           const started = backend.sendMessages({ ...request, payload });
           const result = await started.catch((error: unknown) => {
             if (!disposed) {
@@ -704,6 +713,14 @@ function Recovery({
           return result;
         },
         abort(request) {
+          if (
+            request.chatId === Constants.NEW_CONVO &&
+            request.streamId == null &&
+            request.clientRequestId != null &&
+            !posted
+          ) {
+            return Promise.resolve({ success: true, fenced: true });
+          }
           if (!backend.abort)
             return Promise.reject(new Error('Transcript cannot stop a generation'));
           const answer = backend.abort(request);
@@ -785,6 +802,7 @@ function Recovery({
             ...payload,
             messageId: promptId,
             overrideUserMessageId: `${promptId}${Constants.COMMON_DIVIDER}0`,
+            ...(submission.clientRequestId && { clientRequestId: submission.clientRequestId }),
           },
           messages: list,
           responseMessageId: submission.initialResponse?.messageId,
@@ -800,7 +818,26 @@ function Recovery({
         const fields = ran ? targetFields(ran) : { endpoint: EModelEndpoint.agents };
         return agentId ? { ...fields, agent_id: agentId } : fields;
       },
-      applyEvent: applier.applyEvent,
+      applyEvent(event, context) {
+        const before = context.messages;
+        applier.applyEvent(event, context);
+        const parentId =
+          opened?.turn.submission.isContinued === true
+            ? opened.turn.submission.initialResponse?.parentMessageId
+            : undefined;
+        if (
+          parentId &&
+          context.messages !== before &&
+          context.messages.some(
+            (m) =>
+              !m.isCreatedByUser &&
+              m.parentMessageId === parentId &&
+              !before.some((prev) => prev.messageId === m.messageId),
+          )
+        ) {
+          store.set(siblingIdxFamily(siblingKey(parentId)), 0);
+        }
+      },
       onEvent(event) {
         if (event.type === 'created') {
           reply.name(event.data.turn?.responseMessageId);
@@ -852,6 +889,13 @@ function Recovery({
            they cannot land later on top of the saved reply. */
         applier.flush();
         tools.reset();
+        if (settlingStop) {
+          reply.end(result, receivedTerminal, code);
+          trouble = undefined;
+          setProblem(undefined);
+          setCause(undefined);
+          return;
+        }
         /* A settled start ran without a frame, and its answer is read below. */
         if (!shows && !isSettled) void withdraw();
         if (!began) {
@@ -885,20 +929,65 @@ function Recovery({
         }
       },
     });
-    halt.current = async () => {
+    halt.current = () => {
+      if (halting.current) return halting.current;
       halted = true;
-      const { status } = await follow.stop();
-      const { abort, getStatus } = backend;
-      const chatId = follow.conversationId;
-      if (status !== 'unaddressable' || !abort || chatId === Constants.NEW_CONVO) return;
-      /* The server had not answered the start, so it may run the turn all the same. What it kept of
-         it by the time it stops is what the reader is shown. */
-      refreshing.set(true);
-      await stopUnanswered(
-        { abort: abort.bind(backend), getStatus: getStatus?.bind(backend) },
-        { chatId, endpoint: turn?.endpoint ?? EModelEndpoint.agents },
-      ).catch(() => undefined);
-      await reconcile();
+      const stoppingNew = follow.conversationId === Constants.NEW_CONVO;
+      if (stoppingNew) {
+        settlingStop = true;
+        refreshing.set(true);
+      }
+      const withdrawNew = async (result: TurnResult) => {
+        await withdraw();
+        follow.clearError();
+        if (!began) conclude(result);
+      };
+      const run = (async () => {
+        try {
+          const result = await follow.stop();
+          if (disposed) return;
+          const { abort, getStatus } = backend;
+          const chatId = follow.conversationId;
+          if (stoppingNew) {
+            const stoppedId =
+              (result.status === 'stopped' ? result.conversationId : undefined) ??
+              (chatId !== Constants.NEW_CONVO ? chatId : undefined);
+            if (stoppedId) {
+              mayBeUnsaved = true;
+              const ok = await reconcile(false, stoppedId);
+              if (disposed) return;
+              if (ok && persisted.length > 0) {
+                identify();
+                if (!began) conclude({ accepted: true, conversationId: stoppedId });
+              } else if (ok) {
+                await withdrawNew(STOPPED);
+              } else if (!began) {
+                conclude(QUIT);
+              }
+              return;
+            }
+            await withdrawNew(result.status === 'stopped' ? STOPPED : QUIT);
+            return;
+          }
+          if (result.status !== 'unaddressable' || !abort || chatId === Constants.NEW_CONVO) return;
+          refreshing.set(true);
+          await stopUnanswered(
+            { abort: abort.bind(backend), getStatus: getStatus?.bind(backend) },
+            { chatId, endpoint: turn?.endpoint ?? EModelEndpoint.agents },
+          ).catch(() => undefined);
+          await reconcile();
+        } catch {
+          if (!disposed && stoppingNew && follow.conversationId === Constants.NEW_CONVO) {
+            await withdrawNew(QUIT);
+          }
+        }
+      })().finally(() => {
+        settlingStop = false;
+        if (halting.current === run) halting.current = undefined;
+        if (!disposed) refreshing.set(false);
+      });
+      halting.current = run;
+      return run;
     };
     setChat(follow);
     setRetry(() => () => void reconcile());
@@ -939,6 +1028,7 @@ function Recovery({
       carried.current = source;
       asked.current = told;
       await chat.sendMessage({ parts: [{ type: 'text', text }], metadata: { parentMessageId } });
+      await halting.current;
       const { current: result } = outcome;
       /* Of a turn the server took, the answer may still come. */
       if (asked.current === told && result !== TAKEN) {

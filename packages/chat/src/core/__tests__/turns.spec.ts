@@ -4,11 +4,13 @@ import type { SubmittedTurn, BuildTurnInput } from '../turns';
 import type { ExtendedFile } from '../files';
 import {
   buildTurn,
+  createErrorMessage,
   createRegenerate,
   describeSubmittedTurn,
   failedTurnMessages,
   prepareSubmittedTurn,
   resolvePayloadPromptPrefix,
+  shownTurnMessages,
 } from '../turns';
 import { formatPastedText } from '../files';
 
@@ -616,5 +618,102 @@ describe('a turn ask built, as a Chat takes it', () => {
       trigger: 'continue-message',
       messageId: continued.submission.initialResponse?.messageId,
     });
+  });
+
+  it('keeps the cut-off reply content on Continue while dropping only its descendants and leaving initialResponse empty', () => {
+    const cutOff: TMessage = {
+      ...response,
+      messageId: 'response-1',
+      finish_reason: 'length',
+      files: [{ file_id: 'reply-file', filepath: '/r', filename: 'r.png', type: 'image/png' }],
+      attachments: [
+        {
+          file_id: 'cite-1',
+          messageId: 'response-1',
+          conversationId,
+          type: 'web_search',
+        } as NonNullable<TMessage['attachments']>[number],
+      ],
+      content: [
+        { type: ContentTypes.THINK, [ContentTypes.THINK]: 'reasoning' },
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { id: 'tc-1', name: 'search', args: '{}', output: 'ok' },
+        },
+        { type: ContentTypes.TEXT, [ContentTypes.TEXT]: 'Written so far' },
+      ],
+    };
+    const sibling: TMessage = {
+      ...response,
+      messageId: 'response-sibling',
+      text: 'Other branch',
+      content: [{ type: ContentTypes.TEXT, [ContentTypes.TEXT]: 'Other branch' }],
+    };
+    const childUser: TMessage = {
+      ...user,
+      messageId: 'user-2',
+      parentMessageId: 'response-1',
+      text: 'Follow up',
+    };
+    const childReply: TMessage = {
+      ...response,
+      messageId: 'response-2',
+      parentMessageId: 'user-2',
+      text: 'Follow up answer',
+    };
+    const cached = [user, cutOff, sibling, childUser, childReply];
+
+    const continued = buildTurn(
+      input({
+        params: { ...user },
+        options: {
+          isContinued: true,
+          isRegenerate: true,
+          isEdited: true,
+          targetResponseMessageId: 'response-1',
+        },
+        latestMessage: cutOff,
+        cachedMessages: cached,
+      }),
+    );
+
+    const shown = shownTurnMessages(continued);
+    expect(shown.map((message) => message.messageId)).toEqual([
+      'user-1',
+      'response-1',
+      'response-sibling',
+    ]);
+    expect(shown[1]).toBe(cutOff);
+    expect(continued.submission.initialResponse?.content).toEqual([]);
+    expect(continued.submission.initialResponse?.text).toBe('');
+
+    const errorRow = createErrorMessage({
+      submission: continued.submission as Parameters<typeof createErrorMessage>[0]['submission'],
+      getMessages: () => [user, cutOff],
+      errorMetadata: {
+        messageId: continued.submission.initialResponse?.messageId,
+        parentMessageId: user.messageId,
+        conversationId,
+        text: 'Request failed',
+        error: true,
+      },
+    });
+    expect(errorRow.messageId).toBe(continued.submission.initialResponse?.messageId);
+    expect(errorRow.error).toBe(true);
+
+    const regenerated = buildTurn(
+      input({
+        params: { ...user },
+        options: { isRegenerate: true, targetResponseMessageId: 'response-1' },
+        latestMessage: cutOff,
+        cachedMessages: cached,
+      }),
+    );
+    expect(shownTurnMessages(regenerated).map((message) => message.messageId)).toEqual([
+      'user-1',
+      'response-sibling',
+      regenerated.initialResponse.messageId,
+    ]);
+    expect(regenerated.initialResponse.content).toEqual([]);
   });
 });

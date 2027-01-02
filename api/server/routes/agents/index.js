@@ -12,6 +12,8 @@ const {
   toStopResponse,
   canStopGeneration,
   findNewChatRun,
+  isValidClientRequestId,
+  resolveNewChatAbortTarget,
   isPendingActionStale,
   projectAssistantPendingAction,
   getGenerationElapsedMs,
@@ -640,11 +642,12 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
     if (req.body == null || typeof req.body !== 'object' || Array.isArray(req.body)) {
       return sendGenerationJson(res, 400, { code: 'INVALID_ABORT_TARGET' }, requestProtocolVersion);
     }
-    const { streamId, conversationId, abortKey, generationCreatedAt } = req.body;
+    const { streamId, conversationId, abortKey, generationCreatedAt, clientRequestId } = req.body;
     logger.debug(`[AgentStream] Abort request`, {
       conversationId,
       hasStreamId: typeof streamId === 'string' && streamId.length > 0,
       hasAbortKey: typeof abortKey === 'string' && abortKey.length > 0,
+      hasClientRequestId: typeof clientRequestId === 'string' && clientRequestId.length > 0,
     });
     for (const value of [streamId, conversationId, abortKey]) {
       if (
@@ -658,6 +661,9 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
           requestProtocolVersion,
         );
       }
+    }
+    if (clientRequestId != null && !isValidClientRequestId(clientRequestId)) {
+      return sendGenerationJson(res, 400, { code: 'INVALID_ABORT_TARGET' }, requestProtocolVersion);
     }
     const userId = req.user?.id;
     if (
@@ -682,8 +688,28 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
     let jobStreamId = streamCandidate || conversationCandidate || abortKeyCandidate || null;
     let job = jobStreamId ? await GenerationJobManager.getJob(jobStreamId) : null;
 
-    /** Only for the explicit placeholder: an unknown id, such as one of a stale tab, stops nothing. */
-    if (!jobStreamId && (streamId === 'new' || conversationId === 'new')) {
+    if (!jobStreamId && clientRequestId != null) {
+      const resolved = await resolveNewChatAbortTarget(
+        {
+          user: req.user,
+          clientRequestId,
+          protocol: requestProtocolVersion,
+          legacy: requestProtocolVersion < GENERATION_PROTOCOL_V2,
+        },
+        GenerationJobManager,
+      );
+      if (resolved.kind === 'response') {
+        const { status, body, retryAfter } = resolved.response;
+        if (retryAfter) {
+          res.set('Retry-After', retryAfter);
+        }
+        res.set(GENERATION_PROTOCOL_HEADER, String(requestProtocolVersion));
+        return res.status(status).json(body);
+      }
+      jobStreamId = resolved.streamId;
+      job = resolved.job;
+    } else if (!jobStreamId && (streamId === 'new' || conversationId === 'new')) {
+      /** Only for the explicit placeholder: an unknown id, such as one of a stale tab, stops nothing. */
       const found = await findNewChatRun(
         { user: req.user, generationCreatedAt },
         GenerationJobManager,

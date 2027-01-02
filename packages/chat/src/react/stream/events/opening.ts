@@ -205,8 +205,10 @@ export default function useTurnHandlers(ctx: EventHandlerContext): TurnHandlers 
         isRegenerate,
       });
       if (isRegenerate) {
-        setMessages([...messages, initialResponse]);
-        focus.showRegenerated(initialResponse.parentMessageId);
+        if (submission.isContinued !== true || submission.editedContent != null) {
+          setMessages([...messages, initialResponse]);
+          focus.showRegenerated(initialResponse.parentMessageId);
+        }
       } else {
         setMessages([...messages, userMessage, initialResponse]);
       }

@@ -280,4 +280,90 @@ describe('a message the server does not run', () => {
     expect(screen.queryAllByRole('alert')).toEqual([]);
     expect(field()).toHaveValue('Hello');
   });
+
+  it('cancels a new chat on the server by request id when stopped before the answer, and lets the reader send again', async () => {
+    const answer = gate();
+    const cancel = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started('fresh'), held: answer.held };
+    routes['POST /api/agents/chat/abort'] = {
+      body: { success: true, fenced: true, generationProtocolVersion: 2 },
+      held: cancel.held,
+    };
+    await open();
+    send('Hello');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const firstRequestId = (posts()[0].body as { clientRequestId?: string }).clientRequestId;
+    expect(typeof firstRequestId).toBe('string');
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+    const aborts = () =>
+      server.calls.filter(({ route }) => route === 'POST /api/agents/chat/abort');
+    await waitFor(() => expect(aborts()).toHaveLength(1));
+    expect(aborts()[0].body).toEqual({ clientRequestId: firstRequestId });
+
+    await act(async () => cancel.open());
+    await waitFor(() => expect(field()).toHaveValue('Hello'));
+    await waitFor(() => expect(texts()).toEqual([]));
+    expect(landing()).toBeVisible();
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+
+    await act(async () => answer.open());
+    await settle();
+    expect(aborts()).toHaveLength(1);
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+
+    const second = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started('second-chat'), held: second.held };
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1].body).toMatchObject({ text: 'Hello' });
+    expect((posts()[1].body as { conversationId?: string }).conversationId).toBeUndefined();
+    expect((posts()[1].body as { clientRequestId?: string }).clientRequestId).not.toBe(
+      firstRequestId,
+    );
+    await act(async () => second.open());
+  });
+
+  it('keeps the new chat when stopping before the answer catches a reply already saved on the server', async () => {
+    const answer = gate();
+    const partialPrompt: TMessage = {
+      messageId: 'q-fresh',
+      conversationId: 'fresh',
+      parentMessageId: none,
+      isCreatedByUser: true,
+      text: 'Hello',
+    };
+    const partialReply: TMessage = {
+      messageId: 'a-fresh',
+      conversationId: 'fresh',
+      parentMessageId: 'q-fresh',
+      isCreatedByUser: false,
+      text: 'Partial answer',
+      unfinished: true,
+      finish_reason: 'cancelled',
+      endpoint: 'openAI',
+      model: 'gpt-5',
+    };
+    routes['POST /api/agents/chat/openAI'] = { ...started('fresh'), held: answer.held };
+    routes['POST /api/agents/chat/abort'] = {
+      body: { success: true, aborted: 'fresh', generationProtocolVersion: 2 },
+    };
+    routes['GET /api/messages/fresh'] = { body: [partialPrompt, partialReply] };
+    routes['GET /api/convos/fresh'] = {
+      body: { conversationId: 'fresh', title: 'Fresh', ...plain },
+    };
+
+    const chat = await open();
+    send('Hello');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+
+    await waitFor(() => expect(texts()).toEqual(['Hello', 'Partial answer']));
+    expect(field()).toHaveValue('');
+    expect(landing()).toBeNull();
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+    expect(chat.getSnapshot().conversationId).toBe('fresh');
+    await act(async () => answer.open());
+  });
 });

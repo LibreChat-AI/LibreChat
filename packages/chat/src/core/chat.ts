@@ -206,6 +206,12 @@ type Generation = {
   endpoint?: string;
   /** The conversation the payload, the server's answer or a frame named. */
   conversationId?: string;
+  /** The request id sent with the start, for cancelling an unanswered new chat before it names one. */
+  clientRequestId?: string;
+  /** The stream id the start's `onGeneration` callback named before the stream finished opening. */
+  streamId?: string;
+  /** The epoch `onGeneration` named before the stream finished opening. */
+  generationCreatedAt?: number;
   /** The response this generation produces: the placeholder, then the one a frame names. */
   responseId?: string;
   /**
@@ -217,6 +223,8 @@ type Generation = {
   paused?: string;
   /** Set once the server confirmed a stop, so a stream that drops instead of ending aborts. */
   stopped?: boolean;
+  /** Set when a stop returned 404 (not found), so a late start response is still aborted by streamId. */
+  goneStop?: boolean;
   /** The terminal status a stop answer reported for a run that had already ended on its own. */
   settledAs?: ChatStreamAbortResult['terminalStatus'];
   /** The stop ended the run without saving its terminal state, which a reconcile frame reports. */
@@ -295,6 +303,11 @@ type ActiveRequest = {
    * own, so no answer about another start or conversation resolves it if it is lost.
    */
   sentUnder?: string;
+  /**
+   * Set once the reader asked to stop this request, distinct from disposal without a stop so a late
+   * start that arrives after closing or leaving the chat is still cancelled on the server.
+   */
+  stopped?: boolean;
   /**
    * Set once the server answered for the start after it was cancelled, which can happen before the
    * request settles, so the stop that cancelled it owes nothing for it.
@@ -881,7 +894,17 @@ export class Chat {
   setMessages(messages: TMessage[] | ((current: TMessage[]) => TMessage[])): Promise<void> {
     return this.executor.run(() => {
       if (!this.disposed) {
-        this.write(typeof messages === 'function' ? messages(this.messages) : messages);
+        const next = typeof messages === 'function' ? messages(this.messages) : messages;
+        if (this.conversation === Constants.NEW_CONVO) {
+          const named = next.find(
+            (message) =>
+              message.conversationId &&
+              message.conversationId !== Constants.NEW_CONVO &&
+              message.conversationId !== Constants.PENDING_CONVO,
+          )?.conversationId;
+          this.learnConversation(named);
+        }
+        this.write(next);
       }
     });
   }
@@ -1118,6 +1141,37 @@ export class Chat {
       return this.stopPaused();
     }
     if (!active.stream && !active.reattach) {
+      active.stopped = true;
+      const { generation } = active;
+      if (generation.streamId != null && generation.endpoint != null) {
+        generation.paused ??= this.action?.actionId;
+        const result = await this.stopGeneration(generation, {
+          endpoint: generation.endpoint,
+          streamId: generation.streamId,
+          generationCreatedAt: generation.generationCreatedAt ?? this.generationCreatedAt,
+        });
+        return this.orUnaddressed(await this.endStopped(active, generation, result));
+      }
+      if (
+        active.sent &&
+        !active.resolved &&
+        active.sentUnder === Constants.NEW_CONVO &&
+        generation.clientRequestId != null &&
+        generation.endpoint != null
+      ) {
+        try {
+          const result = await this.stopGeneration(generation, {
+            endpoint: generation.endpoint,
+            clientRequestId: generation.clientRequestId,
+          });
+          return this.orUnaddressed(await this.endStopped(active, generation, result));
+        } catch (error) {
+          active.resolved = true;
+          active.controller.abort();
+          await active.finished;
+          throw error;
+        }
+      }
       const { detached } = this;
       active.controller.abort();
       await active.finished;
@@ -1179,6 +1233,7 @@ export class Chat {
     const since = this.latestStart;
     const answer = this.abortOnServer(target).then((result) => {
       generation.stopped = true;
+      generation.goneStop = result === goneStop;
       /** A confirmed stop ends its generation, and with it an answer in flight for that generation's pause. */
       if (this.isAnsweredGeneration(generation, target.generationCreatedAt)) {
         this.endAnswer();
@@ -1186,12 +1241,22 @@ export class Chat {
       if (target.generationCreatedAt != null) {
         this.endedGenerations.add(target.generationCreatedAt);
       }
-      this.adoptStopAnswer(generation, result, since);
-      generation.settledAs = getSettledAs(result);
+      const deferLearn =
+        this.conversation === Constants.NEW_CONVO &&
+        this.active != null &&
+        !this.active.stream &&
+        !this.active.reattach;
+      this.adoptStopAnswer(generation, result, since, deferLearn);
+      const unansweredGone = result === goneStop && target.clientRequestId != null;
+      generation.settledAs = unansweredGone ? undefined : getSettledAs(result);
       if (!generation.settledAs && result.persistenceFailed) {
         generation.persistenceFailed = true;
       }
-      generation.stopFramed = !generation.settledAs && !generation.persistenceFailed;
+      generation.stopFramed =
+        !generation.settledAs &&
+        !generation.persistenceFailed &&
+        result.fenced !== true &&
+        !unansweredGone;
       return result;
     });
     generation.stopping = answer;
@@ -1220,7 +1285,7 @@ export class Chat {
       /** A settled stop has no terminal frame left to deliver. */
       active.controller.abort();
       active.stream?.close();
-    } else if (!active.stream && !generation.persistenceFailed) {
+    } else if (!active.stream && (!generation.persistenceFailed || !active.reattach)) {
       /** No stream is attached yet to report the end. */
       active.controller.abort();
     }
@@ -1272,7 +1337,12 @@ export class Chat {
       return;
     }
     const { endpoint } = active.generation;
-    if (this.disposed || !endpoint || sent.status !== 'stream') {
+    if ((this.disposed && !active.stopped) || !endpoint || sent.status !== 'stream') {
+      return;
+    }
+    if (active.generation.stopping && !active.generation.goneStop) {
+      /** A stop for this generation is already in flight or confirmed, so do not send a second one. */
+      this.resolveLostStart(active);
       return;
     }
     const { streamId, generationCreatedAt } = sent.stream;
@@ -1283,6 +1353,13 @@ export class Chat {
     };
     if (!this.isAddressable(target)) {
       /** Nothing names it; the stop already reported it unaddressable to the caller. */
+      return;
+    }
+    if (this.disposed) {
+      /** The reader stopped the turn before closing or leaving; still cancel the late run once. */
+      void this.init.transport
+        .abort({ chatId: this.conversationId, ...target })
+        .catch(() => undefined);
       return;
     }
     void this.abortOnServer(target).then(
@@ -1313,9 +1390,10 @@ export class Chat {
     generation: Generation,
     result: ChatAbortResult,
     since: ActiveRequest | undefined,
+    deferLearn = false,
   ): void {
     generation.stoppedConversationId = this.stoppedConversationId(generation, result);
-    if (!this.startsAfter(since)) {
+    if (!deferLearn && !this.startsAfter(since)) {
       this.learnConversation(generation.stoppedConversationId);
     }
   }
@@ -1968,6 +2046,11 @@ export class Chat {
       active.generation.responseless = undefined;
       active.generation.endpoint = prepared.payload.endpoint ?? undefined;
       active.generation.conversationId = prepared.payload.conversationId ?? undefined;
+      active.generation.clientRequestId =
+        typeof prepared.payload.clientRequestId === 'string' &&
+        prepared.payload.clientRequestId.length > 0
+          ? prepared.payload.clientRequestId
+          : undefined;
       const { signal } = active.controller;
       active.sent = true;
       active.sentUnder = this.conversation;
@@ -1980,6 +2063,14 @@ export class Chat {
           messageId: request.messageId,
           payload: prepared.payload,
           abortSignal: signal,
+          onGeneration: (gen) => {
+            if (gen.streamId != null) {
+              active.generation.streamId = gen.streamId;
+            }
+            if (gen.generationCreatedAt != null) {
+              active.generation.generationCreatedAt = gen.generationCreatedAt;
+            }
+          },
         }),
         signal,
         (sent) => this.dropLateStart(active, sent),
@@ -2117,6 +2208,9 @@ export class Chat {
       }
       await this.consume(stream, active);
     } catch (error) {
+      if (active.stopped && active.generation.stopAnswered) {
+        await active.generation.stopAnswered;
+      }
       this.settle(this.toOutcome(error, active), active);
     } finally {
       this.release(active);
@@ -2313,6 +2407,9 @@ export class Chat {
   }
 
   private toOutcome(error: unknown, active: ActiveRequest): Outcome {
+    if (active.stopped && active.generation.stopped) {
+      return getStopOutcome(active.generation);
+    }
     if (
       active.controller.signal.aborted &&
       active.sent &&

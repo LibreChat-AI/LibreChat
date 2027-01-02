@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ContentTypes } from 'librechat-data-provider';
 import { logger, bindGenerationWrites, withGenerationWrites } from '@librechat/data-schemas';
 import type {
@@ -30,6 +31,7 @@ import { restoreExecutionContext } from './authority/context';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { backgroundChildJobRefusal } from './guard';
 import { DISCORD_ASK_EVENT } from './chat/origin';
 import { isHITLEnabled } from './hitl/policy';
 
@@ -126,6 +128,92 @@ export type StopGenerationResult =
       };
     }
   | { ok: false; error: { code: 'already_settled'; terminalStatus?: string } };
+
+export const NEW_CONVERSATION_IDEMPOTENCY_NAMESPACE = 'd7f2518c-94b8-4fe8-97ad-2d4bdb2c9f43';
+const NEW_CONVO_NS_BYTES = Buffer.from(
+  NEW_CONVERSATION_IDEMPOTENCY_NAMESPACE.replace(/-/g, ''),
+  'hex',
+);
+const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
+
+export const isValidClientRequestId = (value: unknown): value is string =>
+  typeof value === 'string' && CLIENT_REQUEST_ID_PATTERN.test(value);
+
+/** Deterministic RFC 4122 UUID v5 matching the start controller's new-chat id derivation. */
+export function deriveNewConversationId(userId: string, clientRequestId: string): string {
+  const hash = createHash('sha1')
+    .update(NEW_CONVO_NS_BYTES)
+    .update(`${userId}:${clientRequestId}`, 'utf8')
+    .digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+export type NewChatAbortTargetResult =
+  | { kind: 'job'; streamId: string; job: GenerationJob }
+  | { kind: 'response'; response: StopResponse };
+
+/** Resolves a new-chat abort by `clientRequestId` without scanning other active chats. */
+export async function resolveNewChatAbortTarget(
+  {
+    user,
+    clientRequestId,
+    protocol,
+    legacy,
+  }: { user: StopUser; clientRequestId: string; protocol: number; legacy: boolean },
+  jobs: Pick<typeof GenerationJobManager, 'getJob' | 'fenceGenerationClaimForRecovery'>,
+): Promise<NewChatAbortTargetResult> {
+  const streamId = deriveNewConversationId(user.id, clientRequestId);
+  const reply = (status: number, body: Record<string, unknown>): NewChatAbortTargetResult => ({
+    kind: 'response',
+    response: { status, body: { ...body, generationProtocolVersion: protocol } },
+  });
+  const inspect = (job: GenerationJob): NewChatAbortTargetResult => {
+    if (!canStopGeneration(job, user)) return reply(403, { error: 'Unauthorized' });
+    const jobRequestId = job.metadata?.idempotencyClientRequestId;
+    if (jobRequestId != null && jobRequestId !== clientRequestId) {
+      return reply(404, { error: 'Job not found', streamId });
+    }
+    const refusal = backgroundChildJobRefusal(job);
+    return refusal != null
+      ? { kind: 'response', response: refusal }
+      : { kind: 'job', streamId, job };
+  };
+
+  const existing = await jobs.getJob(streamId);
+  if (existing != null) return inspect(existing);
+
+  let fenced: 'fenced' | 'started' | 'unavailable';
+  try {
+    fenced = await jobs.fenceGenerationClaimForRecovery(
+      user.id,
+      clientRequestId,
+      streamId,
+      streamId,
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /Mismatched .*generation idempotency claim/i.test(error.message)
+    ) {
+      return reply(404, { error: 'Job not found', streamId });
+    }
+    throw error;
+  }
+  if (fenced === 'fenced') return reply(200, { success: true, fenced: true });
+  const live = await jobs.getJob(streamId);
+  if (live != null) return inspect(live);
+  const outcome: StopGenerationResult =
+    fenced === 'started'
+      ? { ok: false, error: { code: 'already_settled' } }
+      : { ok: false, error: { code: 'stop_in_progress' } };
+  return {
+    kind: 'response',
+    response: toStopResponse(outcome, { streamId, protocol, legacy }),
+  };
+}
 
 /** Untenanted jobs (pre-multi-tenancy) stay stoppable when the user id matches. */
 export function canStopGeneration(job: Pick<GenerationJob, 'metadata'>, user: StopUser): boolean {

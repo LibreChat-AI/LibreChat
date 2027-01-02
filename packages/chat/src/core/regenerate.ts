@@ -117,10 +117,13 @@ export function getRegenerateSubmissionMessages({
   messages,
   targetResponseMessage,
   initialResponseId,
+  keepTarget = false,
 }: {
   messages: TMessage[];
   targetResponseMessage?: TMessage | null;
   initialResponseId?: string | null;
+  /** True for Continue: drops descendants below the cut-off reply while keeping the reply itself. */
+  keepTarget?: boolean;
 }): TMessage[] {
   if (targetResponseMessage?.messageId) {
     /**
@@ -147,6 +150,10 @@ export function getRegenerateSubmissionMessages({
           grew = true;
         }
       }
+    }
+    if (keepTarget) {
+      removed.delete(targetResponseMessage.messageId);
+      if (initialResponseId) removed.add(initialResponseId);
     }
     return messages.filter((message) => !removed.has(message.messageId));
   }

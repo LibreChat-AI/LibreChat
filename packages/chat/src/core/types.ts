@@ -132,6 +132,8 @@ export type ChatAbortRequest = {
   streamId?: string;
   /** The {@link ChatStream.generationCreatedAt} of the run to stop; a newer run is left running. */
   generationCreatedAt?: number;
+  /** Request id of an unanswered new-chat start, so the server stops or fences only that turn. */
+  clientRequestId?: string;
   endpoint: string;
 };
 
@@ -142,6 +144,8 @@ export type ChatStreamAbortResult = {
   /** The id of the stream that was stopped. */
   aborted?: string;
   streamId?: string;
+  /** The server fenced an unstarted request before job creation so it can never run. */
+  fenced?: boolean;
   /** The run reached its own terminal state first, so no abort event follows. */
   settled?: boolean;
   terminalStatus?: 'complete' | 'error' | 'aborted';

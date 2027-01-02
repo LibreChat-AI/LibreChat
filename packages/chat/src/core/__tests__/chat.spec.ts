@@ -1976,6 +1976,84 @@ describe('Chat', () => {
       expect(onError).toHaveBeenCalledTimes(1);
     });
 
+    it('cancels an unanswered new chat by clientRequestId once, and cancels a late stream after dispose if stopped', async () => {
+      let open: ((result: { status: 'stream'; stream: ChatStream }) => void) | undefined;
+      const late = createStream({ streamId: 'fresh-1', generationCreatedAt: 400 });
+      const { chat, transport } = setup(
+        {
+          id: 'new',
+          prepareRequest: jest.fn(() => ({
+            payload: { endpoint: 'agents', text: 'Hi', clientRequestId: 'req-1' } as TPayload,
+            messages: [userMessage, placeholder],
+            responseMessageId: 'response-1',
+          })),
+        },
+        {
+          sendMessages: jest.fn(
+            () =>
+              new Promise<{ status: 'stream'; stream: ChatStream }>((resolve) => {
+                open = resolve;
+              }),
+          ),
+          abort: jest.fn(async () => ({ success: true, fenced: true })),
+        },
+      );
+      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
+      await flush();
+
+      await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
+      expect(chat.conversationId).toBe('new');
+      expect(transport.abort).toHaveBeenCalledWith(
+        expect.objectContaining({ chatId: 'new', endpoint: 'agents', clientRequestId: 'req-1' }),
+      );
+      open?.({ status: 'stream', stream: late });
+      await sent;
+      await flush();
+      expect(late.closed()).toBe(true);
+      expect(transport.abort).toHaveBeenCalledTimes(1);
+
+      let open2: ((result: { status: 'stream'; stream: ChatStream }) => void) | undefined;
+      let notifyGeneration:
+        | ((gen: { streamId?: string; generationCreatedAt?: number }) => void)
+        | undefined;
+      const late2 = createStream({ streamId: 'fresh-2', generationCreatedAt: 500 });
+      const second = setup(
+        {
+          id: 'new',
+          prepareRequest: jest.fn(() => ({
+            payload: { endpoint: 'agents', text: 'Hi', clientRequestId: 'req-2' } as TPayload,
+            messages: [userMessage, placeholder],
+            responseMessageId: 'response-1',
+          })),
+        },
+        {
+          sendMessages: jest.fn(
+            (req) =>
+              new Promise<{ status: 'stream'; stream: ChatStream }>((resolve) => {
+                notifyGeneration = req.onGeneration;
+                open2 = resolve;
+              }),
+          ),
+          abort: jest.fn(async () => ({ success: true, aborted: 'fresh-2' })),
+        },
+      );
+      const sent2 = second.chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
+      await flush();
+      notifyGeneration?.({ streamId: 'fresh-2', generationCreatedAt: 500 });
+      await expect(second.chat.stop()).resolves.toEqual({
+        status: 'stopped',
+        conversationId: 'fresh-2',
+      });
+      second.chat.dispose();
+      open2?.({ status: 'stream', stream: late2 });
+      await sent2;
+      await flush();
+      expect(second.transport.abort).toHaveBeenCalledTimes(1);
+      expect(second.transport.abort).toHaveBeenCalledWith(
+        expect.objectContaining({ streamId: 'fresh-2', generationCreatedAt: 500 }),
+      );
+    });
+
     it('reports a restored pause a reconnect finds finished elsewhere as settled', async () => {
       const { chat, transport, onFinish } = setup();
       chat.restorePendingAction({ ...pausedAction, streamId: 'convo-1' }, 500);

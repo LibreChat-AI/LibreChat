@@ -351,7 +351,11 @@ export function useTurns(
     if (!turn.regenerateShaped && !isContinued) {
       store.set(sentMessageFamily(index), currentMsg.messageId);
     }
-    if (turn.regenerateShaped && initialResponse.parentMessageId != null) {
+    if (
+      turn.regenerateShaped &&
+      !turn.continuedMessages &&
+      initialResponse.parentMessageId != null
+    ) {
       store.set(siblingIdxFamily(siblingKey(initialResponse.parentMessageId)), 0);
     }
 

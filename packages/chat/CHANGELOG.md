@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stopping the first message of a new chat in `ChatPanel` before the server answers now cancels or fences that run on the server by its request ID without affecting other chats, and either keeps any reply the server already saved or returns the text to the box with no double error. It needs a LibreChat server that accepts `clientRequestId` on `/api/agents/chat/abort`.
+- Continuing a cut-off reply keeps the text, reasoning, tool calls, files and citations already written visible until the new reply starts streaming, in both `ChatPanel` and the main chat, and restores the prior branch if the server refuses the request.
 - An answer that is complete no longer says that it stopped before it finished when the page is loaded again in the moment it ends.
 - Two queued messages that are answered quickly one after the other no longer leave the chat at "Generating a reply…". It stayed there for half a minute or longer, and a message sent from the queue waited with it.
 
