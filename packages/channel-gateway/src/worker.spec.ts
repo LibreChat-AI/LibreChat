@@ -1550,13 +1550,8 @@ describe('several runs at once', () => {
     };
 
     test.each([
-      [403, { error: { code: 'terms_not_accepted' } }, 'accept the terms'],
-      [403, { error: { code: 'TWO_FACTOR_ENROLLMENT_REQUIRED' } }, 'two-factor'],
-      [404, { error: { code: 'model_not_found' } }, 'Ask your administrator, or use another agent'],
       [404, { error: { code: 'response_not_found' } }, 'Start a new thread'],
       [400, { error: { code: 'content_policy_violation' } }, 'moderation'],
-      [403, { message: 'private detail' }, 'This request could not be started.'],
-      [400, { error: { code: 'private_code', message: 'private detail' } }, 'could not be started'],
     ])('for good (%i %j) ends with one reply that says so', async (status, body, reason) => {
       const c = crowd(1);
       const refusals = refusedBy(c.runs[0], status, body);
@@ -1573,17 +1568,73 @@ describe('several runs at once', () => {
     test.each([
       [403, { error: { code: 'access_denied', message: 'No access' } }, "don't have access"],
       [429, { error: { code: 'insufficient_quota' } }, 'balance'],
+      [403, { error: { code: 'terms_not_accepted' } }, 'accept the terms'],
+      [403, { error: { code: 'TWO_FACTOR_ENROLLMENT_REQUIRED' } }, 'two-factor'],
+      [404, { error: { code: 'model_not_found' } }, 'Ask your administrator, or use another agent'],
+      [403, { message: 'private detail' }, 'check your account'],
+      [400, { error: { code: 'private_code', message: 'private detail' } }, 'check your account'],
     ])('for the sender alone (%i %j) says why only to them', async (status, body, reason) => {
       const c = crowd(1);
-      refusedBy(c.runs[0], status, body);
+      const refusals = refusedBy(c.runs[0], status, body);
       await c.work(16);
-      expect(c.texts(1).at(-1)).toBe(
+      expect(refusals()).toEqual([undefined, expect.any(String)]);
+      expect(c.texts(1)).toEqual([
+        ':hourglass_flowing_sand: Working…',
         'This request could not be started. The reason is only for you, so I send it privately.',
-      );
+      ]);
       const told = c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
       expect(told.map((request) => [request.body.get('user'), request.body.get('text')])).toEqual([
         ['U1', expect.stringContaining(reason)],
       ]);
+      expect(
+        JSON.stringify([c.texts(1), told.map((request) => request.body.get('text')), refusals()]),
+      ).not.toMatch(/private detail|private_code/);
+      expect(c.log.warn).not.toHaveBeenCalled();
+    });
+
+    test('for the sender alone in a direct chat replies directly without an ephemeral', async () => {
+      const c = crowd(1);
+      const [f] = c.runs;
+      Object.assign(f.state.admission, {
+        externalChannelId: 'D1',
+        externalThreadKey: 'D1:1.456',
+        externalMessageKey: 'D1:1.457',
+      });
+      let posted = 0;
+      f.hooks.slack = async () => slackOK({ channel: 'D1', ts: `123.${800 + posted++}` });
+      refusedBy(f, 403, { error: { code: 'terms_not_accepted' } });
+      await c.work(16);
+      expect(c.texts(1)).toEqual([
+        ':hourglass_flowing_sand: Working…',
+        expect.stringContaining('accept the terms'),
+      ]);
+      expect(c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral')).toEqual([]);
+      expect(c.log.warn).not.toHaveBeenCalled();
+    });
+
+    test('for the sender alone keeps the channel neutral when private delivery is refused', async () => {
+      const c = crowd(1);
+      const [f] = c.runs;
+      refusedBy(f, 403, { error: { code: 'terms_not_accepted' } });
+      let posted = 0;
+      f.hooks.slack = async (method) => {
+        if (method === 'chat.postEphemeral')
+          return json({ ok: false, error: 'user_not_in_channel' });
+        if (method === 'conversations.open') return json({ ok: false, error: 'cannot_dm_bot' });
+        return slackOK({ channel: 'C1', ts: `123.${800 + posted++}` });
+      };
+      await c.work(16);
+      expect(c.texts(1)).toEqual([
+        ':hourglass_flowing_sand: Working…',
+        'This request could not be started. The reason is only for you, so I send it privately.',
+      ]);
+      expect(JSON.stringify(c.texts(1))).not.toContain('accept the terms');
+      expect(jest.mocked(c.log.warn).mock.calls).toEqual(
+        expect.arrayContaining([
+          ['slack_private_reply_refused', { reason: 'user_not_in_channel' }],
+          ['slack_notice_undelivered', { reason: 'cannot_dm_bot' }],
+        ]),
+      );
     });
 
     test.each([

@@ -1066,9 +1066,13 @@ const PERSONAL_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
   'tool_company_sign_in',
   'tool_denied',
   'access_denied',
+  'model_not_found',
+  'terms_not_accepted',
+  'TWO_FACTOR_ENROLLMENT_REQUIRED',
   'background_sign_in_required',
   'plugin_refused',
   'plugin_check_failed',
+  'start_refused',
 ]);
 /** Reasons the sender can put right in the conversation itself. */
 const FIXABLE_FAILURES: ReadonlySet<ChannelRunFailureCode> = new Set([
@@ -1113,7 +1117,7 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   inbound_files_document_unsupported:
     'I couldn’t read the attached document because this agent’s model does not support document inputs.',
   inbound_files_too_large:
-    'I couldn’t read the attached file because it exceeds the configured file size limit.',
+    'I couldn’t read the attached file because it exceeds the configured size or text length limit.',
   inbound_files_unsupported_type:
     'I couldn’t read the attached file because its file type is not supported (supported: PNG, JPEG, GIF, WebP, PDF, CSV, and plain-text snippets).',
   inbound_files_unreadable:
