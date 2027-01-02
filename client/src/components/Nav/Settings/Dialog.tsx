@@ -200,13 +200,13 @@ export default function SettingsDialog({
               }}
               className={cn(
                 DIALOG_FRAME_CLASSES,
-                'flex max-h-[85vh] w-full flex-col overflow-hidden',
+                '@container/settings flex max-h-[85vh] w-full flex-col overflow-hidden',
                 !isSmallScreen && 'h-[85vh] w-[56.25rem] max-w-[calc(100vw-4rem)]',
               )}
             >
               <DialogTitle
                 as="div"
-                className="border-border-inset text-text-primary flex items-center justify-between border-b pb-5"
+                className="border-border-inset text-text-primary flex items-center justify-between gap-2 border-b pb-5 @max-[14rem]/settings:-mx-4 @max-[14rem]/settings:-mt-3 @max-[14rem]/settings:flex-wrap @max-[14rem]/settings:gap-1 @max-[14rem]/settings:pb-3"
               >
                 {inDetail ? (
                   <Button
@@ -214,20 +214,23 @@ export default function SettingsDialog({
                     variant="ghost"
                     size="sm"
                     onClick={() => setMobileDetail(false)}
-                    className="-ms-3"
+                    className="-ms-3 min-w-0 @max-[14rem]/settings:order-last @max-[14rem]/settings:-mx-2 @max-[14rem]/settings:h-auto @max-[14rem]/settings:grow @max-[14rem]/settings:basis-full @max-[14rem]/settings:justify-start @max-[14rem]/settings:text-start @max-[14rem]/settings:whitespace-normal"
                     aria-label={localize('com_ui_back')}
                   >
-                    <ChevronLeft className="h-5 w-5 rtl:-scale-x-100" aria-hidden="true" />
-                    <span className="text-lg font-semibold">
+                    <ChevronLeft className="h-5 w-5 shrink-0 rtl:-scale-x-100" aria-hidden="true" />
+                    <span className="min-w-0 text-lg font-semibold @max-[14rem]/settings:wrap-anywhere">
                       {activeMeta ? localize(activeMeta.labelKey) : localize('com_nav_settings')}
                     </span>
                   </Button>
                 ) : (
-                  <h2 className="text-lg font-semibold">{localize('com_nav_settings')}</h2>
+                  <h2 className="min-w-0 text-lg font-semibold @max-[14rem]/settings:flex-1 @max-[14rem]/settings:wrap-anywhere">
+                    {localize('com_nav_settings')}
+                  </h2>
                 )}
                 <Button
                   variant="quiet"
                   size="icon-xs"
+                  className="shrink-0 @max-[14rem]/settings:ms-auto"
                   onClick={requestClose}
                   aria-label={localize('com_ui_close_settings')}
                 >
