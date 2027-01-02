@@ -1398,11 +1398,16 @@ other_signup() {
   printf '%s' "${out#, }"
 }
 
-# LibreChat takes only the word "true", in any case, as yes.
-signup_word() { if [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = true ]; then printf open; else printf closed; fi; }
+# LibreChat takes only the word "true", in any case, as yes. It ignores spaces and tabs at both ends.
+signup_word() {
+  local word="$1"
+  word="${word#"${word%%[![:space:]]*}"}"
+  word="${word%"${word##*[![:space:]]}"}"
+  if [ "$(printf '%s' "$word" | tr '[:upper:]' '[:lower:]')" = true ]; then printf open; else printf closed; fi
+}
 
 # signup_fixed NAME: this setting as the Compose files set it, with a "=" before it, because an empty value counts too.
-# It wins over the .env that LibreChat reads.
+# It wins over the .env that LibreChat reads. Compose writes a tab as \t, in double quotes.
 signup_fixed() {
   local out
   out="$(compose config 2>/dev/null)" || return 1
@@ -1411,6 +1416,7 @@ signup_fixed() {
     /^  [^ ]/ { service = $0 }
     /^    [^ -]/ { key = $0; next }
     top == "services:" && service == "  api:" && key == "    environment:" && sub("^      " name ": ", "") {
+      if (/^"/) gsub(/\\t/, "\t")
       gsub(/^["\047]|["\047]$/, ""); if ($0 != "null") print "=" $0 }'
 }
 

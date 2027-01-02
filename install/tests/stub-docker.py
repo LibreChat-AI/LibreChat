@@ -98,7 +98,7 @@ def signup_of(files, folder, name="ALLOW_REGISTRATION"):
         for line in open(file, encoding="utf-8").read().splitlines():
             if re.match(r"^  \S", line):
                 service = line.strip().rstrip(":")
-            match = re.match(r"""^      (?:- )?%s[:=] *["']?([^"']*)""" % name, line)
+            match = re.match(r"""^      (?:- %s=|%s: *)["']?([^"']*)""" % (name, name), line)
             if service == "api" and match:
                 found = match.group(1)
             if service == "api" and re.match(r"^    env_file:", line):
@@ -107,7 +107,8 @@ def signup_of(files, folder, name="ALLOW_REGISTRATION"):
                     named = (re.findall(r"(?m)^%s=(.*)$" % name, text) or [named])[-1]
     found = named if found is None else found
     own = re.findall(r"""(?m)^\s*(?:export\s+)?%s\s*=\s*["']?([A-Za-z]*)""" % name, open(os.path.join(folder, ".env"), encoding="utf-8", errors="replace").read())
-    return found, (found if found is not None else (own or [""])[-1]).lower() == "true"
+    # LibreChat ignores spaces and tabs at both ends. In the Compose files a tab is written as \t.
+    return found, (found if found is not None else (own or [""])[-1]).replace("\\t", "\t").strip().lower() == "true"
 
 
 def pull(images):

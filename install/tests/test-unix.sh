@@ -1218,6 +1218,18 @@ t_signup_refusals() {
   lc signup closed; has "through: social login"
   rm "$D/docker-compose.override.yml"; lc signup closed; hasnt "social login"
 }
+t_signup_spaces() { # LibreChat ignores spaces and tabs around the value, so these override files keep sign-up open
+  local line before
+  for line in '- ALLOW_REGISTRATION= true' 'ALLOW_REGISTRATION: "true\t"'; do
+    fresh; echo 1 > "$S/accounts"; before="$(sha "$D/.env")"
+    printf 'services:\n  api:\n    environment:\n      %s\n' "$line" > "$D/docker-compose.override.yml"
+    kept() { eq "$RC $(sha "$D/.env") $(signup_in)" "1 $before True" "$1: $line"; has "docker-compose.override.yml sets ALLOW_REGISTRATION"; hasnt "Sign-up is closed"; }
+    lc signup closed; kept "running"
+    echo '{"registrationEnabled":false,"ldap":{"enabled":true}}' > "$S/config"
+    lc signup closed; kept "with LDAP"; lc signup; has "The settings say open."
+    lc stop; lc signup closed --yes; kept "stopped"; lc signup; has "Sign-up is open from the next start"
+  done
+}
 t_signup_with_ldap() { # LibreChat says closed then, whatever the setting is, so only a new container counts
   local before
   fresh; echo '{"registrationEnabled":false,"ldap":{"enabled":true}}' > "$S/config"
