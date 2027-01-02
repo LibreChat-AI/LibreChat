@@ -4188,16 +4188,12 @@ export function createConversationMethods(
         { timestamps: false },
       ),
     );
-    if (result.modifiedCount === 1) {
-      await recheckEntries(mongoose, 'Conversation', { user, conversationId }, anchor);
-      return true;
-    }
-    const anchored = await Conversation.exists({
-      user,
-      conversationId,
-      contextAnchor: { $exists: true },
-    });
-    return anchored != null;
+    const stored =
+      result.modifiedCount === 1 ||
+      (await Conversation.exists({ user, conversationId, contextAnchor: { $exists: true } })) !=
+        null;
+    if (stored) await recheckEntries(mongoose, 'Conversation', { user, conversationId }, anchor);
+    return stored;
   }
 
   /** The last reported lane state, or null when the conversation has none or is not the owner's. */

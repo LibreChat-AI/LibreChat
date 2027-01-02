@@ -400,6 +400,8 @@ export type * from './types/codeEnvironmentSetup';
 export * from './checkpoints/types';
 export * from './checkpoints/identity';
 export { createMongoCheckpointRepository } from './checkpoints/mongo';
+export { describeLines } from './checkpoints/memory';
+export { MemoryCheckError } from './methods/memoryErasure';
 export type { MongoCheckpointRepositoryOptions } from './checkpoints/mongo';
 export {
   createCheckpointCatalog,

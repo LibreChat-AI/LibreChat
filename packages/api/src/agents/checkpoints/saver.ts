@@ -265,6 +265,7 @@ export class OwnedMongoSaver extends BaseCheckpointSaver {
     );
     await this.repository.saveWrites({ ...key, checkpointId: key.checkpointId }, serialized, {
       ...this.context(config),
+      memory: config.configurable?.[LIBRECHAT_CHECKPOINT_MEMORY_KEY],
       replace: writes.every(([channel]) => channel in WRITES_IDX_MAP),
     });
   }

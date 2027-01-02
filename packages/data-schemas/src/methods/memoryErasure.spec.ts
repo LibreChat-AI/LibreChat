@@ -1,9 +1,11 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { CheckpointMemory } from '~/checkpoints/types';
 import type { IContextEntry } from '~/types';
 import type { AllMethods } from './index';
 import { createMongoCheckpointRepository } from '~/checkpoints/mongo';
 import { createCheckpointNamespace } from '~/checkpoints/identity';
+import { describeLines } from '~/checkpoints/memory';
 import { createModels } from '~/models';
 import { createMethods } from './index';
 
@@ -42,18 +44,24 @@ async function stored(text = TEXT): Promise<string[]> {
   }
   return found.sort();
 }
-async function settled(): Promise<void> {
-  for (let i = 0; i < 200 && (await pending()); i++) {
+/** Waits for the cleaning that a change begins. Its last step is the paused runs. */
+async function settled(times = 1): Promise<void> {
+  for (let i = 0; i < 500 && cleanPausedMemory.mock.calls.length < times; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  expect(await pending()).toBe(false);
+  expect(cleanPausedMemory).toHaveBeenCalledTimes(times);
+  cleanPausedMemory.mockClear();
 }
-/** Lets the minute between two cleanings pass. */
-const wait = (fields = ['since', 'at']) =>
+/** Lets the minute after the last mark pass. It brings back none that is gone. */
+const wait = () =>
   mongoose.models.MemoryErasure.updateOne(
-    { _id: user },
-    { $set: Object.fromEntries(fields.map((name) => [name, ago(2 * MINUTE)])) },
+    { _id: user, since: { $exists: true } },
+    { $set: { since: ago(2 * MINUTE), at: ago(2 * MINUTE) } },
   );
+async function nextRound(): Promise<void> {
+  await wait();
+  await methods.eraseStoredMemories();
+}
 
 async function chat(sources: string[] | undefined = GONE, owner = user) {
   const conversationId = crypto.randomUUID();
@@ -120,6 +128,9 @@ describe('a memory that is deleted or changed', () => {
     await settled();
 
     expect(await stored()).toEqual([]);
+    expect(await pending()).toBe(true);
+    await nextRound();
+    expect(await pending()).toBe(false);
     const row = await rows('conversations').findOne({ conversationId });
     expect(row).toMatchObject({ contextAnchor: [other], updatedAt });
     const messages = await rows('messages').find({ conversationId }).toArray();
@@ -193,8 +204,7 @@ describe('cleaning', () => {
     while (cleanPausedMemory.mock.calls.length === 0) await new Promise(setImmediate);
     await methods.eraseStoredMemories();
     expect(await pending()).toBe(true);
-    await wait();
-    await methods.eraseStoredMemories();
+    await nextRound();
     expect(await pending()).toBe(false);
     expect(await methods.getUserMemories({ userId: user })).toEqual([]);
   });
@@ -219,8 +229,7 @@ describe('cleaning', () => {
     while (read.mock.calls.length === 0) await new Promise(setImmediate);
     read.mockRestore();
     expect(await stored()).toHaveLength(3);
-    await wait();
-    await methods.eraseStoredMemories();
+    await nextRound();
     expect(await stored()).toEqual([]);
   });
 
@@ -232,9 +241,10 @@ describe('cleaning', () => {
       methods.deleteMemory({ userId: user, key: 'home' }),
       second.deleteMemory({ userId: user, key: 'two' }),
     ]);
-    await wait(['since']);
+    await settled(2);
+    await wait();
     await Promise.all([methods.eraseStoredMemories(), second.eraseStoredMemories()]);
-    await settled();
+    expect(await pending()).toBe(false);
     expect(await stored()).toEqual([]);
     expect(await rows('conversations').countDocuments({ 'contextAnchor.key': 'artifacts' })).toBe(
       20,
@@ -249,18 +259,103 @@ describe('cleaning', () => {
     for (const value of ['2', '3', '4']) await change(value, true);
     await chat();
     await methods.eraseStoredMemories();
-    expect(cleanPausedMemory).toHaveBeenCalledTimes(1);
-    expect(await pending()).toBe(true);
+    expect(cleanPausedMemory).not.toHaveBeenCalled();
+    expect(await stored()).toHaveLength(3);
 
     await change('5');
     await settled();
-    expect(cleanPausedMemory).toHaveBeenCalledTimes(2);
     expect(await stored()).toEqual([]);
 
+    const revision = async () =>
+      (await rows('memoryerasures').findOne<{ revision: number }>({}))!.revision;
+    const before = await revision();
     await change('6', true);
-    await wait();
-    await methods.eraseStoredMemories();
-    expect(cleanPausedMemory).toHaveBeenCalledTimes(3);
+    /** Marked once before the change and once after it. */
+    while ((await revision()) < before + 2) await new Promise(setImmediate);
+    await nextRound();
+    expect(cleanPausedMemory).toHaveBeenCalledTimes(1);
+    expect(await pending()).toBe(false);
+  });
+
+  it('covers a memory that another server has marked and not changed yet', async () => {
+    await methods.createMemory({ userId: user, key: 'job', value: 'cook' });
+    await chat(await methods.getMemorySources(user));
+    const { MemoryEntry } = mongoose.models;
+    const remove = MemoryEntry.deleteMany.bind(MemoryEntry);
+    let goOn = () => {};
+    const halted = new Promise<void>((resolve) => (goOn = resolve));
+    const reached = new Promise<void>((resolve) => {
+      jest.spyOn(MemoryEntry, 'deleteMany').mockImplementationOnce(((filter: object) => {
+        resolve();
+        /** It stops for good once its memory is gone. */
+        return halted.then(async () => {
+          await remove(filter);
+          throw new Error('stopped');
+        });
+      }) as never);
+    });
+    const slow = methods.deleteMemory({ userId: user, key: 'home' }).catch(() => undefined);
+    await reached;
+    const second = createMethods(mongoose, { cleanPausedMemory });
+    await second.setMemory({ userId: user, key: 'job', value: 'baker' });
+    await settled();
+    await chat(await methods.getMemorySources(user));
+    goOn();
+    await slow;
+
+    expect(await stored()).toHaveLength(3);
+    await nextRound();
+    expect(await stored()).toEqual([]);
+  });
+});
+
+describe('two writers of one memory', () => {
+  /** Lets another server write at the moment this one has looked at the memory. */
+  const between = (method: 'findOne' | 'updateOne', write: () => Promise<unknown>) => {
+    const { MemoryEntry } = mongoose.models;
+    const original = (MemoryEntry[method] as (...args: unknown[]) => never).bind(MemoryEntry);
+    jest.spyOn(MemoryEntry, method).mockImplementationOnce(((...args: unknown[]) => {
+      const query = original(...args) as { lean: () => Promise<unknown> } & Promise<unknown>;
+      const after = async (result: Promise<unknown>) => {
+        const found = await result;
+        await write();
+        return found;
+      };
+      return method === 'findOne'
+        ? { lean: () => after(query.lean()) }
+        : after(query as Promise<unknown>);
+    }) as never);
+  };
+  const told = async () => chat(await methods.getMemorySources(user));
+
+  it('leave nothing of a value that came and went in between', async () => {
+    const second = createMethods(mongoose, { cleanPausedMemory });
+    const other = async () => {
+      await rows('memoryentries').deleteMany({});
+      await second.createMemory({ userId: user, key: 'home', value: TEXT });
+      await told();
+    };
+    await methods.createMemory({ userId: user, key: 'home', value: 'new' });
+    /** Whichever it asks first, the other server answers right after. */
+    between('findOne', other);
+    between('updateOne', other);
+    await methods.setMemory({ userId: user, key: 'home', value: 'new' });
+    jest.restoreAllMocks();
+    expect(await methods.getUserMemories({ userId: user })).toMatchObject([{ value: 'new' }]);
+    await settled();
+    expect(await stored()).toEqual([]);
+  });
+
+  it('leave nothing of it by id either', async () => {
+    await methods.createMemory({ userId: user, key: 'home', value: 'new' });
+    const [{ _id }] = await methods.getUserMemories({ userId: user });
+    between('findOne', async () => {
+      await rows('memoryentries').updateOne({ _id }, { $set: { value: TEXT } });
+      await told();
+    });
+    await methods.setMemoryById({ userId: user, id: String(_id), value: 'new' });
+    await settled();
+    expect(await stored()).toEqual([]);
   });
 });
 
@@ -290,6 +385,7 @@ describe('a turn that stores what it read before a change', () => {
     const early = await save();
     await methods.setMemory({ userId: user, key: 'home', value: 'new' });
     await settled();
+    await nextRound();
     await early();
     expect(await stored()).toEqual([]);
     expect(await pending()).toBe(false);
@@ -297,6 +393,50 @@ describe('a turn that stores what it read before a change', () => {
     const late = await save();
     await late();
     expect(await stored()).toEqual(['conversations', 'messages']);
+  });
+
+  describe('and cannot be checked', () => {
+    const fail = () =>
+      jest.spyOn(mongoose.models.MemoryEntry, 'find').mockImplementation(() => {
+        throw new Error('connection lost');
+      });
+    const gone = async () => {
+      await methods.createMemory({ userId: user, key: 'home', value: TEXT });
+      const early = await save();
+      await methods.deleteMemory({ userId: user, key: 'home' });
+      await settled();
+      await nextRound();
+      return early;
+    };
+
+    it('is left to the next cleaning', async () => {
+      const early = await gone();
+      fail();
+      await early();
+      jest.restoreAllMocks();
+      expect(await pending()).toBe(true);
+      await nextRound();
+      expect(await stored()).toEqual([]);
+    });
+
+    it('fails when no mark can be left either, and is checked again when repeated', async () => {
+      const early = await gone();
+      fail();
+      jest
+        .spyOn(mongoose.models.MemoryErasure, 'updateOne')
+        .mockRejectedValue(new Error('connection lost') as never);
+      await expect(early()).rejects.toMatchObject({ code: 'MEMORY_CHECK_FAILED' });
+      jest.restoreAllMocks();
+      const { conversationId } = (await rows('messages').findOne({}))!;
+      const sources = GONE;
+      await rows('conversations').updateOne(
+        { conversationId },
+        { $set: { contextAnchor: [entry(sources)] } },
+      );
+      const anchor = [entry(sources)];
+      expect(await methods.setConvoContextAnchor({ user, conversationId, anchor })).toBe(true);
+      expect(await stored()).not.toContain('conversations');
+    });
   });
 });
 
@@ -306,6 +446,11 @@ describe('checkpoints', () => {
   const text = (lines: string[]) =>
     `<context_update>\n${['Date', ...lines].join('\n')}\n</context_update>\nHello`;
   const bytes = (value: unknown) => ({ type: 'json', bytes: Buffer.from(JSON.stringify(value)) });
+  const memoryOf = (sources: string[]) => ({
+    userId: user,
+    sources,
+    lines: describeLines([line, longer]),
+  });
   const save = async (
     sources: string[],
     checkpointNs = createCheckpointNamespace(user, 'tenant'),
@@ -320,24 +465,24 @@ describe('checkpoints', () => {
         checkpoint: bytes(state),
         metadata: bytes({}),
         metadataSearch: {},
-        memory: { userId: user, sources, lines: [line, longer] },
+        memory: memoryOf(sources),
       },
       {},
     );
-    await repository.saveWrites(
-      identity,
-      [{ taskId: 'task', index: 0, channel: 'messages', value: bytes(state) }],
-      { replace: false },
-    );
-    return async () => {
-      const [row, [write]] = [
-        await repository.get(identity),
-        await repository.readWrites(identity),
-      ];
-      return [row!.checkpoint, write.value].map((value) =>
+    const write = (taskId: string, memory?: CheckpointMemory) =>
+      repository.saveWrites(
+        identity,
+        [{ taskId, index: 0, channel: 'messages', value: bytes(state) }],
+        { replace: false, memory },
+      );
+    await write('task');
+    const read = async () => {
+      const [row, writes] = [await repository.get(identity), await repository.readWrites(identity)];
+      return [row!.checkpoint, ...writes.map(({ value }) => value)].map((value) =>
         JSON.parse(Buffer.from(value.bytes).toString('utf8')),
       );
     };
+    return { read, write };
   };
   const cleaned = { messages: [text([]), 'answer'] };
   const remember = async () => {
@@ -350,7 +495,7 @@ describe('checkpoints', () => {
   };
 
   it('lose exactly the lines of the memory', async () => {
-    const read = await save(await remember());
+    const { read } = await save(await remember());
     expect(await stored()).toHaveLength(3);
     await forget();
     expect(await stored()).toEqual([]);
@@ -358,7 +503,7 @@ describe('checkpoints', () => {
   });
 
   it('give no old memory to a run that goes on before they are cleaned', async () => {
-    const read = await save(await remember());
+    const { read } = await save(await remember());
     await rows('memoryentries').deleteMany({});
     expect(await read()).toEqual([cleaned, cleaned]);
     expect(await stored()).toEqual([]);
@@ -371,7 +516,21 @@ describe('checkpoints', () => {
     const row = await rows('checkpoints').findOne({});
     const text = Buffer.from(row!.checkpoint.value()).toString('utf8');
     expect(JSON.parse(text)).toEqual(cleaned);
-    expect(row).not.toHaveProperty('lc_memory');
+    expect(JSON.stringify(row)).not.toContain(TEXT);
+  });
+
+  it('lose the lines of a write that comes after the cleaning', async () => {
+    const sources = await remember();
+    const { read, write } = await save(sources);
+    await forget();
+
+    await write('read', undefined);
+    expect(await read()).toEqual([cleaned, cleaned, cleaned]);
+    await write('cleaned', undefined);
+    await nextRound();
+    expect(await stored()).toEqual([]);
+    await write('checked', memoryOf(sources));
+    expect(await stored()).toEqual([]);
   });
 
   it('keep the lines of a memory that stays', async () => {

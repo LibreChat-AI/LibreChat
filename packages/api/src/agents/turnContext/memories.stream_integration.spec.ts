@@ -3,8 +3,8 @@ import type { TurnContextPin } from './pin';
 import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { buildToolApprovalPayload } from '../hitl/__fixtures__/approval';
+import { createPauseCheck, createPausedMemoryCleaner } from './memories';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
-import { createPausedMemoryCleaner, readPausedPin } from './memories';
 import { startRedis } from '~/cache/__tests__/outage.helper';
 import { buildPendingAction } from '../hitl/policy';
 
@@ -92,7 +92,7 @@ it('a paused run keeps no memory that is gone', async () => {
 });
 
 it('a pause that is stored after the memory went does not keep it', async () => {
-  manager.setPinReader((kept) => readPausedPin({ getMemorySources: async () => [] }, kept));
+  manager.setPauseCheck(createPauseCheck({ recheckMemory: (_told, takeOut) => takeOut().then() }));
   await pause('chat');
   expect(await dump()).not.toContain(TEXT);
   expect(await manager.getJobStatus('chat')).toBe('requires_action');

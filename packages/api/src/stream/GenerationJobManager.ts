@@ -1085,8 +1085,13 @@ type ConversationClaims = {
   acquire: ReturnType<typeof createConversationClaims>;
 };
 
-/** What a pause kept, without memories that changed since. */
-type PinReader = (pin: TurnContextPin) => Promise<TurnContextPin | undefined>;
+/** Checks the memories of a pause that was just stored. */
+type PauseCheck = (
+  jobs: IJobStore,
+  streamId: string,
+  createdAt: number,
+  pin: TurnContextPin,
+) => Promise<void>;
 
 class GenerationJobManagerClass {
   private admissionGuard?: (userId: string) => Promise<boolean>;
@@ -1239,7 +1244,7 @@ class GenerationJobManagerClass {
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
   private generationEndHandler?: (streamId: string, createdAt: number, at?: number) => void;
   private lostRunHandler: LostRunHandler | undefined;
-  private readPin: PinReader | undefined;
+  private checkPause: PauseCheck | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
   /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
   private lostRunSweep: Promise<void> | null = null;
@@ -1549,24 +1554,8 @@ class GenerationJobManagerClass {
     this.generationEndHandler = handler;
   }
 
-  setPinReader(read?: PinReader): void {
-    this.readPin = read;
-  }
-
-  /** Takes memories that changed before the pause was stored out of it again. */
-  private async recheckPause(id: string, createdAt: number, pin: TurnContextPin): Promise<void> {
-    if (!this.readPin) return;
-    try {
-      const turnContextPin = await this.readPin(pin);
-      if (turnContextPin !== pin) {
-        await this.jobStore.updateJob(id, { turnContextPin }, createdAt);
-      }
-    } catch (error) {
-      logger.error(
-        '[GenerationJobManager] Could not check the memories of a pause',
-        getSafeErrorMetadata(error),
-      );
-    }
+  setPauseCheck(check?: PauseCheck): void {
+    this.checkPause = check;
   }
 
   setLostRunHandler(handler?: LostRunHandler): void {
@@ -1668,7 +1657,7 @@ class GenerationJobManagerClass {
           },
           epoch,
         )) ?? false,
-      onMemoryKept: (...pause) => this.recheckPause(...pause),
+      onMemoryKept: async (...pause) => this.checkPause?.(this.jobStore, ...pause),
       onPaused: (streamId, createdAt, actionId) => {
         this.releaseJobOwnership(streamId, createdAt);
         const runtime = this.runtimeState.get(streamId);

@@ -25,9 +25,14 @@ import {
   LIBRECHAT_CHECKPOINT_OWNER_KEY,
   LIBRECHAT_EVENT_ACTOR_INVOCATION_KEY,
 } from '../checkpointer';
+import {
+  readPausedPin,
+  createPauseCheck,
+  checkpointMemory,
+  createPausedMemoryCleaner,
+} from './memories';
 import { createCheckpointNamespace, checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
-import { checkpointMemory, createPausedMemoryCleaner, readPausedPin } from './memories';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { prepareTurnContext, storePendingContextAnchor } from './prepare';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -49,10 +54,14 @@ const rows = (name: string) => mongoose.connection.collection(name);
 const pass = (ms: number) => jest.setSystemTime(Date.now() + ms);
 const isPending = async () =>
   (await rows('memoryerasures').countDocuments({ since: { $exists: true } })) > 0;
-/** Waits for the cleaning that a change began. */
+let cleaned = 0;
+/** Waits for the cleaning that a change began. The mark stays for a minute. */
 async function settle(): Promise<void> {
-  for (let i = 0; i < 300 && (await isPending()); i++) await new Promise(setImmediate);
-  expect(await isPending()).toBe(false);
+  for (let i = 0; i < 500 && cleaned === 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  expect(cleaned).toBeGreaterThan(0);
+  cleaned = 0;
 }
 /** Lets the minute pass and the next rounds clean. */
 async function cleanLater(): Promise<void> {
@@ -194,8 +203,15 @@ beforeEach(async () => {
     cleanupOnComplete: false,
   });
   manager.initialize();
-  methods = createMethods(mongoose, { cleanPausedMemory: createPausedMemoryCleaner(manager) });
-  manager.setPinReader((pin) => readPausedPin(methods, pin));
+  const cleanPaused = createPausedMemoryCleaner(manager);
+  cleaned = 0;
+  methods = createMethods(mongoose, {
+    cleanPausedMemory: async (...person) => {
+      await cleanPaused(...person);
+      cleaned++;
+    },
+  });
+  manager.setPauseCheck(createPauseCheck(methods));
   await methods.createMemory({ userId: user, key: 'home', value: OLD });
 });
 afterEach(async () => {
@@ -226,19 +242,18 @@ describe('a chat after one of its memories changed', () => {
     }
     expect(starts.slice(1)).toEqual([true, false, false]);
     expect(await keeps(OLD)).toEqual([]);
-    expect(await isPending()).toBe(false);
+    await cleanLater();
   });
 
   it('is not cleaned again and again when every turn changes one', async () => {
     const chat = openChat();
-    const updates = jest.spyOn(mongoose.models.Message, 'updateMany');
-    for (let i = 0; i < 6; i++) await chat.turn(() => change(`city ${i}`));
-    expect(updates.mock.calls.length).toBeLessThanOrEqual(1);
+    for (let i = 0; i < 10; i++) await chat.turn(() => change(`city ${i}`));
     await cleanLater();
     await methods.eraseStoredMemories();
-    expect(updates.mock.calls.length).toBeLessThanOrEqual(2);
-    expect((await chat.turn()).text).toContain('city 5');
-    expect(await keeps('city 4')).toEqual([]);
+    expect(cleaned).toBeGreaterThan(0);
+    expect(cleaned).toBeLessThanOrEqual(3);
+    expect((await chat.turn()).text).toContain('city 9');
+    expect(await keeps('city 8')).toEqual([]);
   });
 
   it.each([1, -1])('keeps nothing old when clocks differ by %i hours', async (hours) => {

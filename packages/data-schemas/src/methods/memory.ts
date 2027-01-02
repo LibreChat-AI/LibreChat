@@ -3,6 +3,7 @@ import type { MemoryErasureDeps } from './memoryErasure';
 import type * as t from '~/types';
 import {
   memorySource,
+  recheckMemory,
   hadMemoryErased,
   getMemorySources,
   createMemoryErasure,
@@ -52,6 +53,11 @@ export function createMemoryMethods(
   deleteAllUserMemories: (userId: string | Types.ObjectId) => Promise<number>;
   /** The versions of all memories of a person. */
   getMemorySources: (userId: string) => Promise<string[]>;
+  /** See `recheckMemory`. */
+  recheckMemory: (
+    told: { userId: string; sources: string[] } | undefined,
+    takeOut: () => Promise<unknown>,
+  ) => Promise<void>;
   /** Whether a memory of the person was ever changed or deleted. */
   hadMemoryErased: (userId: string) => Promise<boolean>;
   /** Cleans the chats that still wait for it; `startMemoryErasure` does so every minute. */
@@ -120,23 +126,20 @@ export function createMemoryMethods(
 
       const MemoryEntry = mongoose.models.MemoryEntry;
       const filter = { userId, key, ...partitionFilter(agentId) };
-      const stored = await MemoryEntry.findOne(filter, { value: 1 }).lean<t.IMemoryEntryLean>();
-      const replaces = stored != null && stored.value !== value;
-      if (replaces) await erasure.mark(userId);
-      await MemoryEntry.findOneAndUpdate(
+      const fields = { tokenCount, ...(agentId ? { agentId } : {}), updated_at: new Date() };
+      /** Only a write that leaves another value alone goes without a mark. */
+      const added = await MemoryEntry.updateOne(
         filter,
-        {
-          value,
-          tokenCount,
-          ...(agentId ? { agentId } : {}),
-          updated_at: new Date(),
-        },
-        {
-          upsert: true,
-          returnDocument: 'after',
-        },
+        { $setOnInsert: { value, ...fields } },
+        { upsert: true },
       );
-      if (replaces) erasure.settle(userId, bundled);
+      if (added.upsertedCount > 0) return { ok: true };
+      const same = await MemoryEntry.updateOne({ ...filter, value }, { $set: fields });
+      if (same.matchedCount > 0) return { ok: true };
+
+      await erasure.mark(userId);
+      await MemoryEntry.updateOne(filter, { $set: { value, ...fields } }, { upsert: true });
+      erasure.settle(userId, bundled);
 
       return { ok: true };
     } catch (error) {
@@ -217,19 +220,24 @@ export function createMemoryMethods(
         extraCopyIds = extraCopies.map(({ _id }) => _id);
       }
 
-      const replaces =
-        existingMemory.value !== value || (key ?? existingMemory.key) !== existingMemory.key;
-      if (replaces) await erasure.mark(userId);
-      const updatedMemory = (await MemoryEntry.findOneAndUpdate(
-        recordFilter,
-        {
-          ...(key != null ? { key } : {}),
-          value,
-          tokenCount,
-          updated_at: new Date(),
-        },
-        { returnDocument: 'after', runValidators: true },
-      ).lean()) as t.IMemoryEntryLean | null;
+      const write = (match?: { key: string; value: string }) =>
+        MemoryEntry.findOneAndUpdate(
+          { ...recordFilter, ...match },
+          {
+            ...(key != null ? { key } : {}),
+            value,
+            tokenCount,
+            updated_at: new Date(),
+          },
+          { returnDocument: 'after', runValidators: true },
+        ).lean<t.IMemoryEntryLean>();
+      /** Only a write that leaves another value alone goes without a mark. */
+      let updatedMemory = await write({ key: key ?? existingMemory.key, value });
+      const replaces = updatedMemory == null;
+      if (replaces) {
+        await erasure.mark(userId);
+        updatedMemory = await write();
+      }
 
       if (updatedMemory && extraCopyIds.length > 0) {
         try {
@@ -427,6 +435,7 @@ export function createMemoryMethods(
     getFormattedMemories,
     deleteAllUserMemories,
     getMemorySources: (userId) => getMemorySources(mongoose, userId),
+    recheckMemory: (told, takeOut) => recheckMemory(mongoose, told, takeOut),
     hadMemoryErased: (userId) => hadMemoryErased(mongoose, userId),
     eraseStoredMemories: erasure.repair,
     startMemoryErasure: erasure.start,

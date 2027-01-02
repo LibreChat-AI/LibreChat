@@ -3475,11 +3475,11 @@ export function createMessageMethods(
       { $set: { contextAnchor: anchor } },
       { timestamps: false },
     );
-    if (result.modifiedCount === 1) {
-      await recheckEntries(mongoose, 'Message', { user, messageId }, anchor);
-      return true;
-    }
-    return (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;
+    const stored =
+      result.modifiedCount === 1 ||
+      (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;
+    if (stored) await recheckEntries(mongoose, 'Message', { user, messageId }, anchor);
+    return stored;
   }
 
   /**

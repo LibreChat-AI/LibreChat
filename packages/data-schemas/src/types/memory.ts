@@ -29,7 +29,7 @@ export interface IMemoryErasure {
   _id: string;
   /** Counts the changes. */
   revision: number;
-  /** Set while chats may still keep such text. */
+  /** When the last change was marked. Set while chats may still keep such text. */
   since?: Date;
   /** When the last cleaning began. */
   at?: Date;

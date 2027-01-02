@@ -1,5 +1,7 @@
+import { describeLines } from '@librechat/data-schemas';
 import type { AllMethods, CheckpointMemory } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { IJobStore } from '~/stream/interfaces/IJobStore';
 import type { ContextEntry } from './registry';
 import type { TurnContextPin } from './pin';
 import { ContextPartKeys } from '../systemParts';
@@ -29,9 +31,22 @@ export async function readPausedPin(
 /** What a run's checkpoints keep beside the state, so that its memories can be taken out again. */
 export function checkpointMemory(pin: TurnContextPin | undefined): CheckpointMemory | undefined {
   return pin?.memory && pin.memoryUpdates?.length
-    ? { ...pin.memory, lines: pin.memoryUpdates }
+    ? { ...pin.memory, lines: describeLines(pin.memoryUpdates) }
     : undefined;
 }
+
+/** Checks a pause that was just stored: memories that changed before that are taken out again. */
+export const createPauseCheck =
+  (db: Pick<AllMethods, 'recheckMemory'>) =>
+  (
+    jobs: Pick<IJobStore, 'updateJob'>,
+    id: string,
+    createdAt: number,
+    pin: TurnContextPin,
+  ): Promise<void> =>
+    db.recheckMemory(pin.memory, () =>
+      jobs.updateJob(id, { turnContextPin: currentPin(pin, []) }, createdAt),
+    );
 
 /** Takes memories that are not among `live` out of what the jobs of a person's paused runs keep. */
 export function createPausedMemoryCleaner(

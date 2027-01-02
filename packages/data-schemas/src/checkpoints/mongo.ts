@@ -14,10 +14,10 @@ import type { CheckpointRow, WriteRow } from './memory';
 import type { IndexedModel } from '../utils/retry';
 import { checkpointStorageKey, CHECKPOINT_STORAGE_COLLECTION } from './catalog';
 import { createIndexGate, createOptionalIndexGate } from '../utils/gate';
+import { isCurrent, recheckMemory } from '../methods/memoryErasure';
 import { checkpointOwnerNamespacePrefix } from './identity';
-import { isCurrent } from '../methods/memoryErasure';
+import { cutCheckpointMemory, cutWrites } from './memory';
 import { collectionIndex } from '../utils/retry';
-import { cutCheckpointMemory } from './memory';
 
 export interface MongoCheckpointRepositoryOptions {
   client?: Pick<MongoClient, 'db'>;
@@ -243,7 +243,9 @@ class MongoCheckpointRepository implements CheckpointRepository {
       .find(query)
       .sort({ checkpoint_id: -1 });
     if (selection.limit != null) cursor = cursor.limit(selection.limit);
-    for await (const row of cursor) yield decode(row, selection.owner);
+    for await (const row of cursor) {
+      yield decode(await this.withoutOldMemory(row), selection.owner);
+    }
   }
   async readWrites(
     key: CheckpointIdentity & { checkpointId: string },
@@ -293,15 +295,14 @@ class MongoCheckpointRepository implements CheckpointRepository {
       },
       { upsert: true },
     );
-    /** Reading it back takes out a memory that changed before this was stored. */
-    if (!(await isCurrent(mongoose, memory))) {
-      await this.get({ ...key, checkpointId: checkpoint.identity.checkpointId });
-    }
+    await recheckMemory(mongoose, memory, () =>
+      this.get({ ...key, checkpointId: checkpoint.identity.checkpointId }),
+    );
   }
   async saveWrites(
     key: CheckpointIdentity & { checkpointId: string },
     writes: readonly SerializedCheckpointWrite[],
-    options: { replace: boolean; rootConversationId?: string; storageOwner?: string },
+    options: Parameters<CheckpointRepository['saveWrites']>[2],
   ): Promise<void> {
     await this.recordStorage(key, options.storageOwner);
     const legacy = key.owner != null && key.checkpointId === key.legacyCheckpointId;
@@ -359,6 +360,12 @@ class MongoCheckpointRepository implements CheckpointRepository {
     if (this.timestamps) {
       await this.renew(key);
     }
+    const { memory } = options;
+    if (!memory) return;
+    const at = { ...physical(key), checkpoint_id: key.checkpointId };
+    await recheckMemory(mongoose, memory, () =>
+      cutWrites(this.db.collection(this.writes), at, memory),
+    );
   }
   /**
    * An answer to one of several parallel questions only adds writes. The checkpoint and the
