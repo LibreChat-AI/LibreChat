@@ -564,7 +564,10 @@ function QueueRow({
     !requiresNewGeneration && (steering.pausedOnApproval || steering.duringRunActive);
   const { refusal } = message;
   const RefusalIcon = refusal?.failed === true ? ShieldAlert : ShieldX;
-  const resendDisabled = actionPending || (requiresNewGeneration && steering.duringRunActive);
+  const resendDisabled =
+    message.server != null
+      ? sendDisabled
+      : actionPending || (requiresNewGeneration && steering.duringRunActive);
   let sendTitle: string | undefined;
   if (steering.stopping) {
     sendTitle = localize('com_ui_send_now_stopping');

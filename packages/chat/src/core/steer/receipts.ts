@@ -175,6 +175,11 @@ export function reconcileServerQueuedTurns(
       status = receipt.status;
     }
     const files = hydrateFileDeliveryMetadata(receipt.files, optimistic?.files, storedFiles);
+    const keepRefusal =
+      optimistic?.refusal != null &&
+      optimistic.server?.status === status &&
+      optimistic.server.errorCode === receipt.failure?.code &&
+      optimistic.server.errorMessage === receipt.failure?.message;
     return [
       {
         id: optimistic?.id ?? receipt.clientRequestId,
@@ -196,7 +201,7 @@ export function reconcileServerQueuedTurns(
           reasoningOverride: receipt.reasoningOverride,
         }),
         ...(receipt.priority === true && { priority: true }),
-        ...(optimistic?.refusal != null && { refusal: optimistic.refusal }),
+        ...(keepRefusal && { refusal: optimistic.refusal }),
         server: {
           id: receipt.queuedTurnId,
           status,

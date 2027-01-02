@@ -657,5 +657,41 @@ describe('POST /steer atomic queuedTurnId handoff', () => {
       queuedTurnId: lostConfirmRow.queuedTurnId,
       status: 'queued',
     });
+    await methods.cancelAgentQueuedTurn({
+      user: userId,
+      conversationId: convoId,
+      queuedTurnId: lostConfirmRow.queuedTurnId,
+    });
+
+    // Round 3 Item 3: finish() retries its fenced cancel once if the first cancel throws.
+    const { turn: retryCancelRow } = await enqueueRow();
+    let cancelAttempts = 0;
+    const retried = await handleSteerRequest(
+      { id: userId.toString() },
+      {
+        conversationId: convoId,
+        text: retryCancelRow.text,
+        clientSteerId: 'retry-finish-cancel',
+        queuedTurnId: retryCancelRow.queuedTurnId,
+      },
+      {
+        queuedTurns: {
+          ...queuedDeps(),
+          cancel: async (input) => {
+            cancelAttempts++;
+            if (cancelAttempts === 1) {
+              throw new Error('transient mongo error');
+            }
+            return methods.cancelAgentQueuedTurn(input);
+          },
+        },
+      },
+    );
+    expect(retried).toMatchObject({ status: 202, body: { queuedTurnHandled: true } });
+    const afterRetryCancel = await methods.listAgentQueuedTurnReceipts({
+      user: userId,
+      conversationId: convoId,
+    });
+    expect(afterRetryCancel).toEqual([]);
   });
 });

@@ -559,21 +559,25 @@ async function handleQueuedSteerRequest(
   const claimId = clientSteerId ?? randomUUID();
   const finish = async (res: SteerRequestResult): Promise<SteerRequestResult> => {
     if (res.status !== 202) return res;
-    try {
-      const outcome = readOutcome(
-        await qt.cancel({ ...scope, settledAt: new Date(), steerClaimId: claimId }),
-      );
-      if (outcome === 'cancelled' || outcome === 'already_cancelled') {
-        return { ...res, body: { ...res.body, queuedTurnHandled: true } };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const outcome = readOutcome(
+          await qt.cancel({ ...scope, settledAt: new Date(), steerClaimId: claimId }),
+        );
+        if (outcome === 'cancelled' || outcome === 'already_cancelled') {
+          return { ...res, body: { ...res.body, queuedTurnHandled: true } };
+        }
+        logger.warn(
+          `[handleSteerRequest] Queued turn ${queuedTurnId} cancel returned ${outcome ?? 'unknown'}`,
+        );
+        return res;
+      } catch (error) {
+        if (attempt === 1) {
+          logger.warn(`[handleSteerRequest] Failed to retire queued turn ${queuedTurnId}`, error);
+        }
       }
-      logger.warn(
-        `[handleSteerRequest] Queued turn ${queuedTurnId} cancel returned ${outcome ?? 'unknown'}`,
-      );
-      return res;
-    } catch (error) {
-      logger.warn(`[handleSteerRequest] Failed to retire queued turn ${queuedTurnId}`, error);
-      return res;
     }
+    return res;
   };
   let claimBy: 'steer' | 'steer:enqueuing' = 'steer';
   const fence = (): SteerTurnFence => ({ ...scope, claimId, claimBy });

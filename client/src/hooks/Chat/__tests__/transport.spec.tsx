@@ -1220,5 +1220,187 @@ describe('chat transport boundary', () => {
         expect.objectContaining({ text: queuedRow.text, server: undefined }),
       ]);
     });
+
+    it('restores a server row when leaving the chat before a refused Send now', async () => {
+      const row: TAgentQueuedTurnReceipt = {
+        queuedTurnId: 'qt-unmount',
+        clientRequestId: 'req-unmount',
+        conversationId: 'convo-1',
+        parentMessageId: 'msg-parent',
+        text: 'Survives leaving chat',
+        status: 'queued',
+        revision: 1,
+        createdAt: new Date(1000).toISOString(),
+        updatedAt: new Date(1000).toISOString(),
+      };
+      let rejectSteer!: (err: unknown) => void;
+      const sentIds: string[] = [];
+      const fake = createFakeTransport({
+        listQueued: jest.fn(async () => [row]),
+        steer: jest.fn(
+          (req) =>
+            new Promise((_resolve, reject) => {
+              sentIds.push(req.queuedTurnId ?? '');
+              rejectSteer = reject;
+            }),
+        ),
+      });
+
+      const first = renderSteering(fake.transport);
+      await waitFor(() => expect(first.result.current.queue).toHaveLength(1));
+      act(() => first.result.current.steering.sendQueuedNow(first.result.current.queue[0]));
+      await waitFor(() => expect(sentIds).toEqual(['qt-unmount']));
+
+      first.unmount();
+      await act(async () => {
+        rejectSteer({ response: { status: 404, data: { code: 'NO_ACTIVE_RUN' } } });
+        await Promise.resolve();
+      });
+
+      const returned = renderSteering(fake.transport);
+      await waitFor(() =>
+        expect(returned.result.current.queue).toEqual([
+          expect.objectContaining({ text: row.text }),
+        ]),
+      );
+    });
+
+    it('restores chat A server row when chat B steers before A is refused', async () => {
+      const rowA: TAgentQueuedTurnReceipt = {
+        queuedTurnId: 'qt-chat-a',
+        clientRequestId: 'req-chat-a',
+        conversationId: 'convo-1',
+        parentMessageId: 'msg-parent',
+        text: 'Chat A waiting row',
+        status: 'queued',
+        revision: 1,
+        createdAt: new Date(1000).toISOString(),
+        updatedAt: new Date(1000).toISOString(),
+      };
+      let rejectA!: (err: unknown) => void;
+      let resolveB!: (res: Awaited<ReturnType<Transport['steer']>>) => void;
+      const sentConvos: string[] = [];
+      const fake = createFakeTransport({
+        listQueued: jest.fn(async (convoId) => (convoId === 'convo-1' ? [rowA] : [])),
+        steer: jest.fn(
+          (req) =>
+            new Promise((resolve, reject) => {
+              sentConvos.push(req.conversationId);
+              if (req.conversationId === 'convo-1') {
+                rejectA = reject;
+              } else {
+                resolveB = resolve;
+              }
+            }),
+        ),
+      });
+      const seedTwoChats = (snapshot: MutableSnapshot) => {
+        seedSteerableRun(snapshot);
+        getDefaultStore().set(activeGenerationCreatedAtByConvoId('convo-2'), 2000);
+        getDefaultStore().set(activeGenerationProtocolVersionByConvoId('convo-2'), 2);
+      };
+      const { result, rerender } = renderHook(
+        ({ convoId }: { convoId: string }) => ({
+          steering: useSteering({
+            consumeDraft: jest.fn(),
+            index: 0,
+            conversationId: convoId,
+            conversation: { conversationId: convoId, endpoint: 'agents' } as TConversation,
+            isSubmitting: true,
+            answerModeActive: false,
+            sendNow: jest.fn(),
+            stopGenerating: jest.fn(),
+          }),
+          queueA: useAtomValue(queuedMessagesByConvoId('convo-1')),
+          queryClient: useQueryClient(),
+        }),
+        {
+          initialProps: { convoId: 'convo-1' },
+          wrapper: createWrapper(fake.transport, seedTwoChats, seedLiveBranch),
+        },
+      );
+
+      await waitFor(() => expect(result.current.queueA).toHaveLength(1));
+      act(() => result.current.steering.sendQueuedNow(result.current.queueA[0]));
+      await waitFor(() => expect(sentConvos).toEqual(['convo-1']));
+
+      rerender({ convoId: 'convo-2' });
+      act(() => {
+        result.current.steering.submitSteer('Steer in chat B');
+      });
+      await waitFor(() => expect(sentConvos).toEqual(['convo-1', 'convo-2']));
+
+      await act(async () => {
+        rejectA({ response: { status: 404, data: { code: 'NO_ACTIVE_RUN' } } });
+        resolveB({
+          status: 'queued',
+          steerId: 'srv-b',
+          position: 1,
+          conversationId: 'convo-2',
+          generationProtocolVersion: 2,
+        });
+        await Promise.resolve();
+      });
+
+      rerender({ convoId: 'convo-1' });
+      await act(async () => {
+        await result.current.queryClient.refetchQueries([QueryKeys.agentQueuedTurns, 'convo-1']);
+      });
+      expect(result.current.queueA).toEqual([expect.objectContaining({ text: rowA.text })]);
+    });
+
+    it('restores a second Send now row waiting in dispatch when leaving before the first answers', async () => {
+      const row1: TAgentQueuedTurnReceipt = {
+        queuedTurnId: 'qt-first',
+        clientRequestId: 'req-first',
+        conversationId: 'convo-1',
+        parentMessageId: 'msg-parent',
+        text: 'First waiting row',
+        status: 'queued',
+        revision: 1,
+        createdAt: new Date(1000).toISOString(),
+        updatedAt: new Date(1000).toISOString(),
+      };
+      const row2: TAgentQueuedTurnReceipt = {
+        queuedTurnId: 'qt-second',
+        clientRequestId: 'req-second',
+        conversationId: 'convo-1',
+        parentMessageId: 'msg-parent',
+        text: 'Second waiting row',
+        status: 'queued',
+        revision: 2,
+        createdAt: new Date(2000).toISOString(),
+        updatedAt: new Date(2000).toISOString(),
+      };
+      const sentIds: string[] = [];
+      const fake = createFakeTransport({
+        listQueued: jest.fn(async () => [row1, row2]),
+        steer: jest.fn(
+          (req) =>
+            new Promise(() => {
+              sentIds.push(req.queuedTurnId ?? '');
+            }),
+        ),
+      });
+
+      const first = renderSteering(fake.transport);
+      await waitFor(() => expect(first.result.current.queue).toHaveLength(2));
+      const [item1, item2] = first.result.current.queue;
+      act(() => {
+        first.result.current.steering.sendQueuedNow(item1);
+        first.result.current.steering.sendQueuedNow(item2);
+      });
+      await waitFor(() => expect(sentIds).toEqual(['qt-first']));
+
+      first.unmount();
+
+      const returned = renderSteering(fake.transport);
+      await waitFor(() =>
+        expect(returned.result.current.queue).toEqual([
+          expect.objectContaining({ text: row2.text }),
+        ]),
+      );
+      expect(sentIds).toEqual(['qt-first']);
+    });
   });
 });

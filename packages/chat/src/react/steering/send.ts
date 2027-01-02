@@ -205,9 +205,17 @@ export default function useQueuedSend({
   const sendQueuedNow = useCallback(
     (item: QueuedMessage, opts?: { preempt?: boolean }) => {
       /* A reasoning override belongs to the next provider request and cannot
-         be injected into the one already running. Refuse before cancelling a
-         durable server row, so it keeps its crash-safe ownership. */
-      if (duringRunActive && item.reasoningOverride != null) {
+         be injected into the one already running, and a paused/non-steerable
+         live run cannot take an immediate send either. Refuse before
+         cancelling a durable server row so it keeps its crash-safe ownership. */
+      if (
+        (duringRunActive && item.reasoningOverride != null) ||
+        (isSubmitting &&
+          (!duringRunActive ||
+            !canSteer ||
+            item.recoverySteerId != null ||
+            item.deliveryUncertain === true))
+      ) {
         return;
       }
       if (

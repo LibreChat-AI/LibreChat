@@ -272,4 +272,54 @@ describe('reconcileServerQueuedTurns', () => {
     );
     expect(next.map((item) => item.clientRequestId)).toEqual(['urgent', 'early', 'late']);
   });
+
+  it('clears a kept plugin refusal when the server reports a newer status or failure reason', () => {
+    const refusal = { plugin: 'guard', failed: true, canSend: true } as const;
+    const queuedWithRefusal: QueuedMessage = {
+      id: 'a',
+      text: 'msg a',
+      createdAt: 1,
+      clientRequestId: 'a',
+      refusal,
+      server: { id: 'qt-a', status: 'queued' },
+    };
+
+    // Unchanged queued receipt preserves the plugin refusal across polls.
+    const [same] = reconcileServerQueuedTurns([queuedWithRefusal], [receipt('a')], settled([]));
+    expect(same.refusal).toEqual(refusal);
+
+    // Server moves the row to dead with a new failure: the stale refusal must clear.
+    const [dead] = reconcileServerQueuedTurns(
+      [queuedWithRefusal],
+      [
+        receipt('a', {
+          status: 'dead',
+          failure: { code: 'STEER_DELIVERY_UNCERTAIN', message: 'Delivery unconfirmed' },
+        }),
+      ],
+      settled([]),
+    );
+    expect(dead.refusal).toBeUndefined();
+    expect(dead.server).toMatchObject({
+      status: 'rejected',
+      errorCode: 'STEER_DELIVERY_UNCERTAIN',
+    });
+
+    // Held dead row with a plugin refusal drops it when the server updates its failure code.
+    const heldWithRefusal: QueuedMessage = {
+      ...queuedWithRefusal,
+      server: { id: 'qt-a', status: 'rejected', errorCode: 'PREDECESSOR_ABORTED' },
+    };
+    const [updatedFailure] = reconcileServerQueuedTurns(
+      [heldWithRefusal],
+      [
+        receipt('a', {
+          status: 'dead',
+          failure: { code: 'STEER_DELIVERY_UNCERTAIN', message: 'Delivery unconfirmed' },
+        }),
+      ],
+      settled([]),
+    );
+    expect(updatedFailure.refusal).toBeUndefined();
+  });
 });

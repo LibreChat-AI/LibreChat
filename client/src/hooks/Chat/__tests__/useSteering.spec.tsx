@@ -136,7 +136,13 @@ let mockStartupConfig: { interface?: { queuedTurnReconciliationTimeoutMs?: numbe
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: mockStartupConfig }),
   useCancelSteerMutation: () => ({ mutateAsync: mockCancelSteer }),
-  useSteerMessageMutation: () => ({ mutate: mockMutate }),
+  useSteerMessageMutation: () => ({
+    mutate: mockMutate,
+    mutateAsync: (params: unknown) =>
+      new Promise((resolve, reject) => {
+        mockMutate(params, { onSuccess: resolve, onError: reject });
+      }),
+  }),
   useAgentQueuedTurns: (...args: unknown[]) => mockUseAgentQueuedTurns(...args),
   useEnqueueAgentQueuedTurnMutation: () => ({ mutate: mockEnqueueQueuedTurn }),
   useCancelAgentQueuedTurnMutation: () => ({
@@ -3266,8 +3272,9 @@ describe('useSteering', () => {
         result.current.setQueue([item]);
       });
       expect(result.current.steering.canSendQueuedNow).toBe(true);
-      act(() => {
+      await act(async () => {
         result.current.steering.sendQueuedNow(item);
+        await Promise.resolve();
       });
 
       expect(mockCancelQueuedTurn).not.toHaveBeenCalled();
@@ -3280,8 +3287,9 @@ describe('useSteering', () => {
       expect(result.current.queue[0].server).toEqual(item.server);
     });
 
-    it('surfaces plugin refusals, error notices, and quiet busy restores on server-row Send now', () => {
-      const { result } = setupWithState({});
+    it('surfaces plugin refusals, error notices, and busy restores on server-row Send now, and blocks paused resend', async () => {
+      const params: HookParams = {};
+      const { result, rerender } = setupWithState(params);
       const item: QueuedMessage = {
         id: 'server-row-refusal',
         text: 'check policy',
@@ -3300,12 +3308,32 @@ describe('useSteering', () => {
           },
         });
       });
-      act(() => result.current.steering.sendQueuedNow(item));
+      await act(async () => {
+        result.current.steering.sendQueuedNow(item);
+        await Promise.resolve();
+      });
       expect(result.current.queue[0]).toMatchObject({
         id: item.id,
         server: item.server,
         refusal: { plugin: 'guard', failed: true, canSend: true },
       });
+
+      // Resending a refused server row while the run is paused does not cancel or steer it.
+      params.answerModeActive = true;
+      rerender();
+      expect(result.current.steering.canSendQueuedNow).toBe(false);
+      await act(async () => {
+        result.current.steering.resendQueued(result.current.queue[0], { sendUnchecked: true });
+        await Promise.resolve();
+      });
+      expect(mockCancelQueuedTurn).not.toHaveBeenCalled();
+      expect(result.current.queue[0]).toMatchObject({
+        id: item.id,
+        server: item.server,
+        refusal: { plugin: 'guard', failed: true, canSend: true },
+      });
+      params.answerModeActive = false;
+      rerender();
 
       // Resending unchecked steers the same server row with sendUnchecked: true.
       let sentParams: Record<string, unknown> | undefined;
@@ -3314,23 +3342,29 @@ describe('useSteering', () => {
         opts?.onError?.({ response: { status: 403, data: { code: 'FORBIDDEN' } } });
       });
       mockShowToast.mockClear();
-      act(() =>
-        result.current.steering.resendQueued(result.current.queue[0], { sendUnchecked: true }),
-      );
+      await act(async () => {
+        result.current.steering.resendQueued(result.current.queue[0], { sendUnchecked: true });
+        await Promise.resolve();
+      });
       expect(sentParams).toMatchObject({ queuedTurnId: 'queued-turn-2', sendUnchecked: true });
       expect(result.current.queue[0]).toMatchObject({ id: item.id, server: item.server });
       expect(mockShowToast).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'error', message: expect.stringContaining('add') }),
       );
 
-      // QUEUED_TURN_BUSY restores quietly without the paused-run toast.
+      // QUEUED_TURN_BUSY restores the row with a truthful info notice (never the paused-run toast).
       mockShowToast.mockClear();
       mockMutate.mockImplementationOnce((_params, opts) => {
         opts?.onError?.({ response: { status: 409, data: { code: 'QUEUED_TURN_BUSY' } } });
       });
-      act(() => result.current.steering.sendQueuedNow(result.current.queue[0]));
+      await act(async () => {
+        result.current.steering.sendQueuedNow(result.current.queue[0]);
+        await Promise.resolve();
+      });
       expect(result.current.queue[0]).toMatchObject({ id: item.id, server: item.server });
-      expect(mockShowToast).not.toHaveBeenCalled();
+      expect(mockShowToast).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'info', message: expect.stringContaining('add') }),
+      );
     });
 
     it('sends a row the server held as an ordinary message, whatever ran since', async () => {

@@ -1497,6 +1497,27 @@ describe('Queue', () => {
       renderQueue([queued({ recoverySteerId: 'srv-1' })]);
       expect(screen.queryByTestId('queued-interrupt-now')).not.toBeInTheDocument();
     });
+
+    it('disables Try again and Send anyway for server rows when Send now is unavailable', () => {
+      const refusal = { plugin: 'guard', failed: true, canSend: true } as const;
+      renderQueue(
+        [
+          queued({
+            id: 'srv-refused',
+            text: 'server row',
+            server: { id: 'qt-1', status: 'queued' },
+            refusal,
+          }),
+          queued({ id: 'local-refused', text: 'local row', refusal }),
+        ],
+        approvalPausedSteering,
+      );
+      const [serverRow, localRow] = screen.getAllByTestId('queued-message-row');
+      expect(within(serverRow).getByRole('button', { name: 'Try again' })).toBeDisabled();
+      expect(within(serverRow).getByRole('button', { name: 'Send anyway' })).toBeDisabled();
+      expect(within(localRow).getByRole('button', { name: 'Try again' })).toBeEnabled();
+      expect(within(localRow).getByRole('button', { name: 'Send anyway' })).toBeEnabled();
+    });
   });
 
   describe('compositor-only queue motion', () => {
