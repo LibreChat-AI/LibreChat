@@ -225,6 +225,49 @@ describe('parseOutput', () => {
       const typed = [block('first', { id: 1 }), block('second', { id: 2 })];
       expect(parseOutput(JSON.stringify(typed)).rows).toEqual(typed);
     });
+
+    it.each([
+      [
+        'empty content with structuredContent',
+        { isError: false, content: [], structuredContent: { data: [{ id: 1 }] } },
+        { error: false, rows: [{ id: 1 }] },
+      ],
+      [
+        'blank text block with structuredContent',
+        { isError: false, content: [block('')], structuredContent: { data: [{ id: 1 }] } },
+        { error: false, rows: [{ id: 1 }] },
+      ],
+      [
+        'whitespace text block with structuredContent',
+        { isError: false, content: [block('   \n ')], structuredContent: { data: [{ id: 1 }] } },
+        { error: false, rows: [{ id: 1 }] },
+      ],
+      [
+        'isError true with structured error',
+        {
+          isError: true,
+          content: [],
+          structuredContent: { error: { code: 60, message: 'Table missing' } },
+        },
+        { error: true, errorMessage: '60: Table missing' },
+      ],
+      [
+        'text and structuredContent both present (text wins)',
+        {
+          isError: false,
+          content: [block('[{"id":2}]')],
+          structuredContent: { data: [{ id: 1 }] },
+        },
+        { error: false, rows: [{ id: 2 }] },
+      ],
+      [
+        'neither text nor structuredContent',
+        { isError: false, content: [] },
+        { error: false, unknown: true, raw: '' },
+      ],
+    ])('handles MCP result envelopes: %s', (_label, payload, expected) => {
+      expect(parseOutput(JSON.stringify(payload))).toMatchObject(expected);
+    });
   });
 });
 

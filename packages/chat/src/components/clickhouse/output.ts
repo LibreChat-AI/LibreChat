@@ -348,6 +348,25 @@ function parseResult(result: Row): Omit<ParsedOutput, 'error' | 'raw'> {
   return Object.keys(keyValue).length > 0 ? { keyValue, metrics } : { metrics };
 }
 
+function parseValue(value: unknown, failed: boolean): ParsedOutput {
+  const raw = JSON.stringify(value, null, 2);
+  if (!isRecord(value)) {
+    return failed
+      ? {
+          error: true,
+          errorMessage: typeof value === 'string' ? extractTextError(value) : undefined,
+          raw,
+        }
+      : { error: false, raw };
+  }
+  const result = value.result ?? value;
+  const failure = readError(value, result, failed);
+  if (failure) {
+    return { ...failure, raw };
+  }
+  return isRecord(result) ? { error: false, ...parseResult(result), raw } : { error: false, raw };
+}
+
 /**
  * What a ClickHouse tool returned, in the shape the card draws it: a query's rows, a service's
  * fields, costs, or an error. Output of no known shape keeps only its text.
@@ -369,26 +388,14 @@ export function parseOutput(text: string, options?: { failed?: boolean }): Parse
       parsed.content.every(isTextBlock) &&
       Object.keys(parsed).every((key) => MCP_RESULT_KEYS.has(key))
     ) {
-      return parseOutput(parsed.content.map((block) => block.text).join('\n\n'), {
-        failed: failed || parsed.isError,
-      });
+      const joined = parsed.content.map((block) => block.text).join('\n\n');
+      const nextFailed = failed || parsed.isError;
+      if (!joined.trim() && parsed.structuredContent != null) {
+        return parseValue(parsed.structuredContent, nextFailed);
+      }
+      return parseOutput(joined, { failed: nextFailed });
     }
-    const raw = JSON.stringify(parsed, null, 2);
-    if (!isRecord(parsed)) {
-      return failed
-        ? {
-            error: true,
-            errorMessage: typeof parsed === 'string' ? extractTextError(parsed) : undefined,
-            raw,
-          }
-        : { error: false, raw };
-    }
-    const result = parsed.result ?? parsed;
-    const failure = readError(parsed, result, failed);
-    if (failure) {
-      return { ...failure, raw };
-    }
-    return isRecord(result) ? { error: false, ...parseResult(result), raw } : { error: false, raw };
+    return parseValue(parsed, failed);
   } catch {
     return parseText(text, failed);
   }
