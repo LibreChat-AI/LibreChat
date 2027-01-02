@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { EventEmitter } from 'events';
 import { GridFSBucket } from 'mongodb';
-import { buildIndexWithRetry, logger } from '@librechat/data-schemas';
+import { buildIndexWithRetry, isPermanentIndexError, logger } from '@librechat/data-schemas';
 import type { Db, Collection, ReadPreference, IndexDescriptionInfo } from 'mongodb';
 
 interface KeyvMongoOptions {
@@ -25,6 +25,9 @@ interface CollectionClient {
 type Client = GridFSClient | CollectionClient;
 
 const storeMap = new Map<string, Client>();
+const KEYV_INDEX_PEER_DEADLINE_MS = 60_000;
+const indexingStores = new WeakMap<Collection, Promise<void>>();
+const settledStores = new WeakSet<Collection>();
 
 /** Whether every lookup by `key` can use this index. */
 const servesKey = ({
@@ -73,7 +76,11 @@ class KeyvMongoCustom extends EventEmitter {
 
     // If we already have the store initialized, return it directly
     if (storeMap.has(storeKey)) {
-      return storeMap.get(storeKey)!;
+      const existing = storeMap.get(storeKey)!;
+      if (!this.opts.useGridFS && mongoose.connection.config?.autoIndex !== false) {
+        this.ensureStoreIndexes(existing.store, this.opts.collection || 'keyv');
+      }
+      return existing;
     }
 
     // Check mongoose connection state
@@ -103,20 +110,7 @@ class KeyvMongoCustom extends EventEmitter {
         /** Every read and upsert filters on `key`; unindexed, each one scans the collection.
          *  Built in the background, and skipped when the deployment disables auto indexing. */
         if (mongoose.connection.config?.autoIndex !== false) {
-          buildIndexWithRetry(
-            () => store.createIndex({ key: 1 }).catch((error) => acceptExisting(store, error)),
-            `KeyvMongo "${collection}" key index`,
-          ).catch((error: unknown) => {
-            logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
-          });
-          /** `set` stamps `expiresAt` from the ttl (null when there is none, which a TTL index
-           *  ignores), so entries Keyv already treats as expired are also removed from disk. */
-          buildIndexWithRetry(
-            () => store.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-            `KeyvMongo "${collection}" expiry index`,
-          ).catch((error: unknown) => {
-            logger.warn(`[KeyvMongo] Could not add expiry index to "${collection}"`, error);
-          });
+          this.ensureStoreIndexes(store, collection);
         }
       }
 
@@ -306,6 +300,41 @@ class KeyvMongoCustom extends EventEmitter {
   async disconnect(): Promise<boolean> {
     // This is a no-op since we don't want to close the shared mongoose connection
     return true;
+  }
+
+  private ensureStoreIndexes(store: Collection, collection: string): void {
+    if (settledStores.has(store) || indexingStores.has(store)) return;
+    const options = { peerBuildDeadlineMs: KEYV_INDEX_PEER_DEADLINE_MS };
+    /** Build sequentially so single-index-build engines (DocumentDB) never reject the second. */
+    const task = (async () => {
+      let retryLater = false;
+      try {
+        await buildIndexWithRetry(
+          () => store.createIndex({ key: 1 }).catch((error) => acceptExisting(store, error)),
+          `KeyvMongo "${collection}" key index`,
+          options,
+        );
+      } catch (error: unknown) {
+        if (!isPermanentIndexError(error)) retryLater = true;
+        logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
+      }
+      /** `set` stamps `expiresAt` from the ttl (null when there is none, which a TTL index
+       *  ignores), so entries Keyv already treats as expired are also removed from disk. */
+      try {
+        await buildIndexWithRetry(
+          () => store.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+          `KeyvMongo "${collection}" expiry index`,
+          options,
+        );
+      } catch (error: unknown) {
+        if (!isPermanentIndexError(error)) retryLater = true;
+        logger.warn(`[KeyvMongo] Could not add expiry index to "${collection}"`, error);
+      }
+      if (!retryLater) settledStores.add(store);
+    })().finally(() => {
+      if (indexingStores.get(store) === task) indexingStores.delete(store);
+    });
+    indexingStores.set(store, task);
   }
 
   private isGridFSClient(client: Client): client is GridFSClient {

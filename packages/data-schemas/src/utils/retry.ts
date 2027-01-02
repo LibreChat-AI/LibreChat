@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type {
   Collection,
   IndexDescriptionInfo,
@@ -15,6 +16,8 @@ interface RetryOptions {
   onRetry?: (error: Error, attempt: number, delayMs: number) => void;
   /** When false, suppresses the permanent-failure error log so callers that handle the error log once. */
   logPermanentFailure?: boolean;
+  /** When false, lets the caller handle code 13/85/8000 inspection instead of listing indexes here. */
+  acceptExistingOnConflict?: boolean;
 }
 
 /**
@@ -40,6 +43,7 @@ const DEFAULT_OPTIONS: Required<Omit<RetryOptions, 'onRetry'>> = {
     ...SAME_INDEX_RACES,
   ],
   logPermanentFailure: true,
+  acceptExistingOnConflict: true,
 };
 
 /**
@@ -109,7 +113,15 @@ export async function retryWithBackoff<T>(
   );
 }
 
-type DeclaredIndex = [keys: object, options?: { unique?: boolean | [true, string] }];
+type DeclaredIndexOptions = {
+  unique?: boolean | [true, string];
+  sparse?: boolean;
+  expireAfterSeconds?: number;
+  partialFilterExpression?: object;
+  collation?: object;
+};
+
+type DeclaredIndex = [keys: object, options?: DeclaredIndexOptions];
 
 export interface IndexedModel {
   createIndexes: () => Promise<unknown>;
@@ -146,8 +158,97 @@ export function checkIndexesOnly(only = true): void {
 /** Whether this process leaves indexes as they are. */
 export const leavesIndexes = (): boolean => checksOnly;
 
-/** MongoDB's code for a collection that is not there yet. */
 const NAMESPACE_NOT_FOUND = 26;
+const PERMANENT_INDEX_CODES = new Set([13, 67, 85, 86, 303]);
+const TRANSIENT_TOPOLOGY_CODES = new Set([
+  6, 7, 89, 91, 189, 9001, 10107, 11600, 11602, 13435, 13436,
+]);
+const TRANSIENT_NETWORK_NAMES = new Set([
+  'MongoNetworkError',
+  'MongoNetworkTimeoutError',
+  'MongoServerSelectionError',
+]);
+const managedBuilds = new WeakMap<object, number>();
+
+export const isManagedIndexBuild = (model: object): boolean => (managedBuilds.get(model) ?? 0) > 0;
+
+/** True when MongoDB/Atlas rejected an index command for lack of authorization. */
+export function isUnauthorizedIndexError(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return (
+    code === 13 ||
+    (code === 8000 &&
+      typeof message === 'string' &&
+      /not authorized|not allowed|unauthorized/i.test(message))
+  );
+}
+
+/** True when `createIndex` failed for a permanent reason (auth, invalid/conflicting spec, limit). */
+export function isPermanentIndexError(error: unknown): boolean {
+  const { code } = (error ?? {}) as { code?: unknown };
+  return (
+    (typeof code === 'number' && PERMANENT_INDEX_CODES.has(code)) || isUnauthorizedIndexError(error)
+  );
+}
+
+/** True when a failover, shutdown, or transient network blip interrupted an index command. */
+export function isTransientTopologyError(error: unknown): boolean {
+  if (typeof error !== 'object' || error == null) return false;
+  const candidate = error as {
+    name?: unknown;
+    code?: unknown;
+    hasErrorLabel?: (label: string) => boolean;
+    errorLabels?: unknown;
+  };
+  if (typeof candidate.name === 'string' && TRANSIENT_NETWORK_NAMES.has(candidate.name)) {
+    return true;
+  }
+  if (typeof candidate.code === 'number' && TRANSIENT_TOPOLOGY_CODES.has(candidate.code)) {
+    return true;
+  }
+  if (typeof candidate.hasErrorLabel === 'function') {
+    return candidate.hasErrorLabel('RetryableWriteError') || candidate.hasErrorLabel('ResetPool');
+  }
+  return (
+    Array.isArray(candidate.errorLabels) &&
+    candidate.errorLabels.some((label) => label === 'RetryableWriteError' || label === 'ResetPool')
+  );
+}
+
+function isPermissionOrNameConflict(error: unknown): boolean {
+  const { code } = (error ?? {}) as { code?: unknown };
+  return code === 85 || isUnauthorizedIndexError(error);
+}
+
+/** Whether a completed index satisfies the declared keys and enforcement options. */
+export function servesIndex(
+  found: IndexDescriptionInfo,
+  keys: object,
+  options: DeclaredIndexOptions = {},
+): boolean {
+  if (
+    ('buildUUID' in found && (found as { buildUUID?: unknown }).buildUUID != null) ||
+    found.hidden === true ||
+    !found.key ||
+    typeof found.key !== 'object'
+  ) {
+    return false;
+  }
+  const foundCollation = found.collation as Record<string, unknown> | undefined;
+  const collationMatches =
+    options.collation != null
+      ? foundCollation != null &&
+        Object.entries(options.collation).every(([k, v]) => isDeepStrictEqual(foundCollation[k], v))
+      : foundCollation == null || foundCollation.locale === 'simple';
+  return (
+    isDeepStrictEqual(Object.entries(found.key), Object.entries(keys)) &&
+    (found.unique === true || !options.unique) &&
+    Boolean(found.sparse) === Boolean(options.sparse) &&
+    found.expireAfterSeconds === options.expireAfterSeconds &&
+    isDeepStrictEqual(found.partialFilterExpression, options.partialFilterExpression) &&
+    collationMatches
+  );
+}
 
 /** The indexes of a collection, none where it is not there yet. */
 export async function readIndexes(
@@ -166,19 +267,36 @@ export async function findMissingIndexes(model: IndexedModel): Promise<string[]>
   const { schema, collection, modelName } = model;
   if (!schema || !collection) throw new Error(`The indexes of ${modelName} cannot be checked`);
   const found = await readIndexes(collection);
-  const present = new Map(found.map(({ key, unique }) => [JSON.stringify(key), unique === true]));
   return schema
     .indexes()
-    .map(([keys, options]) => ({ keys: JSON.stringify(keys), unique: Boolean(options?.unique) }))
-    .filter(({ keys, unique }) => !present.has(keys) || (unique && !present.get(keys)))
-    .map(({ keys }) => keys);
+    .filter(([keys, options]) => !found.some((existing) => servesIndex(existing, keys, options)))
+    .map(([keys]) => JSON.stringify(keys));
+}
+
+async function trackManagedBuild<T>(model: object, work: () => Promise<T>): Promise<T> {
+  managedBuilds.set(model, (managedBuilds.get(model) ?? 0) + 1);
+  try {
+    return await work();
+  } finally {
+    const remaining = (managedBuilds.get(model) ?? 1) - 1;
+    if (remaining <= 0) managedBuilds.delete(model);
+    else managedBuilds.set(model, remaining);
+  }
 }
 
 /** Builds the indexes of a model once, or checks them where this process may not build any. */
-export async function settleIndexes(model: IndexedModel): Promise<void> {
+export async function settleIndexes(model: IndexedModel, acceptExisting = true): Promise<void> {
   if (!checksOnly) {
-    await model.createIndexes();
-    return;
+    try {
+      await trackManagedBuild(model, () => model.createIndexes());
+      return;
+    } catch (error) {
+      if (acceptExisting && isPermissionOrNameConflict(error) && model.schema && model.collection) {
+        const missing = await findMissingIndexes(model).catch(() => null);
+        if (missing !== null && missing.length === 0) return;
+      }
+      throw error;
+    }
   }
   const missing = await findMissingIndexes(model);
   if (missing.length > 0) throw new MissingIndexError(model.modelName, missing);
@@ -296,10 +414,14 @@ export function collectionIndex(
   collection: () => Pick<Collection, 'createIndex' | 'listIndexes'>,
   keys: IndexSpecification & object,
   options?: CreateIndexesOptions,
+  skipIf?: () => Promise<boolean>,
 ): IndexedModel {
   return {
     modelName: name,
-    createIndexes: () => collection().createIndex(keys, options),
+    createIndexes: async () => {
+      if (skipIf && (await skipIf())) return;
+      return collection().createIndex(keys, options);
+    },
     schema: { indexes: () => [[keys, options]] },
     get collection() {
       return collection();
@@ -315,10 +437,13 @@ export async function createIndexesWithRetry(
   model: IndexedModel,
   options: IndexBuildOptions = {},
 ): Promise<void> {
-  await settleAutomaticIndexBuild(model);
-  await buildIndexWithRetry(
-    () => settleIndexes(model),
-    `createIndexes(${model.modelName})`,
-    options,
-  );
+  const acceptExisting = options.acceptExistingOnConflict !== false;
+  await trackManagedBuild(model, async () => {
+    await settleAutomaticIndexBuild(model);
+    await buildIndexWithRetry(
+      () => settleIndexes(model, acceptExisting),
+      `createIndexes(${model.modelName})`,
+      options,
+    );
+  });
 }

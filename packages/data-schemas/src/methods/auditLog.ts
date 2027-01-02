@@ -375,11 +375,15 @@ export function createAuditLogMethods(
     const AuditLog = model();
     const fields = auditFields(input);
     const { chainKey, category, outcome, tenantId, actor, target } = fields;
+    let indexed = false;
 
     for (let attempt = 0; attempt < MAX_APPEND_RETRIES; attempt++) {
       try {
         /** Guarantee the unique seq index exists before serializing on it. */
-        await ensureIndexes();
+        if (!indexed) {
+          await ensureIndexes();
+          indexed = true;
+        }
         const last = await AuditLog.findOne({ chainKey })
           .sort({ seq: -1 })
           .select('seq hash')
@@ -387,7 +391,7 @@ export function createAuditLogMethods(
         const doc = await AuditLog.create(linkEntry(fields, last));
         return doc;
       } catch (err) {
-        if (isDuplicateKeyError(err) && attempt < MAX_APPEND_RETRIES - 1) {
+        if (indexed && isDuplicateKeyError(err) && attempt < MAX_APPEND_RETRIES - 1) {
           /** Jittered backoff de-correlates racing writers before they recompute
            * the tail `seq`, so the next attempt is very unlikely to collide. */
           await sleep(Math.floor(Math.random() * APPEND_BACKOFF_MS * (attempt + 1)));

@@ -44,7 +44,7 @@ interface Stage {
   ): Promise<void>;
   discard(scope: Scope, operation: string, owner: string): Promise<void>;
 }
-const indexGates = new WeakMap<Connection, Array<() => Promise<void>>>();
+const indexGates = new WeakMap<object, Array<() => Promise<void>>>();
 
 /** Pending text lives outside conversations, messages and the search plugin. A
  * writer prepares one immutable record before claiming the conversation. An
@@ -58,7 +58,8 @@ export function playgroundStage(connection: Connection): Stage {
   }
   async function prepare(scope: Scope, turn: StagedTurn) {
     const tenant = partition();
-    let gates = indexGates.get(connection);
+    const gateKey = connection.db ?? connection;
+    let gates = indexGates.get(gateKey);
     if (!gates) {
       /** `read` and `retain` compare the deadline themselves, and `checkAt` only orders cleanup. */
       gates = [
@@ -79,7 +80,7 @@ export function playgroundStage(connection: Connection): Stage {
           ),
         ),
       ];
-      indexGates.set(connection, gates);
+      indexGates.set(gateKey, gates);
     }
     await Promise.all(gates.map((ready) => ready()));
     const operation = randomUUID();

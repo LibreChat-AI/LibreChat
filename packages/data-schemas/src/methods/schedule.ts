@@ -46,7 +46,7 @@ import {
 import { getTenantId, getUserId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { duplicateKeyFields } from '~/utils/duplicateKey';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createStartupIndexGate } from '~/utils/gate';
 import { holdFiles, holdScope } from './fileHolds';
 import { unchangedRunGrant } from './runGrant';
 
@@ -1476,9 +1476,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * releases declared: a replica still on one reads its overlaps by them, and nothing needs
    * them gone until an event subscription writes a run (see `createTriggerRuns`).
    */
+  const ensureIndexes = createStartupIndexGate(() => [Schedule(), ScheduleRun()]);
+
   async function ensureScheduleIndexes(): Promise<void> {
-    await createIndexesWithRetry(Schedule());
-    await createIndexesWithRetry(ScheduleRun());
+    await ensureIndexes();
   }
 
   /** A schedule runs for as long as it lives, so the files it attaches are held as a permanent chat's are. */

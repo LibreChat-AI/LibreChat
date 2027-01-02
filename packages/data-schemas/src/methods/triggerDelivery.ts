@@ -52,7 +52,7 @@ import {
 } from '~/types/triggerDelivery';
 import { tenantPartitionFilter, tenantRows } from '~/models/plugins/tenantIsolation';
 import { activeExpirationFilter } from '~/utils/retention';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createStartupIndexGate } from '~/utils/gate';
 import { runAsSystem } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
@@ -1061,11 +1061,15 @@ export function createAgentTriggerDeliveryMethods(
   const UserPurge = () =>
     mongoose.models.AgentTriggerUserPurge as Model<IAgentTriggerUserPurgeDocument>;
 
+  const ensureDeliveryIndexes = createStartupIndexGate(() => Delivery());
+  const ensureLaneSequenceIndexes = createStartupIndexGate(() => LaneSequence());
+  const ensureUserPurgeIndexes = createStartupIndexGate(() => UserPurge());
+
   async function ensureAgentTriggerDeliveryIndexes(): Promise<void> {
     await Promise.all([
-      createIndexesWithRetry(Delivery()),
-      createIndexesWithRetry(LaneSequence()),
-      createIndexesWithRetry(UserPurge()),
+      ensureDeliveryIndexes(),
+      ensureLaneSequenceIndexes(),
+      ensureUserPurgeIndexes(),
     ]);
   }
 

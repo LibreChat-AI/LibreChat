@@ -56,7 +56,7 @@ export interface CheckpointGeneration {
 /** Serialized persistence only. Graph configuration, serde and retention belong to the caller. */
 export interface CheckpointRepository {
   setup(): Promise<Error[]>;
-  setupOwnershipIndexes(): Promise<void>;
+  setupOwnershipIndexes(): Promise<Error[] | void>;
   get(
     identity: CheckpointIdentity,
     options?: CheckpointReadOptions,

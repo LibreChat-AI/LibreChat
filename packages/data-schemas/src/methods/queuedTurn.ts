@@ -24,7 +24,7 @@ import type {
 import type { IConversation, IMongoFile } from '~/types';
 import { holdFiles, NOT_DELETING_FILTER, RECHECK_MS } from './fileHolds';
 import { keepMarkup, mentionedMarkup } from './exhibit/markup';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createStartupIndexGate } from '~/utils/gate';
 import { fileUsageUpdate } from './file';
 import logger from '~/config/winston';
 
@@ -1050,6 +1050,9 @@ export function createAgentQueuedTurnMethods(
     return lanes.length;
   }
 
+  const ensureTurnIndexes = createStartupIndexGate(() => Turn());
+  const ensureSequenceIndexes = createStartupIndexGate(() => Sequence());
+
   async function ensureAgentQueuedTurnIndexes(): Promise<void> {
     for (const model of [Turn(), Sequence()]) {
       await model.createCollection().catch((error: unknown) => {
@@ -1063,7 +1066,7 @@ export function createAgentQueuedTurnMethods(
       for (let attempt = 0; ; attempt++) {
         await quarantineDuplicateAdmissionLanes();
         try {
-          await createIndexesWithRetry(Turn());
+          await ensureTurnIndexes();
           break;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -1078,9 +1081,9 @@ export function createAgentQueuedTurnMethods(
         }
       }
     } else {
-      await createIndexesWithRetry(Turn());
+      await ensureTurnIndexes();
     }
-    await createIndexesWithRetry(Sequence());
+    await ensureSequenceIndexes();
   }
 
   async function acquireLaneWriter(

@@ -68,6 +68,7 @@ export interface RestoreAdmissionStore {
 }
 
 const writes = { writeConcern: { w: 'majority' as const } };
+const admissionIndexGates = new WeakMap<Db, ReturnType<typeof createIndexGate>>();
 
 export function physicalLane(tenant: string, lane: ManagedLane): string {
   return JSON.stringify([
@@ -132,20 +133,24 @@ export async function createRestoreAdmissionStore(
   }
   const rows = db.collection<Row>('workspace_restore_admission');
   /** Admission rests on both being unique, so no store is handed out without them. */
-  await createIndexGate(() => [
-    collectionIndex(
-      'workspace_restore_admission.physical_1',
-      () => rows,
-      { physical: 1 },
-      { unique: true },
-    ),
-    collectionIndex(
-      'workspace_restore_admission.tenant_1_user_1_conversation_1',
-      () => rows,
-      { tenant: 1, user: 1, conversation: 1 },
-      { unique: true },
-    ),
-  ])();
+  const ensureIndexes =
+    admissionIndexGates.get(db) ??
+    createIndexGate(() => [
+      collectionIndex(
+        'workspace_restore_admission.physical_1',
+        () => rows,
+        { physical: 1 },
+        { unique: true },
+      ),
+      collectionIndex(
+        'workspace_restore_admission.tenant_1_user_1_conversation_1',
+        () => rows,
+        { tenant: 1, user: 1, conversation: 1 },
+        { unique: true },
+      ),
+    ]);
+  admissionIndexGates.set(db, ensureIndexes);
+  await ensureIndexes();
 
   async function claim(
     source: AdmissionSnapshot,

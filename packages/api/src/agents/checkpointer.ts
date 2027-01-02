@@ -2,6 +2,7 @@ import { INTERRUPT } from '@langchain/langgraph-checkpoint';
 import { isBaseMessage } from '@librechat/agents/langchain/messages';
 import {
   logger,
+  isPermanentIndexError,
   setupCheckpointIndexes,
   CheckpointTooLargeError,
   CHECKPOINT_HARD_LIMIT_BYTES,
@@ -990,15 +991,15 @@ function createMongoSaver(
 
 async function indexMongoSaver(saver: LazyMongoSaver): Promise<void> {
   const errors = await setupCheckpointIndexes(saver);
-  if (errors.length === 0) {
-    return;
+  if (errors.length > 0) {
+    logger.warn(
+      '[checkpointer] MongoDBSaver.setup() reported errors (checkpoint indexes may be incomplete):',
+      errors,
+    );
   }
-  logger.warn(
-    '[checkpointer] MongoDBSaver.setup() reported errors (checkpoint indexes may be incomplete):',
-    errors,
-  );
-  /** Only a pending build is tried again: one the database refuses would fail every time. */
-  if (errors.some((error) => (error as { code?: string }).code === 'INDEXES_NOT_READY')) {
+  const ownershipErrors = (await saver.repository.setupOwnershipIndexes()) ?? [];
+  /** Retry pending or transient failures later; permanent database refusals would fail every time. */
+  if ([...errors, ...ownershipErrors].some((error) => !isPermanentIndexError(error))) {
     unindexed.add(saver);
   }
 }
@@ -1009,7 +1010,6 @@ async function buildMongoSaver(
   try {
     const saver = createMongoSaver(resolved);
     await indexMongoSaver(saver);
-    await saver.repository.setupOwnershipIndexes();
     logger.info('[checkpointer] Durable Mongo checkpointer ready for agent continuation');
     return saver;
   } catch (err) {

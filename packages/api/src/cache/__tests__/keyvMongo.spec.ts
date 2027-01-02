@@ -114,6 +114,40 @@ describe('KeyvMongo key index', () => {
     await waitFor(async () => warn.mock.calls.length === 2);
     expect(warn).toHaveBeenCalledWith('[KeyvMongo] Could not index "keyv_refused" by key', refusal);
   });
+
+  it('builds its key and expiry indexes sequentially so single-build engines never reject the second', async () => {
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: true });
+    const orig = mongoose.mongo.Collection.prototype.createIndex;
+    let inFlight = 0;
+    let rejected = 0;
+    jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockImplementation(async function (this: mongoose.mongo.Collection, ...args: unknown[]) {
+        if (this.collectionName !== 'keyv_serial') {
+          return orig.apply(this, args as Parameters<typeof orig>);
+        }
+        if (inFlight > 0) {
+          rejected += 1;
+          throw new mongoose.mongo.MongoServerError({
+            code: 40333,
+            errmsg: 'index build in progress',
+          });
+        }
+        inFlight += 1;
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return await orig.apply(this, args as Parameters<typeof orig>);
+        } finally {
+          inFlight -= 1;
+        }
+      });
+
+    await new KeyvMongo({ collection: 'keyv_serial' }).set('ban:user-1', 'value');
+    await waitFor(
+      async () => (await mongoose.connection.db!.collection('keyv_serial').indexes()).length === 3,
+    );
+    expect(rejected).toBe(0);
+  });
 });
 
 async function waitFor(check: () => Promise<boolean>, timeoutMs = 5_000): Promise<void> {

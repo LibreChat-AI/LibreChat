@@ -1,13 +1,14 @@
 import type { MongoCheckpointRepositoryOptions } from '~/checkpoints/mongo';
 import type { IndexedModel } from '~/utils/retry';
 import { buildUserView, findUserViewGap, useUserView, USER_VIEW } from '~/models/userView';
-import { createIndexesWithRetry, findMissingIndexes } from '~/utils/retry';
 import { listCheckpointIndexes } from '~/checkpoints/mongo';
 import { publicationRepairIndex } from './chatPublication';
 import { createResourceLockMethods } from './resourceLock';
 import { generationFenceIndex } from './generationFence';
 import { deletionJournalIndex } from './deletionJournal';
+import { createStartupIndexGate } from '~/utils/gate';
 import { runAsSystem } from '~/config/tenantContext';
+import { findMissingIndexes } from '~/utils/retry';
 import { createEventStopModel } from './eventStop';
 import { ticketIndexes } from './responseTicket';
 import { createTriggerRuns } from './triggerRun';
@@ -79,7 +80,10 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
           logger.error(`[agent host] The view ${USER_VIEW} was not created or updated`, error);
         });
         for (const index of list(checkpoints)) {
-          await createIndexesWithRetry(index).catch((error: Error) => {
+          await createStartupIndexGate(() => index)({
+            startupWaitMs: 20_000,
+            buildWaitMs: 10_000,
+          }).catch((error: Error) => {
             logger.error(`[agent host] An index of ${index.modelName} was not built`, error);
           });
         }

@@ -4,28 +4,35 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { eraseChannelPersistenceForUser, resolveChannelErasureConfig } from './channelErasure';
 import { createMCPAuthorizationFenceRetryStorage } from './mcpAuthorizationFenceRetry';
 import { createOpenIDRefreshFlightMethods } from './openidRefreshFlight';
+import { createIndexGate, createOptionalIndexGate } from '~/utils/gate';
 import { createRefreshTokenBridgeMethods } from './refreshTokenBridge';
+import { createAgentTriggerDeliveryMethods } from './triggerDelivery';
 import { createMongoCheckpointRepository } from '~/checkpoints/mongo';
+import { collectionIndex, findMissingIndexes } from '~/utils/retry';
 import { createGenerationFenceStorage } from './generationFence';
 import { createRestoreAdmissionStore } from './restoreAdmission';
 import { createCodeEnvironmentMethods } from './codeEnvironment';
 import { createChatPublicationMethods } from './chatPublication';
 import { createExhibitConsentMethods } from './exhibit/consent';
 import { setupCheckpointIndexes } from '~/checkpoints/indexes';
+import { createAgentQueuedTurnMethods } from './queuedTurn';
+import { createResourceLockMethods } from './resourceLock';
 import { createChannelIndexGate } from './channelIndexes';
 import { createChatProjectMethods } from './chatProject';
 import { createBrowserSetupStore } from './browserSetup';
+import { createRunStorageMethods } from './runStorage';
 import { tenantStorage } from '~/config/tenantContext';
 import { createMCPServerMethods } from './mcpServer';
 import { deletionJournal } from './deletionJournal';
 import { playgroundStage } from './playgroundStage';
 import { createAclEntryMethods } from './aclEntry';
 import { createResponseStorage } from './response';
+import { createScheduleMethods } from './schedule';
 import { createAuditLogMethods } from './auditLog';
 import { createSessionMethods } from './session';
 import { createPasskeyMethods } from './passkey';
 import { createHandoffStore } from './handoff';
-import { createIndexGate } from '~/utils/gate';
+import { createShareMethods } from './share';
 import { createTokenMethods } from './token';
 import { createModels } from '~/models';
 import logger from '~/config/winston';
@@ -793,5 +800,274 @@ describe('index build wait', () => {
 
     expect(await channels.collection.countDocuments()).toBe(0);
     expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/AgentChannel.*not ready/));
+  });
+
+  it('reuses channel erasure readiness per database and recovers past a stuck init()', async () => {
+    const channels = mongoose.models.AgentChannel;
+    const init = jest.spyOn(channels, 'init').mockReturnValue(new Promise<never>(() => undefined));
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await Promise.all([
+      eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig()),
+      expireWait(init).then(() => jest.useRealTimers()),
+    ]);
+    await eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig());
+    expect((await channels.diffIndexes()).toCreate).toEqual([]);
+    const rejectRebuild = jest
+      .spyOn(channels, 'createIndexes')
+      .mockRejectedValue(new Error('unexpected rebuild'));
+    await expect(
+      eraseChannelPersistenceForUser(mongoose, owner, resolveChannelErasureConfig()),
+    ).resolves.toBeUndefined();
+    expect(logger.error).not.toHaveBeenCalledWith(expect.stringMatching(/unexpected rebuild/));
+    rejectRebuild.mockRestore();
+  });
+
+  it('recovers shared-link claim indexing after a stall, bounds 40333, and rejects weak indexes', async () => {
+    const SharedLink = mongoose.models.SharedLink;
+    await mongoose.models.Conversation.create({
+      conversationId: 'share-conv',
+      title: 'S',
+      user: userId,
+      endpoint: 'openAI',
+    });
+    await mongoose.models.Message.create({
+      messageId: 'share-msg',
+      conversationId: 'share-conv',
+      user: userId,
+      text: 'hi',
+      isCreatedByUser: true,
+    });
+    const shares = createShareMethods(mongoose);
+    const stall = jest
+      .spyOn(SharedLink.collection, 'createIndex')
+      .mockReturnValueOnce(new Promise<never>(() => undefined));
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await Promise.all([
+      expect(shares.createSharedLink(userId, 'share-conv')).rejects.toThrow(),
+      expireWait(stall).then(() => jest.useRealTimers()),
+    ]);
+    stall.mockRestore();
+    expect(await SharedLink.countDocuments({ conversationId: 'share-conv' })).toBe(0);
+    await expect(shares.createSharedLink(userId, 'share-conv')).resolves.toMatchObject({
+      conversationId: 'share-conv',
+    });
+
+    await SharedLink.deleteMany({});
+    await SharedLink.collection.dropIndexes();
+    const conflict = new mongoose.mongo.MongoServerError({
+      code: 40333,
+      errmsg: 'index build in progress',
+    });
+    const poll = jest.spyOn(SharedLink.collection, 'createIndex').mockRejectedValue(conflict);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await Promise.all([
+      expect(createShareMethods(mongoose).createSharedLink(userId, 'share-conv')).rejects.toThrow(),
+      expireWait(poll).then(() => jest.advanceTimersByTimeAsync(10_000)),
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+    jest.useRealTimers();
+    poll.mockRestore();
+
+    await SharedLink.collection.createIndex(
+      { user: 1, claim: 1 },
+      {
+        name: 'weak_claim',
+        unique: true,
+        collation: { locale: 'en' },
+        partialFilterExpression: { claim: { $exists: true } },
+      },
+    );
+    await createShareMethods(mongoose).createSharedLink(userId, 'share-conv');
+    const claimIndexes = (await SharedLink.listIndexes()).filter(
+      (i) => i.key?.user === 1 && i.key?.claim === 1 && i.collation == null,
+    );
+    expect(claimIndexes).toHaveLength(1);
+  });
+
+  it('bounds startup index builds past a stuck init() and does not stall run storage', async () => {
+    const stuck = new Promise<never>(() => undefined);
+    const targets: Array<[string, () => Promise<void>]> = [
+      ['Schedule', () => createScheduleMethods(mongoose).ensureScheduleIndexes()],
+      [
+        'AgentTriggerDelivery',
+        () => createAgentTriggerDeliveryMethods(mongoose).ensureAgentTriggerDeliveryIndexes(),
+      ],
+      [
+        'AgentQueuedTurn',
+        () => createAgentQueuedTurnMethods(mongoose).ensureAgentQueuedTurnIndexes(),
+      ],
+    ];
+    for (const [name, run] of targets) {
+      const init = jest.spyOn(mongoose.models[name], 'init').mockReturnValue(stuck);
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      await Promise.all([
+        run(),
+        expireWait(init)
+          .then(() => jest.advanceTimersByTimeAsync(100))
+          .then(() => jest.useRealTimers()),
+      ]);
+      expect((await mongoose.models[name].diffIndexes()).toCreate).toEqual([]);
+      init.mockRestore();
+    }
+    const lockInit = jest.spyOn(mongoose.models.ResourceLock, 'init').mockReturnValue(stuck);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await Promise.all([
+      createRunStorageMethods(mongoose).buildRunStorage(),
+      expireWait(lockInit)
+        .then(() => jest.advanceTimersByTimeAsync(100))
+        .then(() => jest.useRealTimers()),
+    ]);
+    expect((await mongoose.models.AuditLog.diffIndexes()).toCreate).toEqual([]);
+    lockInit.mockRestore();
+  });
+
+  it('keeps watched models from spawning an unbounded 40333 poller behind a gate', async () => {
+    const conflict = new mongoose.mongo.MongoServerError({
+      code: 40333,
+      errmsg: 'index build in progress',
+    });
+    const spy = jest
+      .spyOn(mongoose.models.Session.collection, 'createIndex')
+      .mockRejectedValue(conflict);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    await Promise.all([
+      expect(
+        createIndexGate(() => mongoose.models.Session)({ waitMs: 50, buildWaitMs: 50 }),
+      ).rejects.toThrow(),
+      jest.advanceTimersByTimeAsync(30_000),
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+    jest.useRealTimers();
+    spy.mockRestore();
+  });
+
+  it('verifies strict index equivalence on findMissingIndexes and pre-provisioned code 13/85', async () => {
+    const col = raw('strict_missing_check');
+    const unique = collectionIndex('strict.k', () => col, { k: 1 }, { unique: true });
+    await col.createIndex({ k: 1 }, { unique: true, sparse: true });
+    expect(await findMissingIndexes(unique)).toEqual(['{"k":1}']);
+    await col.dropIndexes();
+    await col.createIndex({ k: 1 }, { unique: true, hidden: true });
+    expect(await findMissingIndexes(unique)).toEqual(['{"k":1}']);
+
+    await mongoose.models.Session.createIndexes();
+    const unauth = new mongoose.mongo.MongoServerError({ code: 13, errmsg: 'not authorized' });
+    const spy13 = jest
+      .spyOn(mongoose.models.Session.collection, 'createIndex')
+      .mockRejectedValue(unauth);
+    await expect(createSessionMethods(mongoose).createSession(userId)).resolves.toHaveProperty(
+      'session',
+    );
+    spy13.mockRestore();
+
+    await mongoose.models.ResourceLock.collection.createIndex(
+      { key: 1 },
+      { unique: true, name: 'alt_key' },
+    );
+    await mongoose.models.ResourceLock.collection.createIndex(
+      { expiresAt: 1 },
+      { expireAfterSeconds: 0, name: 'alt_exp' },
+    );
+    await expect(
+      createResourceLockMethods(mongoose).acquireResourceLock({
+        key: 'k',
+        ownerId: 'o',
+        ttlMs: 10_000,
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it('preserves late gate success, safe optional logging, cached restore gates, db-scoped staging, and single audit fail', async () => {
+    let resolveSlow!: () => void;
+    let builds = 0;
+    const gate = createIndexGate(() => ({
+      modelName: 'Late',
+      createIndexes: () => {
+        builds += 1;
+        if (builds === 1) return new Promise<void>((r) => (resolveSlow = r));
+        if (builds === 2) return Promise.reject(new Error('transient'));
+        return Promise.reject(new Error('unexpected rebuild'));
+      },
+    }));
+    jest.useFakeTimers();
+    await Promise.all([
+      expect(gate({ waitMs: 50, buildWaitMs: 50 })).rejects.toThrow(),
+      jest.advanceTimersByTimeAsync(50),
+    ]);
+    await expect(gate({ waitMs: 50, buildWaitMs: 50 })).rejects.toThrow('transient');
+    resolveSlow();
+    jest.useRealTimers();
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(gate({ waitMs: 50, buildWaitMs: 50 })).resolves.toBeUndefined();
+
+    let reads = 0;
+    const optional = createOptionalIndexGate(() => {
+      if (++reads > 1) throw new Error('disconnected');
+      return { modelName: 'Opt', createIndexes: () => Promise.reject(new Error('failed')) };
+    });
+    await expect(optional()).resolves.toBeUndefined();
+
+    const db = mongoose.connection.db!;
+    await createRestoreAdmissionStore(db);
+    const rejectRestore = jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockRejectedValue(new Error('unexpected rebuild'));
+    await expect(createRestoreAdmissionStore(db)).resolves.toBeDefined();
+    rejectRestore.mockRestore();
+
+    const dupRow = {
+      schemaVersion: 1,
+      category: 'admin',
+      action: 'grant.assigned',
+      outcome: 'success',
+      severity: 'info',
+      actor: { type: 'user', name: 'A' },
+      target: { type: 'role', name: 'ADMIN' },
+      chainKey: 'platform',
+      seq: 1,
+      prevHash: '0'.repeat(64),
+      createdAt: new Date(),
+    };
+    await mongoose.models.AuditLog.collection.insertMany([
+      { ...dupRow, hash: 'a'.repeat(64) },
+      { ...dupRow, hash: 'b'.repeat(64) },
+    ]);
+    let auditAttempts = 0;
+    const origAuditIndexes = mongoose.models.AuditLog.createIndexes.bind(mongoose.models.AuditLog);
+    const auditSpy = jest
+      .spyOn(mongoose.models.AuditLog, 'createIndexes')
+      .mockImplementation(() => {
+        if (++auditAttempts > 1) return Promise.reject(new Error('retried after index duplicate'));
+        return origAuditIndexes();
+      });
+    await expect(
+      createAuditLogMethods(mongoose).recordAuditEntry(entry, { failClosed: true }),
+    ).rejects.toMatchObject({ code: 11000 });
+    auditSpy.mockRestore();
+
+    const pg = new mongoose.Mongoose();
+    try {
+      const turn = {
+        action: 'insert' as const,
+        target: 't',
+        requestId: 'r',
+        base: null,
+        messageId: 'm',
+        rowId: new mongoose.Types.ObjectId(),
+        role: 'user' as const,
+        text: 'a',
+        tokenCount: 1,
+      };
+      await pg.connect(mongoServer.getUri('pg_a'), { autoIndex: false });
+      await playgroundStage(pg.connection).prepare({ user: userId, conversationId: 'c' }, turn);
+      await pg.disconnect();
+      await pg.connect(mongoServer.getUri('pg_b'), { autoIndex: false });
+      await playgroundStage(pg.connection).prepare({ user: userId, conversationId: 'c' }, turn);
+      expect(
+        (await pg.connection.collection('playgroundStaging').indexes()).map((i) => i.name),
+      ).toEqual(expect.arrayContaining(['deadline_1', 'checkAt_1']));
+    } finally {
+      await pg.disconnect();
+    }
   });
 });
