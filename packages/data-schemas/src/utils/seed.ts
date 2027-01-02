@@ -1,7 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Collection, Document, IndexDescriptionInfo } from 'mongodb';
 import type { IndexBuildOptions } from './retry';
-import { collectionIndex, isIndexBuildInProgress } from './retry';
+import {
+  collectionIndex,
+  isPermanentIndexError,
+  isIndexBuildInProgress,
+  isTransientTopologyError,
+  isUnauthorizedIndexError,
+} from './retry';
 import { createIndexGate, IndexesNotReadyError } from './gate';
 import { runAsSystem } from '~/config/tenantContext';
 import logger from '~/config/winston';
@@ -20,37 +26,7 @@ const TRANSIENT_MAX_DELAY_MS = 2_000;
 
 const DEFAULT_IGNORED_FIELDS: readonly string[] = ['_id', '__v', 'createdAt', 'updatedAt'];
 
-/**
- * MongoDB / DocumentDB error codes where `createIndex` cannot succeed by retrying:
- * - 13: Unauthorized (restricted readWrite account without createIndex privilege)
- * - 67: CannotCreateIndex (unsupported index specification)
- * - 85: IndexOptionsConflict (index already exists with different name or options)
- * - 86: IndexKeySpecsConflict (index with same name has different keys or options)
- * - 303: DocumentDB unsupported index option
- */
-const NON_TRANSIENT_INDEX_ERROR_CODES = new Set<number>([13, 67, 85, 86, 303]);
-
-/**
- * Passing topology / failover / network errors during a primary change or brief read-only
- * moment where retrying `listIndexes` / `createIndex` can succeed once a primary is writable.
- */
-const TRANSIENT_TOPOLOGY_ERROR_CODES = new Set<number>([
-  6, // HostUnreachable
-  7, // HostNotFound
-  89, // NetworkTimeout
-  91, // ShutdownInProgress
-  189, // PrimarySteppedDown
-  9001, // SocketException
-  10107, // NotWritablePrimary
-  11600, // InterruptedAtShutdown
-  11602, // InterruptedDueToReplStateChange
-  13435, // NotPrimaryNoSecondaryOk
-  13436, // NotPrimaryOrSecondary
-]);
-
 const NAMESPACE_NOT_FOUND_CODE = 26;
-const UNAUTHORIZED_CODE = 13;
-const ATLAS_ERROR_CODE = 8000;
 
 interface SeedModel {
   modelName: string;
@@ -165,49 +141,6 @@ export function isDuplicateKeyBulkError(error: unknown): boolean {
   return candidate.code === 11000;
 }
 
-function isAtlasUnauthorizedError(error: unknown): boolean {
-  if (getErrorCode(error) !== ATLAS_ERROR_CODE) {
-    return false;
-  }
-  const message = String((error as { message?: unknown }).message ?? '').toLowerCase();
-  return (
-    message.includes('not authorized') ||
-    message.includes('not allowed') ||
-    message.includes('unauthorized')
-  );
-}
-
-function isNonTransientIndexError(error: unknown): boolean {
-  const code = getErrorCode(error);
-  return (
-    (code !== undefined && NON_TRANSIENT_INDEX_ERROR_CODES.has(code)) ||
-    isAtlasUnauthorizedError(error)
-  );
-}
-
-function isTransientTopologyError(error: unknown): boolean {
-  const code = getErrorCode(error);
-  if (code !== undefined && TRANSIENT_TOPOLOGY_ERROR_CODES.has(code)) {
-    return true;
-  }
-  if (typeof error !== 'object' || error == null) {
-    return false;
-  }
-  const candidate = error as {
-    hasErrorLabel?: (label: string) => boolean;
-    errorLabels?: unknown;
-  };
-  if (typeof candidate.hasErrorLabel === 'function') {
-    return candidate.hasErrorLabel('RetryableWriteError') || candidate.hasErrorLabel('ResetPool');
-  }
-  if (Array.isArray(candidate.errorLabels)) {
-    return candidate.errorLabels.some(
-      (label) => label === 'RetryableWriteError' || label === 'ResetPool',
-    );
-  }
-  return false;
-}
-
 /**
  * True when `index` enforces full, unconditional uniqueness over the exact same set of key fields
  * as `requiredKeys`, regardless of the index name or key direction/order. Excludes sparse,
@@ -256,11 +189,7 @@ async function hasEquivalentUniqueIndex(
     return indexes.some((index) => enforcesUniqueConstraint(index, requiredFields));
   } catch (error) {
     const code = getErrorCode(error);
-    if (
-      code === NAMESPACE_NOT_FOUND_CODE ||
-      code === UNAUTHORIZED_CODE ||
-      isAtlasUnauthorizedError(error)
-    ) {
+    if (code === NAMESPACE_NOT_FOUND_CODE || isUnauthorizedIndexError(error)) {
       return false;
     }
     throw error;
@@ -389,7 +318,7 @@ export function createSeedIndexGate(config: SeedIndexGateConfig): {
         unique: true,
       });
     },
-    { logPermanentFailure: false, ...config.indexBuild },
+    { logPermanentFailure: false, acceptExistingOnConflict: false, ...config.indexBuild },
   );
   const ignored = new Set<string>([
     ...DEFAULT_IGNORED_FIELDS,
@@ -521,7 +450,7 @@ export function createSeedIndexGate(config: SeedIndexGateConfig): {
         }
         return { indexReady: false, duplicates };
       }
-      if (isNonTransientIndexError(error)) {
+      if (isPermanentIndexError(error)) {
         const indexReady = await resolveNonTransientFailure(error, buildWaitMs);
         return { indexReady, duplicates: [] };
       }
@@ -564,7 +493,7 @@ export function createSeedIndexGate(config: SeedIndexGateConfig): {
         }
         return;
       }
-      if (isNonTransientIndexError(error)) {
+      if (isPermanentIndexError(error)) {
         await resolveNonTransientFailure(error, REQUEST_WAIT_MS);
         return;
       }

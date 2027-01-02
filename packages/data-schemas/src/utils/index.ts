@@ -28,6 +28,8 @@ export {
   buildIndexWithRetry,
   createIndexesWithRetry,
   isIndexBuildInProgress,
+  isPermanentIndexError,
+  isTransientTopologyError,
 } from './retry';
 export { isFieldNameRejection } from './fields';
 export type { IndexBuildOptions } from './retry';

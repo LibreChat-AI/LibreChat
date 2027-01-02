@@ -23,6 +23,8 @@ import { eraseBotManagers } from './slackBotAccess';
 import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
+const channelIndexGates = new WeakMap<object, ReturnType<typeof createIndexGate>>();
+
 /** Validate operation configuration before the caller closes irreversible admission fences. */
 export function resolveChannelErasureConfig(
   options: Partial<ChannelStorageConfig> = {},
@@ -183,8 +185,14 @@ export async function eraseChannelPersistenceForUser(
   });
   await eraseBotManagers(mongoose, { tenantId: owner.tenantId, userIds: [owner.userId] });
   const channels = createAgentChannelModel(mongoose);
+  const gateKey = mongoose.connection.db ?? channels;
+  let ensureChannels = channelIndexGates.get(gateKey);
+  if (!ensureChannels) {
+    ensureChannels = createIndexGate(() => channels);
+    channelIndexGates.set(gateKey, ensureChannels);
+  }
   /** Erasure only reads and removes channels, so an index never holds back an account deletion. */
-  await createIndexGate(() => channels)().catch((error: Error) => {
+  await ensureChannels().catch((error: Error) => {
     logger.error(
       `[eraseChannelPersistenceForUser] Erasing without the channel indexes: ${error.message}`,
     );

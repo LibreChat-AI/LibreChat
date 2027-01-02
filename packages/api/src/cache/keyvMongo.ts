@@ -1,7 +1,12 @@
 import mongoose from 'mongoose';
 import { EventEmitter } from 'events';
 import { GridFSBucket } from 'mongodb';
-import { buildIndexWithRetry, logger } from '@librechat/data-schemas';
+import {
+  logger,
+  buildIndexWithRetry,
+  isPermanentIndexError,
+  isTransientTopologyError,
+} from '@librechat/data-schemas';
 import type { Db, Collection, ReadPreference, IndexDescriptionInfo } from 'mongodb';
 
 interface KeyvMongoOptions {
@@ -24,7 +29,65 @@ interface CollectionClient {
 
 type Client = GridFSClient | CollectionClient;
 
+interface IndexState {
+  inFlight: Promise<void> | null;
+  retryAfter: number;
+}
+
+interface StoreIndexState {
+  key: IndexState;
+  expiry: IndexState;
+  awaitingKey: boolean;
+}
+
 const storeMap = new Map<string, Client>();
+/** Bounds one background peer-build wait and how long expiry waits for an open key build; fixed because KeyvMongo serves traffic unindexed and retries later. */
+const KEYV_INDEX_PEER_DEADLINE_MS = 60_000;
+/** Prevents transient index errors from restarting failed builds on every cache read or write; fixed because background cache indexing needs no operator setting. */
+const KEYV_INDEX_RETRY_COOLDOWN_MS = 60_000;
+const storeIndexState = new WeakMap<Collection, StoreIndexState>();
+
+const getIndexState = (store: Collection): StoreIndexState => {
+  let state = storeIndexState.get(store);
+  if (!state) {
+    state = {
+      key: { inFlight: null, retryAfter: 0 },
+      expiry: { inFlight: null, retryAfter: 0 },
+      awaitingKey: false,
+    };
+    storeIndexState.set(store, state);
+  }
+  return state;
+};
+
+const launchIndex = (
+  slot: IndexState,
+  build: () => Promise<unknown>,
+  warnMessage: string,
+): Promise<void> | null => {
+  if (slot.inFlight || slot.retryAfter > Date.now()) {
+    return null;
+  }
+  const task = build()
+    .then(
+      () => {
+        slot.retryAfter = Infinity;
+      },
+      (error: unknown) => {
+        slot.retryAfter = isPermanentIndexError(error)
+          ? Infinity
+          : Date.now() + KEYV_INDEX_RETRY_COOLDOWN_MS;
+        logger.warn(warnMessage, error);
+      },
+    )
+    .finally(() => {
+      if (slot.inFlight === task) {
+        slot.inFlight = null;
+      }
+    });
+  slot.inFlight = task;
+  return task;
+};
 
 /** Whether every lookup by `key` can use this index. */
 const servesKey = ({
@@ -46,7 +109,10 @@ const servesKey = ({
  * version may have left a unique `key_1`, which makes the database refuse ours.
  */
 async function acceptExisting(store: Collection, refusal: unknown): Promise<void> {
-  const existing = await store.indexes().catch(() => []);
+  const existing = await store.indexes().catch((checkError: unknown) => {
+    if (isTransientTopologyError(checkError)) throw checkError;
+    return [];
+  });
   if (!existing.some(servesKey)) throw refusal;
 }
 
@@ -73,7 +139,11 @@ class KeyvMongoCustom extends EventEmitter {
 
     // If we already have the store initialized, return it directly
     if (storeMap.has(storeKey)) {
-      return storeMap.get(storeKey)!;
+      const existing = storeMap.get(storeKey)!;
+      if (!this.opts.useGridFS && mongoose.connection.config?.autoIndex !== false) {
+        this.ensureStoreIndexes(existing.store, this.opts.collection || 'keyv');
+      }
+      return existing;
     }
 
     // Check mongoose connection state
@@ -103,20 +173,7 @@ class KeyvMongoCustom extends EventEmitter {
         /** Every read and upsert filters on `key`; unindexed, each one scans the collection.
          *  Built in the background, and skipped when the deployment disables auto indexing. */
         if (mongoose.connection.config?.autoIndex !== false) {
-          buildIndexWithRetry(
-            () => store.createIndex({ key: 1 }).catch((error) => acceptExisting(store, error)),
-            `KeyvMongo "${collection}" key index`,
-          ).catch((error: unknown) => {
-            logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
-          });
-          /** `set` stamps `expiresAt` from the ttl (null when there is none, which a TTL index
-           *  ignores), so entries Keyv already treats as expired are also removed from disk. */
-          buildIndexWithRetry(
-            () => store.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-            `KeyvMongo "${collection}" expiry index`,
-          ).catch((error: unknown) => {
-            logger.warn(`[KeyvMongo] Could not add expiry index to "${collection}"`, error);
-          });
+          this.ensureStoreIndexes(store, collection);
         }
       }
 
@@ -306,6 +363,58 @@ class KeyvMongoCustom extends EventEmitter {
   async disconnect(): Promise<boolean> {
     // This is a no-op since we don't want to close the shared mongoose connection
     return true;
+  }
+
+  private ensureStoreIndexes(store: Collection, collection: string): void {
+    const state = getIndexState(store);
+    const options = { peerBuildDeadlineMs: KEYV_INDEX_PEER_DEADLINE_MS };
+    const startExpiry = () => {
+      launchIndex(
+        state.expiry,
+        () =>
+          buildIndexWithRetry(
+            () => store.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+            `KeyvMongo "${collection}" expiry index`,
+            options,
+          ),
+        `[KeyvMongo] Could not add expiry index to "${collection}"`,
+      );
+    };
+
+    /** Build key before expiry so single-index-build engines (DocumentDB) stay serialized normally. */
+    const keyTask = launchIndex(
+      state.key,
+      () =>
+        buildIndexWithRetry(
+          () => store.createIndex({ key: 1 }).catch((error) => acceptExisting(store, error)),
+          `KeyvMongo "${collection}" key index`,
+          options,
+        ),
+      `[KeyvMongo] Could not index "${collection}" by key`,
+    );
+
+    if (!keyTask) {
+      if (!state.awaitingKey) {
+        startExpiry();
+      }
+      return;
+    }
+
+    if (state.expiry.inFlight || state.expiry.retryAfter === Infinity) {
+      return;
+    }
+
+    state.awaitingKey = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, KEYV_INDEX_PEER_DEADLINE_MS);
+      timer.unref?.();
+    });
+    void Promise.race([keyTask, deadline]).then(() => {
+      clearTimeout(timer);
+      state.awaitingKey = false;
+      startExpiry();
+    });
   }
 
   private isGridFSClient(client: Client): client is GridFSClient {

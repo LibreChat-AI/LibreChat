@@ -29,9 +29,10 @@ import { hideTrashedMessageFiles } from './messageFiles';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
-import { buildIndexWithRetry } from '~/utils/retry';
 import { holdFiles, holdScope } from './fileHolds';
 import { projectChatId } from './projectChatRows';
+import { collectionIndex } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 class ShareServiceError extends Error {
@@ -103,8 +104,6 @@ const claimOf = ({ conversationId, targetMessageId }: ShareKey): string =>
  * requests open while an index builds.
  */
 const CLAIM_INDEX_WAIT_MS = 2_000;
-/** Listing the indexes of a collection that does not exist yet. */
-const NAMESPACE_NOT_FOUND = 26;
 
 /** The claim index is the only unique one a new link can hit, so an unnamed one is it too. */
 const isClaimCollision = (error: unknown): boolean => {
@@ -1296,70 +1295,25 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     conversationId: string,
   ) => Promise<t.DeleteAllSharesResult & { deletedIds: string[] }>;
 } {
-  let claimIndex: Promise<void> | undefined;
-
-  /**
-   * Whether the collection already holds the claim index. MongoDB checks the `createIndex`
-   * privilege even for an index that exists, so an index provisioned apart from the
-   * application's credentials is found here rather than rebuilt. A collection that does not
-   * exist yet has none.
-   */
-  async function hasClaimIndex(SharedLink: Model<t.ISharedLink>): Promise<boolean> {
-    const indexes = (await SharedLink.listIndexes().catch((error: unknown) => {
-      if ((error as { code?: unknown } | null)?.code === NAMESPACE_NOT_FOUND) {
-        return [];
-      }
-      throw error;
-    })) as {
-      key?: Record<string, unknown>;
-      unique?: boolean;
-      partialFilterExpression?: Record<string, unknown>;
-    }[];
-    const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
-    return indexes.some(
-      (index) =>
-        index.unique === true &&
-        same(index.key, CLAIM_INDEX) &&
-        same(index.partialFilterExpression, CLAIM_INDEX_OPTIONS.partialFilterExpression),
+  const ensureClaimIndex = createIndexGate(() => {
+    const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
+    /** Only this index: building every share index would override `MONGO_AUTO_INDEX=false`. */
+    return collectionIndex(
+      'sharedlinks.user_1_claim_1',
+      () => SharedLink.collection,
+      CLAIM_INDEX,
+      CLAIM_INDEX_OPTIONS,
     );
-  }
+  });
 
   /**
    * The claim index is what keeps a second create for a key from deciding beside the first, and
    * no ordering of the re-reads alone keeps exactly one link, so every create requires it.
    * `MONGO_AUTO_INDEX=false` skips schema indexes, so it is built before the first create when
-   * missing. A failed build is tried again by the next create; one still running past the wait
-   * fails the create instead of holding the request, as the resource lock's index does.
+   * missing. A failed or stalled build is replaced by a later create instead of sticking open.
    */
-  async function requireClaimIndex(SharedLink: Model<t.ISharedLink>): Promise<void> {
-    claimIndex ??= (async () => {
-      if (await hasClaimIndex(SharedLink)) {
-        return;
-      }
-      await buildIndexWithRetry(
-        /** Only this index: building every share index would override `MONGO_AUTO_INDEX=false`. */
-        // eslint-disable-next-line no-restricted-syntax -- Index DDL; tenant isolation scopes reads and writes, not index builds.
-        () => SharedLink.collection.createIndex(CLAIM_INDEX, CLAIM_INDEX_OPTIONS),
-        'createIndex(sharedlinks.user_1_claim_1)',
-      );
-    })().catch((error: unknown) => {
-      claimIndex = undefined;
-      throw error;
-    });
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await Promise.race([
-        claimIndex,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`Claim index not ready within ${CLAIM_INDEX_WAIT_MS}ms`)),
-            CLAIM_INDEX_WAIT_MS,
-          );
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+  async function requireClaimIndex(): Promise<void> {
+    await ensureClaimIndex({ waitMs: CLAIM_INDEX_WAIT_MS, buildWaitMs: CLAIM_INDEX_WAIT_MS });
   }
 
   function accessRecord(share: t.ISharedLink | null): SharedLinkAccessRecord | null {
@@ -1919,7 +1873,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const artifacts = await chooseArtifacts?.(shownArtifacts(messagesToShare));
 
       const key = { conversationId, user, targetMessageId };
-      await requireClaimIndex(SharedLink);
+      await requireClaimIndex();
       const shareId = nanoid();
       const created = await insertClaimed(
         SharedLink,

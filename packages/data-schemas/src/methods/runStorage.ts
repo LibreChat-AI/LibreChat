@@ -1,13 +1,20 @@
 import type { MongoCheckpointRepositoryOptions } from '~/checkpoints/mongo';
 import type { IndexedModel } from '~/utils/retry';
+import type { IndexWait } from '~/utils/gate';
+import {
+  createIndexGate,
+  waitForIndexGate,
+  IndexesNotReadyError,
+  isRetryableIndexFailure,
+} from '~/utils/gate';
 import { buildUserView, findUserViewGap, useUserView, USER_VIEW } from '~/models/userView';
-import { createIndexesWithRetry, findMissingIndexes } from '~/utils/retry';
 import { listCheckpointIndexes } from '~/checkpoints/mongo';
 import { publicationRepairIndex } from './chatPublication';
 import { createResourceLockMethods } from './resourceLock';
 import { generationFenceIndex } from './generationFence';
 import { deletionJournalIndex } from './deletionJournal';
 import { runAsSystem } from '~/config/tenantContext';
+import { findMissingIndexes } from '~/utils/retry';
 import { createEventStopModel } from './eventStop';
 import { ticketIndexes } from './responseTicket';
 import { createTriggerRuns } from './triggerRun';
@@ -78,16 +85,75 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
         await buildUserView(mongoose, lockView).catch((error: Error) => {
           logger.error(`[agent host] The view ${USER_VIEW} was not created or updated`, error);
         });
+        const deferred: Array<{
+          index: IndexedModel;
+          gate: (wait?: IndexWait) => Promise<void>;
+          stalled: boolean;
+        }> = [];
         for (const index of list(checkpoints)) {
-          await createIndexesWithRetry(index).catch((error: Error) => {
-            logger.error(`[agent host] An index of ${index.modelName} was not built`, error);
+          const gate = createIndexGate(() => index, {
+            peerBuildDeadlineMs: 0,
+            logPermanentFailure: false,
           });
+          try {
+            await gate();
+          } catch (error) {
+            if (isRetryableIndexFailure(error)) {
+              logger.warn(
+                `[agent host] Deferring index build for ${index.modelName}; retrying in background`,
+                error,
+              );
+              deferred.push({ index, gate, stalled: error instanceof IndexesNotReadyError });
+            } else {
+              logger.error(`[agent host] An index of ${index.modelName} was not built`, error);
+            }
+          }
         }
         await createTriggerRuns(mongoose)
           .prepare()
           .catch((error: Error) => {
             logger.error('[agent host] Event subscription runs cannot be recorded yet', error);
           });
+        if (deferred.length > 0) {
+          const conn = mongoose.connection;
+          let closed = conn.readyState === 3;
+          const onClose = () => {
+            closed = true;
+          };
+          conn.once('disconnecting', onClose);
+          conn.once('close', onClose);
+          const waitConnected = () =>
+            new Promise<void>((resolve) => {
+              if (closed || conn.readyState === 1) return resolve();
+              const done = () => {
+                conn.off('connected', done);
+                conn.off('reconnected', done);
+                conn.off('disconnecting', done);
+                conn.off('close', done);
+                resolve();
+              };
+              conn.once('connected', done);
+              conn.once('reconnected', done);
+              conn.once('disconnecting', done);
+              conn.once('close', done);
+            });
+          void (async () => {
+            try {
+              for (const { index, gate, stalled } of deferred) {
+                if (closed) break;
+                await waitForIndexGate(gate, () => index.modelName, {
+                  alreadyStalled: stalled,
+                  shouldStop: () => closed,
+                  beforeRetry: waitConnected,
+                  unrefTimers: true,
+                }).catch(() => undefined);
+              }
+            } finally {
+              conn.off('disconnecting', onClose);
+              conn.off('close', onClose);
+            }
+          })();
+        }
       }),
     findMissingRunStorage: (checkpoints) =>
       runAsSystem(async () => {

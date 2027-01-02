@@ -1512,4 +1512,31 @@ describe('setupCheckpointIndexes on a single-index-build engine (mongodb-memory-
       'client closed',
     );
   });
+
+  it('recovers both checkpoint and ownership indexes on a later call after transient startup failure', async () => {
+    const cfg = {
+      type: 'mongo' as const,
+      ttl: 3600,
+      checkpointCollectionName: 'cp_recover',
+      checkpointWritesCollectionName: 'cp_recover_writes',
+    };
+    const spy = jest
+      .spyOn(mongoose.mongo.Collection.prototype, 'createIndex')
+      .mockRejectedValue(new mongoose.mongo.MongoNetworkError('transient disconnect'));
+    await getAgentCheckpointer(cfg);
+    spy.mockRestore();
+
+    await getAgentCheckpointer(cfg);
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const [cp, writes] = await Promise.all([
+        indexNames('cp_recover').catch(() => []),
+        indexNames('cp_recover_writes').catch(() => []),
+      ]);
+      if (cp.length === 6 && writes.length === 6) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(await indexNames('cp_recover')).toHaveLength(6);
+    expect(await indexNames('cp_recover_writes')).toHaveLength(6);
+  });
 });

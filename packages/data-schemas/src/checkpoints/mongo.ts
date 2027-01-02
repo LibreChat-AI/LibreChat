@@ -12,9 +12,10 @@ import type {
 } from './types';
 import type { IndexedModel } from '../utils/retry';
 import { checkpointStorageKey, CHECKPOINT_STORAGE_COLLECTION } from './catalog';
-import { createIndexGate, createOptionalIndexGate } from '../utils/gate';
 import { checkpointOwnerNamespacePrefix } from './identity';
 import { collectionIndex } from '../utils/retry';
+import { createIndexGate } from '../utils/gate';
+import logger from '../config/winston';
 
 interface CheckpointRow {
   thread_id: string;
@@ -172,6 +173,8 @@ class MongoCheckpointRepository implements CheckpointRepository {
   private readonly checkpoints: string;
   private readonly writes: string;
   private readonly timestamps: boolean;
+  private readonly setupGates: Array<() => Promise<void>>;
+  private readonly ownershipGates: Array<Array<{ name: string; ready: () => Promise<void> }>>;
   constructor(
     private readonly db: Db,
     private readonly options: MongoCheckpointRepositoryOptions,
@@ -180,6 +183,14 @@ class MongoCheckpointRepository implements CheckpointRepository {
     this.checkpoints = checkpoints;
     this.writes = writes;
     this.timestamps = (options.enableTimestamps ?? false) || options.ttl != null;
+    // Return individual errors; setupCheckpointIndexes owns the batch retry deadline.
+    const setupOptions = { maxAttempts: 1, peerBuildDeadlineMs: 0 };
+    this.setupGates = checkpointIndexes(this.db, this.options).map((index) =>
+      createIndexGate(() => index, setupOptions),
+    );
+    this.ownershipGates = ownershipIndexes(this.db, this.options).map((pair) =>
+      pair.map((index) => ({ name: index.modelName, ready: createIndexGate(() => index) })),
+    );
   }
   private async recordStorage(key: CheckpointIdentity, storageOwner?: string): Promise<void> {
     const candidate =
@@ -199,20 +210,24 @@ class MongoCheckpointRepository implements CheckpointRepository {
       );
   }
   async setup(): Promise<Error[]> {
-    // Return individual errors; setupCheckpointIndexes owns the batch retry deadline.
-    const options = { maxAttempts: 1, peerBuildDeadlineMs: 0 };
     /** A build still pending after the gate's wait is returned as an error, not waited out. */
-    const operations = checkpointIndexes(this.db, this.options).map((index) =>
-      createIndexGate(() => index, options)(),
-    );
+    const operations = this.setupGates.map((ready) => ready());
     return (await Promise.allSettled(operations)).flatMap((result) =>
       result.status === 'rejected' ? [result.reason as Error] : [],
     );
   }
-  async setupOwnershipIndexes(): Promise<void> {
-    for (const pair of ownershipIndexes(this.db, this.options)) {
-      await Promise.all(pair.map((index) => createOptionalIndexGate(() => index)()));
+  async setupOwnershipIndexes(): Promise<Error[]> {
+    const errors: Error[] = [];
+    for (const pair of this.ownershipGates) {
+      const settled = await Promise.allSettled(pair.map(({ ready }) => ready()));
+      settled.forEach((result, i) => {
+        if (result.status !== 'rejected') return;
+        const error = result.reason as Error;
+        logger.warn(`[createOptionalIndexGate] Going on without ${pair[i].name}: ${error.message}`);
+        errors.push(error);
+      });
     }
+    return errors;
   }
   async get(
     key: CheckpointIdentity,
