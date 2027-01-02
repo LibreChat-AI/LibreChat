@@ -116,6 +116,7 @@ async function decide({
   const getMessages = jest.fn((filter: object, select: string) =>
     mongoose.models.Message.find(filter).select(select).lean<ThreadMessage[]>(),
   );
+  const getFiles = jest.fn(methods.getFiles);
   const search = createFileSearch({
     scope,
     toggle,
@@ -123,6 +124,7 @@ async function decide({
     compares,
     rag: { url, fullContext },
     modelSpec: modelSpec ?? null,
+    resolveGrants: async () => ({ fileSearch: available }),
   });
   const found = await search.find(
     {
@@ -132,7 +134,7 @@ async function decide({
       conversation: Promise.resolve({ excludedFiles: excluded }),
       project: Promise.resolve(projectFiles ? { files: projectFiles } : undefined),
     },
-    { getFiles: methods.getFiles, getMessages },
+    { getFiles, getMessages },
   );
   const agent = makeAgent('ephemeral');
   agent.tools = toggle === true ? [Tools.file_search] : [];
@@ -142,6 +144,7 @@ async function decide({
     tools: agent.tools,
     whole: usesFullContext(scope),
     reads: getMessages,
+    files: getFiles,
     branch: readBranchFiles(scope, conversationId, parent),
   };
 }
@@ -187,6 +190,18 @@ describe('createFileSearch', () => {
     const { reads, tools } = await decide(input);
     expect(reads).not.toHaveBeenCalled();
     if (input.toggle == null && input.modelSpec == null) expect(tools).toEqual([]);
+  });
+
+  it.each<[string, Case]>([
+    ['a file of an earlier message', {}],
+    ['the files of the branch known already', { known: ['indexed'] }],
+    ['a file sent now', { parent: NO_PARENT, sent: ['indexed'] }],
+    ['a second model', { toggle: false, compares: true }],
+  ])('reads nothing for a role that may not search: %s', async (_label, input) => {
+    const { reads, files, tools } = await decide({ ...input, available: false });
+    expect(reads).not.toHaveBeenCalled();
+    expect(files).not.toHaveBeenCalled();
+    expect(tools).toEqual([]);
   });
 
   it.each([

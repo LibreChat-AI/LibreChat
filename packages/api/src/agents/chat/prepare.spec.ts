@@ -194,6 +194,19 @@ describe('File Search in a chat without a saved agent', () => {
     await prepareChatRun(run, deps);
     expect(readChatTurnState(scope).fileSearch?.handler).toBeDefined();
   });
+
+  it('asks the role before it reads a file', async () => {
+    const { run, deps, scope } = setup();
+    scope.config.endpoints!.agents!.capabilities = [AgentCapabilities.file_search];
+    scope.body.parentMessageId = 'first';
+    run.endpointOption.endpoint = EModelEndpoint.openAI;
+    deps.rag.url = 'http://rag.test';
+    const denied = { runCode: true, fileSearch: false, webSearch: true, skills: true };
+    jest.mocked(deps.resolveToolRoleGrants).mockResolvedValue(denied);
+    await prepareChatRun(run, deps);
+    expect(deps.db.getMessages).not.toHaveBeenCalled();
+    expect(deps.db.getFiles).not.toHaveBeenCalled();
+  });
 });
 
 describe('visuals in the answer of a chat run', () => {
