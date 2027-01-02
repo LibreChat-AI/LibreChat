@@ -267,7 +267,7 @@ test('an approved call does not run once its function is off the list', async ()
   await approve(agent, started, () => keep(agent, [listed]));
 
   finished(0);
-  assert.match(told('main')[0], /is disabled in this conversation/);
+  assert.match(told('main')[0], REFUSED);
 });
 
 test('a schedule runs the action functions that its owner allowed', async () => {
