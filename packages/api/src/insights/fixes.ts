@@ -1,11 +1,12 @@
 import {
   fixReasons,
   UNKNOWN_TOOL,
+  OTHER_TOOLS,
   splitMCPToolKey,
   normalizeServerName,
   buildServerNameAliases,
 } from 'librechat-data-provider';
-import type { FixReason, ToolFix, TInsightsFixes } from 'librechat-data-provider';
+import type { FixReason, ToolFix, ToolFixes, TInsightsFixes } from 'librechat-data-provider';
 import type { UsageMethods } from '@librechat/data-schemas';
 
 type Calls = Awaited<ReturnType<UsageMethods['getUsageCalls']>>;
@@ -27,6 +28,15 @@ const fields: Partial<Record<FixReason, Field[]>> = {
   off_topic: ['nothing_relevant', 'wrong_target'],
 };
 const checks = new Set<FixReason>(['cut_off', 'off_topic']);
+
+function missesFor(reason: FixReason, misses: Group['misses']) {
+  const counted = fields[reason] ?? [reason];
+  const found = misses.filter(({ field }) => counted.some((name) => name === field));
+  return {
+    count: found.reduce((sum, { count }) => sum + count, 0),
+    days: found.flatMap(({ days }) => days.map((day) => day.getTime())),
+  };
+}
 
 /** The calls of one tool by one agent, seen for one reason. */
 interface Part {
@@ -80,13 +90,16 @@ function dominant(
 export function findFixes(
   { calls: groups, agents, servers }: Calls,
   { minCalls, minDays, minDoubtShare }: Rules,
-): ToolFix[] {
+  selected = false,
+): ToolFixes['items'] {
   const aliases = buildServerNameAliases(servers);
   const known = servers.map(normalizeServerName);
-  const named = groups.map((group) => {
-    const [tool, segment] = splitMCPToolKey(group.tool, known);
-    return { ...group, tool, server: segment && (aliases.get(segment) ?? segment) };
-  });
+  const named = groups
+    .filter((group) => !selected || group.tool !== OTHER_TOOLS)
+    .map((group) => {
+      const [tool, segment] = splitMCPToolKey(group.tool, known);
+      return { ...group, tool, server: segment && (aliases.get(segment) ?? segment) };
+    });
 
   /** One line for a place, if enough calls missed there on enough days. */
   const line = (
@@ -111,26 +124,25 @@ export function findFixes(
       calls,
       ...place,
       tools: toolsOf(parts).size,
-      agents: [...missed].filter((id) => agents.has(id)).length,
-      every: users.size > 1 && [...users].every((id) => missed.has(id) && agents.has(id)),
+      ...(!selected && {
+        agents: [...missed].filter((id) => agents.has(id)).length,
+        every: users.size > 1 && [...users].every((id) => missed.has(id) && agents.has(id)),
+      }),
       ...(before && { since: new Date(since).toISOString().slice(0, 10) }),
     };
   };
 
   const find = (reason: FixReason): (ToolFix | undefined)[] => {
-    const counted = fields[reason] ?? [reason];
     const parts = named
       .filter(({ tool }) => (tool === UNKNOWN_TOOL) === (reason === 'unknown_tool'))
-      .map(({ misses, uses, rated, first, ...part }): Part => {
-        const found = misses.filter(({ field }) => counted.some((name) => name === field));
-        return {
+      .map(
+        ({ misses, uses, rated, first, ...part }): Part => ({
           ...part,
           first: first?.getTime(),
           calls: checks.has(reason) ? rated : uses,
-          count: found.reduce((sum, { count }) => sum + count, 0),
-          days: found.flatMap(({ days }) => days.map((day) => day.getTime())),
-        };
-      })
+          ...missesFor(reason, misses),
+        }),
+      )
       .filter((part) => part.count > 0 || part.calls > 0);
 
     // A tool that no agent has can only be put right in the agent that calls it.
@@ -163,9 +175,20 @@ export function findFixes(
     return lines;
   };
 
-  return fixReasons
-    .flatMap(find)
-    .filter((fix) => fix != null)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, LINES);
+  const items: ToolFixes['items'] = fixReasons.flatMap(find).filter((fix) => fix != null);
+  const other = selected && groups.find((group) => group.tool === OTHER_TOOLS);
+  if (other) {
+    const days = new Set<number>();
+    let count = 0;
+    for (const reason of fixReasons) {
+      const misses = missesFor(reason, other.misses);
+      if (checks.has(reason) && misses.count < other.rated * minDoubtShare) continue;
+      count += misses.count;
+      for (const day of misses.days) days.add(day);
+    }
+    if (count >= minCalls && days.size >= minDays) {
+      items.push({ reason: 'other', count, calls: Math.max(count, other.uses) });
+    }
+  }
+  return items.sort((a, b) => b.count - a.count).slice(0, LINES);
 }

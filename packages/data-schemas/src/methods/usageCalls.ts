@@ -1,4 +1,4 @@
-import { toolDoubts, toolFaults } from 'librechat-data-provider';
+import { Constants, OTHER_TOOLS, toolDoubts, toolFaults } from 'librechat-data-provider';
 import type { ToolDoubt, ToolFault } from 'librechat-data-provider';
 import type { createUsageModel } from '~/models/usage';
 import { usagePartition } from './usageScope';
@@ -6,7 +6,51 @@ import { usagePartition } from './usageScope';
 export type MissField = 'timeout' | 'unstarted' | ToolFault | ToolDoubt;
 const missFields: readonly MissField[] = ['timeout', 'unstarted', ...toolFaults, ...toolDoubts];
 
-export type CallScope = { tenantId: string | undefined; start: Date; end: Date; now: Date };
+/** In binary order the next character after slash is 0. Match the entire id and separator.
+ * Delegation outcomes can describe a child the viewer cannot inspect. */
+export function agentCalls(agentId: string): {
+  itemId: { $gte: string; $lt: string; $ne: string };
+} {
+  return {
+    itemId: { $gte: agentId + '/', $lt: agentId + '0', $ne: agentId + '/' + Constants.SUBAGENT },
+  };
+}
+
+export function callFilter({
+  tenantId,
+  start,
+  end,
+  now,
+  agentId,
+}: CallScope): Record<string, unknown> {
+  return {
+    tenantId: usagePartition(tenantId),
+    kind: 'call',
+    ...(agentId && agentCalls(agentId)),
+    day: { $gte: start, $lt: end },
+    expiresAt: { $gt: now },
+  };
+}
+
+/** Use the same key before either report groups, sorts or pages the calls. */
+export function callName(
+  agentId: string,
+  selection?: CallScope['selection'],
+): Record<string, object> {
+  const name = { $substrBytes: ['$itemId', Buffer.byteLength(agentId + '/'), -1] };
+  return selection
+    ? { $cond: [{ $in: [name, { $literal: selection.names }] }, name, OTHER_TOOLS] }
+    : name;
+}
+
+export type CallScope = {
+  selection?: { names: string[]; servers: string[] };
+  agentId?: string;
+  tenantId: string | undefined;
+  start: Date;
+  end: Date;
+  now: Date;
+};
 
 /** The calls of one tool by one agent in a period. */
 export type CallGroup = {
@@ -38,26 +82,27 @@ const days = Object.fromEntries(
 /** The calls of a period by agent and tool, with the days on which each kind of miss happened. */
 export async function groupCalls(
   model: ReturnType<typeof createUsageModel>,
-  { tenantId, start, end, now }: CallScope,
+  scope: CallScope,
 ): Promise<CallGroup[]> {
+  const { agentId, selection } = scope;
   const rows = await model.aggregate<Sums>(
     [
+      { $match: callFilter(scope) },
       {
-        $match: {
-          tenantId: usagePartition(tenantId),
-          kind: 'call',
-          day: { $gte: start, $lt: end },
-          expiresAt: { $gt: now },
+        $group: {
+          _id: agentId ? callName(agentId, selection) : '$itemId',
+          first: { $min: dayOf('uses') },
+          ...sums,
+          ...days,
         },
       },
-      { $group: { _id: '$itemId', first: { $min: dayOf('uses') }, ...sums, ...days } },
     ],
     { allowDiskUse: true },
   );
   return rows.map(({ _id, uses, rated, first, ...row }) => {
-    const slash = _id.indexOf('/');
+    const slash = agentId ? -1 : _id.indexOf('/');
     return {
-      agentId: _id.slice(0, slash),
+      agentId: agentId ?? _id.slice(0, slash),
       tool: _id.slice(slash + 1),
       uses,
       rated,

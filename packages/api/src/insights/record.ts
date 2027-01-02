@@ -63,7 +63,7 @@ function readDoubt({ verdict, reason, probability }: ToolRating, minDoubt: numbe
 }
 
 /** The id of a saved agent. Without one, the id of a run is made of its model and settings. */
-function savedAgent(id: string | undefined): string | undefined {
+export function savedAgent(id: string | undefined): string | undefined {
   return id == null || isEphemeralAgentId(id) ? undefined : stripAgentIdSuffix(id);
 }
 

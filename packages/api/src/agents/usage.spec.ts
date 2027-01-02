@@ -1,5 +1,7 @@
+import mongoose from 'mongoose';
 import { ContentTypes } from 'librechat-data-provider';
-import { getKeyId, tenantStorage } from '@librechat/data-schemas';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { getKeyId, createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import type { TContextUsageEvent, TTokenUsageEvent } from 'librechat-data-provider';
 import type { RecordUsageDeps, RecordUsageParams, SubagentUsageEvent } from './usage';
 import type { UsageMetadata } from '../stream/interfaces/IJobStore';
@@ -197,6 +199,69 @@ describe('aggregateCollectedUsage', () => {
     expect(result.total.outputTokens).toBe(3325);
     expect(result.total.reasoningTokens).toBe(644);
   });
+});
+
+describe('individual usage transactions', () => {
+  let mongo: MongoMemoryServer;
+
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    createModels(mongoose);
+  }, 60_000);
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo?.stop();
+  });
+
+  it.each([true, false, undefined])(
+    'stores only saved executors on plain and cached charges with usageStats=%s',
+    async (usageStats) => {
+      const db = createMethods(mongoose);
+      const plain = jest.spyOn(db, 'spendTokens');
+      const cached = jest.spyOn(db, 'spendStructuredTokens');
+      const user = new mongoose.Types.ObjectId().toString();
+      const entry = { input_tokens: 10, output_tokens: 5 };
+      const calls: UsageMetadata[] = [
+        { ...entry, model: 'gpt-4', agentId: 'agent_direct' },
+        { ...entry, model: 'gpt-4o', agentId: 'agent_child____2', usage_type: 'subagent' },
+        { ...entry, model: 'gpt-4o-mini', agentId: 'temporary-model', usage_type: 'subagent' },
+      ];
+      await recordCollectedUsage(db, {
+        user,
+        conversationId: 'conversation',
+        ...(usageStats !== undefined && { usageStats }),
+        collectedUsage: [
+          ...calls,
+          ...calls.map((call) => ({ ...call, input_token_details: { cache_read: 3 } })),
+        ],
+      });
+      // Individual spends finish after recordCollectedUsage returns.
+      await Promise.all([...plain.mock.results, ...cached.mock.results].map(({ value }) => value));
+
+      const rows = await db.getTransactions({ user });
+      expect(rows).toHaveLength(12);
+      for (const [model, executor] of [
+        ['gpt-4', 'agent_direct'],
+        ['gpt-4o', 'agent_child'],
+        ['gpt-4o-mini', undefined],
+      ]) {
+        const charges = rows.filter((row) => row.model === model);
+        expect(charges.map((row) => row.tokenType).sort()).toEqual([
+          'completion',
+          'completion',
+          'prompt',
+          'prompt',
+        ]);
+        expect(charges.filter((row) => row.readTokens === -3)).toHaveLength(1);
+        for (const charge of charges) {
+          if (usageStats && executor) expect(charge.agentId).toBe(executor);
+          else expect(charge).not.toHaveProperty('agentId');
+        }
+      }
+    },
+  );
 });
 
 describe('recordCollectedUsage', () => {

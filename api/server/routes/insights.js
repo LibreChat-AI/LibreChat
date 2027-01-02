@@ -15,6 +15,8 @@ const isInsightsEnabled = () => isEnabled(process.env.ENABLE_INSIGHTS);
 const resolveAccess = createInsightsAccessResolver({
   isInsightsEnabled,
   getAgents: db.getAgents,
+  getRoleByName: db.getRoleByName,
+  getAgentPermissionBits: db.getAgentPermissionBits,
   getUserPrincipals: db.getUserPrincipals,
   hasCapabilityForPrincipals: db.hasCapabilityForPrincipals,
   findAccessibleResources: db.findAccessibleResources,
@@ -24,6 +26,7 @@ router.use(requireJwtAuth, configMiddleware);
 router.get(
   '/usage/:view',
   createUsageHandler({
+    resolveAccess,
     isInsightsEnabled,
     resolveUsageItem: db.resolveUsageItem,
     getItemUsage: db.getItemUsage,
@@ -32,6 +35,7 @@ router.get(
     getUsageSections: db.getUsageSections,
     getToolResults: db.getToolResults,
     getUsageCalls: db.getUsageCalls,
+    getUsageAgentTools: db.getUsageAgentTools,
   }),
 );
 router.get('/access', createInsightsAccessHandler({ resolveAccess }));

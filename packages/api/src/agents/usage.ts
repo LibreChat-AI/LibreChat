@@ -48,6 +48,7 @@ import { getProviderConfig } from '~/endpoints/config/providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { countRetainedToolTokens } from './client';
 import { getWithheldCredential } from './withheld';
+import { savedAgent } from '../insights/record';
 
 type SpendTokensFn = (txData: TxMetadata, tokenUsage: TokenUsage) => Promise<unknown>;
 type SpendStructuredTokensFn = (
@@ -1229,7 +1230,13 @@ export function getAgentPromptTokenEstimate(
     : promptTokens;
 }
 
+function attribution(usageStats?: boolean, id?: string): Pick<TxMetadata, 'agentId'> {
+  const agentId = usageStats === true ? savedAgent(id) : undefined;
+  return agentId ? { agentId } : {};
+}
+
 export interface FallbackTokenUsageParams {
+  usageStats?: boolean;
   /** Usage the run already recorded for this response, when it recorded any. */
   usage?:
     | (Pick<UsageMetadata, 'input_tokens' | 'output_tokens'> & { reasoning_tokens?: number })
@@ -1268,7 +1275,8 @@ export async function recordFallbackTokenUsage(
     contentParts,
     aborted = false,
     context = resolveRunUsageContext(aborted),
-    txMetadata,
+    usageStats,
+    txMetadata: { agentId, ...metadata },
   }: FallbackTokenUsageParams,
 ): Promise<void> {
   if (
@@ -1279,6 +1287,7 @@ export async function recordFallbackTokenUsage(
     return;
   }
   try {
+    const txMetadata = { ...metadata, ...attribution(usageStats, agentId) };
     await deps.spendTokens(
       { ...txMetadata, context },
       {
@@ -1305,6 +1314,7 @@ export async function recordFallbackTokenUsage(
 }
 
 export interface RecordUsageParams {
+  usageStats?: boolean;
   user: string;
   conversationId: string;
   collectedUsage: UsageMetadata[];
@@ -1350,6 +1360,7 @@ export function getCollectedTotals(
 }
 
 export interface DetachedSubagentUsageRecorderParams {
+  usageStats?: boolean;
   user: string;
   conversationId: string;
   model?: string;
@@ -1434,6 +1445,7 @@ export async function recordCollectedUsage(
       } = splitUsage(usage);
 
       const txMetadata: TxMetadata = {
+        ...attribution(params.usageStats, usage.agentId),
         user,
         balance,
         messageId,
@@ -1569,6 +1581,7 @@ export function createDetachedSubagentUsageRecorder(
       await attributed(() =>
         recordCollectedUsage(deps, {
           user: billing.user,
+          usageStats: billing.usageStats,
           conversationId: billing.conversationId,
           collectedUsage: [usage],
           model: billing.model,

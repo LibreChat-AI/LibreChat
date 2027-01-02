@@ -1,4 +1,10 @@
-import { Constants, PrincipalType, ResourceType, usageKinds } from 'librechat-data-provider';
+import {
+  Constants,
+  PrincipalType,
+  ResourceType,
+  usageKinds,
+  normalizeServerName,
+} from 'librechat-data-provider';
 import type { UsageKind, UsageItem } from 'librechat-data-provider';
 import type { PipelineStage } from 'mongoose';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS, createAclEntryMethods } from './aclEntry';
@@ -23,9 +29,14 @@ const resources = {
 };
 
 /** The names a tool's server can have. Both halves of a tool's name may hold the delimiter. */
-function endings(tool: string): string[] {
-  const parts = tool.split(Constants.mcp_delimiter);
-  return parts.slice(1).map((_, i) => parts.slice(i + 1).join(Constants.mcp_delimiter));
+export function endings(tool: string): string[] {
+  const delimiter = Constants.mcp_delimiter;
+  const names: string[] = [];
+  // Adjacent delimiters can share an underscore, as in lookup_mcp_mcp_Library.
+  for (let i = tool.indexOf(delimiter); i !== -1; i = tool.indexOf(delimiter, i + 1)) {
+    names.push(tool.slice(i + delimiter.length));
+  }
+  return names;
 }
 
 export function usageCatalog(mongoose: typeof import('mongoose')): {
@@ -34,7 +45,7 @@ export function usageCatalog(mongoose: typeof import('mongoose')): {
   /** The agents of the tenant among these, by id. */
   agentNames(scope: Catalog, ids: string[]): Promise<Map<string, string>>;
   /** The configured servers, and the tenant's stored ones that these tools may belong to. */
-  serverNames(scope: Catalog, tools: string[]): Promise<string[]>;
+  serverNames(scope: Catalog & { agentId?: string }, tools: string[]): Promise<string[]>;
   liveStages(scope: Catalog, kind: UsageKind): PipelineStage[];
 } {
   const acl = createAclEntryMethods(mongoose);
@@ -150,7 +161,7 @@ export function usageCatalog(mongoose: typeof import('mongoose')): {
     return new Map(agents.map(({ itemId, name }) => [itemId, name]));
   }
 
-  async function serverNames(scope: Catalog, tools: string[]) {
+  async function serverNames(scope: Catalog & { agentId?: string }, tools: string[]) {
     const names = [...new Set(tools.flatMap(endings))];
     if (!names.length) return [];
     const stored = await createMCPServerModel(mongoose)
@@ -158,8 +169,16 @@ export function usageCatalog(mongoose: typeof import('mongoose')): {
         tenantId: usagePartition(scope.tenantId),
         normalizedServerName: { $in: names },
       })
-      .select('serverName')
+      .select(scope.agentId ? 'normalizedServerName' : 'serverName')
       .lean();
+    if (scope.agentId) {
+      // Only return suffixes already in the selected calls. A display alias can be private.
+      const candidates = new Set(names);
+      return [
+        ...scope.configured.map(normalizeServerName).filter((name) => candidates.has(name)),
+        ...stored.map(({ normalizedServerName }) => normalizedServerName),
+      ];
+    }
     return [...scope.configured, ...stored.map(({ serverName }) => serverName)];
   }
 

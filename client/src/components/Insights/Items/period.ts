@@ -8,14 +8,16 @@ const day = 86400000;
 export function useUsagePeriod(
   range: TInsightsResponse['range'],
   period: TInsightsParams['range'],
+  agentId?: string,
 ): { selection: UsagePeriod; expired: boolean } {
   // Keep the query key stable through rerenders and retries.
   const end = useMemo(() => usageEnd(range.to, Date.now()), [range.to]);
   const days = period === '7d' || period === '30d' ? periodDays[period] : undefined;
+  const dates = days
+    ? { days }
+    : { fromTimestamp: range.from, toTimestamp: new Date(end).toISOString() };
   return {
-    selection: days
-      ? { days }
-      : { fromTimestamp: range.from, toTimestamp: new Date(end).toISOString() },
+    selection: agentId ? { ...dates, scope: 'agents', agentIds: agentId } : dates,
     expired: !days && Math.floor(Date.parse(range.from) / day) < Math.floor(Date.now() / day) - 89,
   };
 }

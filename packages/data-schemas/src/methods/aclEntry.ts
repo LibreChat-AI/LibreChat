@@ -253,6 +253,10 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     permissionBit: number,
     readPrimary?: boolean,
   ) => Promise<boolean>;
+  getAgentPermissionBits: (
+    principals: Array<{ principalType: PrincipalType; principalId?: string }>,
+    resourceId: string,
+  ) => Promise<number>;
   getEffectivePermissions: (
     principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
     resourceType: ResourceType,
@@ -1373,6 +1377,18 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     findEntriesByResource,
     findEntriesByPrincipalsAndResource,
     hasPermission,
+    getAgentPermissionBits(principals, resourceId) {
+      // The mixed ACL field stores users and groups as ObjectIds, roles as strings.
+      return getEffectivePermissions(
+        principals.map(({ principalType, principalId }) => ({
+          principalType,
+          principalId:
+            principalId == null ? undefined : normalizePrincipalId(principalId, principalType),
+        })),
+        ResourceType.AGENT,
+        resourceId,
+      );
+    },
     getEffectivePermissions,
     getEffectivePermissionsForResources,
     grantPermission,

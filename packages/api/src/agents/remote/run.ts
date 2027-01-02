@@ -220,6 +220,7 @@ export function createRemoteUsageSettlement(
 ): UsageSettlement {
   if (isA2AAgent(agent, appConfig?.endpoints?.agents)) return UNBILLED;
   const { primaryConfig, resolveEndpointTokenConfig } = setup;
+  const usageStats = appConfig?.interfaceConfig?.usageStats;
   const charge = {
     user: principal.userId,
     conversationId,
@@ -235,6 +236,7 @@ export function createRemoteUsageSettlement(
     record: (usage, context) =>
       helpers.recordCollectedUsage(usageDeps(db), {
         ...charge,
+        usageStats,
         collectedUsage: usage,
         resolveEndpointTokenConfig,
         context,
@@ -254,7 +256,11 @@ export function createRemoteUsageSettlement(
           collectedUsage,
           ...estimate(),
           maxContextTokens: primaryConfig.maxContextTokens,
-          txMetadata: charge,
+          usageStats,
+          txMetadata: {
+            ...charge,
+            agentId: setup.runAgents.length === 1 ? primaryConfig.id : undefined,
+          },
         },
       );
     } catch (error) {
