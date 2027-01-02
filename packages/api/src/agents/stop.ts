@@ -770,6 +770,7 @@ async function persistStoppedTurn(
       );
       const persistedResponse = await deps.messages.saveMessage(messageContext, responseMessage, {
         context: `${CONTEXT} - abort endpoint`,
+        providerBlock: jobData.providerBlock,
         requireParent: plan.requireParent,
       });
       if (!persistedResponse) {

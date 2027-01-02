@@ -13,7 +13,6 @@ import type { UsageRecord } from '../meter';
 import { requireResponseStorageWrite } from '../responses/foreground';
 import { getConversationWriteContext } from '~/conversations/save';
 import { buildResponseInputChain } from '../responses/persistence';
-import { providerBlockFields } from '../intervention';
 import { getLimitedKeyId } from '~/apiKeys/chats';
 import { MAX_STORED_CHAT_INPUTS } from './limits';
 import { sendErrorResponse } from './service';
@@ -103,7 +102,7 @@ interface MessageRow {
   expiredAt?: Date;
   content?: Part[];
   text?: string;
-  metadata?: UsageRecord;
+  metadata?: UsageRecord | { responseInputRole: ChatMessage['role'] };
   chatCompletionReceipt?: unknown;
   pluginContext?: PluginNote[];
 }
@@ -248,6 +247,7 @@ function readInputs(messages: StoredChatInput[]) {
       isCreatedByUser: message.role === 'user',
       isUserSubmitted: true,
       sender: message.role,
+      metadata: { responseInputRole: message.role },
       text: visibleText(content),
       content,
       ...(message.pluginContext?.length && { pluginContext: message.pluginContext }),
@@ -483,7 +483,7 @@ export function createStoredChat({
             ...(response.refused_calls && { refused_calls: response.refused_calls }),
             ...(keyId && { keyId }),
           }),
-          providerBlockFields({ intervention }, rows[rows.length - 1]).providerBlock,
+          intervention,
         );
       });
     },

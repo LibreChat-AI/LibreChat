@@ -116,11 +116,7 @@ export function createChatCompletionOutput(input: {
         writeSSE(writer, createChunk(context, { reasoning: value }));
       }
     },
-    async complete(
-      usage,
-      finish,
-      { messages = request.messages, record, finished, intervention } = {},
-    ) {
+    async complete(usage, finish, { messages = request.messages, ...kept } = {}) {
       if (!aggregator) return;
       const completion = buildNonStreamingResponse(
         context,
@@ -134,14 +130,7 @@ export function createChatCompletionOutput(input: {
       );
       if (chat) {
         await question?.stored();
-        await chat.answer({
-          messages,
-          response: completion,
-          signal,
-          record,
-          finished,
-          intervention,
-        });
+        await chat.answer({ ...kept, messages, response: completion, signal });
       }
       return completion;
     },

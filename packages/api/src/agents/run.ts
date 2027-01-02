@@ -103,7 +103,6 @@ import type { CallRefusals } from '~/agents/hitl/refusals';
 import type { SessionSpendFetch } from './sessions/budget';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
-import type { OutputTruncationSink } from './truncation';
 import type { AnswerLimits } from '~/agents/hitl/copies';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
@@ -158,14 +157,6 @@ import {
   applyReasoningOnlyConstraints,
 } from '~/endpoints/openai/llm';
 import {
-  explainSubagentEdit,
-  withTeamNotices,
-  withChildInterventions,
-  createSubagentWakeupHandleHook,
-  agentUsesSubagentCompletionWakeups,
-  usesSubagentCompletionWakeups,
-} from '~/agents/subagentDelivery';
-import {
   createAssistantModel,
   createAssistantProtection,
   gateAssistantRelease,
@@ -173,6 +164,13 @@ import {
   protectAssistantDeltas,
   inspectAssistantHistory,
 } from '~/protection/assistant';
+import {
+  explainSubagentEdit,
+  withTeamNotices,
+  createSubagentWakeupHandleHook,
+  agentUsesSubagentCompletionWakeups,
+  usesSubagentCompletionWakeups,
+} from '~/agents/subagentDelivery';
 import {
   CHECK_BACKGROUND_TASK_NAME,
   registerBackgroundTaskTool,
@@ -4171,7 +4169,6 @@ export async function createRun({
   fadingTiers,
   appConfig,
   onSkillPrimed,
-  interventionSink,
   subagentUsageSink,
   subagentTasks,
   runFiles,
@@ -4320,7 +4317,6 @@ export async function createRun({
    * Switch to the `RunConfig` pick once the dependency is bumped.
    */
   subagentUsageSink?: (event: SubagentUsageEvent) => void;
-  interventionSink?: OutputTruncationSink;
   onSkillPrimed?: (id: string) => void;
   /** Host-owned detached-subagent task store and trusted parent-thread scope. */
   subagentTasks?: SubagentTaskConfig;
@@ -6069,9 +6065,6 @@ export async function createRun({
   }
   if (skippedTeams) {
     subagentContext = withTeamNotices(skippedTeams, subagentContext);
-  }
-  if (interventionSink) {
-    subagentContext = withChildInterventions(interventionSink, subagentContext);
   }
   const runConfig = {
     claimQueuedCompaction,

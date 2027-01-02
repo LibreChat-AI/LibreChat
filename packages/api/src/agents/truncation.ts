@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { GraphNodeKeys } from '@librechat/agents';
 import {
   APPROVAL_EXPIRED_ERROR,
@@ -93,6 +94,8 @@ const ENDING_ERRORS: Partial<Record<ModelCallEnding, ErrorTypes>> = {
 /** The latest answer call's ending per agent node, filled at model end. */
 export interface OutputTruncationSink {
   intervention?: 'input' | 'output';
+  streamProcessingMode?: string;
+  publishBlock?: (block: 'input' | 'output') => Promise<void>;
   calls?: Record<string, ModelCallEnding>;
   /** What the call of an agent that wrote no answer spent on thinking, where that was reported. */
   thinking?: Record<string, ThinkingShare | undefined>;
@@ -288,7 +291,9 @@ export function recordIntervention(
   if (typeof name === 'string' && name.startsWith(GraphNodeKeys.SUMMARIZE)) return;
   // A later tool round or handoff must not erase a block earlier in the run.
   const meta = output?.response_metadata;
-  const intervention = hasGoogleBlockReason(meta) ? 'input' : bedrockIntervention(meta);
+  const intervention = hasGoogleBlockReason(meta)
+    ? 'input'
+    : bedrockIntervention(meta, output?.usage_metadata?.output_tokens, sink.streamProcessingMode);
   if (intervention === 'input' || (intervention && !sink.intervention)) {
     sink.intervention = intervention;
   }
@@ -304,17 +309,23 @@ export function recordModelTruncation(
   sink: OutputTruncationSink | null | undefined,
   output: ModelOutputWithFinishReason | null | undefined,
   metadata?: ModelCallMetadata | null,
-): void {
+): void | Promise<void> {
   if (sink == null) return;
+  const previous = sink.intervention;
   recordIntervention(sink, output, metadata);
-  if (isUnseenCall(metadata)) {
-    return;
-  }
+  const published =
+    sink.intervention && previous !== sink.intervention
+      ? sink.publishBlock?.(sink.intervention).catch(() => {
+          logger.warn('[recordModelTruncation] Could not update the paused run metadata');
+        })
+      : undefined;
+  if (isUnseenCall(metadata)) return published;
   const node = typeof metadata?.langgraph_node === 'string' ? metadata.langgraph_node : '';
   const ending = getModelCallEnding(output);
   const thinking = ending === 'exhausted' ? readThinkingShare(output?.usage_metadata) : undefined;
   sink.calls = { ...sink.calls, [node]: ending };
   if (thinking || sink.thinking) sink.thinking = { ...sink.thinking, [node]: thinking };
+  return published;
 }
 
 /**

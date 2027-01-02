@@ -1284,10 +1284,10 @@ describe('Message Operations', () => {
       const read = async (messageId = reply.messageId) =>
         (await getMessages({ messageId }, '+providerBlock'))[0]?.providerBlock;
       expect(await read()).toBeUndefined();
-      await saveMessage(mockCtx, reply, { providerBlock: 'original' });
+      await saveMessage(mockCtx, reply, { providerBlock: 'input' });
       await saveMessage(mockCtx, { ...reply, ...forged });
       await updateMessage('user123', { messageId: reply.messageId, providerBlock: '' });
-      expect(await read()).toBe('original');
+      expect(await read()).toBe('input');
       expect(
         (await getMessages({ messageId: reply.messageId }, CLIENT_MESSAGE_SELECT))[0],
       ).not.toHaveProperty('providerBlock');
@@ -1295,9 +1295,11 @@ describe('Message Operations', () => {
       expect(await read('import')).toBeUndefined();
       await bulkSaveMessages([{ ...reply, messageId: 'copy' }], true, {
         privateTextTokens: new Map(),
-        providerBlocks: new Map([['copy', 'original']]),
+        providerBlocks: new Map([['copy', 'input']]),
       });
-      expect(await read('copy')).toBe('original');
+      expect(await read('copy')).toBe('input');
+      await saveMessage(mockCtx, reply, { providerBlock: null });
+      expect(await read()).toBeUndefined();
     });
 
     describe('context updates and anchors', () => {

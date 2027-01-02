@@ -48,7 +48,6 @@ import { ContentFilterError } from '~/middleware/contentFilter';
 import { createStoredForegroundResponseReader } from './stored';
 import { prepareResponseRunPrompt } from '../remote/prompt';
 import { stopUserGenerations } from '~/user/generations';
-import { providerBlockFields } from '../intervention';
 import { createAgentRunEnvelope } from '../envelope';
 import { executeAgentRun } from '../remote/host';
 import { responseSignatures } from './types';
@@ -122,7 +121,7 @@ function result(): ResponsesBody {
     ],
   });
 }
-async function save(response: ResponsesBody, metadata?: { providerBlock?: string }) {
+async function save(response: ResponsesBody) {
   const context = { userId: owner.userId };
   await requireResponseStorageWrite(
     db.saveConvo(context, { conversationId, endpoint: 'agents', agent_id: 'agent' }),
@@ -137,19 +136,15 @@ async function save(response: ResponsesBody, metadata?: { providerBlock?: string
     db,
   );
   return requireResponseStorageWrite(
-    db.saveMessage(
-      context,
-      {
-        messageId: response.id,
-        conversationId,
-        ...projectStoredResponseMessage(response, chain.parentMessageId),
-        isCreatedByUser: false,
-        sender: 'Agent',
-        endpoint: 'agents',
-        model: response.model,
-      },
-      metadata,
-    ),
+    db.saveMessage(context, {
+      messageId: response.id,
+      conversationId,
+      ...projectStoredResponseMessage(response, chain.parentMessageId),
+      isCreatedByUser: false,
+      sender: 'Agent',
+      endpoint: 'agents',
+      model: response.model,
+    }),
     { conversationId, messageId: response.id },
   );
 }
@@ -212,7 +207,8 @@ it.each([conversationId, responseId])('preserves legacy tokenCount usage for %s'
 
 it('keeps a blocked response readable but starts its continuation with empty history', () =>
   scoped(async () => {
-    await save(result(), providerBlockFields({ intervention: 'input' }, { text: 'input' }));
+    await save(result());
+    await mongoose.models.Message.updateOne({ messageId: responseId }, { providerBlock: 'input' });
     const restarted = createMethods(mongoose);
     const history = await loadForegroundResponseHistory(
       { conversationId, userId: owner.userId, previousResponseId: responseId },

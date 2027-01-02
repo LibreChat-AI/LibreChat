@@ -403,6 +403,7 @@ function collectAnswer(
   handlers: RunParams['customHandlers'],
   ending: RunEnding,
   live: LiveAnswer,
+  streamProcessingMode?: string,
   preview?: AnswerPreview,
   children?: {
     subagents: SubagentBuffers;
@@ -438,7 +439,7 @@ function collectAnswer(
       return summarized?.handle(name, data, ...rest);
     },
   };
-  const interventions: OutputTruncationSink = {};
+  const interventions: OutputTruncationSink = { streamProcessingMode };
   const signatures: GoogleThoughtSignatures = {};
   const modelEnd = handlers?.[GraphEvents.CHAT_MODEL_END];
   collecting[GraphEvents.CHAT_MODEL_END] = {
@@ -678,6 +679,11 @@ export async function createRemoteRun(
     handlers,
     ending,
     execution.live,
+    (
+      appConfig?.endpoints?.bedrock as
+        | { guardrailConfig?: { streamProcessingMode?: string } }
+        | undefined
+    )?.guardrailConfig?.streamProcessingMode,
     preview,
     subagents && { subagents, resolveServer: createMcpServerNameResolver(agentToolContexts) },
     meter,
@@ -724,7 +730,6 @@ export async function createRemoteRun(
     tenantId,
     granted: services.isGranted(),
     isTemporary: services.isTemporary(),
-    interventionSink: answer.interventions,
     /** Bills subagent child-run model calls (reported outside the
      *  streamEvents loop) into the same collectedUsage array. */
     subagentUsageSink: settlement.sink(

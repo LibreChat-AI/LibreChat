@@ -170,6 +170,7 @@ export interface ResponseExecutionRuntime {
     parentMessageId: string;
     /** The newest message of the thread that is stored already; its files are found from there. */
     lastStoredId: string;
+    intervention?: 'input' | 'output';
   };
   graphOptions: (
     agents?: Parameters<typeof createRun>[0]['agents'],
@@ -854,7 +855,14 @@ export function createResponseExecutionRuntime(
       // Before this flag the graph used a pointer even with instructions.
       responseHadInstructions = typeof present === 'boolean' ? present : 'legacy';
       // The pause stored the reply, with the files the run had made by then.
-      return { messages: [], parentMessageId: parent, lastStoredId: admission.record.responseId };
+      const saved = admission.record.review?.stoppedTurnJSON;
+      const block = saved && JSON.parse(saved)?.providerBlock;
+      return {
+        messages: [],
+        parentMessageId: parent,
+        lastStoredId: admission.record.responseId,
+        intervention: block === 'input' || block === 'output' ? block : undefined,
+      };
     },
     visibleOutputTokens,
     seedAggregator(aggregator) {

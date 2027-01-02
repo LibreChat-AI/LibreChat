@@ -1989,6 +1989,7 @@ describe('BaseClient', () => {
         opts.conversationId,
         opts.parentMessageId,
         undefined,
+        opts.isEdited,
       );
     });
 

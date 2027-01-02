@@ -421,6 +421,7 @@ function buildMessageSaveUpdate(
   options: {
     stampModelOutputOnInsert: boolean;
     unsetContextMeta: boolean;
+    unsetProviderBlock?: boolean;
     unsetPrivateText?: boolean;
     unsetExpiry?: boolean;
     retentionOnInsert?: { expiredAt: Date; isTemporary: false };
@@ -439,10 +440,14 @@ function buildMessageSaveUpdate(
         ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
       },
     }),
-    ...((options.unsetContextMeta || options.unsetPrivateText || options.unsetExpiry) && {
+    ...((options.unsetProviderBlock ||
+      options.unsetContextMeta ||
+      options.unsetPrivateText ||
+      options.unsetExpiry) && {
       $unset: {
         ...(options.unsetExpiry && { expiredAt: 1 }),
         ...(options.unsetContextMeta && { contextMeta: 1 }),
+        ...(options.unsetProviderBlock && { providerBlock: 1 }),
         ...(options.unsetPrivateText && {
           privateText: 1,
           privacyRevision: 1,
@@ -484,6 +489,7 @@ async function findOneAndMergeMessageProvenance(
     upsert: boolean;
     stampModelOutputOnInsert?: boolean;
     unsetContextMeta?: boolean;
+    unsetProviderBlock?: boolean;
     unsetPrivateText?: boolean;
     unsetExpiry?: boolean;
     durable?: ReturnType<typeof durableWrite>;
@@ -591,13 +597,15 @@ async function findOneAndMergeMessageProvenance(
                 ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
               },
             }),
-          ...((options.unsetContextMeta ||
+          ...((options.unsetProviderBlock ||
+            options.unsetContextMeta ||
             options.unsetPrivateText ||
             options.unsetExpiry ||
             unsetProviderItems) && {
             $unset: {
               ...(options.unsetExpiry && { expiredAt: 1 }),
               ...(options.unsetContextMeta && { contextMeta: 1 }),
+              ...(options.unsetProviderBlock && { providerBlock: 1 }),
               ...(unsetProviderItems && { providerItems: 1 }),
               ...(options.unsetPrivateText && {
                 privateText: 1,
@@ -939,7 +947,7 @@ export interface PrivateTextRead {
 }
 
 interface MessageSaveMetadata {
-  providerBlock?: string;
+  providerBlock?: string | null;
   responseFileReplay?: string;
   /** Stored files that a message of an API request names. Those that its sender owns are saved as
    *  the `files` of the message. */
@@ -1239,7 +1247,10 @@ export interface MessageMethods {
     tenantId?: string;
     limitPerThread: number;
   }): Promise<ParentSubagentTaskRecord[]>;
-  getMessage(params: { user: string; messageId: string }): Promise<IMessage | null>;
+  getMessage(
+    params: { user: string; messageId: string },
+    options?: { forBranch?: boolean },
+  ): Promise<IMessage | null>;
   /**
    * The latest message the agent wrote in an owner's conversation, within a span when one is
    * given: what a triggered run answered. Its text and content only; `null` when there is none.
@@ -1484,6 +1495,7 @@ export function createMessageMethods(
       upsert: boolean;
       stampModelOutputOnInsert?: boolean;
       unsetContextMeta?: boolean;
+      unsetProviderBlock?: boolean;
       retentionOnInsert?: { expiredAt: Date; isTemporary: false };
       createdAtOnInsert?: Date;
       unsetPrivateText?: boolean;
@@ -1526,6 +1538,7 @@ export function createMessageMethods(
           buildMessageSaveUpdate(update, {
             stampModelOutputOnInsert: options.stampModelOutputOnInsert ?? false,
             unsetContextMeta: options.unsetContextMeta ?? false,
+            unsetProviderBlock: options.unsetProviderBlock,
             retentionOnInsert: options.retentionOnInsert,
             createdAtOnInsert: options.createdAtOnInsert,
             unsetPrivateText: options.unsetPrivateText,
@@ -1987,6 +2000,8 @@ export function createMessageMethods(
             appended,
             stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
             unsetContextMeta,
+            unsetProviderBlock:
+              metadata?.providerBlock === null && params.isCreatedByUser === false,
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
             // Fresh placeholders receive createdAt in $set above.
             createdAtOnInsert: target || fresh ? undefined : createdAtOnInsert,
@@ -5346,11 +5361,12 @@ export function createMessageMethods(
   async function getMessage(
     { user, messageId }: { user: string; messageId: string },
     witness?: RowWitness,
+    forBranch = false,
   ) {
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       const query = Message.findOne({ user, messageId });
-      const projection = markerProjection(undefined, witness);
+      const projection = markerProjection(forBranch ? '+providerBlock' : undefined, witness);
       if (projection) query.select(projection);
       const row = await query.lean<IMessage>();
       if (row && witness) observe(row, witness);
@@ -6007,10 +6023,12 @@ export function createMessageMethods(
     hasSampledTraceMessage,
     getMessagesForSubagentThreadView,
     listSubagentTasksForThreads,
-    getMessage: (identity) =>
+    getMessage: (identity, options) =>
       deps.readPlaygroundMessage
-        ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness))
-        : getMessage(identity),
+        ? deps.readPlaygroundMessage(identity, (witness) =>
+            getMessage(identity, witness, options?.forBranch),
+          )
+        : getMessage(identity, undefined, options?.forBranch),
     getRunAnswer,
     findKeyAnswer,
     getBranchLinks: (scope, options) =>

@@ -457,7 +457,8 @@ class BaseClient {
       opts,
       this.skipSaveUserMessage,
     );
-    this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
+    this.currentMessages =
+      (await this.loadHistory(conversationId, head, reusedUserMessage, isEdited)) ?? [];
     assertAnswer(isEdited, this.currentMessages);
     this.conversationId = conversationId;
     this.reusedUserMessage = reusedUserMessage;
@@ -1244,7 +1245,7 @@ class BaseClient {
     return responseMessage;
   }
 
-  async loadHistory(conversationId, parentMessageId = null, reusedUserMessage) {
+  async loadHistory(conversationId, parentMessageId = null, reusedUserMessage, replay) {
     logger.debug('[BaseClient] Loading history:', { conversationId, parentMessageId });
 
     const messages = await loadHistoryRows({
@@ -1273,6 +1274,7 @@ class BaseClient {
       messages,
       parentMessageId,
       purpose: 'load',
+      replay,
       mapMethod,
       reusedUserMessage,
     });
@@ -1303,6 +1305,7 @@ class BaseClient {
         messages,
         parentMessageId,
         purpose: 'load',
+        replay,
         mapMethod,
         summary: true,
       });
@@ -1374,7 +1377,7 @@ class BaseClient {
               'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
               message,
             ),
-            ...providerBlockFields(this.truncationSink, this.currentMessages?.at(-1)),
+            ...providerBlockFields(this.truncationSink, message.unfinished),
           },
         ),
     );

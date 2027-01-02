@@ -1,10 +1,10 @@
-import { Constants } from 'librechat-data-provider';
 import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
+import { Constants, ContentTypes } from 'librechat-data-provider';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
+import { beforeBlockedTurn } from '../agents/intervention';
 import { getSafeErrorMetadata } from '../utils/errors';
-import { blockedInput } from '../agents/intervention';
 
 /**
  * Fields the history read selects beyond the default projection. `trigger` is read so a model
@@ -123,6 +123,7 @@ export function orderHistory({
   messages,
   parentMessageId,
   purpose,
+  replay,
   prepareRow,
   mapMethod,
   mapCondition,
@@ -130,9 +131,17 @@ export function orderHistory({
   reusedUserMessage,
   omit,
 }: {
-  messages?: readonly (TMessage & { providerBlock?: string })[] | null;
+  messages?:
+    | readonly (TMessage & {
+        providerBlock?: string | null;
+        summary?: string;
+        summaryTokenCount?: number;
+      })[]
+    | null;
   /** Keep empty links until the next message has been attached to the saved branch tip. */
   purpose?: 'load' | 'prompt';
+  /** Edit and Continue resubmit the original tip with its parent. */
+  replay?: boolean;
   parentMessageId?: string | null;
   prepareRow?: ((row: TMessage) => TMessage) | null;
   mapMethod?: ((row: TMessage) => TMessage) | null;
@@ -147,35 +156,39 @@ export function orderHistory({
   const visited = new Set<string>();
   let id = parentMessageId;
   while (id && !visited.has(id)) {
-    const row = byId.get(id);
+    let row = byId.get(id);
     if (!row) break;
     visited.add(id);
     if (purpose && row.providerBlock && !row.isCreatedByUser) {
-      const parent = byId.get(row.parentMessageId ?? undefined);
-      if (parent && blockedInput(row, parent)) {
-        visited.add(parent.messageId);
-        id = parent.parentMessageId;
+      if (replay && id === parentMessageId) {
+        row = { ...row };
+        delete row.providerBlock;
       } else {
-        id = row.parentMessageId;
-      }
-      if (purpose === 'load') {
-        // A follow-up still points at this exact reply. Only the link is needed
-        // before attachment hydration, summary selection and the final prompt walk.
-        const link = {
+        const parent = beforeBlockedTurn(row, byId, visited);
+        const summaries = Array.isArray(row.content)
+          ? row.content.filter((part) => part?.type === ContentTypes.SUMMARY)
+          : undefined;
+        const summary = summaries?.length || row.summary;
+        if (!summary && purpose === 'prompt') {
+          id = parent;
+          continue;
+        }
+        // Keep only the branch link and checkpoint, never reply text, tools or files.
+        row = {
           messageId: row.messageId,
           conversationId: row.conversationId,
-          parentMessageId: id ?? null,
+          parentMessageId: parent ?? null,
           isCreatedByUser: false,
           text: '',
-          providerBlock: 'output',
+          ...(summary
+            ? { content: summaries, summary: row.summary, summaryTokenCount: row.summaryTokenCount }
+            : { providerBlock: 'output' }),
         };
-        ordered.push(link);
       }
-      continue;
     }
     if (!omit?.(row)) {
       const prepared = prepareRow != null ? prepareRow(row) : row;
-      const checkpoint = checkpointFor?.(prepared);
+      const checkpoint = replay && id === parentMessageId ? null : checkpointFor?.(prepared);
       const resolved = checkpoint ?? prepared;
       ordered.push(
         mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,

@@ -120,6 +120,7 @@ const initializeClientWithProvider = async ({
   signal,
   endpointOption,
   executionContext: runContext,
+  scheduleJobIdentity,
   jobCreatedAt,
   checkpointNamespace,
   foregroundRunId,
@@ -417,7 +418,14 @@ const initializeClientWithProvider = async ({
   /** @type {Array<import('librechat-data-provider').TTokenUsageEvent>} */
   const usageEmitSink = [];
   /** @type {import('@librechat/api').OutputTruncationSink} */
-  const truncationSink = {};
+  const truncationSink = {
+    intervention: scheduleJobIdentity?.providerBlock,
+    streamProcessingMode: appConfig?.endpoints?.bedrock?.guardrailConfig?.streamProcessingMode,
+    publishBlock: streamId
+      ? (providerBlock) =>
+          GenerationJobManager.updateMetadata(streamId, { providerBlock }, jobCreatedAt)
+      : undefined,
+  };
 
   const eventHandlers = getDefaultHandlers({
     res,

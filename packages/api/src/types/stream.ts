@@ -178,6 +178,7 @@ export interface GenerationJobMetadata {
   turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  providerBlock?: 'input' | 'output';
   /** This generation requires an assistant output policy even after reattachment. */
   assistantProtected?: true;
   /** Partial output from this generation is display-only. */

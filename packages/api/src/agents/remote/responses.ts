@@ -854,6 +854,7 @@ export async function runRemoteResponse(
       responseRuntime.seedAggregator(aggregator);
 
       const turnInput = {
+        intervention: inputChain.intervention,
         agents: runAgents,
         request: services.turn,
         conversationId,
@@ -1018,7 +1019,7 @@ export async function runRemoteResponse(
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });
-        const { run, execute, ...answer } = await helpers.createRemoteRun(
+        const answer = await helpers.createRemoteRun(
           {
             ...step,
             runFiles,
@@ -1056,6 +1057,7 @@ export async function runRemoteResponse(
           },
           services,
         );
+        const { run, execute } = answer;
         isSpent = answer.isSpent;
         (aggregator ?? tracker).readUsage = answer.readUsage;
         const ending = await execute();
@@ -1066,7 +1068,10 @@ export async function runRemoteResponse(
           causes: answer.readCauses(),
           ratings: answer.readRatings(),
           forwards: answer.readForwards(),
-          intervention: answer.intervention,
+          intervention:
+            inputChain.intervention === 'input'
+              ? ('input' as const)
+              : (answer.intervention ?? inputChain.intervention),
           signatures: answer.readSignatures(),
           summary: answer.readSummary(),
           contextMeta: answer.readContextMeta(),

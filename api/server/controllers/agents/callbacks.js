@@ -160,7 +160,7 @@ class ModelEndHandler {
           conversationId: metadata.thread_id,
         });
       }
-      recordModelTruncation(this.truncationSink, data?.output, metadata);
+      await recordModelTruncation(this.truncationSink, data?.output, metadata);
 
       collectGoogleThoughtSignatures(this.collectedThoughtSignatures, data?.output);
       const usage = getModelEndUsage(data?.output);

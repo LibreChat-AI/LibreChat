@@ -362,6 +362,7 @@ async function persistRePauseProgress({
     {
       messageId: responseMessageId,
       conversationId,
+      isCreatedByUser: false,
       ...(content.length > 0 && {
         content,
         ...resumedTokenCount(client, content),
@@ -373,6 +374,7 @@ async function persistRePauseProgress({
       user: userId,
     },
     {
+      providerBlock: client.truncationSink?.intervention,
       context: 'api/server/controllers/agents/resume.js - re-pause progress persist',
       appendAttachments: append,
     },
@@ -618,7 +620,7 @@ async function finalizeResumedTurn({
       },
       responseMessage,
       {
-        ...providerBlockFields(client?.truncationSink, userMessage),
+        ...providerBlockFields(client?.truncationSink, responseMessage.unfinished),
         context: 'api/server/controllers/agents/resume.js - resumed response end',
         appendAttachments: append,
       },

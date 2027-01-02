@@ -195,7 +195,7 @@ describe('forkConversation with excludeFiles (database)', () => {
     await runAsSystem(() =>
       mongoose.models.Message.updateOne(
         { conversationId, messageId: 'assistant-1' },
-        { $set: providerBlockFields({ intervention: 'input' }, sourceMessages[0]) },
+        { $set: providerBlockFields({ intervention: 'input' }) },
       ),
     );
     const copies = [

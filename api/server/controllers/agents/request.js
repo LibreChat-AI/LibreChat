@@ -3091,10 +3091,12 @@ async function continueRequest({
                 {
                   ...response,
                   endpoint: endpointOption.endpoint,
+                  isCreatedByUser: false,
                   unfinished: true,
                   user: userId,
                 },
                 {
+                  providerBlock: client.truncationSink?.intervention,
                   context:
                     'api/server/controllers/agents/request.js - HITL pause (persist unfinished)',
                 },
@@ -3355,7 +3357,7 @@ async function continueRequest({
             }),
           },
           {
-            ...providerBlockFields(client.truncationSink, userMessage),
+            ...providerBlockFields(client.truncationSink, responseIsUnfinished),
             context: responseIsUnfinished
               ? 'api/server/controllers/agents/request.js - terminal response unfinished'
               : 'api/server/controllers/agents/request.js - resumable response end',

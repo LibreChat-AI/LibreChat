@@ -58,7 +58,6 @@ import {
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getContextUpdates, getTurnSentAt } from '../contextUpdates';
-import { blockedInput, providerBlockFields } from '../intervention';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
@@ -67,6 +66,7 @@ import { getPrivateResponseReasoning } from './reasoning';
 import { TURN_CONTEXT_SELECT } from '~/messages/history';
 import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { beforeBlockedTurn } from '../intervention';
 import { describeTextParts } from './annotations';
 import { pickReportedSettings } from './settings';
 import { storedClientToolCalls } from './stored';
@@ -252,6 +252,23 @@ export function bindStoredClientResults(
   ];
 }
 
+function withoutBlockedTurns(rows: ResponseHistoryMessage[]): ResponseHistoryMessage[] {
+  if (!rows.some((row) => row.providerBlock)) return rows;
+  const byId = new Map(rows.map((row) => [row.messageId, row]));
+  const skipped = new Set<string>();
+  for (const row of rows) {
+    if (!row.providerBlock || row.isCreatedByUser) continue;
+    skipped.add(row.messageId);
+    beforeBlockedTurn(row, byId, skipped);
+  }
+  return rows.flatMap((row): ResponseHistoryMessage[] => {
+    if (!skipped.has(row.messageId)) return [row];
+    if (!row.providerBlock || !Array.isArray(row.content)) return [];
+    const content = row.content.filter((part) => part?.type === ContentTypes.SUMMARY);
+    return content.length ? [{ messageId: row.messageId, content, isCreatedByUser: false }] : [];
+  });
+}
+
 function historyRole(message: ResponseHistoryMessage): InternalMessage['role'] {
   const role = message.isUserSubmitted ? message.metadata?.responseInputRole : undefined;
   if (role === 'system' || role === 'assistant') return role;
@@ -298,11 +315,7 @@ export async function loadForegroundResponseHistory(
     );
     if ((input.ownBranch || input.previousResponseId?.startsWith('resp_')) && branch.length === 0)
       throw new ResponsePersistenceError();
-    const messages = branch.filter((row, i) => {
-      if (row.providerBlock) return false;
-      const next = branch[i + 1];
-      return !next?.providerBlock || !blockedInput(next, row);
-    });
+    const messages = withoutBlockedTurns(branch);
     // A source can hold a whole document, and the branch is known only after the first read. So
     // the private bytes come in a second one, for that branch, and only when it has files.
     const replayIds = messages
@@ -988,17 +1001,6 @@ export function createResponsePersistence(
   deps: ResponsePersistenceDependencies,
 ) {
   const context = getConversationWriteContext(request);
-  const parent = messages[messages.length - 1];
-  const block = intervention
-    ? providerBlockFields(
-        { intervention },
-        {
-          content: parent?.content,
-          text:
-            typeof parent?.content === 'string' ? parent.content : JSON.stringify(parent?.content),
-        },
-      )
-    : undefined;
   /** Saved as the time the conversation starts, so its next turn is dated the same. */
   const { conversationCreatedAt } = request;
   const resolveOutputServerNames = (result: Response): Record<string, string> | undefined =>
@@ -1065,7 +1067,7 @@ export function createResponsePersistence(
       const inputs = saved ? [] : messages;
       const intent: ResponseTurnIntent = {
         version: inputs.some((m) => m.responseFileReplay) ? 3 : 2,
-        ...block,
+        providerBlock: intervention,
         projectionState: captureResponseProjectionState(result),
         inputs: inputs.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
@@ -1187,7 +1189,7 @@ export function createResponsePersistence(
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
             ...(attachments && { attachments }),
           },
-          { context: 'Responses API - save assistant response', ...block },
+          { context: 'Responses API - save assistant response', providerBlock: intervention },
         ),
         { conversationId, messageId: result.id },
       ).then((saved) => {
